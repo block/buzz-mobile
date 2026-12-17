@@ -93,6 +93,7 @@ import 'package:buzz/features/channels/open_conversation.dart';
 import 'package:buzz/features/channels/voice_note_recording.dart';
 import 'package:buzz/features/channels/channel_link_navigation.dart';
 import 'package:buzz/features/channels/channel_management_provider.dart';
+import 'package:buzz/features/channels/membership_authority_store.dart';
 import 'package:buzz/features/channels/channel_messages_provider.dart';
 import 'package:buzz/shared/relay/channel_window.dart';
 import 'package:buzz/features/channels/channel_mutes/channel_mutes_provider.dart';
@@ -8137,9 +8138,12 @@ void main() {
       'pin',
       'second visit after a failed read',
       'pin after Browse',
+      'pin after private Browse',
+      'pin after unlisted Browse',
+      'pin after forum Browse',
     ]) {
       for (final crowded in [false, true]) {
-        if (via == 'pin after Browse' && crowded) continue;
+        if (via.endsWith('Browse') && crowded) continue;
         testWidgets('a newer removal the list lacks holds in settings opened '
             'from the list ($via${crowded ? ', crowded Browse' : ''})', (
           tester,
@@ -8161,8 +8165,15 @@ void main() {
                   ['d', _channelId],
                   ['name', 'general'],
                   ['created_at', '10'],
-                  ['public'],
-                  ['t', 'stream'],
+                  [
+                    if (version == 200 && via.contains('private'))
+                      'private'
+                    else
+                      'public',
+                  ],
+                  if (version == 200 && via.contains('unlisted')) ['unlisted'],
+                  ['t', via.contains('forum') ? 'forum' : 'stream'],
+                  if (via.contains('forum')) ['t', 'buzz.solo'],
                   ['P', c],
                   if (version == 100) ['membership_authority', a],
                 ],
@@ -8235,7 +8246,7 @@ void main() {
 
           serve(200);
           final details = channelDetailsProvider(_channelId);
-          if (via == 'pin after Browse') {
+          if (via.endsWith('Browse')) {
             await container
                 .read(channelsProvider.notifier)
                 .ensureDirectoryLoaded();
@@ -8262,7 +8273,7 @@ void main() {
             await tester.pumpAndSettle();
             expect(container.read(details).hasError, isTrue);
           }
-          if (via != 'pin after Browse') {
+          if (!via.endsWith('Browse')) {
             await tester.pageBack();
             await tester.pumpAndSettle();
           }
@@ -8328,6 +8339,10 @@ void main() {
         'stale details',
         'an empty first read',
         'a pending first read',
+        if (from == 'Search') 'between tap and build',
+        if (from == 'Search') 'stale tap',
+        if (from == 'Search') 'direct scope replacement',
+        'scope replacement',
         'settings open',
       ]) {
         // A link's read and its conversation's details read share a filter,
@@ -8388,17 +8403,28 @@ void main() {
             unawaited(links.close());
           });
           serve(100);
+          Channel? tapped;
           final home = Consumer(
             builder: (context, ref, _) {
               ref.watch(channelsProvider);
               return Scaffold(
                 body: TextButton(
-                  onPressed: () => openConversation(
-                    context,
-                    ConversationTarget(
-                      channel: ref.read(channelByIdProvider(_channelId))!,
-                    ),
-                  ),
+                  onPressed: () {
+                    final channel =
+                        tapped ?? ref.read(channelByIdProvider(_channelId))!;
+                    if (before == 'direct scope replacement') {
+                      Navigator.of(context).push(
+                        MaterialPageRoute<void>(
+                          builder: (_) => ChannelDetailPage(channel: channel),
+                        ),
+                      );
+                    } else {
+                      openConversation(
+                        context,
+                        ConversationTarget(channel: channel),
+                      );
+                    }
+                  },
                   child: const Text('open row'),
                 ),
               );
@@ -8482,7 +8508,8 @@ void main() {
           if (before == 'stale details' || before == 'an empty first read') {
             await container.read(details.future);
           }
-          if (before == 'settings open') {
+          if (before == 'settings open' ||
+              before.endsWith('scope replacement')) {
             await open();
             await openSettings();
             expect(row, findsOneWidget);
@@ -8508,11 +8535,33 @@ void main() {
             expect(container.read(details).hasValue, isFalse);
           }
 
+          if (before.endsWith('scope replacement')) {
+            container.invalidate(membershipAuthorityStoreProvider);
+            await settle();
+            expect(row, findsNothing);
+            await tester.pageBack();
+            await settle();
+            expect(
+              container.read(membershipAuthorityStoreProvider)[_channelId],
+              isNull,
+            );
+            await openSettings();
+            expect(row, findsNothing);
+            return;
+          }
+          if (before == 'stale tap') tapped = listed();
           serve(200);
           final reqsBefore = relay.reqs.length;
           if (from == 'Search') {
-            unawaited(notifier.retryDirectory(directoryOnly: true));
-            await tester.pumpAndSettle();
+            if (before == 'between tap and build') {
+              await tester.tap(find.text('open row'));
+              unawaited(notifier.retryDirectory(directoryOnly: true));
+              await tester.idle();
+              expect(container.exists(details), isFalse);
+            } else {
+              unawaited(notifier.retryDirectory(directoryOnly: true));
+              await tester.pumpAndSettle();
+            }
             expect(listed()!.membershipAuthority, isNull);
             expect(listed()!.metadataRevision?.createdAt, 200);
             switch (before) {
@@ -8520,6 +8569,11 @@ void main() {
                 await tester.tap(find.text('open row'));
                 await settle();
                 await dropRow();
+              case 'between tap and build':
+                serve(null);
+                await settle();
+                expect(listed(), isNull);
+              case 'stale tap':
               case 'an empty first read':
                 // A list change invalidated the details, and the relay has
                 // since lost the channel: the read on opening answers empty.

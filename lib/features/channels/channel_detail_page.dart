@@ -192,6 +192,7 @@ double _conversationHeaderHeight(
 );
 
 class _ResolvedChannelDetailPage extends HookConsumerWidget {
+  final MembershipAuthorityStore openingAuthorities;
   final Channel channel;
 
   /// Uses personal assistant routing for a chat placed in Me.
@@ -213,6 +214,7 @@ class _ResolvedChannelDetailPage extends HookConsumerWidget {
   final InitialThreadRouteBehavior initialThreadRouteBehavior;
 
   const _ResolvedChannelDetailPage({
+    required this.openingAuthorities,
     super.key,
     required this.channel,
     required this.personalChat,
@@ -685,6 +687,7 @@ class _ResolvedChannelDetailPage extends HookConsumerWidget {
 
     Future<void> openChannelDetails() async {
       final shouldClose = await showChannelDetailsPage(
+        openingAuthorities: openingAuthorities,
         context: context,
         channel: resolvedChannel,
         currentPubkey: currentPubkey,

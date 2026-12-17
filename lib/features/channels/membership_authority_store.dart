@@ -27,7 +27,8 @@ bool isNewerMetadataRevision(
 /// Whether [MembershipAuthorityStore] keeps a channel of [channelType] with
 /// [labels]. DMs and Solo chats have no manager settings shows.
 bool keepsMembershipAuthority(String channelType, List<String> labels) =>
-    channelType != 'dm' && !labels.contains('buzz.solo');
+    channelType != 'dm' &&
+    !(channelType == 'stream' && labels.contains('buzz.solo'));
 
 /// The newest membership authority accepted for the channels the user has
 /// joined or opened: from joined channels in list reads, the directory's copy
@@ -44,7 +45,9 @@ bool keepsMembershipAuthority(String channelType, List<String> labels) =>
 /// copy. So it holds one small record per joined or opened channel, in
 /// memory only, for one relay and signing identity, and never evicts.
 class MembershipAuthorityStore {
-  final _copies = <String, MembershipAuthorityCopy>{};
+  // A null entry tracks an opened snapshot until its first signed revision.
+  final _copies = <String, MembershipAuthorityCopy?>{};
+  bool tracks(String id) => _copies.containsKey(id);
   final _listeners = <String, List<VoidCallback>>{};
 
   /// The newest copy accepted for [channelId], if any.
@@ -65,20 +68,19 @@ class MembershipAuthorityStore {
     }
   }
 
-  /// [accept], only for a channel already held.
-  void acceptTracked(String channelId, MembershipAuthorityCopy copy) {
-    if (_copies.containsKey(channelId)) accept(channelId, copy);
-  }
-
-  /// [accept] with [channel]'s own copy, or [acceptTracked] with
-  /// [onlyTracked]. Skips DMs and Solo chats.
+  /// With [onlyTracked], skip unvisited directory rows before allocating a copy.
   void acceptChannel(Channel channel, {bool onlyTracked = false}) {
-    if (!keepsMembershipAuthority(channel.channelType, channel.labels)) return;
+    if (onlyTracked && !tracks(channel.id)) return;
+    if (channel.isDm || channel.isSolo) return;
+    if (channel.metadataRevision == null) {
+      _copies.putIfAbsent(channel.id, () => null);
+      return;
+    }
     final copy = (
       authority: channel.membershipAuthority,
       revision: channel.metadataRevision,
     );
-    onlyTracked ? acceptTracked(channel.id, copy) : accept(channel.id, copy);
+    accept(channel.id, copy);
   }
 
   /// Calls [listener] after each newer copy for [channelId]. Returns a

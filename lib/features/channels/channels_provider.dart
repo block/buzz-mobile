@@ -462,7 +462,9 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
     // ever regresses. The composite cursor preserves tied-timestamp rows.
     if (fetchDirectory) {
       final read = await _refreshCoordinator.loadDirectory(session, fence);
-      if (read != null) _installFullRead(read, fence.scope);
+      if (read != null) {
+        _installFullRead(read, fence.scope, joining: memberChannelIds);
+      }
     }
     final directoryMetas = _directoryMetas;
 

@@ -772,20 +772,6 @@ const savedDirectoryCheckInterval = Duration(minutes: 1);
 /// relay stamped in the same second as it are not missed.
 const savedDirectoryCatchUpOverlap = Duration(minutes: 1);
 
-/// The latest revision of each channel in [metas], kept only while it is
-/// discoverable: open, listed and not a DM. The relay's directory read also
-/// returns the caller's own private, unlisted and DM channels, which must
-/// never be held or saved as the open-channel directory. A channel whose
-/// latest revision is no longer discoverable drops out.
-List<NostrEvent> _discoverableChannelEvents(List<NostrEvent> metas) => [
-  for (final event in _latestChannelEvents(metas, kind: 39000))
-    if (ChannelData.fromEvent(event) case final data
-        when data.visibility != 'private' &&
-            data.channelType != 'dm' &&
-            !data.isUnlisted)
-      event,
-];
-
 /// Whether [elapsed] is less than [interval] and not negative. A negative
 /// elapsed time means the clock was set back since, so the interval counts as
 /// over rather than lasting until the clock catches up.
@@ -840,6 +826,32 @@ class _SavedDirectory {
 /// Lives in this part file because `channels_provider.dart` sits against the
 /// repository-wide 1200-line file ceiling enforced by `just file-size-check`.
 extension _ChannelsNotifierDirectory on ChannelsNotifier {
+  // A directory read includes private and unlisted channels for members.
+  // Keep their manager updates even when discovery itself stays unchanged.
+  List<NostrEvent> _discoverableChannelEvents(
+    List<NostrEvent> metas, {
+    Set<String>? joining,
+  }) {
+    final authorities = _lifecycleRef.read(membershipAuthorityStoreProvider);
+    final visible = <NostrEvent>[];
+    for (final event in _latestChannelEvents(metas, kind: 39000)) {
+      final data = ChannelData.fromEvent(event);
+      if (data.visibility != 'private' &&
+          data.channelType != 'dm' &&
+          !data.isUnlisted) {
+        visible.add(event);
+      } else if ((authorities.tracks(data.id) ||
+              (joining?.contains(data.id) ?? false)) &&
+          keepsMembershipAuthority(data.channelType, data.labels)) {
+        authorities.accept(data.id, (
+          authority: data.membershipAuthority,
+          revision: (createdAt: event.createdAt, id: event.id),
+        ));
+      }
+    }
+    return visible;
+  }
+
   /// Installs the discoverable channels in [served] as this scope's
   /// directory and saves them. A read started at [readStartedAt] dates
   /// them; a [full] read replaces the directory and restarts its full-read
@@ -849,9 +861,13 @@ extension _ChannelsNotifierDirectory on ChannelsNotifier {
     String scope, {
     DateTime? readStartedAt,
     bool full = false,
+    Set<String>? joining,
   }) {
     final now = _lifecycleRef.read(channelDirectoryClockProvider)();
-    final metas = _directoryMetas = _discoverableChannelEvents(served);
+    final metas = _directoryMetas = _discoverableChannelEvents(
+      served,
+      joining: joining,
+    );
     _savedDirectory.scope = scope;
     if (readStartedAt != null) {
       _savedDirectory.readAt = readStartedAt.millisecondsSinceEpoch ~/ 1000;
@@ -882,9 +898,14 @@ extension _ChannelsNotifierDirectory on ChannelsNotifier {
   }
 
   /// Installs a read of the whole directory as this scope's directory.
-  void _installFullRead(_DirectoryRead read, String scope) => _installDirectory(
+  void _installFullRead(
+    _DirectoryRead read,
+    String scope, {
+    Set<String>? joining,
+  }) => _installDirectory(
     read.metas,
     scope,
+    joining: joining,
     readStartedAt: read.startedAt,
     full: true,
   );
@@ -1104,14 +1125,13 @@ extension _ChannelsNotifierDirectory on ChannelsNotifier {
     for (final event in _latestChannelEvents(_directoryMetas, kind: 39000)) {
       final data = ChannelData.fromEvent(event);
       final joined = memberIds.contains(data.id);
-      if (keepsMembershipAuthority(data.channelType, data.labels)) {
+      if ((joined || authorities.tracks(data.id)) &&
+          keepsMembershipAuthority(data.channelType, data.labels)) {
         final copy = (
           authority: data.membershipAuthority,
           revision: (createdAt: event.createdAt, id: event.id),
         );
-        joined
-            ? authorities.accept(data.id, copy)
-            : authorities.acceptTracked(data.id, copy);
+        authorities.accept(data.id, copy);
       }
       if (joined) continue;
       if (data.visibility == 'private' || data.channelType == 'dm') {

@@ -46,6 +46,10 @@ extension _ChannelSnapshots on ChannelsNotifier {
                 ),
           )
           .toList();
+      final authorities = _lifecycleRef.read(membershipAuthorityStoreProvider);
+      for (final channel in channels) {
+        authorities.acceptChannel(channel);
+      }
       _hiddenDmIds = Set.unmodifiable(snapshot.hiddenDmIds);
       _hasLoaded = true;
       _hasCachedSnapshot = true;

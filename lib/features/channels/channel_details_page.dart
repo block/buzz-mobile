@@ -6,6 +6,7 @@ const _channelDetailsSectionPadding = Grid.twelve;
 
 /// Opens the combined mobile channel settings page.
 Future<bool?> showChannelDetailsPage({
+  MembershipAuthorityStore? openingAuthorities,
   required BuildContext context,
   required Channel channel,
   required String? currentPubkey,
@@ -14,20 +15,29 @@ Future<bool?> showChannelDetailsPage({
   String? sectionId,
   Widget Function(Widget)? soloSettings,
   bool personalChat = false,
-}) => Navigator.of(context).push<bool>(
-  MaterialPageRoute<bool>(
-    builder: (_) => CoveredRouteKeyboardInsets(
-      child: ChannelDetailsPage(
-        channel: channel,
-        currentPubkey: currentPubkey,
-        onMemberTap: onMemberTap,
-        sectionId: sectionId,
-        personalChat: personalChat,
-        soloSettings: soloSettings,
+}) {
+  final original =
+      openingAuthorities ??
+      ProviderScope.containerOf(
+        context,
+        listen: false,
+      ).read(membershipAuthorityStoreProvider);
+  return Navigator.of(context).push<bool>(
+    MaterialPageRoute<bool>(
+      builder: (_) => CoveredRouteKeyboardInsets(
+        child: ChannelDetailsPage(
+          openingAuthorities: original,
+          channel: channel,
+          currentPubkey: currentPubkey,
+          onMemberTap: onMemberTap,
+          sectionId: sectionId,
+          personalChat: personalChat,
+          soloSettings: soloSettings,
+        ),
       ),
     ),
-  ),
-);
+  );
+}
 
 /// Opens the channel settings page as a bottom sheet, presented like the
 /// channel list's long-press actions sheet.
@@ -42,9 +52,15 @@ Future<bool?> showChannelDetailsSheet({
   Widget Function(Widget, Widget Function(MeChatSettings))? soloSettings,
   bool personalChat = false,
 }) {
+  final authorities = ProviderScope.containerOf(
+    context,
+    listen: false,
+  ).read(membershipAuthorityStoreProvider);
+  authorities.acceptChannel(channel);
   // Solo reuses the title menu, including its live agent and workspace pickers.
   Widget content(BuildContext context, {bool nativePresentation = false}) =>
       ChannelDetailsPage(
+        openingAuthorities: authorities,
         channel: channel,
         currentPubkey: currentPubkey,
         onMemberTap:
@@ -68,7 +84,9 @@ Future<bool?> showChannelDetailsSheet({
 
 /// Combined channel identity, membership, organization, and lifecycle page.
 class ChannelDetailsPage extends HookConsumerWidget {
+  final MembershipAuthorityStore? openingAuthorities;
   const ChannelDetailsPage({
+    this.openingAuthorities,
     super.key,
     required this.channel,
     required this.currentPubkey,
@@ -262,6 +280,9 @@ class ChannelDetailsPage extends HookConsumerWidget {
       revision: resolvedChannel.metadataRevision,
     );
     final authorities = ref.watch(membershipAuthorityStoreProvider);
+    final original = useRef(openingAuthorities ?? authorities);
+    final showManager =
+        regularChannel && identical(original.value, authorities);
     String? newestAuthority(Channel? listed) => newestMembershipAuthority([
       opened,
       if (listed != null)
@@ -271,7 +292,7 @@ class ChannelDetailsPage extends HookConsumerWidget {
         ),
       ?authorities[resolvedChannel.id],
     ], listedWinsTies: listed != null);
-    final authority = regularChannel
+    final authority = showManager
         ? ref.watch(
             channelByIdProvider(resolvedChannel.id).select(newestAuthority),
           )
@@ -286,9 +307,11 @@ class ChannelDetailsPage extends HookConsumerWidget {
     final requestedAuthority = useRef<String?>(null);
     final authorityChanges = useState(0);
     useEffect(() {
-      if (!regularChannel) return null;
+      if (!showManager) return null;
+      var active = true;
       final id = resolvedChannel.id;
       void onAccepted() {
+        if (!active) return;
         if (SchedulerBinding.instance.schedulerPhase ==
             SchedulerPhase.persistentCallbacks) {
           // A conversation route opening this channel accepts its copy while
@@ -309,10 +332,11 @@ class ChannelDetailsPage extends HookConsumerWidget {
       final stop = authorities.listen(id, onAccepted);
       visible.addListener(onAccepted);
       return () {
+        active = false;
         stop();
         visible.removeListener(onAccepted);
       };
-    }, [authorities, visible, regularChannel, resolvedChannel.id, opened]);
+    }, [authorities, visible, showManager, resolvedChannel.id, opened]);
     if (visible.value.enabled) {
       if (authority != null) requestLinkedProfiles(ref, {authority});
       requestedAuthority.value = authority;

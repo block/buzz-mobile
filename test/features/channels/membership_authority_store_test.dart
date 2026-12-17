@@ -41,6 +41,7 @@ void main() {
     Channel channel(
       String id, {
       String type = 'stream',
+      bool removed = false,
       List<String>? labels,
     }) => Channel(
       id: id,
@@ -53,20 +54,24 @@ void main() {
       createdAt: DateTime(2026),
       memberCount: 1,
       isMember: true,
-      membershipAuthority: 'a' * 64,
-      metadataRevision: (createdAt: 100, id: '1' * 64),
+      membershipAuthority: removed ? null : 'a' * 64,
+      metadataRevision: (createdAt: removed ? 200 : 100, id: '1' * 64),
     );
 
-    store.acceptTracked('one', copy('a' * 64, 100, '1' * 64));
-    store.acceptChannel(channel('two'), onlyTracked: true);
+    store.acceptChannel(channel('one'), onlyTracked: true);
+
     store.acceptChannel(channel('dm', type: 'dm'));
     store.acceptChannel(channel('solo', labels: const ['buzz.solo']));
-    for (final id in ['one', 'two', 'dm', 'solo']) {
-      expect(store[id], isNull, reason: id);
+    for (final id in ['one', 'dm', 'solo']) {
+      expect(store.tracks(id), isFalse, reason: id);
     }
 
+    store.acceptChannel(Channel.fromJson(channel('restored').toJson()));
+    expect(store['restored'], isNull);
+    store.acceptChannel(channel('restored', removed: true), onlyTracked: true);
+    expect(store['restored'], copy(null, 200, '1' * 64));
     store.acceptChannel(channel('one'));
-    store.acceptTracked('one', copy(null, 200, '1' * 64));
+    store.acceptChannel(channel('one', removed: true), onlyTracked: true);
     expect(store['one'], copy(null, 200, '1' * 64));
   });
 
