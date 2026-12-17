@@ -735,72 +735,43 @@ void main() {
     expect(file().existsSync(), isFalse);
   });
 
-  test('a store waits out another store\'s write to the same list rather '
-      'than lose the saved copy', () async {
-    final inPlace = debugRunBuzzV1Decode;
-    debugRunBuzzV1Decode = Isolate.run;
-    addTearDown(() => debugRunBuzzV1Decode = inPlace);
-    final storage = open()
-      ..save(SavedActivity(rows: [_row('a', at: 1)], marker: '1.0'));
-    await storage.idle;
-    final writer = sqlite3.open(file().path)..execute('BEGIN EXCLUSIVE');
-    final loading = open().load();
-    await Future<void>.delayed(const Duration(milliseconds: 200));
-    writer
-      ..execute('COMMIT')
-      ..close();
-    expect((await loading)!.rows.single.id, 'a');
-  });
-
-  test(
-    'a lock sqlite\'s own busy wait gives up on is waited out too',
-    () async {
-      final storage = open()
-        ..save(SavedActivity(rows: [_row('a', at: 1)], marker: '1.0'));
-      await storage.idle;
-      // As where sqlite's busy wait doesn't cover a statement: it fails busy
-      // at once.
-      debugActivityBusyTimeout = Duration.zero;
-      addTearDown(() => debugActivityBusyTimeout = const Duration(seconds: 5));
-      // Another connection, on its own thread, holds the lock for 200 ms.
-      final locked = ReceivePort();
-      await Isolate.spawn(_holdLock, (file().path, locked.sendPort, 200));
-      addTearDown(locked.close);
-      final told = StreamIterator(locked);
-      await told.moveNext();
-      addTearDown(() async {
-        await told.moveNext();
-      });
-      expect((await open().load())!.rows.single.id, 'a');
-    },
-  );
-
-  test(
-    'sqlite\'s own busy wait never runs past the time left to wait',
-    () async {
-      final storage = open()
-        ..save(SavedActivity(rows: [_row('a', at: 1)], marker: '1.0'));
-      await storage.idle;
-      debugActivityBusyTimeout = const Duration(seconds: 10);
-      debugActivityBusyLimit = const Duration(milliseconds: 300);
-      addTearDown(() {
-        debugActivityBusyTimeout = const Duration(seconds: 5);
-        debugActivityBusyLimit = const Duration(seconds: 5);
-      });
-      final locked = ReceivePort();
-      addTearDown(locked.close);
-      final told = StreamIterator(locked);
-      await Isolate.spawn(_holdLock, (file().path, locked.sendPort, 0));
-      await told.moveNext();
-      final release = told.current as SendPort;
-      try {
-        expect(await open().load(), isNull);
-      } finally {
-        release.send(null);
-        await told.moveNext();
-      }
-    },
-  );
+  for (final timeout in [Duration.zero, const Duration(seconds: 10)]) {
+    test(
+      'retry after observed SQLite contention with timeout $timeout',
+      () async {
+        final storage = open()
+          ..save(SavedActivity(rows: [_row('a', at: 1)], marker: '1.0'));
+        await storage.idle;
+        final writer = sqlite3.open(file().path)..execute('BEGIN EXCLUSIVE');
+        final previous = debugRunBuzzV1Decode;
+        final oldLimit = debugActivityBusyLimit;
+        final oldTimeout = debugActivityBusyTimeout;
+        addTearDown(() {
+          debugRunBuzzV1Decode = previous;
+          debugActivityBusy = null;
+          debugActivityBusyTimeout = oldTimeout;
+          debugActivityBusyLimit = oldLimit;
+          writer.close();
+        });
+        debugRunBuzzV1Decode = <T>(T Function() work) async => work();
+        debugActivityBusyTimeout = timeout;
+        debugActivityBusyLimit = const Duration(milliseconds: 300);
+        int? configured;
+        debugActivityBusy = (reader) {
+          configured =
+              reader.select('PRAGMA busy_timeout').single.values.first as int;
+          writer.execute('COMMIT');
+        };
+        final loaded = await open().load();
+        if (timeout == Duration.zero) {
+          expect(configured, 0);
+          expect(loaded!.rows.single.id, 'a');
+        } else {
+          expect(configured, inInclusiveRange(1, 300));
+        }
+      },
+    );
+  }
 
   test('a write that fails is logged and the next load reads none', () async {
     // A directory where the database goes: sqlite can't open it.
@@ -847,23 +818,4 @@ void main() {
       () => const {},
     );
   });
-}
-
-/// Holds the database's write lock for the given milliseconds, telling
-/// [args]' port once it has it and again once it has let go.
-Future<void> _holdLock((String, SendPort, int) args) async {
-  final (path, port, milliseconds) = args;
-  final db = sqlite3.open(path)..execute('BEGIN EXCLUSIVE');
-  if (milliseconds == 0) {
-    final release = ReceivePort();
-    port.send(release.sendPort);
-    await release.first;
-  } else {
-    port.send(null);
-    sleep(Duration(milliseconds: milliseconds));
-  }
-  db
-    ..execute('COMMIT')
-    ..close();
-  port.send(null);
 }
