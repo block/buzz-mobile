@@ -39,6 +39,7 @@ part 'huddle_creation_receipts.dart';
 part 'channel_lookup.dart';
 part 'channel_unread_deletions.dart';
 part 'channel_unread_catch_up.dart';
+part 'channel_unread_catch_up_plan.dart';
 part 'channel_snapshot.dart';
 part 'channel_member_snapshots.dart';
 part 'channels_provider_lifecycle.dart';
@@ -102,6 +103,10 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
   Timer? _listReadGap;
   bool _listReadDueAfterGap = false;
   final _listReadRetry = _Backoff();
+  // The newest list read out, and whether a read that came due waits for it;
+  // see [_readListIfChanged].
+  _ListReadOut? _listReadOut;
+  bool _listReadWaits = false;
   // Its own backoff: the list read that retries a catch-up can succeed and
   // restart [_listReadRetry] while the catch-up keeps failing.
   final _unreadCatchUpRetry = _Backoff();
@@ -139,6 +144,9 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
   final _admissionVersion = _AdmissionVersion();
   final Map<String, Set<String>> _unreadDeletedIdsByChannel = {};
   final Set<String> _unscopedUnreadDeletedIds = {};
+  // The catch-up plan paused between two slices, told of each deletion
+  // applied to the two above meanwhile.
+  _CatchUpPlan? _pausedPlan;
   Set<String> _participatedRootIds = {};
   Set<String> _authoredRootIds = {};
   String? _threadInterestPubkey;
@@ -380,13 +388,18 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
     bool fetchLastMessage = true,
     bool fetchDirectory = false,
   }) async {
-    final channels = await _fetchChannels(
-      subscribeLive: subscribeLive,
-      fetchLastMessage: fetchLastMessage,
-      fetchDirectory: fetchDirectory,
-    );
-    _hasLoaded = true;
-    return channels;
+    final read = _listReadOut = _ListReadOut(_channelListChanges);
+    try {
+      final channels = await _fetchChannels(
+        subscribeLive: subscribeLive,
+        fetchLastMessage: fetchLastMessage,
+        fetchDirectory: fetchDirectory,
+      ).onError(_settleUnreadAfterFailedRead);
+      _hasLoaded = true;
+      return channels;
+    } finally {
+      _listReadEnded(read);
+    }
   }
 
   Future<List<Channel>> _fetchChannels({
@@ -869,15 +882,6 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
       ttlDeadline: data.ttlDeadline,
       isUnlisted: data.isUnlisted,
       joinsAsGuest: data.joinsAsGuest,
-    );
-  }
-
-  void _publishUnreadCatchUp(Map<String, int> recordedAtByChannel) {
-    state = state.whenData(
-      (channels) => [
-        for (final channel in channels)
-          _advanceLastMessageAt(channel, recordedAtByChannel[channel.id]),
-      ],
     );
   }
 

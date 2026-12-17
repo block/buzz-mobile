@@ -224,6 +224,37 @@ extension _ChannelsNotifierLiveSubscriptions on ChannelsNotifier {
     _readListIfChanged();
   }
 
+  /// A list read that fails after it began has retired the unread catch-up
+  /// of the list on screen, or the live sync that would have started it, and
+  /// starts neither again. Unless that catch-up had settled, nothing else
+  /// would settle it, and [ChannelsNotifier.waitForUnreadCatchUp] would wait
+  /// for a list read nothing schedules. Settle it as a failed catch-up is
+  /// settled: unread history incomplete, with a retry.
+  ///
+  /// The retry is the list's own: the failure counts as a change the list
+  /// has not read, so the first list read to begin from here on answers it.
+  /// Counted when a timer of its own came due, it could be counted after
+  /// that read began, and the list would be read again for nothing. A retry
+  /// the catch-up had pending from an earlier failure would be counted the
+  /// same way, so it is dropped: the list's retry answers both, and the
+  /// catch-up's backoff carries on from where it was.
+  Never _settleUnreadAfterFailedRead(Object error, StackTrace stack) {
+    final live = _liveFence;
+    if (error is! StaleChannelRefresh &&
+        _lifecycleRef.mounted &&
+        live != null &&
+        !live.isCurrent &&
+        _settledUnreadGeneration != _subscriptionVersion) {
+      _lifecycleRef.read(_historyStatusProvider.notifier).setIncomplete(true);
+      _settledUnreadGeneration = _subscriptionVersion;
+      _notifyUnreadReadinessChanged();
+      _channelListChanges++;
+      _unreadCatchUpRetry.cancelPending();
+      _listReadRetry.schedule(_readListIfChanged);
+    }
+    Error.throwWithStackTrace(error, stack);
+  }
+
   void _scheduleListRead() {
     if (_listReadGap != null) {
       _listReadDueAfterGap = true;
@@ -258,6 +289,17 @@ extension _ChannelsNotifierLiveSubscriptions on ChannelsNotifier {
     }
     if (_needsSnapshotRevalidation ||
         _channelListChanges != _channelListChangesRead) {
+      // A list read someone asked for is out, and it began after the last
+      // change, so it reads all this one would. Another would retire it and
+      // leave whoever waits for it to ask again. This one waits instead:
+      // [_listReadEnded] retries it if that read leaves anything unread.
+      // The reads made from here queue behind each other already.
+      if (!_needsSnapshotRevalidation &&
+          !_backgroundRefreshInFlight &&
+          _listReadOut?.changes == _channelListChanges) {
+        _listReadWaits = true;
+        return;
+      }
       _listReadGap?.cancel();
       _listReadGap = Timer(ChannelsNotifier._listReadMinGap, () {
         _listReadGap = null;
@@ -269,7 +311,25 @@ extension _ChannelsNotifierLiveSubscriptions on ChannelsNotifier {
     }
   }
 
+  /// Notes that [read] ended. A read that came due while it was the newest
+  /// one out waited for it, and is retried after a backoff if it failed or
+  /// left a change unread. If it read everything, the backoff starts over.
+  void _listReadEnded(_ListReadOut read) {
+    if (!identical(_listReadOut, read)) return;
+    _listReadOut = null;
+    if (!_listReadWaits) return;
+    _listReadWaits = false;
+    if (!_lifecycleRef.mounted) return;
+    if (_needsSnapshotRevalidation ||
+        _channelListChanges != _channelListChangesRead) {
+      _listReadRetry.schedule(_readListIfChanged);
+    } else {
+      _listReadRetry.cancel();
+    }
+  }
+
   void _cancelListRead() {
+    _listReadWaits = false;
     _listReadQuietTimer?.cancel();
     _listReadQuietTimer = null;
     _listReadDeadline?.cancel();
@@ -545,6 +605,14 @@ class _LiveChunkSubscription {
   void Function()? unsubscribe;
   // Closed by the relay and being reopened by RelaySession itself.
   bool interrupted = false;
+}
+
+/// A list read that is out, and how many list changes had been counted when
+/// it began: it will have read those once it succeeds.
+class _ListReadOut {
+  _ListReadOut(this.changes);
+
+  final int changes;
 }
 
 /// Retries a failed subscription or read after a jittered backoff that starts
