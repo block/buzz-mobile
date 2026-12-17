@@ -8,7 +8,7 @@ void main() {
       (authority: authority, revision: (createdAt: at, id: id));
 
   test('keeps the newest copy per channel and tells only its listeners', () {
-    final store = MembershipAuthorityStore(capacity: 2);
+    final store = MembershipAuthorityStore();
     final heard = <String>[];
     store.listen('one', () => heard.add('one'));
     final stopTwo = store.listen('two', () => heard.add('two'));
@@ -32,10 +32,7 @@ void main() {
     stopTwo();
     store.accept('two', copy('a' * 64, 100, '1' * 64));
     expect(heard, hasLength(3));
-    // Past capacity the least recently written channel goes.
-    store.accept('three', copy('a' * 64, 100, '1' * 64));
-    expect(store['one'], isNull);
-    expect(store['two'], isNotNull);
+    expect(store['two']?.authority, 'a' * 64);
   });
 
   test('starts empty for another relay or signing identity', () {

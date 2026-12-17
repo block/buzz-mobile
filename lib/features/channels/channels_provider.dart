@@ -551,6 +551,7 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
     if (hiddenDmIds != null) _hiddenDmIds = Set.unmodifiable(hiddenDmIds);
 
     final channels = <Channel>[];
+    final authorities = ref.read(membershipAuthorityStoreProvider);
     for (final entry in visibleMetas) {
       final id = entry.value.id;
       final isMember = memberChannelIds.contains(id);
@@ -560,6 +561,10 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
         isMember: isMember,
         displayNames: displayNames,
       );
+      // A joined channel can drop out of a later read (membership ends) or
+      // keep an older copy (a directory-only merge skips it), so keep its
+      // newest membership authority. The directory itself keeps the rest.
+      if (isMember) authorities.acceptChannel(channel);
       // Ephemeral (TTL) channels are surfaced in the list with an
       // `_EphemeralBadge` rendered in `channels_page.dart` — they shouldn't be
       // hidden. Desktop shows them too. Previously dropped here unconditionally,
@@ -824,9 +829,7 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
     return events;
   }
 
-  /// Build a [Channel] from a kind:39000 metadata event, and keep its
-  /// membership authority if it is the newest seen (see
-  /// [MembershipAuthorityStore]).
+  /// Build a [Channel] from a kind:39000 metadata event.
   ///
   /// [displayNames] maps lowercase participant pubkey → resolved label and is
   /// used to populate [Channel.participants] for DMs so [Channel.displayLabel]
@@ -843,11 +846,6 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
               displayNames[pk.toLowerCase()] ?? shortPubkey(pk),
           ]
         : const <String>[];
-    final revision = (createdAt: event.createdAt, id: event.id);
-    ref.read(membershipAuthorityStoreProvider).accept(data.id, (
-      authority: data.membershipAuthority,
-      revision: revision,
-    ));
     return Channel(
       id: data.id,
       name: data.name,
@@ -878,7 +876,7 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
       isUnlisted: data.isUnlisted,
       joinsAsGuest: data.joinsAsGuest,
       membershipAuthority: data.membershipAuthority,
-      metadataRevision: revision,
+      metadataRevision: (createdAt: event.createdAt, id: event.id),
     );
   }
 

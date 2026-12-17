@@ -235,6 +235,26 @@ ChannelDetails _revisedDetails(
   ),
 );
 
+/// [count] open channels in the directory, unrelated to the tests' channels.
+List<NostrEvent> _otherDirectoryChannels(int count) => [
+  for (var i = 0; i < count; i++)
+    NostrEvent(
+      kind: 39000,
+      pubkey: '2' * 64,
+      id: 'f${i.toRadixString(16).padLeft(63, '0')}',
+      createdAt: 50,
+      tags: [
+        ['d', 'other-directory-$i'],
+        ['name', 'other-$i'],
+        ['created_at', '10'],
+        ['public'],
+        ['t', 'stream'],
+      ],
+      content: '',
+      sig: '0' * 128,
+    ),
+];
+
 Channel _revisedChannel(
   String? authority, {
   required int at,
@@ -7879,8 +7899,9 @@ void main() {
     // then takes membership back. Without Browse loaded the channel drops
     // out of the list; with it the list falls back to the older directory
     // entry (100). Either way the manager the conversation opened with
-    // (200) must not return, whether settings opens before or after.
-    for (final browse in ['absent', 'older']) {
+    // (200) must not return, whether settings opens before or after, and
+    // when Browse holds thousands of other channels.
+    for (final browse in ['absent', 'older', 'older, crowded']) {
       for (final beforeSettings in [true, false]) {
         testWidgets(
           'losing membership after a manager removal keeps it removed '
@@ -7897,6 +7918,9 @@ void main() {
               relay.stored.removeWhere(
                 (e) => e.kind == 39000 || e.kind == 39002,
               );
+              if (browse == 'older, crowded') {
+                relay.seed(_otherDirectoryChannels(4100));
+              }
               relay.seed([
                 relay.sign(
                   kind: 39000,
@@ -7965,7 +7989,7 @@ void main() {
                       body: TextButton(
                         onPressed: () async {
                           final channels = ref.read(channelsProvider.notifier);
-                          if (browse == 'older') {
+                          if (browse != 'absent') {
                             await channels.ensureDirectoryLoaded();
                           }
                           serve(200, member: true);
@@ -8073,7 +8097,7 @@ void main() {
             await tester.pump(const Duration(seconds: 11));
             await tester.pumpAndSettle();
             final listed = container.read(channelByIdProvider(_channelId));
-            if (browse == 'older') {
+            if (browse != 'absent') {
               expect(listed!.isMember, isFalse);
               expect(listed.metadataRevision!.createdAt, 100);
             } else {
@@ -8099,162 +8123,204 @@ void main() {
       }
     }
 
-    // The conversation reads a removal (200) the list has not seen yet: the
-    // list still names A (100). After Back, settings opened from the list's
-    // copy must keep the removal, with no row and no profile lookup for A:
-    // from a pinned channel's sheet, and on a second visit after a refresh
-    // of the metadata read failed for good, which leaves only the list's
-    // copy on the page.
-    for (final via in ['pin', 'second visit after a failed read']) {
-      testWidgets('a closed conversation\'s newer removal holds in settings '
-          'opened from the list ($via)', (tester) async {
-        final relay = FakeRelay();
-        final manager = FakeRelay().keys;
-        final operator = FakeRelay().keys;
-        final owner = FakeRelay().keys;
-        final a = manager.public;
-        final c = owner.public;
-        void serve(int version) {
-          relay.stored.removeWhere((e) => e.kind == 39000 || e.kind == 39002);
-          relay.seed([
-            relay.sign(
-              kind: 39000,
-              author: operator,
-              createdAt: version,
-              tags: [
-                ['d', _channelId],
-                ['name', 'general'],
-                ['created_at', '10'],
-                ['public'],
-                ['t', 'stream'],
-                ['P', c],
-                if (version == 100) ['membership_authority', a],
-              ],
-            ),
-            relay.sign(
-              kind: 39002,
-              author: version == 100 ? manager : operator,
-              createdAt: version + 1,
-              tags: [
-                ['d', _channelId],
-                ['p', c, '', 'owner'],
-                ['p', relay.pubkey, '', 'member'],
-              ],
-            ),
-          ]);
-        }
+    // A removal (200) the joined list has not taken: the list still names A
+    // (100). The conversation read it and closed, or only Browse loaded it
+    // (a directory-only load keeps joined entries). Settings opened from
+    // the list's copy must keep the removal, with no row and no profile
+    // lookup for A: from a pinned channel's sheet, and on a second visit
+    // after a refresh of the metadata read failed for good, which leaves
+    // only the list's copy on the page. With [crowded], Browse first loads
+    // thousands of other channels.
+    for (final via in [
+      'pin',
+      'second visit after a failed read',
+      'pin after Browse',
+    ]) {
+      for (final crowded in [false, true]) {
+        if (via == 'pin after Browse' && crowded) continue;
+        testWidgets('a newer removal the list lacks holds in settings opened '
+            'from the list ($via${crowded ? ', crowded Browse' : ''})', (
+          tester,
+        ) async {
+          final relay = FakeRelay();
+          final manager = FakeRelay().keys;
+          final operator = FakeRelay().keys;
+          final owner = FakeRelay().keys;
+          final a = manager.public;
+          final c = owner.public;
+          void serve(int version) {
+            relay.stored.removeWhere((e) => e.kind == 39000 || e.kind == 39002);
+            relay.seed([
+              relay.sign(
+                kind: 39000,
+                author: operator,
+                createdAt: version,
+                tags: [
+                  ['d', _channelId],
+                  ['name', 'general'],
+                  ['created_at', '10'],
+                  ['public'],
+                  ['t', 'stream'],
+                  ['P', c],
+                  if (version == 100) ['membership_authority', a],
+                ],
+              ),
+              relay.sign(
+                kind: 39002,
+                author: version == 100 ? manager : operator,
+                createdAt: version + 1,
+                tags: [
+                  ['d', _channelId],
+                  ['p', c, '', 'owner'],
+                  ['p', relay.pubkey, '', 'member'],
+                ],
+              ),
+            ]);
+          }
 
-        serve(100);
-        await tester.pumpWidget(
-          _buildTestable(
-            messages: const [],
-            useRealChannelProviders: true,
-            watchChannelMembershipUpdates: true,
-            extraOverrides: relay.overrides,
-            signingPubkey: relay.pubkey,
-            providerRetry: relayProviderRetry,
-            userCacheNotifier: UserCacheNotifier(),
-            home: Consumer(
-              builder: (context, ref, _) {
-                ref.watch(channelsProvider);
-                return Scaffold(
-                  body: Column(
-                    children: [
-                      TextButton(
-                        onPressed: () => showChannelDetailsSheet(
-                          context: context,
-                          channel: ref.read(channelByIdProvider(_channelId))!,
-                          currentPubkey: relay.pubkey,
-                        ),
-                        child: const Text('open pin'),
-                      ),
-                      TextButton(
-                        onPressed: () => openConversation(
-                          context,
-                          ConversationTarget(
+          serve(100);
+          await tester.pumpWidget(
+            _buildTestable(
+              messages: const [],
+              useRealChannelProviders: true,
+              watchChannelMembershipUpdates: true,
+              extraOverrides: relay.overrides,
+              signingPubkey: relay.pubkey,
+              providerRetry: relayProviderRetry,
+              userCacheNotifier: UserCacheNotifier(),
+              home: Consumer(
+                builder: (context, ref, _) {
+                  ref.watch(channelsProvider);
+                  return Scaffold(
+                    body: Column(
+                      children: [
+                        TextButton(
+                          onPressed: () => showChannelDetailsSheet(
+                            context: context,
                             channel: ref.read(channelByIdProvider(_channelId))!,
+                            currentPubkey: relay.pubkey,
                           ),
+                          child: const Text('open pin'),
                         ),
-                        child: const Text('open target'),
-                      ),
-                    ],
-                  ),
-                );
-              },
+                        TextButton(
+                          onPressed: () => openConversation(
+                            context,
+                            ConversationTarget(
+                              channel: ref.read(
+                                channelByIdProvider(_channelId),
+                              )!,
+                            ),
+                          ),
+                          child: const Text('open target'),
+                        ),
+                      ],
+                    ),
+                  );
+                },
+              ),
             ),
-          ),
-        );
-        await tester.pumpAndSettle();
-        final container = ProviderScope.containerOf(
-          tester.element(find.text('open pin')),
-          listen: false,
-        );
-        container.read(userCacheProvider.notifier)
-          ..put(UserProfile(pubkey: c, displayName: 'Owner'))
-          ..put(UserProfile(pubkey: relay.pubkey, displayName: 'Viewer'));
-        Channel listed() => container.read(channelByIdProvider(_channelId))!;
-        expect(listed().membershipAuthority, a);
-
-        serve(200);
-        await tester.tap(find.text('open target'));
-        await tester.pumpAndSettle();
-        final details = channelDetailsProvider(_channelId);
-        expect(container.read(details).requireValue.membershipAuthority, null);
-        if (via != 'pin') {
-          // A relay deadline is not retried: the refresh ends in an error
-          // that keeps the removal only as its previous value.
-          final stop = relay.refuseReqs(
-            (filter) =>
-                (filter['kinds'] as List?)?.contains(39000) == true &&
-                (filter['#d'] as List?)?.contains(_channelId) == true,
-            'error: query timed out',
           );
-          addTearDown(stop);
-          container.invalidate(details);
           await tester.pumpAndSettle();
-          expect(container.read(details).hasError, isTrue);
-        }
-        await tester.pageBack();
-        await tester.pumpAndSettle();
-        expect(listed().membershipAuthority, a);
-
-        final reqsBefore = relay.reqs.length;
-        final row = find.byKey(
-          const ValueKey('channel-details-membership-authority-row'),
-        );
-        if (via == 'pin') {
-          await tester.tap(find.text('open pin'));
-        } else {
-          await tester.tap(find.text('open target'));
-          await tester.pumpAndSettle();
-          expect(container.read(details).hasError, isTrue);
-          await tester.tap(
-            find.byKey(const ValueKey('channel-header-settings-trigger')),
+          final container = ProviderScope.containerOf(
+            tester.element(find.text('open pin')),
+            listen: false,
           );
-        }
-        await tester.pumpAndSettle();
-        await tester.pump(const Duration(milliseconds: 400));
-        await tester.pumpAndSettle();
-        expect(find.byType(ChannelDetailsPage), findsOneWidget);
-        expect(row, findsNothing);
-        final profileReadsForA = relay.reqs
-            .skip(reqsBefore)
-            .expand((req) => req.skip(2).cast<Map>())
-            .where(
-              (filter) =>
-                  (filter['kinds'] as List?)?.contains(0) == true &&
-                  (filter['authors'] as List?)?.contains(a) == true,
+          container.read(userCacheProvider.notifier)
+            ..put(UserProfile(pubkey: c, displayName: 'Owner'))
+            ..put(UserProfile(pubkey: relay.pubkey, displayName: 'Viewer'));
+          Channel listed() => container.read(channelByIdProvider(_channelId))!;
+          expect(listed().membershipAuthority, a);
+
+          serve(200);
+          final details = channelDetailsProvider(_channelId);
+          if (via == 'pin after Browse') {
+            await container
+                .read(channelsProvider.notifier)
+                .ensureDirectoryLoaded();
+            await tester.pumpAndSettle();
+          } else {
+            await tester.tap(find.text('open target'));
+            await tester.pumpAndSettle();
+            expect(
+              container.read(details).requireValue.membershipAuthority,
+              null,
             );
-        expect(profileReadsForA, isEmpty);
-        await tester.pumpWidget(const SizedBox.shrink());
-        await tester.pumpAndSettle();
-      });
+          }
+          if (via == 'second visit after a failed read') {
+            // A relay deadline is not retried: the refresh ends in an error
+            // that keeps the removal only as its previous value.
+            final stop = relay.refuseReqs(
+              (filter) =>
+                  (filter['kinds'] as List?)?.contains(39000) == true &&
+                  (filter['#d'] as List?)?.contains(_channelId) == true,
+              'error: query timed out',
+            );
+            addTearDown(stop);
+            container.invalidate(details);
+            await tester.pumpAndSettle();
+            expect(container.read(details).hasError, isTrue);
+          }
+          if (via != 'pin after Browse') {
+            await tester.pageBack();
+            await tester.pumpAndSettle();
+          }
+          if (crowded) {
+            // Only what the app kept can hold the removal now.
+            relay.stored.removeWhere(
+              (e) => e.kind == 39000 && e.getTagValue('d') == _channelId,
+            );
+            relay.seed(_otherDirectoryChannels(4100));
+            await container
+                .read(channelsProvider.notifier)
+                .ensureDirectoryLoaded();
+            await tester.pumpAndSettle();
+            expect(
+              container.read(channelsProvider).requireValue.length,
+              greaterThan(4100),
+            );
+          }
+          expect(listed().membershipAuthority, a);
+
+          final reqsBefore = relay.reqs.length;
+          final row = find.byKey(
+            const ValueKey('channel-details-membership-authority-row'),
+          );
+          if (via != 'second visit after a failed read') {
+            await tester.tap(find.text('open pin'));
+          } else {
+            await tester.tap(find.text('open target'));
+            await tester.pumpAndSettle();
+            expect(container.read(details).hasError, isTrue);
+            await tester.tap(
+              find.byKey(const ValueKey('channel-header-settings-trigger')),
+            );
+          }
+          await tester.pumpAndSettle();
+          await tester.pump(const Duration(milliseconds: 400));
+          await tester.pumpAndSettle();
+          expect(find.byType(ChannelDetailsPage), findsOneWidget);
+          expect(row, findsNothing);
+          final profileReadsForA = relay.reqs
+              .skip(reqsBefore)
+              .expand((req) => req.skip(2).cast<Map>())
+              .where(
+                (filter) =>
+                    (filter['kinds'] as List?)?.contains(0) == true &&
+                    (filter['authors'] as List?)?.contains(a) == true,
+              );
+          expect(profileReadsForA, isEmpty);
+          await tester.pumpWidget(const SizedBox.shrink());
+          await tester.pumpAndSettle();
+        });
+      }
     }
 
     // A channel link in the description opens another conversation over
     // settings. While it is covered, list refreshes name a manager and then,
-    // for [removed], take it away again. Covered settings must not rebuild
-    // or look the manager up; once uncovered it shows the final state.
+    // for [removed], take it away again, and a rotation changes its padding.
+    // Covered settings must not rebuild for the manager or look it up; once
+    // uncovered it shows the final state and looks up only a manager still
+    // named then.
     for (final removed in [true, false]) {
       testWidgets('covered settings waits for its reveal to follow a new '
           'manager${removed ? ' removed again' : ''}', (tester) async {
@@ -8365,11 +8431,6 @@ void main() {
           container.read(channelByIdProvider(_channelId))!.membershipAuthority,
           b,
         );
-        if (removed) {
-          serve(300, null);
-          await channels.refresh();
-          await tester.pumpAndSettle();
-        }
         expect(builds, 0);
         bool lookedUpB() => relay.reqs
             .expand((req) => req.skip(2).cast<Map>())
@@ -8378,6 +8439,18 @@ void main() {
                   (filter['kinds'] as List?)?.contains(0) == true &&
                   (filter['authors'] as List?)?.contains(b) == true,
             );
+        // A rotation changes the safe-area padding, which rebuilds covered
+        // settings anyway; it must still not look B up while hidden.
+        tester.view.padding = const FakeViewPadding(top: 40, bottom: 20);
+        addTearDown(tester.view.resetPadding);
+        await tester.pumpAndSettle();
+        expect(builds, greaterThan(0));
+        expect(lookedUpB(), isFalse);
+        if (removed) {
+          serve(300, null);
+          await channels.refresh();
+          await tester.pumpAndSettle();
+        }
         expect(lookedUpB(), isFalse);
 
         await tester.tap(find.text('linked channel'));
@@ -8387,6 +8460,8 @@ void main() {
           expect(row, findsNothing);
           expect(lookedUpB(), isFalse);
         } else {
+          // Still the winner once visible: looked up now, before any tap.
+          expect(lookedUpB(), isTrue);
           await _scrollDetailsTo(tester, row);
           await tester.tap(row);
           await tester.pumpAndSettle();

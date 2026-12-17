@@ -276,17 +276,25 @@ class ChannelDetailsPage extends HookConsumerWidget {
             channelByIdProvider(resolvedChannel.id).select(newestAuthority),
           )
         : null;
+    // While covered (TickerMode off), settings neither rebuilds for a store
+    // change nor looks a manager up, even when something else rebuilds it
+    // (a rotation changing its padding). Once visible it checks once: a
+    // winner it hasn't shown, or shown but not looked up, rebuilds it.
+    final visible = TickerMode.getValuesNotifier(context);
     final shownAuthority = useRef(authority);
     shownAuthority.value = authority;
+    final requestedAuthority = useRef<String?>(null);
     final authorityChanges = useState(0);
-    final visible = TickerMode.getValuesNotifier(context);
     useEffect(() {
       if (!regularChannel) return null;
       final id = resolvedChannel.id;
       void onAccepted() {
         if (!visible.value.enabled) return;
         final next = newestAuthority(ref.read(channelByIdProvider(id)));
-        if (next != shownAuthority.value) authorityChanges.value++;
+        if (next != shownAuthority.value ||
+            (next != null && next != requestedAuthority.value)) {
+          authorityChanges.value++;
+        }
       }
 
       final stop = authorities.listen(id, onAccepted);
@@ -296,7 +304,10 @@ class ChannelDetailsPage extends HookConsumerWidget {
         visible.removeListener(onAccepted);
       };
     }, [authorities, visible, regularChannel, resolvedChannel.id, opened]);
-    if (authority != null) requestLinkedProfiles(ref, {authority});
+    if (authority != null && visible.value.enabled) {
+      requestLinkedProfiles(ref, {authority});
+      requestedAuthority.value = authority;
+    }
     final authorityLabel = authority == null
         ? null
         : watchChannelIdentityLabel(ref, resolvedChannel.id, authority);
