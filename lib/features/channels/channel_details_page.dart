@@ -6,6 +6,7 @@ const _channelDetailsSectionPadding = Grid.twelve;
 
 /// Opens the combined mobile channel settings page.
 Future<bool?> showChannelDetailsPage({
+  MembershipAuthorityStore? openingAuthorities,
   required BuildContext context,
   required Channel channel,
   required String? currentPubkey,
@@ -14,20 +15,29 @@ Future<bool?> showChannelDetailsPage({
   String? sectionId,
   Widget Function(Widget)? soloSettings,
   bool personalChat = false,
-}) => Navigator.of(context).push<bool>(
-  MaterialPageRoute<bool>(
-    builder: (_) => CoveredRouteKeyboardInsets(
-      child: ChannelDetailsPage(
-        channel: channel,
-        currentPubkey: currentPubkey,
-        onMemberTap: onMemberTap,
-        sectionId: sectionId,
-        personalChat: personalChat,
-        soloSettings: soloSettings,
+}) {
+  final original =
+      openingAuthorities ??
+      ProviderScope.containerOf(
+        context,
+        listen: false,
+      ).read(membershipAuthorityStoreProvider);
+  return Navigator.of(context).push<bool>(
+    MaterialPageRoute<bool>(
+      builder: (_) => CoveredRouteKeyboardInsets(
+        child: ChannelDetailsPage(
+          openingAuthorities: original,
+          channel: channel,
+          currentPubkey: currentPubkey,
+          onMemberTap: onMemberTap,
+          sectionId: sectionId,
+          personalChat: personalChat,
+          soloSettings: soloSettings,
+        ),
       ),
     ),
-  ),
-);
+  );
+}
 
 /// Opens the channel settings page as a bottom sheet, presented like the
 /// channel list's long-press actions sheet.
@@ -42,9 +52,15 @@ Future<bool?> showChannelDetailsSheet({
   Widget Function(Widget, Widget Function(MeChatSettings))? soloSettings,
   bool personalChat = false,
 }) {
+  final authorities = ProviderScope.containerOf(
+    context,
+    listen: false,
+  ).read(membershipAuthorityStoreProvider);
+  authorities.acceptChannel(channel);
   // Solo reuses the title menu, including its live agent and workspace pickers.
   Widget content(BuildContext context, {bool nativePresentation = false}) =>
       ChannelDetailsPage(
+        openingAuthorities: authorities,
         channel: channel,
         currentPubkey: currentPubkey,
         onMemberTap:
@@ -68,7 +84,9 @@ Future<bool?> showChannelDetailsSheet({
 
 /// Combined channel identity, membership, organization, and lifecycle page.
 class ChannelDetailsPage extends HookConsumerWidget {
+  final MembershipAuthorityStore? openingAuthorities;
   const ChannelDetailsPage({
+    this.openingAuthorities,
     super.key,
     required this.channel,
     required this.currentPubkey,
@@ -247,52 +265,72 @@ class ChannelDetailsPage extends HookConsumerWidget {
       resolvedChannel.id,
       previewMembers.map((member) => member.pubkey),
     );
-    // NIP-MA: the key the relay says signs this channel's member list. Take
-    // it from whichever kind:39000 is newest: the channel list's copy, which
-    // a refresh or a handoff while settings is open updates; the one the
-    // conversation passed in, which may be newer than a directory entry or
-    // a remembered link; or the conversation's own metadata read, which can
-    // still be in flight when settings opens. A newer removal wins too.
-    // Settings starts no metadata read of its own (it reads the
-    // conversation's only if that one exists), and only the winning key
-    // rebuilds the row.
-    String? authority;
-    if (regularChannel) {
-      final id = resolvedChannel.id;
-      final details = channelDetailsProvider(id);
-      // Subscribed only while the conversation's read is in flight, so its
-      // answer rebuilds the row. Once answered it is read, not listened to:
-      // invalidating it later starts no read on settings' behalf.
-      final pending = ref.exists(details) && ref.read(details).isLoading;
-      final answered = pending
-          ? ref.watch(details.select((value) => value.value))
-          : (ref.exists(details) ? ref.read(details).value : null);
-      final read = answered == null
-          ? null
-          : (
-              authority: answered.membershipAuthority,
-              revision: answered.metadataRevision,
-            );
-      final opened = (
-        authority: resolvedChannel.membershipAuthority,
-        revision: resolvedChannel.metadataRevision,
-      );
-      // Only the winning key rebuilds the row, not a newer revision alone.
-      authority = ref.watch(
-        channelByIdProvider(id).select(
-          (listed) => newestMembershipAuthority([
-            opened,
-            if (listed != null)
-              (
-                authority: listed.membershipAuthority,
-                revision: listed.metadataRevision,
-              ),
-            ?read,
-          ], listedWinsTies: listed != null),
-        ),
-      );
+    // Only the scoped store can supply signed revisions. A route can have
+    // merged cached details or retained a listing from another community.
+    final authorities = ref.watch(membershipAuthorityStoreProvider);
+    final original = useRef(openingAuthorities ?? authorities);
+    final showManager =
+        regularChannel && identical(original.value, authorities);
+    String? newestAuthority(Channel? listed) {
+      final signed = authorities[resolvedChannel.id];
+      if (signed != null) return signed.authority;
+      final snapshot = listed ?? resolvedChannel;
+      if (snapshot.metadataRevision != null ||
+          (snapshot.authorityScope != null &&
+              !identical(snapshot.authorityScope, authorities.scope))) {
+        return null;
+      }
+      return snapshot.membershipAuthority;
     }
-    if (authority != null) requestLinkedProfiles(ref, {authority});
+
+    final authority = showManager
+        ? ref.watch(
+            channelByIdProvider(resolvedChannel.id).select(newestAuthority),
+          )
+        : null;
+    // While covered (TickerMode off), settings neither rebuilds for a store
+    // change nor looks a manager up, even when something else rebuilds it
+    // (a rotation changing its padding). Once visible it checks once: a
+    // winner it hasn't shown, or shown but not looked up, rebuilds it.
+    final visible = TickerMode.getValuesNotifier(context);
+    final shownAuthority = useRef(authority);
+    shownAuthority.value = authority;
+    final requestedAuthority = useRef<String?>(null);
+    final authorityChanges = useState(0);
+    useEffect(() {
+      if (!showManager) return null;
+      var active = true;
+      final id = resolvedChannel.id;
+      void onAccepted() {
+        if (!active || !visible.value.enabled) return;
+        if (SchedulerBinding.instance.schedulerPhase ==
+            SchedulerPhase.persistentCallbacks) {
+          // A conversation route opening this channel accepts its copy while
+          // it builds; rebuild after the frame.
+          SchedulerBinding.instance.addPostFrameCallback((_) {
+            if (context.mounted) onAccepted();
+          });
+          return;
+        }
+        final next = newestAuthority(ref.read(channelByIdProvider(id)));
+        if (next != shownAuthority.value ||
+            (next != null && next != requestedAuthority.value)) {
+          authorityChanges.value++;
+        }
+      }
+
+      final stop = authorities.listen(id, onAccepted);
+      visible.addListener(onAccepted);
+      return () {
+        active = false;
+        stop();
+        visible.removeListener(onAccepted);
+      };
+    }, [authorities, visible, showManager, resolvedChannel]);
+    if (visible.value.enabled) {
+      if (authority != null) requestLinkedProfiles(ref, {authority});
+      requestedAuthority.value = authority;
+    }
     final authorityLabel = authority == null
         ? null
         : watchChannelIdentityLabel(ref, resolvedChannel.id, authority);
@@ -1099,29 +1137,4 @@ class ChannelDetailsPage extends HookConsumerWidget {
       body: content,
     );
   }
-}
-
-/// The membership authority from the newest of [copies] of a channel's
-/// kind:39000: the highest `created_at`, then the lower id, as NIP-01 picks a
-/// replaceable event. A copy without a revision (restored from disk) loses to
-/// one with. With [listedWinsTies] the channel list's copy (the second) wins
-/// when no copy has a revision.
-@visibleForTesting
-String? newestMembershipAuthority(
-  List<({String? authority, ({int createdAt, String id})? revision})> copies, {
-  bool listedWinsTies = false,
-}) {
-  bool newer(
-    ({int createdAt, String id})? a,
-    ({int createdAt, String id})? b,
-  ) =>
-      a != null &&
-      (b == null ||
-          a.createdAt > b.createdAt ||
-          (a.createdAt == b.createdAt && a.id.compareTo(b.id) < 0));
-  var best = listedWinsTies && copies.length > 1 ? copies[1] : copies.first;
-  for (final copy in copies) {
-    if (newer(copy.revision, best.revision)) best = copy;
-  }
-  return best.authority;
 }

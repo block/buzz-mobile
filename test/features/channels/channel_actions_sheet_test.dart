@@ -8,6 +8,7 @@ import 'dart:convert';
 import 'package:buzz/features/channels/channel.dart';
 import 'package:buzz/features/channels/channel_actions_sheet.dart';
 import 'package:buzz/features/channels/channel_management_provider.dart';
+import 'package:buzz/features/channels/membership_authority_store.dart';
 import 'package:buzz/features/channels/channel_sections/channel_sections_provider.dart';
 import 'package:buzz/features/channels/channel_sections/channel_sections_storage.dart';
 import 'package:buzz/features/channels/channel_sections/workspace_layout.dart';
@@ -1088,7 +1089,15 @@ void main() {
     final container = ProviderScope.containerOf(
       tester.element(find.byType(ChannelDetailsPage)),
     );
-    expect(container.exists(channelDetailsProvider(_channel().id)), isFalse);
+    expect(
+      container.exists(
+        channelDetailsProvider((
+          container.read(membershipAuthorityStoreProvider),
+          _channel().id,
+        )),
+      ),
+      isFalse,
+    );
   });
 
   testWidgets(
