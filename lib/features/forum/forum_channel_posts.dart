@@ -95,11 +95,10 @@ class ForumChannelPostsNotifier extends Notifier<ForumChannelPosts> {
 
   /// Requests the channel's history again after a failure or a refusal, as
   /// the channel page's own Retry does. Does nothing while a request for it
-  /// is running.
+  /// is running. A refusal keeps showing until a read succeeds.
   void retry() {
-    if (!ref.read(retryChannelHistoryProvider)(ref, channelId)) return;
-    // A refusal stands until a read succeeds.
-    if (_history == ForumChannelHistory.denied) return;
+    final outcome = ref.read(retryChannelHistoryProvider)(ref, channelId);
+    if (outcome != ChannelHistoryRetry.started) return;
     _history = ForumChannelHistory.pending;
     state = (posts: _posts, history: _history);
   }
