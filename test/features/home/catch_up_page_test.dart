@@ -2445,6 +2445,279 @@ void main() {
     );
   });
 
+  testWidgets('a new card above a scrolled feed leaves the screen still', (
+    tester,
+  ) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(390, 844);
+    addTearDown(tester.view.reset);
+    FeedItem mention(int n) => FeedItem(
+      id: 'mention-$n',
+      kind: 9,
+      pubkey: author,
+      content: 'Mention number $n',
+      createdAt: 100 + n,
+      channelId: 'mobile',
+      channelName: 'mobile',
+      tags: const [],
+      category: 'mention',
+    );
+    final live = ValueNotifier(
+      buildInboxItems([for (var n = 0; n < 10; n++) mention(n)]),
+    );
+    addTearDown(live.dispose);
+    await _openHome(tester, liveInbox: live);
+    await tester.drag(find.byType(Scrollable).first, const Offset(0, -900));
+    await tester.pumpAndSettle();
+    final shown = [
+      for (var n = 0; n < 10; n++)
+        if (find.text('Mention number $n').hitTestable().evaluate().isNotEmpty)
+          find.text('Mention number $n'),
+    ];
+    expect(shown, isNotEmpty);
+    final before = [for (final card in shown) tester.getTopLeft(card)];
+
+    // Two arrive at once, then one more: each lands above the screen.
+    for (final batch in [
+      [10, 11],
+      [12],
+    ]) {
+      live.value = buildInboxItems([
+        for (final n in batch) mention(n),
+        ...live.value.map((row) => row.item),
+      ]);
+      await tester.pump();
+      expect(
+        [for (final card in shown) tester.getTopLeft(card)],
+        before,
+        reason: 'the cards on screen do not move in the frame it arrives',
+      );
+      await tester.pumpAndSettle();
+      expect([for (final card in shown) tester.getTopLeft(card)], before);
+    }
+    expect(find.text('Mention number 12'), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('a card swiped read and scrolled off the top leaves no gap', (
+    tester,
+  ) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(390, 844);
+    addTearDown(tester.view.reset);
+    FeedItem mention(int n) => FeedItem(
+      id: 'mention-$n',
+      kind: 9,
+      pubkey: author,
+      content: 'Mention number $n',
+      createdAt: 100 + n,
+      channelId: 'mobile',
+      channelName: 'mobile',
+      tags: const [],
+      category: 'mention',
+    );
+    final live = ValueNotifier(
+      buildInboxItems([for (var n = 0; n < 10; n++) mention(n)]),
+    );
+    addTearDown(live.dispose);
+    await _openHome(tester, liveInbox: live);
+    final feed = find.byType(Scrollable).first;
+    await tester.drag(feed, const Offset(0, -500));
+    await tester.pumpAndSettle();
+    final shown =
+        [
+          for (var n = 0; n < 10; n++)
+            if (find
+                .text('Mention number $n')
+                .hitTestable()
+                .evaluate()
+                .isNotEmpty)
+              find.text('Mention number $n'),
+        ]..sort(
+          (a, b) => tester.getTopLeft(a).dy.compareTo(tester.getTopLeft(b).dy),
+        );
+    expect(shown.length, greaterThan(1));
+    final swiped = shown.first;
+    final bottom = tester
+        .getRect(find.ancestor(of: swiped, matching: find.byType(Card)).first)
+        .bottom;
+
+    // Swipe, then scroll the card above the screen before its slide-out ends.
+    await tester.drag(swiped, const Offset(-320, 0));
+    await tester.drag(feed, Offset(0, -bottom - 40));
+    await tester.pump();
+    final rest = [
+      for (var n = 0; n < 10; n++)
+        if (find.text('Mention number $n').hitTestable().evaluate().isNotEmpty)
+          find.text('Mention number $n'),
+    ];
+    expect(rest, isNotEmpty);
+    final before = [for (final card in rest) tester.getTopLeft(card)];
+    for (var frame = 0; frame < 60; frame++) {
+      await tester.pump(const Duration(milliseconds: 16));
+      expect(
+        [for (final card in rest) tester.getTopLeft(card)],
+        before,
+        reason: 'frame $frame: the cards on screen stay where they are',
+      );
+    }
+    await tester.pumpAndSettle();
+    expect(swiped, findsNothing, reason: 'the swipe did mark the card read');
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('scrolling back after a change above follows the finger', (
+    tester,
+  ) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(390, 844);
+    addTearDown(tester.view.reset);
+    FeedItem mention(int n) => FeedItem(
+      id: 'mention-$n',
+      kind: 9,
+      pubkey: author,
+      content: 'Mention number $n${n == 9 ? '\nLine' * 19 : ''}',
+      createdAt: 100 + n,
+      channelId: 'mobile',
+      channelName: 'mobile',
+      tags: const [],
+      category: 'mention',
+    );
+    final live = ValueNotifier(
+      buildInboxItems([for (var n = 0; n < 10; n++) mention(n)]),
+    );
+    addTearDown(live.dispose);
+    await _openHome(tester, liveInbox: live);
+    final feed = find.byType(CustomScrollView).first;
+    await tester.drag(feed, const Offset(0, -1450));
+    await tester.pumpAndSettle();
+    // A short card replaces the tall first card, so the list's estimate of
+    // the cards above the screen is off until they lay out again.
+    live.value = buildInboxItems([
+      mention(10),
+      ...live.value.map((row) => row.item),
+    ]);
+    await tester.pumpAndSettle();
+
+    final screen = tester.getRect(feed);
+    Map<int, double> onScreen() => {
+      for (var n = 0; n <= 10; n++)
+        if (find.byKey(ValueKey(('card', 'mention-$n'))).evaluate().isNotEmpty)
+          n: tester.getTopLeft(find.byKey(ValueKey(('card', 'mention-$n')))).dy,
+    }..removeWhere((_, y) => y < screen.top || y > screen.bottom);
+
+    final gesture = await tester.startGesture(screen.center);
+    addTearDown(gesture.removePointer);
+    // Get past the touch slop before measuring.
+    await gesture.moveBy(const Offset(0, 40));
+    await tester.pump(const Duration(milliseconds: 16));
+    for (var step = 0; step < 12; step++) {
+      final before = onScreen();
+      await gesture.moveBy(const Offset(0, 40));
+      await tester.pump(const Duration(milliseconds: 16));
+      final after = onScreen();
+      for (final MapEntry(key: n, value: y) in before.entries) {
+        if (after[n] case final moved?) {
+          expect(
+            moved - y,
+            moreOrLessEquals(40, epsilon: 0.5),
+            reason: 'mention $n at step $step moves with the finger',
+          );
+        }
+      }
+    }
+    await gesture.up();
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+  });
+
+  // Each case re-sorts the card across the top edge, given as offsets from
+  // that card and how much newer each reply is than the next newer card.
+  for (final (name, replies) in [
+    ('a reply that re-sorts the top card', [(0, 5)]),
+    (
+      'replies that re-sort the top card and the one after it',
+      [(0, 5), (-1, 4)],
+    ),
+    (
+      'replies to the top card and cards on both sides',
+      [(2, 28), (1, 27), (0, 26), (-1, 25)],
+    ),
+  ]) {
+    testWidgets('$name does not scroll the feed', (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(390, 844);
+      addTearDown(tester.view.reset);
+      String rootId(int n) => n.toRadixString(16).padLeft(64, 'c');
+      FeedItem reply(int n, {int? at, bool later = false}) => FeedItem(
+        id: (n + (later ? 100 : 200)).toRadixString(16).padLeft(64, 'd'),
+        kind: 9,
+        pubkey: author,
+        content: 'Thread number $n ${later ? 'continued' : 'original'}',
+        createdAt: at ?? 1000 + n * 10,
+        channelId: 'DM',
+        channelName: 'DM',
+        tags: [
+          ['e', rootId(n), '', 'reply'],
+        ],
+        category: 'activity',
+      );
+      final initial = [for (var n = 0; n < 12; n++) reply(n)];
+      final live = ValueNotifier(buildInboxItems(initial));
+      addTearDown(live.dispose);
+      await _openHome(
+        tester,
+        includeDm: true,
+        liveInbox: live,
+        viewer: root,
+        relay: _ReactionRelay(),
+        relayParents: true,
+        page: HomePage(
+          settingsPageBuilder: (_) => const SizedBox(),
+          onAgents: (_) {},
+          openBestieConversation: (_, _, _) async {},
+        ),
+      );
+      final feed = find
+          .descendant(
+            of: find.byType(CatchUpPage),
+            matching: find.byType(CustomScrollView),
+          )
+          .first;
+      final scroll = tester.widget<CustomScrollView>(feed).controller!;
+      scroll.jumpTo(1300);
+      await tester.pumpAndSettle();
+      final screenTop = tester.getTopLeft(feed).dy;
+      Finder card(int n) =>
+          find.byKey(ValueKey(('card', 'dm-thread:DM:${rootId(n)}')));
+      Map<int, double> positions() => {
+        for (var n = 0; n < 12; n++)
+          if (card(n).evaluate().isNotEmpty) n: tester.getTopLeft(card(n)).dy,
+      };
+      // The card across the top edge is the last one that starts above it.
+      final top =
+          (positions().entries.where((e) => e.value <= screenTop).toList()
+                ..sort((a, b) => a.value.compareTo(b.value)))
+              .last
+              .key;
+
+      // The reply moves that card up past the next newer one. The cards around
+      // it stay where they are in the feed, so the feed must not scroll after it.
+      live.value = buildInboxItems([
+        ...initial,
+        for (final (card, newer) in replies)
+          reply(top + card, at: 1000 + (top + 1) * 10 + newer, later: true),
+      ]);
+      await tester.pump();
+      expect(scroll.offset, 1300, reason: 'the frame the reply arrives');
+      final nextFrame = positions();
+      await tester.pumpAndSettle();
+      expect(scroll.offset, 1300, reason: 'at rest');
+      expect(positions(), nextFrame);
+      expect(tester.takeException(), isNull);
+    });
+  }
+
   testWidgets('source view groups mentions, Solo and thread replies', (
     tester,
   ) async {
@@ -2499,7 +2772,35 @@ void main() {
     await drag.moveBy(const Offset(-260, 0));
     await tester.pump();
     expect(tester.widget<CircularProgressIndicator>(indicator).value, 1);
+    expect(
+      tester.getSize(card).width,
+      tester.getSize(swipe).width,
+      reason: 'a card with short text still fills the feed width',
+    );
+    // The nearest card below must slide up into the space, not jump.
+    double top(Element card) =>
+        (card.renderObject! as RenderBox).localToGlobal(Offset.zero).dy;
+    final below =
+        find
+            .byType(Card)
+            .evaluate()
+            .where((other) => top(other) > before.top)
+            .toList()
+          ..sort((a, b) => top(a).compareTo(top(b)));
+    final next = below.first;
+    final start = top(next);
     await drag.up();
+    final tops = <double>[];
+    for (var frame = 0; frame < 60 && next.mounted; frame++) {
+      await tester.pump(const Duration(milliseconds: 16));
+      if (next.mounted) tops.add(top(next));
+    }
+    expect(tops.last, lessThan(start));
+    expect(
+      tops.where((y) => y < start - 1 && y > tops.last + 1),
+      isNotEmpty,
+      reason: 'the space closes over several frames',
+    );
     await tester.pumpAndSettle();
     expect(
       reads
