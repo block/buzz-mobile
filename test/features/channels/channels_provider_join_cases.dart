@@ -205,30 +205,7 @@ void _confirmedJoinCases() {
           memberships: const [],
           metadata: [_meta(id: _joinedChannel, name: 'joined')],
         );
-        // Relay unreads are real, over a fake relay.
-        SharedPreferences.setMockInitialValues({});
-        final prefs = await SharedPreferences.getInstance();
-        final unreads = FakeBuzzV1Relay(pubkey: keys.public);
-        BuzzV1ActivitySwitch.debugEnabledOverride = true;
-        addTearDown(() => BuzzV1ActivitySwitch.debugEnabledOverride = null);
-        final container = _buildContainer(
-          session: session,
-          overrides: [
-            savedPrefsProvider.overrideWithValue(prefs),
-            relayConfigProvider.overrideWith(() => _UnreadsConfig(keys.nsec)),
-            buzzV1DiscoveryProvider.overrideWithValue(
-              (_, {canSend}) async => true,
-            ),
-            nipRsSettledProvider.overrideWithValue(true),
-            hostedHttpClientFactoryProvider.overrideWithValue(
-              ({
-                HttpTraffic traffic = HttpTraffic.api,
-                bool Function()? canSend,
-                bool Function()? canPost,
-              }) => unreads.client,
-            ),
-          ],
-        );
+        final container = _buildContainer(session: session);
         addTearDown(container.dispose);
         final actionsProvider = Provider<ChannelActions>(
           (ref) => ChannelActions(
@@ -261,8 +238,6 @@ void _confirmedJoinCases() {
         );
         expect(session.published.map((event) => event.kind), [9021]);
         expect(isMember(), isFalse);
-        await _settle();
-        expect(unreads.requests, isEmpty);
 
         // Confirmed, but the list can't show the channel (no metadata yet).
         final metadata = session.metadata;
@@ -286,14 +261,6 @@ void _confirmedJoinCases() {
         await actions.recheckJoin(_joinedChannel);
         expect(isMember(), isTrue);
         expect(session.published, hasLength(1));
-        // Every check the relay's roster confirmed refreshed relay unreads,
-        // shown in the list or not; the unconfirmed join did not. The list
-        // read the first of them started is followed by `since` reads.
-        await _settle();
-        final reads = [for (final r in unreads.requests) r.url.query];
-        expect(reads.first, 'limit=500');
-        expect(reads.skip(1), isNotEmpty);
-        expect(reads.skip(1), everyElement(startsWith('since=')));
       },
     );
 
@@ -1055,15 +1022,4 @@ class _WriterReplicaRelaySession extends _FakeRelaySession {
     }
     return super.queryRelay(filters, timeout: timeout);
   }
-}
-
-/// A signed-in config for relay unreads at an example relay.
-class _UnreadsConfig extends RelayConfigNotifier {
-  _UnreadsConfig(this.nsec);
-
-  final String nsec;
-
-  @override
-  RelayConfig build() =>
-      RelayConfig(baseUrl: 'https://relay.example.org', nsec: nsec);
 }

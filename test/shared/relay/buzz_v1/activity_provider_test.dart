@@ -3,6 +3,8 @@ import 'dart:convert';
 import 'dart:math' as math;
 
 import 'package:buzz/features/age_gate/age_signal_provider.dart';
+import 'package:buzz/shared/community/community.dart';
+import 'package:buzz/shared/community/community_provider.dart';
 import 'package:buzz/shared/hosted/builderlab_account.dart';
 import 'package:buzz/shared/hosted/hosted_relay_auth.dart';
 import 'package:buzz/shared/read_state/read_state_provider.dart';
@@ -15,6 +17,7 @@ import 'package:buzz/shared/relay/nip11_document.dart';
 import 'package:buzz/shared/relay/relay.dart';
 import 'package:buzz/shared/theme/theme_provider.dart' show savedPrefsProvider;
 import 'package:fake_async/fake_async.dart';
+import 'package:flutter/foundation.dart' show SynchronousFuture;
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
@@ -49,6 +52,8 @@ bool Function()? lastCanSend;
 bool Function()? lastCanPost;
 bool Function()? discoveryCanSend;
 
+late _Members _members;
+final other = nostr.Keys.generate();
 ProviderContainer start({bool enabled = true}) {
   BuzzV1ActivitySwitch.debugEnabledOverride = enabled;
   final container = ProviderContainer(
@@ -63,6 +68,7 @@ ProviderContainer start({bool enabled = true}) {
         (key) => _SharedStorage(saved, key),
       ),
       savedPrefsProvider.overrideWithValue(prefs),
+      communityListProvider.overrideWith(() => _members = _Members(other.nsec)),
       relayConfigProvider.overrideWith(() => config),
       appLifecycleProvider.overrideWith(() => lifecycle),
       relaySessionProvider.overrideWith(() => session),
@@ -129,6 +135,19 @@ void main() {
     discoveryHold = null;
     addTearDown(() => BuzzV1ActivitySwitch.debugEnabledOverride = null);
   });
+  test(
+    'committed leave blocks dispatch while the active config is stale',
+    () async {
+      final container = start();
+      await pumpEventQueue();
+      final allowed = lastCanSend!;
+      expect(allowed(), isTrue);
+      _members.leave();
+      expect(allowed(), isFalse);
+      expect(container.read(buzzV1ActivityProvider), isNull);
+    },
+  );
+
   test('built without the switch it sends nothing, ever', () async {
     final container = start(enabled: false);
     await pumpEventQueue();
@@ -238,6 +257,18 @@ void main() {
       containsAll(['channel:general', 'channel:random']),
     );
     expect(discovered, hasLength(1));
+  });
+
+  test('a request retried during reconnect covers the jittered read', () {
+    fakeAsync((async) {
+      relay.queued.add(http.Response('', 503));
+      start();
+      async.flushMicrotasks();
+      session.set(SessionStatus.reconnecting);
+      session.set(SessionStatus.connected);
+      async.elapse(const Duration(seconds: 11));
+      expect(queries(), ['limit=500', 'limit=500']);
+    });
   });
 
   test('a reconnect reads since after a random wait of up to 10 s', () {
@@ -421,7 +452,7 @@ void main() {
       }
 
       // Still advertised: the list stays, stale, for the next read.
-      relay.queued.add(http.Response('', 403));
+      relay.queued.add(http.Response('', 404));
       foreground();
       expect(discovered, hasLength(2));
       expect(
@@ -431,7 +462,7 @@ void main() {
 
       // A discovery that can't answer is asked again by the next trigger.
       advertised = Exception('offline');
-      relay.queued.add(http.Response('', 403));
+      relay.queued.add(http.Response('', 404));
       foreground();
       expect(discovered, hasLength(3));
       advertised = false;
@@ -512,7 +543,7 @@ void main() {
       // The resume's read is out, and refused; a mark applies meanwhile.
       relay
         ..hold = Completer<void>()
-        ..queued.add(http.Response('', 403));
+        ..queued.add(http.Response('', 404));
       discoveryHold = Completer<void>();
       lifecycle.set(AppLifecycleState.paused);
       await pumpEventQueue();
@@ -547,7 +578,7 @@ void main() {
 
     relay
       ..hold = Completer<void>()
-      ..queued.add(http.Response('', 403));
+      ..queued.add(http.Response('', 404));
     discoveryHold = Completer<void>();
     lifecycle.set(AppLifecycleState.paused);
     await pumpEventQueue();
@@ -602,7 +633,7 @@ void main() {
 
       // The list read is refused; the recheck spans a background and
       // answers after the resume, before the session reconnects.
-      relay.queued.add(http.Response('', 403));
+      relay.queued.add(http.Response('', 404));
       discoveryHold = Completer<void>();
       await notifier.syncActivity();
       await pumpEventQueue();
@@ -712,7 +743,7 @@ void main() {
     // the mark applies.
     relay
       ..hold = Completer<void>()
-      ..queued.add(http.Response('', 403));
+      ..queued.add(http.Response('', 404));
     lifecycle.set(AppLifecycleState.paused);
     await pumpEventQueue();
     lifecycle.set(AppLifecycleState.resumed);
@@ -745,7 +776,7 @@ void main() {
     await pumpEventQueue();
 
     advertised = false;
-    relay.queued.add(http.Response('', 403));
+    relay.queued.add(http.Response('', 404));
     lifecycle.set(AppLifecycleState.paused);
     lifecycle.set(AppLifecycleState.resumed);
     await pumpEventQueue();
@@ -765,7 +796,7 @@ void main() {
     // The first discovery answers "gone", but slowly.
     advertised = false;
     discoveryHold = Completer<void>();
-    relay.queued.add(http.Response('', 403));
+    relay.queued.add(http.Response('', 404));
     lifecycle.set(AppLifecycleState.paused);
     lifecycle.set(AppLifecycleState.resumed);
     await pumpEventQueue();
@@ -773,7 +804,7 @@ void main() {
 
     // Meanwhile another read is refused, and the relay is back.
     advertised = true;
-    relay.queued.add(http.Response('', 403));
+    relay.queued.add(http.Response('', 404));
     lifecycle.set(AppLifecycleState.paused);
     lifecycle.set(AppLifecycleState.resumed);
     await pumpEventQueue();
@@ -793,7 +824,7 @@ void main() {
     await pumpEventQueue();
 
     discoveryHold = Completer<void>();
-    relay.queued.add(http.Response('', 403));
+    relay.queued.add(http.Response('', 404));
     lifecycle
       ..set(AppLifecycleState.paused)
       ..set(AppLifecycleState.resumed);
@@ -801,7 +832,7 @@ void main() {
     expect(discovered, hasLength(2));
 
     // Another read is refused meanwhile, then the app leaves.
-    relay.queued.add(http.Response('', 403));
+    relay.queued.add(http.Response('', 404));
     lifecycle
       ..set(AppLifecycleState.paused)
       ..set(AppLifecycleState.resumed);
@@ -927,4 +958,20 @@ class _TopRandom implements math.Random {
 
   @override
   int nextInt(int max) => max - 1;
+}
+
+class _Members extends CommunityListNotifier {
+  _Members(this.other);
+  final String other;
+  @override
+  Future<List<Community>> build() => SynchronousFuture([
+    for (final host in ['relay', 'other'])
+      for (final key in [_keys.nsec, other])
+        Community.create(
+          name: host,
+          relayUrl: 'https://$host.example.org',
+          nsec: key,
+        ),
+  ]);
+  void leave() => state = const AsyncData([]);
 }

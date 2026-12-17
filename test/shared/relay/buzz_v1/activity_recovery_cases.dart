@@ -23,6 +23,7 @@ void _recoveryCases() {
       expect(relay.requests.map((r) => r.url.query).skip(2), [
         'limit=500&before=1',
         'limit=500&before=2',
+        'since=4.0',
       ]);
       expect(store.state.status, ActivityStatus.ready);
       expect(store.state.rows.keys, {

@@ -301,7 +301,7 @@ void _orderingCases() {
       async.flushMicrotasks();
 
       List<IntentOutcome>? outcomes;
-      relay.queued.add(http.Response('', 403));
+      relay.queued.add(http.Response('', 404));
       store.send([mark(1)]).then((o) => outcomes = o);
       async.elapse(const Duration(minutes: 10));
       expect(refused, 1);
@@ -342,7 +342,7 @@ void _orderingCases() {
           if (refuse case final gate?) {
             refuse = null;
             await gate.future;
-            throw const BuzzV1Exception(403, code: 'forbidden');
+            throw const BuzzV1Exception(404, code: 'not_found');
           }
           return activity(since: since, before: before);
         },
@@ -407,7 +407,7 @@ void _orderingCases() {
           if (refuse case final gate?) {
             refuse = null;
             await gate.future;
-            throw const BuzzV1Exception(403, code: 'forbidden');
+            throw const BuzzV1Exception(404, code: 'not_found');
           }
           return activity(since: since, before: before);
         },
@@ -426,7 +426,7 @@ void _orderingCases() {
       // read is refused, so the write's follow-up is still owed.
       final gate = refuse = Completer<void>();
       store.sync();
-      async.flushMicrotasks();
+      async.elapse(store.retryAt!.difference(clock.now()));
       List<IntentOutcome>? first;
       store.send([mark(1)]).then((o) => first = o);
       async.flushMicrotasks();

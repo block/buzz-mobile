@@ -142,7 +142,7 @@ void _backoffCases() {
     });
   });
 
-  test('a mark applied while a trigger read replaces a waiting retry still '
+  test('a mark applied during a retried read still '
       'gets its read after', () {
     fakeAsync((async) {
       relay.put(channelRow('general', at: 1, unread: true));
@@ -164,12 +164,12 @@ void _backoffCases() {
       async.flushMicrotasks();
       expect(store.retryAt, isNotNull);
 
-      // A trigger reads at once, and its page still has the row unread
+      // The retry starts, and its page still has the row unread
       // when a mark applies.
       relay.put(channelRow('general', at: 1, unread: true));
       hold = Completer();
       store.sync();
-      async.flushMicrotasks();
+      async.elapse(store.retryAt!.difference(clock.now()));
       relay.queuedWrites.add(
         answer(['applied'], rows: [channelRow('general', at: 1)]),
       );
@@ -791,7 +791,7 @@ void _backoffCases() {
     });
   });
 
-  test('a read a trigger starts during a backoff replaces the retry', () {
+  test('triggers during backoff wait for the same retry', () {
     fakeAsync((async) {
       relay.put(channelRow('general', at: 1));
       final store = open(random: _TopRandom());
@@ -804,6 +804,8 @@ void _backoffCases() {
 
       relay.hold = Completer<void>();
       store.sync();
+      async.flushMicrotasks();
+      expect(gets(), before);
       async.elapse(const Duration(seconds: 5));
       relay.hold!.complete();
       relay.hold = null;

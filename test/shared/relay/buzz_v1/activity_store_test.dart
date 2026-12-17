@@ -225,7 +225,7 @@ void main() {
       relay.queued.add(http.Response('', 403, headers: {'retry-after': '600'}));
       store.sync();
       async.flushMicrotasks();
-      expect(refused, 2);
+      expect(refused, 1);
       expect(store.retryAt, isNull);
       async.elapse(const Duration(minutes: 20));
       expect(relay.requests, hasLength(4));
@@ -687,19 +687,19 @@ void main() {
     expect([store.mutesMoved, store.carried], [false, false]);
   });
 
-  test('a trigger reads through a network or relay failure, never a wait the '
+  test('a trigger waits for network backoff and any wait the '
       'relay asked for', () {
     fakeAsync((async) {
       relay.put(channelRow('general', at: 1));
       final store = open();
 
-      // A 5xx, then a dropped connection: the next trigger reads at once.
+      // A 5xx, then a dropped connection: a trigger shares the retry.
       relay.queued.add(http.Response('', 503));
       store.sync();
       async.flushMicrotasks();
       expect(store.retryAt, isNotNull);
       store.sync();
-      async.flushMicrotasks();
+      async.elapse(store.retryAt!.difference(clock.now()));
       expect(relay.requests, hasLength(2));
       expect(store.state.status, ActivityStatus.ready);
 
@@ -709,7 +709,7 @@ void main() {
       expect(store.state.status, ActivityStatus.stale);
       expect(store.retryAt, isNotNull);
       store.sync();
-      async.flushMicrotasks();
+      async.elapse(store.retryAt!.difference(clock.now()));
       expect(relay.requests, hasLength(4));
       expect(store.state.status, ActivityStatus.ready);
       // The read that got through ended the backoff: no timer reads again.

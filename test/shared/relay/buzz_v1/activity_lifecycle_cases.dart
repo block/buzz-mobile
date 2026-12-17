@@ -20,7 +20,7 @@ void _lifecycleCases() {
     expect(saved[first], isNotNull);
 
     // Another account on the first relay never sees the first one's list.
-    final other = nostr.Keys.generate();
+
     config.switchTo('https://relay.example.org', nsec: other.nsec);
     container.read(buzzV1ActivityProvider);
     await pumpEventQueue();
@@ -176,7 +176,7 @@ void _lifecycleCases() {
         404,
         Uri.parse('https://relay.example.org/'),
       );
-      relay.queued.add(http.Response('', 403));
+      relay.queued.add(http.Response('', 404));
       container.read(buzzV1ActivityProvider.notifier).syncActivity();
       async.flushMicrotasks();
       expect(discovered, hasLength(2));
@@ -502,7 +502,7 @@ void _lifecycleCases() {
     // The resume's read is out when the app leaves again, then refused.
     relay
       ..hold = Completer<void>()
-      ..queued.add(http.Response('', 403));
+      ..queued.add(http.Response('', 404));
     lifecycle
       ..set(AppLifecycleState.paused)
       ..set(AppLifecycleState.resumed);

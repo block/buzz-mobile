@@ -218,7 +218,10 @@ class ActivityIntentQueue {
       } else if (failure != null && _refusal(failure)) {
         // Access may be gone: ask the store, and wait for the next trigger.
         _paused = true;
-        if (failure is BuzzV1Exception) _guard(_onRefused);
+        if (failure is BuzzV1Exception &&
+            (failure.status == 404 || failure.status == 410)) {
+          _guard(_onRefused);
+        }
         return _Step.paused;
       }
       final left = [

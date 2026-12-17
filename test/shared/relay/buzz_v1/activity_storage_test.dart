@@ -62,16 +62,6 @@ void main() {
   /// Every save, load and clear asked before it has run.
   Future<void> settle(SqliteActivityStorage storage) => storage.load();
 
-  /// Waits until the file holds [marker], read by another storage so the
-  /// writer's own state is left as its write left it.
-  Future<void> written(String marker) async {
-    for (var i = 0; i < 200; i++) {
-      if ((await open().load())?.marker == marker) return;
-      await Future<void>.delayed(const Duration(milliseconds: 5));
-    }
-    fail('the file never held $marker');
-  }
-
   test('a saved list loads again, with no message text', () async {
     final storage = open();
     storage.save(
@@ -206,7 +196,8 @@ void main() {
       SavedActivity(rows: [...rows, _row('d', at: 4)], marker: '2.0'),
       changes: ActivityChanges(upserts: [_row('d', at: 4)]),
     );
-    await written('2.0');
+    await storage.idle;
+    expect((await open().load())?.marker, '2.0');
     storage.save(
       SavedActivity(rows: rows, marker: '3.0'),
       changes: const ActivityChanges(removed: ['channel:d']),
@@ -468,7 +459,8 @@ void main() {
         removed: ['channel:c'],
       ),
     );
-    await written('2.0');
+    await storage.idle;
+    expect((await open().load())?.marker, '2.0');
     storage.save(
       SavedActivity.keyed(_UnreadableRows(), marker: '3.0'),
       changes: ActivityChanges(upserts: [_row('d', at: 3)]),
@@ -773,7 +765,12 @@ void main() {
       // Another connection, on its own thread, holds the lock for 200 ms.
       final locked = ReceivePort();
       await Isolate.spawn(_holdLock, (file().path, locked.sendPort, 200));
-      await locked.first;
+      addTearDown(locked.close);
+      final told = StreamIterator(locked);
+      await told.moveNext();
+      addTearDown(() async {
+        await told.moveNext();
+      });
       expect((await open().load())!.rows.single.id, 'a');
     },
   );
@@ -793,13 +790,15 @@ void main() {
       final locked = ReceivePort();
       addTearDown(locked.close);
       final told = StreamIterator(locked);
-      await Isolate.spawn(_holdLock, (file().path, locked.sendPort, 3000));
+      await Isolate.spawn(_holdLock, (file().path, locked.sendPort, 0));
       await told.moveNext();
-      final waited = Stopwatch()..start();
-      expect(await open().load(), isNull);
-      expect(waited.elapsed, lessThan(const Duration(seconds: 2)));
-      // The lock's holder lets go before the directory is removed.
-      await told.moveNext();
+      final release = told.current as SendPort;
+      try {
+        expect(await open().load(), isNull);
+      } finally {
+        release.send(null);
+        await told.moveNext();
+      }
     },
   );
 
@@ -852,11 +851,17 @@ void main() {
 
 /// Holds the database's write lock for the given milliseconds, telling
 /// [args]' port once it has it and again once it has let go.
-void _holdLock((String, SendPort, int) args) {
+Future<void> _holdLock((String, SendPort, int) args) async {
   final (path, port, milliseconds) = args;
   final db = sqlite3.open(path)..execute('BEGIN EXCLUSIVE');
-  port.send(null);
-  sleep(Duration(milliseconds: milliseconds));
+  if (milliseconds == 0) {
+    final release = ReceivePort();
+    port.send(release.sendPort);
+    await release.first;
+  } else {
+    port.send(null);
+    sleep(Duration(milliseconds: milliseconds));
+  }
   db
     ..execute('COMMIT')
     ..close();

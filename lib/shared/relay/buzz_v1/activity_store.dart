@@ -98,6 +98,18 @@ class _ActivityList {
       rows[row.key] = row;
     }
     _dropThreads(page, removed);
+    // Match the saved list's order and amortize eviction across deltas.
+    if (rows.length > maxActivitySavedRows + maxActivitySavedRows ~/ 4) {
+      final ordered = rows.values.toList()
+        ..sort((a, b) {
+          final time = b.at.compareTo(a.at);
+          return time != 0 ? time : a.key.compareTo(b.key);
+        });
+      for (final row in ordered.skip(maxActivitySavedRows)) {
+        rows.remove(row.key);
+        removed.add(row.key);
+      }
+    }
     if (!keepMeta) {
       totals = page.totals ?? totals;
       marker = page.marker ?? marker;
@@ -347,7 +359,10 @@ class ActivityStore extends ChangeNotifier {
   bool _paused = false;
 
   /// [pause]d and not yet [unpause]d.
-  bool get paused => _paused;
+  bool get paused => _paused || _closed;
+
+  int _readsStarted = 0;
+  int get readsStarted => _readsStarted;
 
   /// Whether a request may go out now: not [paused], and no `Retry-After`
   /// the relay sent is still running. The client checks it once sign-in
@@ -534,6 +549,7 @@ class ActivityStore extends ChangeNotifier {
     if (_readWait() > Duration.zero) throw const _Held();
     if (before == null) _covers = _wanted;
     try {
+      if (before == null) _readsStarted++;
       return await _read(since: since, before: before);
     } on HostedRequestExpired {
       throw _paused ? const _Paused() : const _Held();
@@ -550,10 +566,12 @@ class ActivityStore extends ChangeNotifier {
   Future<_ActivityList> _fill(bool Function() dropped) async {
     final stopped = _resume;
     _resume = null;
-    final resume =
-        stopped != null && clock.now().difference(stopped.at) < _resumeMaxAge
+    final now = clock.now();
+    final age = stopped == null ? null : now.difference(stopped.at);
+    final resume = age != null && !age.isNegative && age < _resumeMaxAge
         ? stopped
         : null;
+    final started = resume?.at ?? now;
     final _ActivityList list;
     String? next;
     int pages;
@@ -581,7 +599,7 @@ class ActivityStore extends ChangeNotifier {
             list: list,
             cursor: next,
             pages: pages,
-            at: clock.now(),
+            at: started,
             covers: covers,
           );
         } else if (resume != null && _refusedCursor(error)) {
@@ -593,6 +611,13 @@ class ActivityStore extends ChangeNotifier {
       list.apply(page, keepMeta: true);
       next = page.next;
       pages++;
+    }
+    // Page one predates the interruption. Refresh its marker before the
+    // resumed read settles, including removals during the pause.
+    if (resume != null && !dropped()) {
+      final delta = await _request(since: list.marker);
+      if (delta.reset) return _fill(dropped);
+      list.apply(delta);
     }
     return list;
   }
@@ -635,7 +660,7 @@ class ActivityStore extends ChangeNotifier {
       if (_covers > _covered) _covered = _covers;
       if (error is BuzzV1Exception) {
         _awaitingAccess = true;
-        _onRefused?.call();
+        if (error.status == 404 || error.status == 410) _onRefused?.call();
       }
       return;
     }
@@ -778,14 +803,11 @@ class ActivityStore extends ChangeNotifier {
 
   /// Reads `since` (or page one with no marker), as a start, resume,
   /// reconnect or join asks. Concurrent calls share one read, plus one more
-  /// after it when asked meanwhile. It reads at once after a failure of the
-  /// network or the relay, since whatever called may mean they are back, but
-  /// still waits out a wait the relay asked for (429, `Retry-After`).
+  /// after it when asked meanwhile. Triggers share any pending retry.
   Future<void> sync() {
     _queue.trigger();
     if (_closed || _paused) return Future.value();
     _wanted++;
-    _retryAt = null;
     _awaitingAccess = false;
     _pump();
     return _reading ?? Future.value();
@@ -818,6 +840,7 @@ class ActivityStore extends ChangeNotifier {
     if (!_paused) return;
     _paused = false;
     _wantedAtResume = _wanted;
+    if (_retryAt != null) _wake = Timer(_holdFor(), _pump);
     // A refusal's pause stays until the next trigger.
     _queue.gateOpened();
   }
