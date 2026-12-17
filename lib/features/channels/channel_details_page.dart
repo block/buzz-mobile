@@ -289,6 +289,15 @@ class ChannelDetailsPage extends HookConsumerWidget {
       if (!regularChannel) return null;
       final id = resolvedChannel.id;
       void onAccepted() {
+        if (SchedulerBinding.instance.schedulerPhase ==
+            SchedulerPhase.persistentCallbacks) {
+          // A conversation route opening this channel accepts its copy while
+          // it builds; rebuild after the frame.
+          SchedulerBinding.instance.addPostFrameCallback((_) {
+            if (context.mounted) onAccepted();
+          });
+          return;
+        }
         if (!visible.value.enabled) return;
         final next = newestAuthority(ref.read(channelByIdProvider(id)));
         if (next != shownAuthority.value ||
@@ -304,8 +313,8 @@ class ChannelDetailsPage extends HookConsumerWidget {
         visible.removeListener(onAccepted);
       };
     }, [authorities, visible, regularChannel, resolvedChannel.id, opened]);
-    if (authority != null && visible.value.enabled) {
-      requestLinkedProfiles(ref, {authority});
+    if (visible.value.enabled) {
+      if (authority != null) requestLinkedProfiles(ref, {authority});
       requestedAuthority.value = authority;
     }
     final authorityLabel = authority == null

@@ -35,6 +35,10 @@ class ChannelDetailPage extends HookConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    // The channel this route opened with (a Search row, a link's read) can be
+    // newer than cached details, which replace its membership authority, or
+    // than a later list row. Settings reads the store, so it keeps the newer.
+    ref.watch(membershipAuthorityStoreProvider).acceptChannel(channel);
     final details = ref.watch(channelDetailsProvider(channel.id)).value;
     final current = details == null ? channel : channel.mergeDetails(details);
     // A forum reply opened from Home shows the post's thread, not the channel.

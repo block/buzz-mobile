@@ -188,6 +188,8 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
   /// Keeps [channel], opened before this list has it, findable by
   /// [channelById] and [channelByIdProvider] until the list has it.
   void rememberOpened(Channel channel) {
+    // A later, older list row must not bring back a manager it replaced.
+    ref.read(membershipAuthorityStoreProvider).acceptChannel(channel);
     // The open's background refresh may have listed it already.
     if (state.value?.any((listed) => listed.id == channel.id) ?? false) return;
     ref.read(_openedAheadProvider.notifier).remember(channel);
@@ -563,8 +565,9 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
       );
       // A joined channel can drop out of a later read (membership ends) or
       // keep an older copy (a directory-only merge skips it), so keep its
-      // newest membership authority. The directory itself keeps the rest.
-      if (isMember) authorities.acceptChannel(channel);
+      // newest membership authority. An unjoined row only updates a channel
+      // already opened; the directory itself keeps the rest.
+      authorities.acceptChannel(channel, onlyTracked: !isMember);
       // Ephemeral (TTL) channels are surfaced in the list with an
       // `_EphemeralBadge` rendered in `channels_page.dart` — they shouldn't be
       // hidden. Desktop shows them too. Previously dropped here unconditionally,
@@ -1076,6 +1079,10 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
   /// connected session. Like directory discovery, a private channel or DM
   /// opens only from the member list. Returns null when no channel qualifies.
   Future<Channel?> fetchOpenChannel(String channelId) async {
+    // Taken before the read, so the answer lands in this relay's and
+    // identity's store: cached details or a later, older list row must not
+    // bring back a manager it replaced.
+    final authorities = ref.read(membershipAuthorityStoreProvider);
     final metas = await ref
         .read(relaySessionProvider.notifier)
         .fetchHistory(NostrFilters.channelMetadata([channelId]));
@@ -1086,7 +1093,9 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
     if (latest == null) return null;
     final data = ChannelData.fromEvent(latest);
     if (data.visibility == 'private' || data.channelType == 'dm') return null;
-    return _channelFromMeta(latest, data, isMember: false);
+    final channel = _channelFromMeta(latest, data, isMember: false);
+    authorities.acceptChannel(channel);
+    return channel;
   }
 
   /// Makes the directory available to a reader that just opened: restores

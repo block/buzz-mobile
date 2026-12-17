@@ -147,6 +147,8 @@ import 'package:buzz/shared/emoji/emoji_burst.dart';
 import 'package:buzz/shared/mentions/agent_identity_provider.dart';
 import 'package:buzz/shared/huddle/huddle.dart';
 import 'package:buzz/shared/relay/relay.dart';
+import 'package:buzz/features/channels/deep_link_dispatcher.dart';
+import 'package:buzz/shared/deeplink/pending_deep_link_provider.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:buzz/shared/theme/theme.dart';
 import 'package:buzz/shared/widgets/avatar_shape.dart';
@@ -8299,6 +8301,259 @@ void main() {
           await tester.pump(const Duration(milliseconds: 400));
           await tester.pumpAndSettle();
           expect(find.byType(ChannelDetailsPage), findsOneWidget);
+          expect(row, findsNothing);
+          final profileReadsForA = relay.reqs
+              .skip(reqsBefore)
+              .expand((req) => req.skip(2).cast<Map>())
+              .where(
+                (filter) =>
+                    (filter['kinds'] as List?)?.contains(0) == true &&
+                    (filter['authors'] as List?)?.contains(a) == true,
+              );
+          expect(profileReadsForA, isEmpty);
+          await tester.pumpWidget(const SizedBox.shrink());
+          await tester.pumpAndSettle();
+        });
+      }
+    }
+
+    // A channel the user has not joined opens from Search (its directory row)
+    // or from an external link (its own metadata read), each with a copy
+    // newer than one the app holds: cached details, a listing, or what an
+    // open settings sheet showed. The newer copy removes the manager. When the
+    // row that carried it is gone (the relay answers a details read empty),
+    // settings must still show the removal and never look the manager up.
+    for (final from in ['Search', 'a link']) {
+      for (final before in [
+        'stale details',
+        'an empty first read',
+        'a pending first read',
+        'settings open',
+      ]) {
+        // A link's read and its conversation's details read share a filter,
+        // so the relay cannot answer one and empty the other.
+        if (from == 'a link' && before == 'an empty first read') continue;
+        testWidgets('a removal of an unjoined channel\'s manager opened from '
+            '$from holds in settings ($before)', (tester) async {
+          final relay = FakeRelay();
+          final manager = FakeRelay().keys;
+          final operator = FakeRelay().keys;
+          final owner = FakeRelay().keys;
+          final a = manager.public;
+          final c = owner.public;
+          void serve(int? version) {
+            relay.stored.removeWhere(
+              (e) =>
+                  (e.kind == 39000 || e.kind == 39002) &&
+                  e.getTagValue('d') == _channelId,
+            );
+            if (version == null) return;
+            relay.seed([
+              relay.sign(
+                kind: 39000,
+                author: operator,
+                createdAt: version,
+                tags: [
+                  ['d', _channelId],
+                  ['name', 'general'],
+                  ['created_at', '10'],
+                  ['public'],
+                  ['t', 'stream'],
+                  ['P', c],
+                  if (version == 100) ['membership_authority', a],
+                ],
+              ),
+              relay.sign(
+                kind: 39002,
+                author: version == 100 ? manager : operator,
+                createdAt: version + 1,
+                tags: [
+                  ['d', _channelId],
+                  ['p', c, '', 'owner'],
+                ],
+              ),
+            ]);
+          }
+
+          bool readsChannel(Map<String, dynamic> filter) =>
+              (filter['kinds'] as List?)?.contains(39000) == true &&
+              (filter['#d'] as List?)?.contains(_channelId) == true;
+
+          var stalling = before == 'a pending first read';
+          final links = StreamController<Uri>();
+          PendingDeepLinkNotifier.debugUriStreamOverride = links.stream;
+          addTearDown(() {
+            PendingDeepLinkNotifier.debugUriStreamOverride = null;
+            // Search never listens, so a close would never complete.
+            unawaited(links.close());
+          });
+          serve(100);
+          final home = Consumer(
+            builder: (context, ref, _) {
+              ref.watch(channelsProvider);
+              return Scaffold(
+                body: TextButton(
+                  onPressed: () => openConversation(
+                    context,
+                    ConversationTarget(
+                      channel: ref.read(channelByIdProvider(_channelId))!,
+                    ),
+                  ),
+                  child: const Text('open row'),
+                ),
+              );
+            },
+          );
+          await tester.pumpWidget(
+            _buildTestable(
+              messages: const [],
+              useRealChannelProviders: true,
+              watchChannelMembershipUpdates: true,
+              extraOverrides: relay.overrides,
+              signingPubkey: relay.pubkey,
+              providerRetry: relayProviderRetry,
+              userCacheNotifier: UserCacheNotifier(),
+              home: from == 'a link' ? DeepLinkDispatcher(child: home) : home,
+            ),
+          );
+          await tester.pumpAndSettle();
+          final container = ProviderScope.containerOf(
+            tester.element(find.text('open row')),
+            listen: false,
+          );
+          container.read(userCacheProvider.notifier)
+            ..put(UserProfile(pubkey: c, displayName: 'Owner'))
+            ..put(UserProfile(pubkey: relay.pubkey, displayName: 'Viewer'));
+          final notifier = container.read(channelsProvider.notifier);
+          final details = channelDetailsProvider(_channelId);
+          Channel? listed() => container
+              .read(channelsProvider)
+              .requireValue
+              .where((channel) => channel.id == _channelId)
+              .firstOrNull;
+          final row = find.byKey(
+            const ValueKey('channel-details-membership-authority-row'),
+          );
+          Future<void> settle() async {
+            await tester.pumpAndSettle();
+            await tester.pump(const Duration(milliseconds: 400));
+            await tester.pumpAndSettle();
+          }
+
+          Future<void> openSettings() async {
+            await tester.tap(
+              find.byKey(const ValueKey('channel-header-settings-trigger')),
+            );
+            await settle();
+            expect(find.byType(ChannelDetailsPage), findsOneWidget);
+          }
+
+          // The relay answers the conversation's details read empty, which
+          // drops the directory row.
+          Future<void> dropRow() async {
+            stalling = false;
+            serve(null);
+            container.invalidate(details);
+            // A covered conversation defers its read; take it here.
+            unawaited(
+              container
+                  .read(details.future)
+                  .then<void>((_) {}, onError: (Object _) {}),
+            );
+            await settle();
+            expect(listed(), isNull);
+          }
+
+          Future<void> open() async {
+            if (from == 'Search') {
+              await tester.tap(find.text('open row'));
+            } else {
+              links.add(Uri.parse('buzz://channel/$_channelId'));
+            }
+            await settle();
+          }
+
+          // A link's channel is unlisted: it is read from the relay.
+          if (from == 'Search') {
+            await notifier.ensureDirectoryLoaded();
+            await tester.pumpAndSettle();
+            expect(listed()!.membershipAuthority, a);
+          }
+          if (before == 'stale details' || before == 'an empty first read') {
+            await container.read(details.future);
+          }
+          if (before == 'settings open') {
+            await open();
+            await openSettings();
+            expect(row, findsOneWidget);
+          }
+          // The conversation's details reads, retries included, stall until
+          // the relay loses the channel. A link's own read answers first.
+          final channelReads = <Map<String, dynamic>>[];
+          bool conversationRead(Map<String, dynamic> filter) {
+            if (!stalling || !readsChannel(filter)) return false;
+            var index = channelReads.indexWhere((r) => identical(r, filter));
+            if (index < 0) {
+              channelReads.add(filter);
+              index = channelReads.length - 1;
+            }
+            return index >= (from == 'Search' ? 0 : 1);
+          }
+
+          if (stalling) {
+            for (var i = 0; i < 20; i++) {
+              relay.stallReplay(conversationRead, after: 0);
+            }
+            await open();
+            expect(container.read(details).hasValue, isFalse);
+          }
+
+          serve(200);
+          final reqsBefore = relay.reqs.length;
+          if (from == 'Search') {
+            unawaited(notifier.retryDirectory(directoryOnly: true));
+            await tester.pumpAndSettle();
+            expect(listed()!.membershipAuthority, isNull);
+            expect(listed()!.metadataRevision?.createdAt, 200);
+            switch (before) {
+              case 'stale details':
+                await tester.tap(find.text('open row'));
+                await settle();
+                await dropRow();
+              case 'an empty first read':
+                // A list change invalidated the details, and the relay has
+                // since lost the channel: the read on opening answers empty.
+                container.invalidate(details);
+                serve(null);
+                await tester.tap(find.text('open row'));
+                await settle();
+                expect(listed(), isNull);
+              default:
+                // Opened before the removal, which only the row carried.
+                if (before == 'settings open') expect(row, findsNothing);
+                await dropRow();
+            }
+          } else {
+            switch (before) {
+              case 'stale details':
+                await open();
+              case 'a pending first read':
+                // Browse lists the channel with the removal, until the relay
+                // answers a details read empty.
+                await notifier.ensureDirectoryLoaded();
+                await tester.pumpAndSettle();
+                expect(listed()!.membershipAuthority, isNull);
+                await dropRow();
+              default:
+                await open();
+                if (find.byType(ChannelDetailsPage).evaluate().isEmpty) {
+                  // The link opened another conversation over settings.
+                  await tester.pageBack();
+                  await settle();
+                }
+            }
+          }
+          if (before != 'settings open') await openSettings();
           expect(row, findsNothing);
           final profileReadsForA = relay.reqs
               .skip(reqsBefore)

@@ -1,3 +1,4 @@
+import 'package:buzz/features/channels/channel.dart';
 import 'package:buzz/features/channels/membership_authority_store.dart';
 import 'package:buzz/shared/relay/relay.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -33,6 +34,40 @@ void main() {
     store.accept('two', copy('a' * 64, 100, '1' * 64));
     expect(heard, hasLength(3));
     expect(store['two']?.authority, 'a' * 64);
+  });
+
+  test('a row for an unopened channel, a DM or a Solo chat is not kept', () {
+    final store = MembershipAuthorityStore();
+    Channel channel(
+      String id, {
+      String type = 'stream',
+      List<String>? labels,
+    }) => Channel(
+      id: id,
+      name: id,
+      channelType: type,
+      labels: labels ?? const [],
+      visibility: 'open',
+      description: '',
+      createdBy: 'c' * 64,
+      createdAt: DateTime(2026),
+      memberCount: 1,
+      isMember: true,
+      membershipAuthority: 'a' * 64,
+      metadataRevision: (createdAt: 100, id: '1' * 64),
+    );
+
+    store.acceptTracked('one', copy('a' * 64, 100, '1' * 64));
+    store.acceptChannel(channel('two'), onlyTracked: true);
+    store.acceptChannel(channel('dm', type: 'dm'));
+    store.acceptChannel(channel('solo', labels: const ['buzz.solo']));
+    for (final id in ['one', 'two', 'dm', 'solo']) {
+      expect(store[id], isNull, reason: id);
+    }
+
+    store.acceptChannel(channel('one'));
+    store.acceptTracked('one', copy(null, 200, '1' * 64));
+    expect(store['one'], copy(null, 200, '1' * 64));
   });
 
   test('starts empty for another relay or signing identity', () {

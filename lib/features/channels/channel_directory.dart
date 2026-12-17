@@ -1091,8 +1091,8 @@ extension _ChannelsNotifierDirectory on ChannelsNotifier {
   /// Rebuilds every channel in [channels] the user is not a member of from
   /// [_directoryMetas], with a full refresh's visibility rules: the latest
   /// revision of each open, non-DM channel. Joined channels keep their
-  /// entries, but a newer membership authority the directory carries for one
-  /// goes to [MembershipAuthorityStore].
+  /// entries, but a newer membership authority the directory carries for one,
+  /// or for a channel already opened, goes to [MembershipAuthorityStore].
   void _replaceDirectoryChannels(List<Channel> channels) {
     final previous = {
       for (final channel in channels)
@@ -1103,13 +1103,17 @@ extension _ChannelsNotifierDirectory on ChannelsNotifier {
     final authorities = _lifecycleRef.read(membershipAuthorityStoreProvider);
     for (final event in _latestChannelEvents(_directoryMetas, kind: 39000)) {
       final data = ChannelData.fromEvent(event);
-      if (memberIds.contains(data.id)) {
-        authorities.accept(data.id, (
+      final joined = memberIds.contains(data.id);
+      if (keepsMembershipAuthority(data.channelType, data.labels)) {
+        final copy = (
           authority: data.membershipAuthority,
           revision: (createdAt: event.createdAt, id: event.id),
-        ));
-        continue;
+        );
+        joined
+            ? authorities.accept(data.id, copy)
+            : authorities.acceptTracked(data.id, copy);
       }
+      if (joined) continue;
       if (data.visibility == 'private' || data.channelType == 'dm') {
         continue;
       }

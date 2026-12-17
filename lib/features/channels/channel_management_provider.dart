@@ -377,10 +377,12 @@ final channelDetailsProvider = FutureProvider.family<ChannelDetails, String>((
     throw Exception('Channel not found: $channelId');
   }
   final details = channelDetailsFromEvent(events.first);
-  authorities.accept(channelId, (
-    authority: details.membershipAuthority,
-    revision: details.metadataRevision,
-  ));
+  if (keepsMembershipAuthority(details.channelType, details.labels)) {
+    authorities.accept(channelId, (
+      authority: details.membershipAuthority,
+      revision: details.metadataRevision,
+    ));
+  }
   return details;
 });
 

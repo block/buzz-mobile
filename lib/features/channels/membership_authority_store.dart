@@ -24,17 +24,25 @@ bool isNewerMetadataRevision(
         a.createdAt > b.createdAt ||
         (a.createdAt == b.createdAt && a.id.compareTo(b.id) < 0));
 
+/// Whether [MembershipAuthorityStore] keeps a channel of [channelType] with
+/// [labels]. DMs and Solo chats have no manager settings shows.
+bool keepsMembershipAuthority(String channelType, List<String> labels) =>
+    channelType != 'dm' && !labels.contains('buzz.solo');
+
 /// The newest membership authority accepted for the channels the user has
 /// joined or opened: from joined channels in list reads, the directory's copy
-/// of a joined channel, and each channel's own metadata read.
+/// of a joined channel, each channel's own metadata read, and the copy a
+/// conversation opened with (a Search row, a link's read).
 ///
 /// A later, older copy (a directory-only merge keeping a joined channel's
-/// entry, or the list dropping the channel when membership ends) never
-/// brings back a manager the relay has since replaced or removed, and a
-/// sheet opened from an older copy still sees what a conversation already
-/// read. Unjoined directory channels are not kept: the held directory is
-/// their copy. So it holds one small record per joined or opened channel,
-/// in memory only, for one relay and signing identity, and never evicts.
+/// entry, the list dropping the channel when membership ends, a list or
+/// directory row older than what a conversation opened with, or cached
+/// details older than a fresh link) never brings back a manager the relay
+/// has since replaced or removed. Once a channel is held, every list and
+/// directory row for it is offered too, so it keeps the newest. Unvisited
+/// unjoined directory channels are not kept: the held directory is their
+/// copy. So it holds one small record per joined or opened channel, in
+/// memory only, for one relay and signing identity, and never evicts.
 class MembershipAuthorityStore {
   final _copies = <String, MembershipAuthorityCopy>{};
   final _listeners = <String, List<VoidCallback>>{};
@@ -57,11 +65,21 @@ class MembershipAuthorityStore {
     }
   }
 
-  /// [accept] with [channel]'s own copy.
-  void acceptChannel(Channel channel) => accept(channel.id, (
-    authority: channel.membershipAuthority,
-    revision: channel.metadataRevision,
-  ));
+  /// [accept], only for a channel already held.
+  void acceptTracked(String channelId, MembershipAuthorityCopy copy) {
+    if (_copies.containsKey(channelId)) accept(channelId, copy);
+  }
+
+  /// [accept] with [channel]'s own copy, or [acceptTracked] with
+  /// [onlyTracked]. Skips DMs and Solo chats.
+  void acceptChannel(Channel channel, {bool onlyTracked = false}) {
+    if (!keepsMembershipAuthority(channel.channelType, channel.labels)) return;
+    final copy = (
+      authority: channel.membershipAuthority,
+      revision: channel.metadataRevision,
+    );
+    onlyTracked ? acceptTracked(channel.id, copy) : accept(channel.id, copy);
+  }
 
   /// Calls [listener] after each newer copy for [channelId]. Returns a
   /// function that stops it.
