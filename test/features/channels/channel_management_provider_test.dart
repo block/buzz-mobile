@@ -969,6 +969,23 @@ void main() {
       expect(humanCount, 1);
       expect(session.historyQueryCount, 1);
     });
+
+    test('with no member list the head count is unknown, not zero, so '
+        'leaving never ends the Huddle for anyone still in it', () async {
+      final session = _ConnectionAwareRelaySession()..noRoster = true;
+      final container = ProviderContainer(
+        retry: (_, _) => null,
+        overrides: [relaySessionProvider.overrideWith(() => session)],
+      );
+      addTearDown(container.dispose);
+      container.read(relaySessionProvider);
+      session.connect();
+
+      await expectLater(
+        container.read(huddleHumanCountProvider)(_channelId),
+        throwsStateError,
+      );
+    });
   });
 
   test('convert the existing Solo with one signed metadata edit', () async {
@@ -1379,6 +1396,9 @@ class _FixedRelayConfigNotifier extends RelayConfigNotifier {
 class _ConnectionAwareRelaySession extends RelaySessionNotifier {
   int historyQueryCount = 0;
 
+  /// Whether the relay has no member list for the channel.
+  bool noRoster = false;
+
   @override
   SessionState build() =>
       const SessionState(status: SessionStatus.disconnected);
@@ -1393,6 +1413,7 @@ class _ConnectionAwareRelaySession extends RelaySessionNotifier {
     Duration timeout = const Duration(seconds: 8),
   }) async {
     historyQueryCount++;
+    if (noRoster) return const [];
     return [
       NostrEvent(
         id: 'members',

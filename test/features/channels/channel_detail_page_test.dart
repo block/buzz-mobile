@@ -15059,7 +15059,23 @@ void main() {
       final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
       final media = _HuddleTestMedia();
       final transport = _HuddleTestTransport();
-      final relaySession = _ReconnectingRelaySession();
+      // The relay's member list: the viewer and an agent.
+      final relaySession = _ReconnectingRelaySession()
+        ..rosters = [
+          NostrEvent(
+            id: 'huddle-roster',
+            pubkey: 'relay',
+            createdAt: 1,
+            kind: 39002,
+            tags: const [
+              ['d', _huddleChannelId],
+              ['p', 'self', '', 'member'],
+              ['p', 'agent', '', 'bot'],
+            ],
+            content: '',
+            sig: 'sig',
+          ),
+        ];
       String? leftChannelId;
       String? archivedChannelId;
 
@@ -27308,8 +27324,18 @@ class _ReconnectingRelaySession extends RelaySessionNotifier {
     Duration timeout = const Duration(seconds: 8),
   }) async {
     if (filter.kinds.contains(EventKind.huddleStarted)) lifecycleReads++;
+    if (filter.kinds.contains(39002)) {
+      final channels = filter.tags['#d'] ?? const <String>[];
+      return [
+        for (final list in rosters)
+          if (channels.contains(list.getTagValue('d'))) list,
+      ];
+    }
     return [];
   }
+
+  /// The member lists the relay serves.
+  List<NostrEvent> rosters = const [];
 
   @override
   Future<NostrEvent> publish(
