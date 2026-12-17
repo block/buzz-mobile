@@ -85,9 +85,10 @@ class ForumPost {
 
   /// Returns posts in [next] order. Reuses a post from [previous] when its
   /// event ID, author, content, kind, timestamp, channel, tags, reply
-  /// summary and whether its text is unavailable all match. Returns [previous] itself when every post matches
-  /// and the order is unchanged. The forum view uses list identity to skip
-  /// rebuilding cards after an unchanged refresh.
+  /// summary and whether its text is unavailable all match. Returns
+  /// [previous] itself when every post matches and the order is unchanged.
+  /// The forum view uses list identity to skip rebuilding cards after an
+  /// unchanged refresh.
   static List<ForumPost> keepUnchanged(
     List<ForumPost> previous,
     List<ForumPost> next,
