@@ -306,6 +306,7 @@ class HomePage extends HookConsumerWidget {
         BottomUpPageRoute<void>(
           builder: settingsPageBuilder,
           reducedMotion: reducedMotion,
+          platformBackGestures: true,
         ),
       ),
     );

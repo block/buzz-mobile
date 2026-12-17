@@ -3065,6 +3065,28 @@ void main() {
       final rested = tester.getTopLeft(destination);
       expect(rising.dx, rested.dx);
       expect(rising.dy, greaterThan(rested.dy));
+      // Settled, it hides Home, and Android's predictive Back still previews.
+      expect(ModalRoute.of(tester.element(destination))!.opaque, isTrue);
+      Future<void> backGesture(String method, [Object? arguments]) =>
+          messenger.handlePlatformMessage(
+            'flutter/backgesture',
+            const StandardMethodCodec().encodeMethodCall(
+              MethodCall(method, arguments),
+            ),
+            (_) {},
+          );
+      Map<String, Object?> backEvent(double progress) => {
+        'touchOffset': [progress * 200, 400.0],
+        'progress': progress,
+        'swipeEdge': 0,
+      };
+      await backGesture('startBackGesture', backEvent(0));
+      await backGesture('updateBackGestureProgress', backEvent(0.6));
+      await tester.pump();
+      expect(tester.getTopLeft(destination), isNot(rested));
+      await backGesture('cancelBackGesture');
+      await tester.pumpAndSettle();
+      expect(tester.getTopLeft(destination), rested);
       Navigator.of(tester.element(find.text('Your profile destination'))).pop();
       await tester.pumpAndSettle();
       expect(selected('Activity'), isTrue);
