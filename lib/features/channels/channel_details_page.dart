@@ -247,39 +247,30 @@ class ChannelDetailsPage extends HookConsumerWidget {
       resolvedChannel.id,
       previewMembers.map((member) => member.pubkey),
     );
-    // NIP-MA: the key the relay says signs this channel's member list. A
-    // settled metadata answer wins. While a newer read is pending or has
-    // failed, Riverpod still holds the previous answer, so the row uses the
-    // channel list instead (it changes first on a handoff or removal), then
-    // the opening snapshot if the list doesn't carry the channel.
-    final settledAuthority = regularChannel
+    // NIP-MA: the key the relay says signs this channel's member list. Take
+    // it from whichever kind:39000 is newer: the channel list's copy, which
+    // a refresh or a handoff while settings is open updates, or the one the
+    // conversation passed in, which may be newer than a directory entry or
+    // a remembered link. A newer removal wins too. Settings starts no
+    // metadata read of its own, and only the winning key rebuilds the row.
+    final authority = regularChannel
         ? ref.watch(
-            channelDetailsProvider(resolvedChannel.id).select(
-              (details) =>
-                  details.hasValue && !details.isLoading && !details.hasError
-                  ? (details.requireValue.membershipAuthority,)
-                  : null,
-            ),
-          )
-        : null;
-    final listedAuthority = regularChannel && settledAuthority == null
-        ? ref.watch(
-            channelsProvider.select((channels) {
-              for (final listed in channels.value ?? const <Channel>[]) {
-                if (listed.id == resolvedChannel.id) {
-                  return (listed.membershipAuthority,);
-                }
-              }
-              return null;
+            channelByIdProvider(resolvedChannel.id).select((listed) {
+              if (listed == null) return resolvedChannel.membershipAuthority;
+              final opened = resolvedChannel.metadataRevision;
+              final fromList = listed.metadataRevision;
+              final openedIsNewer =
+                  opened != null &&
+                  (fromList == null ||
+                      opened.createdAt > fromList.createdAt ||
+                      (opened.createdAt == fromList.createdAt &&
+                          opened.id.compareTo(fromList.id) < 0));
+              return openedIsNewer
+                  ? resolvedChannel.membershipAuthority
+                  : listed.membershipAuthority;
             }),
           )
         : null;
-    final authority = !regularChannel
-        ? null
-        : (settledAuthority ??
-                  listedAuthority ??
-                  (resolvedChannel.membershipAuthority,))
-              .$1;
     if (authority != null) requestLinkedProfiles(ref, {authority});
     final authorityLabel = authority == null
         ? null

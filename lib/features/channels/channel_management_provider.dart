@@ -346,6 +346,7 @@ ChannelDetails channelDetailsFromEvent(NostrEvent event) {
     ttlSeconds: data.ttlSeconds,
     ttlDeadline: data.ttlDeadline,
     membershipAuthority: data.membershipAuthority,
+    metadataRevision: (createdAt: event.createdAt, id: event.id),
   );
 }
 

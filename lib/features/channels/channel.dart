@@ -41,6 +41,12 @@ class Channel {
   /// See [ChannelData.membershipAuthority].
   final String? membershipAuthority;
 
+  /// The kind:39000 event this channel was read from: its own `created_at`
+  /// (not the channel's creation tag, which [createdAt] prefers) and id.
+  /// Orders two copies of the metadata, newest first and the lower id on a
+  /// tie. Kept in memory only: not saved by [toJson].
+  final ({int createdAt, String id})? metadataRevision;
+
   /// Metadata watched by the detail page. Stream activity belongs to the
   /// sidebar. Keep this record in sync with the fields above.
   Record get detailPageMetadata => (
@@ -89,6 +95,7 @@ class Channel {
     this.isUnlisted = false,
     this.joinsAsGuest = false,
     this.membershipAuthority,
+    this.metadataRevision,
   });
 
   factory Channel.fromJson(Map<String, dynamic> json) => Channel(
@@ -146,7 +153,7 @@ class Channel {
     'ttl_deadline': ttlDeadline?.toIso8601String(),
     'unlisted': isUnlisted,
     'joins_as_guest': joinsAsGuest,
-    'membership_authority': membershipAuthority,
+    'membership_authority': ?membershipAuthority,
   };
 
   bool get isEphemeral => ttlSeconds != null || ttlDeadline != null;
@@ -235,6 +242,7 @@ class Channel {
     isUnlisted: isUnlisted,
     joinsAsGuest: joinsAsGuest,
     membershipAuthority: details.membershipAuthority,
+    metadataRevision: details.metadataRevision,
   );
 
   Channel copyWith({
@@ -271,6 +279,7 @@ class Channel {
     isUnlisted: isUnlisted,
     joinsAsGuest: joinsAsGuest ?? this.joinsAsGuest,
     membershipAuthority: membershipAuthority,
+    metadataRevision: metadataRevision,
   );
 }
 
@@ -296,6 +305,9 @@ class ChannelDetails {
   /// See [ChannelData.membershipAuthority].
   final String? membershipAuthority;
 
+  /// See [Channel.metadataRevision]. Kept in memory only.
+  final ({int createdAt, String id})? metadataRevision;
+
   const ChannelDetails({
     required this.id,
     required this.name,
@@ -312,6 +324,7 @@ class ChannelDetails {
     this.ttlSeconds,
     this.ttlDeadline,
     this.membershipAuthority,
+    this.metadataRevision,
   });
 
   factory ChannelDetails.fromJson(Map<String, dynamic> json) => ChannelDetails(
@@ -352,5 +365,6 @@ class ChannelDetails {
     ttlSeconds: channel.ttlSeconds,
     ttlDeadline: channel.ttlDeadline,
     membershipAuthority: channel.membershipAuthority,
+    metadataRevision: channel.metadataRevision,
   );
 }

@@ -1115,9 +1115,8 @@ extension _ChannelsNotifierDirectory on ChannelsNotifier {
     }
   }
 
-  /// Invalidates cached details when a channel's name, identity, archive
-  /// state or membership authority changed from [previous]. Returns
-  /// [previous] by id.
+  /// Invalidates cached details when a channel's name, identity, or archive
+  /// state changed from [previous]. Returns [previous] by id.
   Map<String, Channel> _invalidateChangedDetails(
     List<Channel> channels,
     List<Channel>? previous,
@@ -1133,7 +1132,6 @@ extension _ChannelsNotifierDirectory on ChannelsNotifier {
           prev.channelType != channel.channelType ||
           prev.visibility != channel.visibility ||
           prev.createdBy != channel.createdBy ||
-          prev.membershipAuthority != channel.membershipAuthority ||
           !listEquals(prev.labels, channel.labels)) {
         _lifecycleRef.invalidate(channelDetailsProvider(channel.id));
       }
