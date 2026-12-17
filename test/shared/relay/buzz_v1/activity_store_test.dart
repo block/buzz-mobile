@@ -228,6 +228,38 @@ void main() {
     });
   });
 
+  test('eviction delegates ranking and breaks timestamp ties by key', () async {
+    String threadId(int i) => i.toRadixString(16).padLeft(64, '0');
+    for (var i = 0; i < maxActivitySavedRows; i++) {
+      relay.put(threadRow(threadId(i), 'c', at: i == 3000 ? 2999 : i));
+    }
+    final store = open();
+    await store.sync();
+    // Overflow across multiple deltas discards the oldest rows.
+    final previous = debugRunBuzzV1Decode;
+    addTearDown(() => debugRunBuzzV1Decode = previous);
+    var rankings = 0;
+    debugRunBuzzV1Decode = <T>(T Function() work) async {
+      if (T == List<String>) {
+        rankings++;
+        return previous(work);
+      }
+      return previous(work);
+    };
+    for (var i = 0; i < 6; i++) {
+      for (var j = 0; j < 500; j++) {
+        relay.put(channelRow('new-$i-$j', at: maxActivitySavedRows + i));
+      }
+      await store.sync();
+    }
+    expect(rankings, 1);
+    expect(store.state.rows, hasLength(maxActivitySavedRows));
+    expect(store.state.rows, contains('channel:new-5-499'));
+    // The 3,000 new rows split the tie at the eviction cutoff.
+    expect(store.state.rows, contains('thread:${threadId(2999)}'));
+    expect(store.state.rows, isNot(contains('thread:${threadId(3000)}')));
+  });
+
   test('a since page that removes many conversations from a long list costs '
       'a pass over the rows, not one per conversation', () async {
     for (var i = 0; i < maxActivitySavedRows; i++) {

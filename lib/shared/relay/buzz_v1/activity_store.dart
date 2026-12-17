@@ -101,24 +101,34 @@ class _ActivityList {
       rows[row.key] = row;
     }
     _dropThreads(page, removed);
-    // Match the saved list's order and amortize eviction across deltas.
-    if (rows.length > maxActivitySavedRows + maxActivitySavedRows ~/ 4) {
-      final ordered = rows.values.toList()
-        ..sort((a, b) {
-          final time = b.at.compareTo(a.at);
-          return time != 0 ? time : a.key.compareTo(b.key);
-        });
-      for (final row in ordered.skip(maxActivitySavedRows)) {
-        rows.remove(row.key);
-        removed.add(row.key);
-      }
-    }
     if (!keepMeta) {
       totals = page.totals ?? totals;
       marker = page.marker ?? marker;
     }
     return removed;
   }
+
+  /// Rank existing keys off the UI isolate without copying message previews.
+  /// Only an unpublished list is mutated across the await.
+  Future<void> trim(Set<String> removed) async {
+    if (rows.length <= maxActivitySavedRows + maxActivitySavedRows ~/ 4) return;
+    final evicted = await _oldestKeys([
+      for (final entry in rows.entries) (entry.key, entry.value.at),
+    ]);
+    for (final key in evicted) {
+      rows.remove(key);
+      removed.add(key);
+    }
+  }
+
+  static Future<List<String>> _oldestKeys(List<(String, int)> ranks) =>
+      runBuzzV1OffIsolate(() {
+        ranks.sort((a, b) {
+          final time = b.$2.compareTo(a.$2);
+          return time != 0 ? time : a.$1.compareTo(b.$1);
+        });
+        return ranks.skip(maxActivitySavedRows).map((r) => r.$1).toList();
+      });
 
   /// Drops the threads of the conversations [page] removes, adding their
   /// keys to [removed]: every one, for a conversation the page doesn't list
@@ -158,9 +168,9 @@ class _ActivityList {
   /// row or total did. A since read repeats rows changed in the 30 seconds
   /// before the marker, so the page is compared with the held rows first:
   /// one that changes nothing shares them, and a change copies them once.
-  ({_ActivityList list, ActivityChanges changes, bool changed}) after(
+  Future<({_ActivityList list, ActivityChanges changes, bool changed})> after(
     ActivityPage page,
-  ) {
+  ) async {
     final totals = page.totals ?? this.totals;
     final marker = page.marker ?? this.marker;
     final totalsChanged = !mapEquals(totals?.toWire(), this.totals?.toWire());
@@ -174,6 +184,7 @@ class _ActivityList {
     if (!mayChange) return same();
     final next = _ActivityList.of(Map.of(rows), totals: totals, marker: marker);
     final removed = next.apply(page, keepMeta: true);
+    await next.trim(removed);
     final upserts = [
       for (final row in page.rows)
         if (identical(next.rows[row.key], row) && rows[row.key] != row) row,
@@ -388,6 +399,7 @@ class ActivityStore extends ChangeNotifier {
       if (delta.reset) return _fill(dropped);
       list.apply(delta);
     }
+    await list.trim(<String>{});
     return list;
   }
 
