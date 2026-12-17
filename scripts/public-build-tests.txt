@@ -19,6 +19,7 @@ test/features/onboarding/known_communities_provider_test.dart
 test/features/onboarding/known_community_sync_integration_test.dart
 test/features/onboarding/known_community_sync_test.dart
 test/shared/hosted/builderlab_account_test.dart
+test/shared/hosted/identity_repair_journey_test.dart
 test/features/pairing/pairing_hosted_handoff_test.dart
 test/shared/agents/remote_agents_test.dart
 test/features/agents

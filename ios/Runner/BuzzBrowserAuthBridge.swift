@@ -59,13 +59,23 @@ final class BuzzBrowserAuthBridge: NSObject, ASWebAuthenticationPresentationCont
   }
 
   /// Builderlab login pages only: the public account's `/auth/native`, and a
-  /// tenant's CLI login on its own host for organization sign-in.
+  /// purpose-bound repair login, and a tenant's CLI login on its own host.
   static func allowsLogin(_ url: URL) -> Bool {
     guard url.scheme == "https", let host = url.host?.lowercased(),
       url.user == nil, url.password == nil, url.port == nil, url.fragment == nil
     else { return false }
     let publicHosts = ["app.builderlab.xyz", "app.builderlabstaging.xyz"]
-    if publicHosts.contains(host) { return url.path == "/auth/native" }
+    if publicHosts.contains(host) {
+      if url.path == "/auth/native" { return true }
+      guard url.path == "/api/goose/v1/auth/login",
+        let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems
+      else { return false }
+      let actions = items.filter { $0.name == "nostr_identity_action_id" }
+      guard actions.count == 1, let action = actions.first?.value else { return false }
+      return action.utf8.count == 36 && action.range(
+        of: "^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$", options: .regularExpression
+      ) != nil
+    }
     let tenant = ["builderlab.xyz", "builderlabstaging.xyz"].contains { domain in
       let label = host.dropLast(domain.count + 1)
       return host.hasSuffix(".\(domain)") && !label.isEmpty && !label.contains(".")

@@ -57,8 +57,9 @@ HostedFlow createHostedFlow(
   final browser = browserAuth ?? BrowserAuth();
   final store = AccountIdentityStore();
   late final HostedFlow flow;
+  final relayAuth = ref.read(hostedRelayAuthProvider);
   final admission = HostedAdmission(
-    relayAuth: ref.read(hostedRelayAuthProvider),
+    relayAuth: relayAuth,
     diagnostics: ref.read(diagnosticReporterProvider),
     account: account,
     store: store,
@@ -69,6 +70,7 @@ HostedFlow createHostedFlow(
     account: account,
     browser: browser,
     store: store,
+    activeRelay: () => ref.read(relayConfigProvider).baseUrl,
     identity: HostedIdentityService(account: account, store: store),
     captureAddedCommunity: () async {
       final storage = ref.read(communityStorageProvider);
@@ -156,6 +158,24 @@ HostedFlow createHostedFlow(
       }
     },
   );
+  void onUnboundSavedIdentity(String subject, String pubkey, String relay) {
+    unawaited(flow.offerReconnectRepair(subject, pubkey, relay));
+  }
+
+  void onIdentityBound(String subject, String pubkey) {
+    flow.identityBound(subject, pubkey);
+  }
+
+  relayAuth.onUnboundSavedIdentity = onUnboundSavedIdentity;
+  relayAuth.onIdentityBound = onIdentityBound;
+  // The repair route covers the normal provider-watching widgets. Keep this
+  // app-owner subscription active even while those widgets are paused.
+  final relayChanges = ref.container.listen(
+    relayConfigProvider.select((config) => config.baseUrl),
+    (_, relay) {
+      flow.activeRelayChanged(relay);
+    },
+  );
   void onCompleted() {
     if (flow.reconnecting && flow.stage == HostedFlowStage.complete) {
       unawaited(ref.read(relaySessionProvider.notifier).reconnect());
@@ -164,6 +184,13 @@ HostedFlow createHostedFlow(
 
   flow.addListener(onCompleted);
   ref.onDispose(() {
+    relayChanges.close();
+    if (relayAuth.onUnboundSavedIdentity == onUnboundSavedIdentity) {
+      relayAuth.onUnboundSavedIdentity = null;
+    }
+    if (relayAuth.onIdentityBound == onIdentityBound) {
+      relayAuth.onIdentityBound = null;
+    }
     flow.removeListener(onCompleted);
     flow.dispose();
     browser.dispose();

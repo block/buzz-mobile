@@ -32,6 +32,11 @@ class HostedReconnectBanner extends HookConsumerWidget {
     final signIn = active && auth.failure == AccountFailure.signedOut;
     final changeAccount = auth.failure == AccountFailure.denied;
     final clockHint = changeAccount ? auth.failureClockHint : null;
+    void retry() {
+      flow.retryRepairOffers();
+      unawaited(ref.read(relaySessionProvider.notifier).reconnect());
+    }
+
     return Stack(
       children: [
         ReconnectCapsule(
@@ -60,21 +65,15 @@ class HostedReconnectBanner extends HookConsumerWidget {
                       if (clockHint != null) Text(clockHintText(clockHint)),
                       if (changeAccount)
                         TextButton(
-                          onPressed: () => unawaited(
-                            ref.read(relaySessionProvider.notifier).reconnect(),
-                          ),
+                          onPressed: retry,
                           child: const Text('Retry'),
                         ),
                       TextButton(
-                        onPressed: () => unawaited(
-                          changeAccount
-                              ? flow.reconnectAccount(
-                                  changeAccount: changeAccount,
-                                )
-                              : ref
-                                    .read(relaySessionProvider.notifier)
-                                    .reconnect(),
-                        ),
+                        onPressed: changeAccount
+                            ? () => unawaited(
+                                flow.reconnectAccount(changeAccount: true),
+                              )
+                            : retry,
                         child: Text(
                           changeAccount ? 'Use a different account' : 'Retry',
                         ),

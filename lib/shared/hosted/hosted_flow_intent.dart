@@ -30,7 +30,10 @@ BuzzDeepLink? _decode(Map<String, String> intent) {
     ..remove('type')
     ..remove('import_identity')
     ..remove('paired_pubkey')
-    ..remove('paired_protection');
+    ..remove('paired_protection')
+    ..remove('repair_subject')
+    ..remove('repair_pubkey')
+    ..remove('repair_action_id');
   final host = switch (intent['type']) {
     'bind' => 'nostr-bind',
     'add' => 'add-community',

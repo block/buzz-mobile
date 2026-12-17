@@ -24,6 +24,89 @@ void main() {
   setUp(() => FlutterSecureStorage.setMockInitialValues({}));
 
   test(
+    'action failures are scoped to repair requests, never current',
+    () async {
+      var status = 200;
+      Map<String, dynamic>? sentBody;
+      final client = BuilderlabAccountClient(
+        httpClient: MockClient((request) async {
+          if (request.url.path.endsWith('/exchange')) {
+            return http.Response(
+              jsonEncode({
+                'session_credential': 'session',
+                'expires_at': expiry,
+              }),
+              200,
+            );
+          }
+          if (request.url.path.endsWith('/me')) {
+            return http.Response(
+              jsonEncode({'subject': 'owner', 'expires_at': expiry}),
+              200,
+            );
+          }
+          sentBody = jsonDecode(request.body) as Map<String, dynamic>;
+          return http.Response('{}', status);
+        }),
+      );
+      addTearDown(client.dispose);
+      await client.exchange(code: 'code', verifier: verifier);
+      for (final code in [428, 429]) {
+        status = code;
+        await expectLater(
+          client.currentIdentity(),
+          throwsA(AccountFailure.unavailable),
+        );
+        final verify = <String, dynamic>{
+          'challenge_id': 'example-challenge',
+          'nonce': 'example-nonce',
+          'signed_payload': 'example-signature',
+        };
+        await expectLater(
+          client.post('/v1/buzz/nostr-identities/verify', verify),
+          throwsA(AccountFailure.unavailable),
+        );
+        await expectLater(
+          client.verifyIdentityAction(verify, expectedSubject: 'owner'),
+          throwsA(
+            code == 428
+                ? AccountFailure.identityActionRequired
+                : AccountFailure.rateLimited,
+          ),
+        );
+        expect(sentBody, verify);
+        for (final route in [
+          'challenge',
+          'repair-eligibility',
+          'actions/start',
+          'actions/status',
+        ]) {
+          for (final repair in [false, true]) {
+            final action =
+                route == 'repair-eligibility' ||
+                route.startsWith('actions/') ||
+                repair;
+            await expectLater(
+              client.post('/v1/buzz/nostr-identities/$route', {
+                if (repair && route == 'challenge')
+                  'nostr_identity_action_id':
+                      '12345678-1234-1234-1234-123456789012',
+              }),
+              throwsA(
+                action
+                    ? code == 428
+                          ? AccountFailure.identityActionRequired
+                          : AccountFailure.rateLimited
+                    : AccountFailure.unavailable,
+              ),
+            );
+          }
+        }
+      }
+    },
+  );
+
+  test(
     'same-subject setup completion resumes a parked account removal',
     () async {
       var needsSetup = true;
