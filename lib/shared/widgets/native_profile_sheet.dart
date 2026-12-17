@@ -160,7 +160,8 @@ Future<T?> showNativeProfileSheet<T>({
     ),
   );
   final route = _ProfileRoute<T>(
-    pageBuilder: (_, _, _) => centered ? ProfileWorkspace.viewport(page) : page,
+    pageBuilder: (_, _, _) =>
+        centered ? ProfileWorkspace.viewport<T>(page) : page,
   );
   _channel.setMethodCallHandler((call) async {
     final args = call.arguments as Map;

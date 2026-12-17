@@ -234,8 +234,7 @@ class UserProfileSheet extends HookConsumerWidget {
     // Watch cached profile, presence, and user status.
     final profile = pk == null
         ? null
-        : ref.watch(userCacheProvider.select((cache) => cache[pk])) ??
-              ref.read(userCacheProvider.notifier).get(pk);
+        : ref.watch(userCacheProvider.select((cache) => cache[pk]));
     // A name only a background lookup cached still gets its verified name.
     final users = ref.read(userCacheProvider.notifier);
     if (pk != null && users.needsSeenTracking(pk)) users.trackSeen([pk]);
@@ -286,7 +285,7 @@ class UserProfileSheet extends HookConsumerWidget {
         ? null
         : opener != null
         ? ref.watch(opener)
-        : watchIdentityNames(ref, {pk});
+        : watchIdentityNames(ref, {pk}, preloaded: {pk});
     final displayName = pk == null
         ? rosterName ?? '?'
         : identityNames!.labelFor(pk);

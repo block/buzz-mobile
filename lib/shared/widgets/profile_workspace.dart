@@ -28,25 +28,27 @@ class ProfileWorkspace extends StatelessWidget {
     if (_coveredWindow.value?.id == id) _coveredWindow.value = null;
   }
 
-  static Widget viewport(Widget child) => _ProfileViewport(child: child);
+  static Widget viewport<T>(Widget child) => _ProfileViewport<T>(child: child);
+
+  static bool inViewport(BuildContext context) =>
+      context.getInheritedWidgetOfExactType<_WorkspaceSize>()?.profile ?? false;
 
   // Pane-local MediaQuery sizes cannot identify the full workspace.
   static Size windowSizeOf(BuildContext context) {
-    final held = heldSizeOf(context);
+    final held = context
+        .dependOnInheritedWidgetOfExactType<_WorkspaceSize>()
+        ?.size;
     if (held != null) return held;
     final view = View.of(context);
     return view.physicalSize / view.devicePixelRatio;
   }
-
-  static Size? heldSizeOf(BuildContext context) =>
-      context.dependOnInheritedWidgetOfExactType<_WorkspaceSize>()?.size;
 
   @override
   Widget build(BuildContext context) => ValueListenableBuilder(
     valueListenable: _coveredWindow,
     child: child,
     builder: (context, window, child) => _WorkspaceSize(
-      size: window?.media.size,
+      size: window?.media.size ?? MediaQuery.sizeOf(context),
       child: MediaQuery(
         data: window?.media ?? MediaQuery.of(context),
         child: _SizedViewport(size: window?.size, child: child!),

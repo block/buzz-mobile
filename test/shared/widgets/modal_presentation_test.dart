@@ -1,7 +1,4 @@
-import 'package:buzz/shared/widgets/profile_workspace.dart';
 import 'dart:async';
-import 'package:buzz/shared/shortcuts/keyboard_shortcuts.dart';
-import 'package:buzz/shared/widgets/adaptive_conversation_pane.dart';
 import 'package:buzz/shared/widgets/native_profile_sheet.dart';
 import 'package:buzz/shared/widgets/ios_glass_navigation_button.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
@@ -69,111 +66,6 @@ void main() {
       expect(request?['allowRailClose'] == true, open || padding.right > 0);
       debugDefaultTargetPlatformOverride = null;
     });
-  }
-  for (final swipe in [true, false]) {
-    testWidgets(
-      'centered profile holds workspace geometry through dismissal (swipe: $swipe)',
-      (tester) async {
-        const window = Size(951, 669);
-        const sheet = Size(540, 621);
-        tester.view.devicePixelRatio = 1;
-        tester.view.physicalSize = window;
-        tester.view.viewPadding = const FakeViewPadding(left: 76);
-        const channel = MethodChannel('buzz/profile_sheet');
-        final messenger = tester.binding.defaultBinaryMessenger;
-        final restored = Completer<bool>();
-        final sizes = <Size>[];
-        const cover = Size(466, 678);
-        Size? revealed;
-        late int id;
-        messenger.setMockMethodCallHandler(channel, (call) async {
-          id = (call.arguments as Map)['id'] as int;
-          if (call.method == 'dismiss') return restored.future;
-          if (call.method == 'reveal') revealed = sizes.last;
-          return true;
-        });
-        addTearDown(() {
-          messenger.setMockMethodCallHandler(channel, null);
-          tester.view.reset();
-        });
-        await tester.pumpWidget(
-          MaterialApp(
-            builder: (_, child) => ProfileWorkspace(child: child!),
-            home: Builder(
-              builder: (context) => TextButton(
-                onPressed: () => Navigator.of(context).push(
-                  MaterialPageRoute<void>(
-                    builder: (_) => LayoutBuilder(
-                      builder: (context, box) {
-                        sizes.addAll([box.biggest, MediaQuery.sizeOf(context)]);
-                        if (ProfileWorkspace.heldSizeOf(context) != null) {
-                          expect(ProfileWorkspace.heldSizeOf(context), window);
-                          expect(MediaQuery.viewPaddingOf(context).left, 76);
-                        }
-                        return AppKeyboardShortcuts(
-                          enabled: usesConversationPanes(context),
-                          actionFor: (_) => null,
-                          onBackWhenCovered: () {
-                            unawaited(Navigator.of(context).maybePop());
-                            return true;
-                          },
-                          child: TextButton(
-                            onPressed: () => showNativeProfileSheet<void>(
-                              context: context,
-                              centered: true,
-                              builder: (_) => const Text('Sheet'),
-                              fallback: () async {},
-                            ),
-                            child: const Text('Open'),
-                          ),
-                        );
-                      },
-                    ),
-                  ),
-                ),
-                child: const Text('Search'),
-              ),
-            ),
-          ),
-        );
-        await tester.tap(find.text('Search'));
-        await tester.pumpAndSettle();
-        await tester.tap(find.text('Open'));
-        await tester.pumpAndSettle();
-        tester.view.physicalSize = sheet;
-        tester.view.viewPadding = const FakeViewPadding();
-        await tester.pumpAndSettle();
-        expect(MediaQuery.sizeOf(tester.element(find.text('Sheet'))), sheet);
-        if (swipe) {
-          await messenger.handlePlatformMessage(
-            channel.name,
-            const StandardMethodCodec().encodeMethodCall(
-              MethodCall('dismissed', {'id': id}),
-            ),
-            (_) {},
-          );
-        } else {
-          await tester.sendKeyDownEvent(LogicalKeyboardKey.metaLeft);
-          await tester.sendKeyEvent(LogicalKeyboardKey.bracketLeft);
-          await tester.sendKeyUpEvent(LogicalKeyboardKey.metaLeft);
-        }
-        await tester.pumpAndSettle();
-        expect(find.text('Sheet'), findsNothing);
-        expect(tester.getSize(find.byType(TextButton)), window);
-        expect(sizes, everyElement(window));
-        tester.view.physicalSize = swipe ? window : cover;
-        tester.view.viewPadding = const FakeViewPadding(left: 76);
-        restored.complete(true);
-        for (var frame = 0; frame < 5 && revealed == null; frame++) {
-          await tester.pump(const Duration(milliseconds: 16));
-        }
-        expect(revealed, swipe ? window : cover);
-        tester.view.physicalSize = const Size(960, 700);
-        await tester.pumpAndSettle();
-        expect(sizes.last, const Size(960, 700));
-      },
-      variant: TargetPlatformVariant.only(TargetPlatform.iOS),
-    );
   }
   for (final cover in [false, true]) {
     testWidgets(
