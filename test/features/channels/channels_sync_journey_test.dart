@@ -1,5 +1,7 @@
 import 'dart:convert';
 
+import 'package:buzz/features/channels/channel_mutes/channel_mutes_provider.dart';
+import 'package:buzz/features/channels/channel_mutes/channel_mutes_storage.dart';
 import 'package:buzz/features/channels/channels_provider.dart';
 import 'package:buzz/features/channels/channel_unread.dart';
 import 'package:buzz/shared/read_state/read_state_provider.dart';
@@ -23,6 +25,88 @@ const _dm = '44444444-4444-4444-8444-444444444444';
 
 void main() {
   final binding = TestWidgetsFlutterBinding.ensureInitialized();
+
+  for (final hasPost in [false, true]) {
+    test('carry recovers only the unmuted channel (post: $hasPost)', () async {
+      SharedPreferences.setMockInitialValues({});
+      final prefs = await SharedPreferences.getInstance();
+      fakeAsync((async) {
+        final relay = FakeRelay();
+        final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+        relay.seed([
+          for (final id in [_channel, _added]) ...[
+            relay.sign(
+              kind: 39002,
+              tags: [
+                ['d', id],
+                ['p', relay.pubkey],
+              ],
+            ),
+            relay.sign(
+              kind: 39000,
+              tags: [
+                ['d', id],
+                ['name', id],
+                ['t', 'stream'],
+                ['public'],
+              ],
+            ),
+          ],
+          if (hasPost)
+            relay.sign(
+              kind: 9,
+              createdAt: now - 5,
+              content: 'hello',
+              tags: [
+                ['h', _channel],
+              ],
+            ),
+        ]);
+        final container = ProviderContainer(
+          overrides: [
+            ...relay.overrides,
+            channelMutesProvider.overrideWith(_Mutes.new),
+            savedPrefsProvider.overrideWithValue(prefs),
+          ],
+        );
+        addTearDown(container.dispose);
+        final mutes = container.read(channelMutesProvider.notifier);
+        container.read(readStateProvider);
+        async.elapse(const Duration(milliseconds: 100));
+        container
+            .read(readStateProvider.notifier)
+            .markContextRead(_channel, now - 10);
+        mutes.muteChannel(_channel);
+        expect(
+          mutedChannelIdsOf(container.read(channelMutesProvider)),
+          contains(_channel),
+        );
+        container.listen(channelsProvider, (_, _) {});
+        async.elapse(const Duration(seconds: 1));
+        final list = container.read(channelsProvider.notifier);
+        expect(list.carryHistoryReady, isTrue);
+        expect(list.hasCompleteUnreadWindow(_added), isTrue);
+        final before = relay.queries.length;
+        mutes.unmuteChannel(_channel);
+        expect(list.carryHistoryReady, isFalse);
+        async.elapse(const Duration(seconds: 1));
+        expect(list.carryHistoryReady, isTrue);
+        expect(list.hasCompleteUnreadWindow(_added), isTrue);
+        final filters = relay.queries.skip(before).expand((batch) => batch);
+        expect(
+          filters.where((f) => f['kinds']?.contains(39002) == true),
+          isEmpty,
+        );
+        expect(
+          [
+            for (final f in filters)
+              if (f['kinds']?.contains(9) == true) ...f['#h'],
+          ],
+          [_channel],
+        );
+      });
+    });
+  }
 
   test('while open, the channel list is read again soon after a live event '
       'says it changed, and only then', () async {
@@ -868,4 +952,20 @@ void main() {
       });
     },
   );
+}
+
+class _Mutes extends ChannelMutesNotifier {
+  @override
+  ChannelMutesState build() =>
+      const ChannelMutesState(isReady: true, relayLoaded: true);
+  @override
+  void muteChannel(String channelId) => state = ChannelMutesState(
+    isReady: true,
+    relayLoaded: true,
+    store: ChannelMuteStore(
+      channels: {channelId: const ChannelMuteEntry(muted: true, updatedAt: 1)},
+    ),
+  );
+  @override
+  void unmuteChannel(String channelId) => state = build();
 }

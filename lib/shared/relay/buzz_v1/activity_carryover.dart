@@ -189,7 +189,8 @@ class ActivityCarryover {
   /// step lists the mutes afresh each pass, as they can change here during
   /// a backoff, and leaves these out. A mute's operands are the same each
   /// time.
-  final _mutesKnown = <String>{};
+  final _mutesKnown = <String, bool>{};
+  Set<String>? _mutesAtSave;
 
   /// The carries whose outcome isn't known yet: null until first listed,
   /// then only what is left, as what NIP-RS shows is read once. The app
@@ -232,29 +233,47 @@ class ActivityCarryover {
 
   /// One pass. Null when the carryover settled.
   Future<_Stop?> _move() async {
-    final muted = _readyMutes;
+    var muted = _readyMutes;
     if (muted == null) return _Stop.waiting;
-    if (!_store.mutesMoved) {
+    // Only reverse a mute this migration wrote. Another device's existing
+    // relay mute is not evidence that this device should clear it.
+    var rounds = 0;
+    while (!_store.mutesMoved ||
+        (_mutesAtSave != null && !setEquals(_mutesAtSave, muted))) {
+      if (++rounds > _attempts) return _Stop.unknown;
+      final desired = Set<String>.of(muted!);
       final mutes = [
-        for (final intent in muteIntents(muted, _store.state.rows))
-          if (!_mutesKnown.contains(intent.channelId)) intent,
+        for (final intent in muteIntents(desired, _store.state.rows))
+          if (_mutesKnown[intent.channelId] != true) intent,
+        for (final entry in _mutesKnown.entries)
+          if (entry.value && !desired.contains(entry.key))
+            ReadIntent.setState(entry.key, muted: false),
       ];
       final left = await _settle(mutes);
       final unknown = {for (final intent in left) intent.channelId};
-      _mutesKnown.addAll([
-        for (final intent in mutes)
-          if (!unknown.contains(intent.channelId)) intent.channelId,
-      ]);
+      for (final intent in mutes) {
+        if (!unknown.contains(intent.channelId)) {
+          _mutesKnown[intent.channelId] = intent.muted!;
+        }
+      }
       if (_closed) return _Stop.waiting;
-      if (left.isNotEmpty || !await _store.settleMutes()) return _Stop.unknown;
+      if (left.isNotEmpty) return _Stop.unknown;
+      final latest = _source.muted();
+      if (!setEquals(desired, latest)) {
+        muted = _readyMutes;
+        if (muted == null) return _Stop.waiting;
+        continue;
+      }
+      _mutesAtSave = desired;
+      if (!await _store.settleMutes()) return _Stop.unknown;
+      muted = _readyMutes;
+      if (muted == null) return _Stop.waiting;
     }
-    // NIP-RS may have started reloading while the mutes went out.
-    if (!_settled.value) return _Stop.waiting;
     if (!_source.confirmed) return _Stop.waiting;
     if (_carriesLeft == null && !_evidenceReady()) return _Stop.evidence;
     final carries = _carriesLeft ??= carryIntents(
       _source.inputs(),
-      muted,
+      muted!,
       _store.state.rows,
     );
     final left = _carriesLeft = await _settle(carries);

@@ -41,6 +41,8 @@ part 'huddle_creation_receipts.dart';
 part 'channel_lookup.dart';
 part 'channel_unread_deletions.dart';
 part 'channel_unread_catch_up.dart';
+part 'channel_carry_readiness.dart';
+part 'channel_catch_up_pages.dart';
 part 'channel_snapshot.dart';
 part 'channel_member_snapshots.dart';
 part 'channels_provider_lifecycle.dart';
@@ -163,6 +165,7 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
   bool _hasAuthoritativeMemberships = false;
   bool _visibilityConfirmed = false;
   Set<String>? _catchUpMutes;
+  _ChannelRefreshFence? _carryFence;
   Map<String, NostrEvent> _directoryMetas = const {};
   // The scope and read times of [_directoryMetas]; a switch resets them.
   final _savedDirectory = _SavedDirectory();
@@ -272,6 +275,7 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
       _hasAuthoritativeMemberships = false;
       _visibilityConfirmed = false;
       _catchUpMutes = null;
+      _carryFence = null;
       _directoryMetas = const {};
       _savedDirectory.reset();
       _hiddenDmIds = const {};

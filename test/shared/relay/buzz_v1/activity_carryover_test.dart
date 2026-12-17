@@ -332,6 +332,45 @@ void main() {
     expect(run.store.carried, isTrue);
   });
 
+  for (final duringSave in [false, true]) {
+    test(
+      'unmute during ${duringSave ? "flag save" : "mute POST"} precedes unread carry',
+      () async {
+        relay
+          ..put(channelRow('general', at: 1))
+          ..put(channelRow('other', at: 1));
+        final source = _Source(mutes: {'general'}, channels: [unreadGeneral]);
+        final run = start(source);
+        await run.store.sync();
+        final hold = Completer<void>();
+        if (duringSave) {
+          flags.saving = hold.future;
+        } else {
+          relay.hold = hold;
+        }
+        final marked = run.store.send([
+          ReadIntent.markThrough('general', hex('1')),
+        ]);
+        final pass = run.carryover.run();
+        await pumpEventQueue();
+        expect(posts(), [
+          [mute('general')],
+        ]);
+        source.mutes = {'other'};
+        relay.hold = null;
+        hold.complete();
+        await pass;
+        expect(await marked, [IntentOutcome.applied]);
+        expect(posts(), [
+          [mute('general')],
+          [mute('other'), mute('general', muted: false)],
+          [carry('general')],
+          [markThrough('general')],
+        ]);
+      },
+    );
+  }
+
   test('NIP-RS reloading after the mutes moved holds the carries until it '
       'settles again', () async {
     relay.put(channelRow('general', at: 1, unread: true));

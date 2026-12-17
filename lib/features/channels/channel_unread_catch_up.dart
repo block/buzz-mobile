@@ -23,33 +23,6 @@ class _HistoryStatus extends Notifier<bool> {
   void setIncomplete(bool value) => state = value;
 }
 
-/// What the relay unread carryover reads of the channel list.
-extension ChannelCarryReadiness on ChannelsNotifier {
-  /// A complete membership read has committed for this relay and identity,
-  /// so the list is the person's membership, not only a saved copy.
-  bool get membershipsConfirmed => _hasAuthoritativeMemberships;
-
-  bool get carryRosterReady => membershipsConfirmed && _visibilityConfirmed;
-
-  // Catch-up can discard muted posts. Re-read after an unmute before
-  // recording a permanent decision about which channels were unread.
-  bool get carryHistoryReady {
-    if (!unreadCatchUpSettled) return false;
-    final previous = _catchUpMutes;
-    if (previous == null) return false;
-    final current = _mutedChannelIds();
-    if (previous.every(current.contains)) return true;
-    _catchUpMutes = null;
-    _retryUnreadCatchUp();
-    return false;
-  }
-
-  /// The unread catch-up for the current live subscriptions has finished.
-  /// It may have hit a gap: see [unreadHistoryIncompleteProvider].
-  bool get unreadCatchUpSettled =>
-      _settledUnreadGeneration == _subscriptionVersion;
-}
-
 typedef _UnreadWindow = ({
   int generation,
   int sentAt,
@@ -117,92 +90,6 @@ extension _UnreadCatchUp on ChannelsNotifier {
     return window.baseline <= (readAt ?? -1) + 1;
   }
 
-  /// Writes what this catch-up read into the saved channel pages it extends,
-  /// so a channel opened after a reconnect shows its newest messages before
-  /// its relay history loads.
-  ///
-  /// A channel's read counts only when it is whole: its filters did not fail
-  /// and neither hit [_unreadCatchUpLimit]. It starts a run of such reads, or
-  /// continues the previous run when it began early enough to cover whatever
-  /// the relay stored since that read was sent. A read with new messages
-  /// continues the run only once its page holds them. The store then merges
-  /// a read into the page of its channel only if the run reaches back to the
-  /// page's newest message; with a gap the page stays as saved. [deletedIds]
-  /// never reach a page, which already drops the targets of deletions it
-  /// observes.
-  void _extendSavedPages(
-    List<NostrEvent> events,
-    Map<String, Channel> channelById,
-    Map<String, int> sinceByChannel,
-    Set<String> failedChannelIds,
-    int sentAt,
-    SavedMessageScope? scopeAtStart,
-    Set<String> deletedIds,
-  ) {
-    // The identity the response belongs to, not whichever is active now.
-    final scope = _lifecycleRef.read(savedMessageScopeProvider);
-    if (scope == null || scope != scopeAtStart) return;
-    final coverage = _lifecycleRef.read(_catchUpCoverageProvider);
-    coverage.removeWhere((id, _) => !channelById.containsKey(id));
-    final messages = <String, List<NostrEvent>>{};
-    final deletionCounts = <String, int>{};
-    for (final event in events) {
-      final channelId = event.channelId;
-      if (channelId == null || !channelById.containsKey(channelId)) continue;
-      if (EventKind.channelMessageEventKinds.contains(event.kind)) {
-        messages.putIfAbsent(channelId, () => []).add(event);
-      } else if (event.kind == EventKind.deletion ||
-          event.kind == EventKind.nip29DeleteEvent) {
-        deletionCounts.update(channelId, (n) => n + 1, ifAbsent: () => 1);
-      }
-    }
-    final windows = <String, SavedCatchUpWindow>{};
-    final pending = <String, _CatchUpCoverage>{};
-    for (final channelId in channelById.keys) {
-      final window = messages[channelId] ?? const <NostrEvent>[];
-      final previous = coverage.remove(channelId);
-      if (failedChannelIds.contains(channelId) ||
-          window.length >= _unreadCatchUpLimit ||
-          (deletionCounts[channelId] ?? 0) >= _unreadCatchUpLimit) {
-        continue;
-      }
-      final since = sinceByChannel[channelId]!;
-      final from =
-          previous != null &&
-              since <= previous.sentAt - relayCrossDeviceSkewSeconds
-          ? min(previous.from, since)
-          : since;
-      final fresh = [
-        for (final event in window)
-          if (!deletedIds.contains(event.id) &&
-              !_unscopedUnreadDeletedIds.contains(event.id) &&
-              _unreadDeletedIdsByChannel[channelId]?.contains(event.id) != true)
-            event,
-      ];
-      if (fresh.isEmpty) {
-        coverage[channelId] = (from: from, sentAt: sentAt);
-      } else {
-        // Recorded once the page holds the window: coverage of messages that
-        // never reached the page would join a later window across them.
-        windows[channelId] = (coveredFrom: from, events: fresh);
-        pending[channelId] = (from: from, sentAt: sentAt);
-      }
-    }
-    if (windows.isEmpty) return;
-    unawaited(
-      _lifecycleRef
-          .read(savedMessageStoreProvider)
-          .mergeCatchUp(scope, windows)
-          .then((incorporated) {
-            // A map left behind by an identity or community change is unused.
-            for (final channelId in incorporated) {
-              // A later catch-up's own record is newer.
-              coverage.putIfAbsent(channelId, () => pending[channelId]!);
-            }
-          }),
-    );
-  }
-
   void _notifyUnreadReadinessChanged() {
     final previous = _unreadReadinessChanged;
     _unreadReadinessChanged = Completer<void>();
@@ -225,32 +112,43 @@ extension _UnreadCatchUp on ChannelsNotifier {
   Future<void> _catchUpUnreadEvents(
     List<Channel> channels,
     _ChannelRefreshFence fence,
-    int subscriptionGeneration,
-  ) async {
+    int subscriptionGeneration, {
+    Set<String>? only,
+  }) async {
     if (!_lifecycleRef.mounted) return;
     // A catch-up that misses channels is retried, as a list read.
     var incomplete = false;
+    var mutedAtStart = const <String>{};
     _settledUnreadGeneration = null;
     var catchUpChannelIds = const <String>{};
     try {
       _catchUpMutes = null;
       // Before any read that can throw, so a failed setup marks them unknown.
-      final activeChannels = [
+      _carryFence = fence;
+      final roster = [
         for (final channel in channels)
           if (channel.isMember && !channel.isArchived) channel,
       ];
+      final members = {for (final c in roster) c.id};
+      final activeChannels = only == null
+          ? roster
+          : [
+              for (final c in roster)
+                if (only.contains(c.id)) c,
+            ];
       final channelById = {
         for (final channel in activeChannels) channel.id: channel,
       };
       catchUpChannelIds = channelById.keys.toSet();
-      _completeWindows.removeWhere((id, _) => !channelById.containsKey(id));
-      _mutedSkips.removeWhere((id, _) => !channelById.containsKey(id));
-      _unreadOverflows.removeWhere((id, _) => !channelById.containsKey(id));
+      _completeWindows.removeWhere((id, _) => !members.contains(id));
+      _mutedSkips.removeWhere((id, _) => !members.contains(id));
+      _unreadOverflows.removeWhere((id, _) => !members.contains(id));
       final myPk = _lifecycleRef.read(myPubkeyProvider);
       if (myPk == null) return;
 
       final session = _lifecycleRef.read(relaySessionProvider.notifier);
       final mutedChannelIds = _mutedChannelIds();
+      mutedAtStart = mutedChannelIds;
       _catchUpMutes = mutedChannelIds;
       final mutedSkipsAtStart = Map.of(_mutedSkips);
       final overflowsAtStart = Map.of(_unreadOverflows);
@@ -404,6 +302,7 @@ extension _UnreadCatchUp on ChannelsNotifier {
         requestedAt,
         savedScopeAtStart,
         {...batchDeletedIds, ...headDeletedIds},
+        members,
       );
 
       final me = myPk.toLowerCase();
@@ -574,7 +473,7 @@ extension _UnreadCatchUp on ChannelsNotifier {
         _recoverHomeThreadRoots(
           session,
           events,
-          channelById,
+          {for (final c in roster) c.id: c},
           readAtByChannel,
           myPk,
           fence,
@@ -617,7 +516,25 @@ extension _UnreadCatchUp on ChannelsNotifier {
         _settledUnreadGeneration = subscriptionGeneration;
         _notifyUnreadReadinessChanged();
         if (incomplete) {
-          _unreadCatchUpRetry.schedule(_retryUnreadCatchUp);
+          _unreadCatchUpRetry.schedule(
+            only == null
+                ? _retryUnreadCatchUp
+                : () {
+                    if (!_lifecycleRef.mounted ||
+                        _isCatchUpRetired(fence, subscriptionGeneration)) {
+                      return;
+                    }
+                    _unreadCatchUp = _catchUpUnreadEvents(
+                      channels,
+                      fence,
+                      subscriptionGeneration,
+                      only: only.union(
+                        mutedAtStart.difference(_mutedChannelIds()),
+                      ),
+                    );
+                    unawaited(_unreadCatchUp);
+                  },
+          );
         } else {
           _unreadCatchUpRetry.cancel();
         }

@@ -9,6 +9,7 @@ class MemoryActivityStorage implements ActivityStorage {
 
   SavedActivity? saved;
   int saves = 0;
+  Future<void>? saving;
   bool closed = false;
 
   /// What each save said changed, null for a whole list, oldest first.
@@ -40,6 +41,7 @@ class MemoryActivityFlagStorage implements ActivityFlagStorage {
   /// Null reads as flags that can't be read.
   ActivityFlags? flags;
   int saves = 0;
+  Future<void>? saving;
 
   /// A write of flags this says true for fails: nothing is kept.
   bool Function(ActivityFlags value)? failSaves;
@@ -49,6 +51,7 @@ class MemoryActivityFlagStorage implements ActivityFlagStorage {
 
   @override
   Future<bool> save(ActivityFlags value) async {
+    if (saving case final wait?) await wait;
     if (failSaves?.call(value) ?? false) return false;
     flags = value;
     saves++;
