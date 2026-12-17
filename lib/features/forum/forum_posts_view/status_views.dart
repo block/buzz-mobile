@@ -114,8 +114,8 @@ class _StatusBanner extends StatelessWidget {
 /// the text size in use, and shows none of them. Its height is the tallest
 /// banner's, so at the end of the list the last post is clear of whichever
 /// banner shows, however far its text wraps.
-class _StatusRoom extends StatelessWidget {
-  const _StatusRoom({required this.showsNewPost});
+class _StatusBannerSpacer extends StatelessWidget {
+  const _StatusBannerSpacer({required this.showsNewPost});
 
   /// Whether the New post button shows, which narrows the banner.
   final bool showsNewPost;

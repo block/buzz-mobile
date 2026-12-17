@@ -60,7 +60,7 @@ class _PostList extends ConsumerWidget {
               return ValueListenableBuilder(
                 key: _statusRoomKey,
                 valueListenable: composing,
-                builder: (context, composing, _) => _StatusRoom(
+                builder: (context, composing, _) => _StatusBannerSpacer(
                   showsNewPost: _showsNewPost(
                     isMember: isMember,
                     isArchived: isArchived,
