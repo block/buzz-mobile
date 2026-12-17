@@ -16,8 +16,8 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../helpers/fake_relay.dart';
 
-// Exercises the channel page after a connection has been in progress for more
-// than two seconds, on the iOS layout. The test runs the app's forum and
+// Exercises the channel page's iOS layout after a connection has been in
+// progress for more than two seconds. The tests run the app's forum and
 // channel message providers with a fake relay, mock preferences and a fixed
 // resumed app lifecycle.
 
