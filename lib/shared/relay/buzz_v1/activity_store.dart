@@ -15,8 +15,8 @@ import 'activity_storage.dart';
 export 'activity_storage.dart';
 
 /// `empty`: never loaded. `stale`: the last read failed; the rows held are
-/// the last good ones.
-enum ActivityStatus { empty, loading, ready, stale }
+/// the last good ones. `failed`: the first read failed without cached rows.
+enum ActivityStatus { empty, loading, ready, stale, failed }
 
 @immutable
 class ActivityState {
@@ -552,7 +552,7 @@ class ActivityStore extends ChangeNotifier {
 
   void _failed(Object error) {
     final known = _list.rows.isNotEmpty || _list.marker != null;
-    _status = known ? ActivityStatus.stale : ActivityStatus.empty;
+    _status = known ? ActivityStatus.stale : ActivityStatus.failed;
     // A refusal sets no wait, even with `Retry-After`, and settles only
     // what the refused read was to cover. A refresh asked since (a write
     // that applied while it was out) is still owed: after the relay's own
