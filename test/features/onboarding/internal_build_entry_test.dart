@@ -68,10 +68,6 @@ void main() {
       await harness.settle();
       await harness.open();
       expect(await harness.saved(), isEmpty);
-      expect(harness.outcomes.map((e) => e.stage), [
-        SignInStage.started,
-        SignInStage.joining,
-      ]);
       final cancelled = harness.probes.single.community;
       expect(tenant.bound, cancelled.pubkey);
       await harness.signIn();
@@ -317,6 +313,7 @@ void main() {
       // A report names the key the account had bound by then, including one
       // a first join's assertion bound. Until the lookup answers, no member.
       for (final failure in harness.reports) {
+        expect(failure.subject, 'member');
         expect(
           failure.pubkey,
           failure.step == OrganizationJoinStep.identityLookup
@@ -324,16 +321,6 @@ void main() {
               : tenant.bound,
         );
       }
-      expect(harness.outcomes.map((e) => e.stage), [
-        SignInStage.started,
-        SignInStage.joining,
-        row.expectedError == null ? SignInStage.succeeded : SignInStage.failed,
-      ]);
-      expect(harness.outcomes.map((e) => e.subject), [
-        null,
-        'member',
-        'member',
-      ]);
       if (row.expectedError != null) {
         expect(find.text(row.expectedError!), findsOneWidget);
         expect(harness.probes, isEmpty);
@@ -352,52 +339,72 @@ void main() {
     }, skip: skip);
   }
 
-  testWidgets(
-    'browser failure stays anonymous and a missing product is attributed after exchange',
-    (tester) async {
-      FlutterSecureStorage.setMockInitialValues({});
-      final tenant = _Tenant()
-        ..browserError = 'unavailable'
-        ..identityStatus = 403
-        ..products = ['BUILDERLAB_PRODUCT_BUILDERLAB'];
-      final harness = _Harness(tester, tenant);
-      await harness.open();
-      await harness.signIn();
-      expect(harness.outcomes.last, (
-        stage: SignInStage.failed,
-        subject: null,
-        step: 'sso',
-        cause: 'browser-unavailable',
-      ));
-      tenant.browserError = null;
-      await harness.signIn();
-      expect(harness.outcomes.last, (
-        stage: SignInStage.failed,
-        subject: 'member',
-        step: 'identityLookup',
-        cause: 'account.denied.http403.buzzNotListed',
-      ));
-    },
-    skip: skip,
-  );
-  testWidgets(
-    'setup required preserves the identity refusal as a counted outcome',
-    (tester) async {
-      FlutterSecureStorage.setMockInitialValues({});
-      final tenant = _Tenant()
-        ..needsDetails = true
-        ..identityStatus = 403;
-      final harness = _Harness(tester, tenant);
-      await harness.open();
-      await harness.signIn();
-      expect(
-        harness.outcomes.last.cause,
-        'account.denied.http403.setupRequired',
-      );
-      expect(harness.reports, isEmpty);
-    },
-    skip: skip,
-  );
+  testWidgets('missing product is attributed to the verified account', (
+    tester,
+  ) async {
+    FlutterSecureStorage.setMockInitialValues({});
+    final tenant = _Tenant()
+      ..identityStatus = 403
+      ..products = ['BUILDERLAB_PRODUCT_BUILDERLAB'];
+    final harness = _Harness(tester, tenant);
+    await harness.open();
+    await harness.signIn();
+    final failure = harness.reports.single;
+    expect(failure.subject, 'member');
+    expect(failure.cause, 'account.denied.http403.buzzNotListed');
+  }, skip: skip);
+  for (final expired in [true, false]) {
+    testWidgets(
+      'identity 401 with ${expired ? "expired" : "timed out"} session recheck',
+      (tester) async {
+        FlutterSecureStorage.setMockInitialValues({});
+        final tenant = _Tenant()..identityStatus = 401;
+        final harness = _Harness(tester, tenant);
+        await harness.open();
+        await harness.signIn();
+        expect(
+          harness.reports.single.cause,
+          'account.denied.http401.validSession',
+        );
+        harness.reports.clear();
+        if (expired) {
+          tenant.sessionStatus = 401;
+        } else {
+          tenant.sessionTimeout = true;
+        }
+        await harness.signIn();
+        final failure = harness.reports.single;
+        expect(failure.subject, 'member');
+        expect(
+          failure.cause,
+          expired ? 'account.signedOut' : 'account.unavailable.timedOut',
+        );
+        expect(
+          failure.refusals.map((r) => (r.sessionCheck, r.status, r.rayId)),
+          [
+            (false, 401, '1111222233334444'),
+            if (expired) (true, 401, 'abcdef0123456789'),
+          ],
+        );
+      },
+      skip: skip,
+    );
+  }
+  testWidgets('setup required preserves the identity refusal on the error', (
+    tester,
+  ) async {
+    FlutterSecureStorage.setMockInitialValues({});
+    final tenant = _Tenant()
+      ..needsDetails = true
+      ..identityStatus = 403;
+    final harness = _Harness(tester, tenant);
+    await harness.open();
+    await harness.signIn();
+    expect(
+      harness.reports.single.cause,
+      'account.denied.http403.setupRequired',
+    );
+  }, skip: skip);
   testWidgets(
     'denials followed by a successful retry stay with the same account',
     (tester) async {
@@ -406,9 +413,9 @@ void main() {
       final harness = _Harness(tester, tenant);
       await harness.open();
       await harness.signIn();
-      tenant.refuseSessionCheck = true;
+      tenant.sessionStatus = 403;
       await harness.signIn();
-      tenant.refuseSessionCheck = false;
+      tenant.sessionStatus = null;
       tenant.identityStatus = 403;
       await harness.signIn();
       tenant.serverDate = 'Mon, 01 Jan 2001 00:00:00 GMT';
@@ -416,21 +423,16 @@ void main() {
       tenant.identityStatus = null;
       await harness.signIn();
       await harness.joinedCommunity();
+      expect(harness.reports.map((e) => e.cause), [
+        'account.denied.http401.validSession',
+        'account.denied.http401.sessionCheck403',
+        'account.denied.http403.buzzListed',
+        'account.denied.http403.clockSkewSuspected',
+      ]);
       expect(
-        harness.outcomes
-            .where((e) => e.stage == SignInStage.failed)
-            .map((e) => e.cause),
-        [
-          'account.denied.http401.validSession',
-          'account.denied.http401.sessionCheck403',
-          'account.denied.http403.buzzListed',
-          'account.denied.http403.clockSkewSuspected',
-        ],
-      );
-      expect(
-        harness.refusals.map(
-          (requests) =>
-              requests.map((r) => (r.sessionCheck, r.status, r.rayId)),
+        harness.reports.map(
+          (failure) =>
+              failure.refusals.map((r) => (r.sessionCheck, r.status, r.rayId)),
         ),
         [
           [(false, 401, '1111222233334444')],
@@ -439,14 +441,7 @@ void main() {
           [(false, 403, '0123456789abcdef')],
         ],
       );
-      expect(harness.outcomes.last.stage, SignInStage.succeeded);
-      expect(
-        harness.outcomes
-            .where((e) => e.stage != SignInStage.started)
-            .map((e) => e.subject),
-        everyElement('member'),
-      );
-      expect(harness.reports, isEmpty);
+      expect(harness.reports.map((e) => e.subject), everyElement('member'));
     },
     skip: skip,
   );
@@ -472,10 +467,8 @@ void main() {
     final container = ProviderScope.containerOf(
       tester.element(find.byType(_AuthGate)),
     );
-    SignInStage? stageAtActivation;
     final subscription = container.listen(authProvider, (_, next) {
       if (next.value?.status == AuthStatus.authenticated) {
-        stageAtActivation = harness.outcomes.last.stage;
         storage.failNext = true;
       }
     });
@@ -483,8 +476,6 @@ void main() {
     await harness.settle();
     expect(find.text('Home'), findsOneWidget);
 
-    expect(harness.outcomes.last.stage, SignInStage.succeeded);
-    expect(stageAtActivation, SignInStage.joining);
     subscription.close();
     storage.held!.complete();
 
@@ -501,7 +492,6 @@ void main() {
       harness.reports.map((failure) => '${failure.step.name} ${failure.cause}'),
       ['admission other.StateError'],
     );
-    expect(harness.outcomes.last.stage, SignInStage.succeeded);
 
     // The sheet stays open after the failed read. Retrying the same key
     // finishes cleanup for the join that already activated the community.
@@ -509,11 +499,6 @@ void main() {
     await harness.settle();
     expect(find.text('Home'), findsOneWidget);
     expect(find.bySemanticsLabel(RegExp('^Use ')), findsNothing);
-    expect(harness.outcomes.map((event) => event.stage), [
-      SignInStage.started,
-      SignInStage.joining,
-      SignInStage.succeeded,
-    ]);
   }, skip: skip);
 
   test('communities on other relays stay stored but hidden and are never '
@@ -559,11 +544,11 @@ final _otherKey = nostr.Keys.generate();
 class _Tenant {
   String? bound;
   int? identityStatus;
-  var refuseSessionCheck = false;
+  int? sessionStatus;
+  var sessionTimeout = false;
   var needsDetails = false;
   String? serverDate;
   List<String>? products = ['BUILDERLAB_PRODUCT_BUZZ'];
-  String? browserError;
   final backups = <String, String>{};
   String? sealed;
   var enrollments = 0;
@@ -580,10 +565,12 @@ class _Tenant {
           'session_credential': 'session',
           'expires_at': expiry.toIso8601String(),
         };
-      case '/v1/auth/me' when refuseSessionCheck:
+      case '/v1/auth/me' when sessionTimeout:
+        throw TimeoutException('session check');
+      case '/v1/auth/me' when sessionStatus != null:
         return http.Response(
           '{}',
-          403,
+          sessionStatus!,
           headers: {'CF-Ray': 'abcdef0123456789-LAX'},
         );
       case '/v1/auth/me':
@@ -682,8 +669,6 @@ class _Harness {
   final probes = <({Community community, Map<String, String> headers})>[];
   final accounts = <BuilderlabAccountClient>[];
   final reports = <OrganizationJoinFailure>[];
-  final refusals = <List<IdentityRefusal>>[];
-  final outcomes = <SignInEvent>[];
 
   /// Thrown by the relay check instead of admitting the member.
   Object? refusal;
@@ -748,9 +733,6 @@ class _Harness {
               account: ref.watch(organizationAccountProvider)!,
               browser: _Browser((uri) {
                 browserUrls.add(uri);
-                if (tenant.browserError case final code?) {
-                  throw PlatformException(code: code);
-                }
               }, origin: origin),
               reconnect: () async {},
             );
@@ -763,9 +745,7 @@ class _Harness {
             probes.add((community: community, headers: headers));
             await holdProbe?.future;
           }),
-          diagnosticReporterProvider.overrideWithValue(
-            _Reports(reports, outcomes, refusals),
-          ),
+          diagnosticReporterProvider.overrideWithValue(_Reports(reports)),
           communityStorageProvider.overrideWithValue(storage),
         ],
         child: child,
@@ -869,18 +849,7 @@ class _AuthGate extends ConsumerWidget {
 }
 
 class _Reports extends NoopDiagnosticReporter {
-  _Reports(this.reports, this.outcomes, this.requests);
-  final List<List<IdentityRefusal>> requests;
-  final List<SignInEvent> outcomes;
-  @override
-  void countSignIn(
-    SignInEvent event, {
-    List<IdentityRefusal> refusals = const [],
-  }) {
-    outcomes.add(event);
-    if (refusals.isNotEmpty) requests.add(refusals);
-  }
-
+  _Reports(this.reports);
   final List<OrganizationJoinFailure> reports;
 
   @override

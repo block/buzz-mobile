@@ -19,7 +19,7 @@ void main() {
   late _MemoryTransport transport;
   late Hub hub;
 
-  setUp(() {
+  setUp(() async {
     transport = _MemoryTransport();
     final options = SentryFlutterOptions();
     configureDiagnostics(options, 'https://key@example.org/1');
@@ -27,7 +27,13 @@ void main() {
       ..transport = transport
       ..sendClientReports = false;
     hub = Hub(options);
-    hub.configureScope((scope) => scope.setUser(SentryUser(id: 'previous')));
+    await hub.configureScope((scope) async {
+      await scope.setUser(SentryUser(id: 'previous'));
+      await scope.setTag('install.id', 'installation');
+      await scope.addBreadcrumb(
+        Breadcrumb(category: 'network', message: 'lookup'),
+      );
+    });
   });
   tearDown(() => hub.close());
 
@@ -121,40 +127,59 @@ void main() {
     'lookup and recheck keep only their own status and validated Ray ID',
     () async {
       final reporter = SentryDiagnosticReporter(hub: hub);
-      for (final header in [
-        '0123456789ABCDEF-SFO',
-        '0123456789abcdef-SFO?secret',
-        '0123456789abcdef,private',
-        null,
+      const valid = '0123456789ABCDEF-SFO';
+      for (final (header, status, cause) in [
+        (valid, 403, 'account.denied.http401.sessionCheck403'),
+        (valid, 401, 'account.signedOut'),
+        (valid, null, 'account.unavailable.timedOut'),
+        (
+          '0123456789abcdef-SFO?secret',
+          null,
+          'account.denied.http401.validSession',
+        ),
+        (
+          '0123456789abcdef,private',
+          null,
+          'account.denied.http401.validSession',
+        ),
+        (null, null, 'account.denied.http401.validSession'),
       ]) {
-        reporter.countSignIn(
-          (
-            stage: SignInStage.failed,
+        reporter.reportError(
+          OrganizationJoinFailure(
+            step: OrganizationJoinStep.identityLookup,
             subject: 'member',
-            step: 'identityLookup',
-            cause: 'account.denied.http401.sessionCheck403',
+            cause: cause,
+            refusals: [
+              IdentityRefusal(sessionCheck: false, status: 401, cfRay: header),
+              if (status != null)
+                IdentityRefusal(
+                  sessionCheck: true,
+                  status: status,
+                  cfRay: 'abcdef0123456789',
+                ),
+            ],
           ),
-          refusals: [
-            IdentityRefusal(sessionCheck: false, status: 401, cfRay: header),
-            IdentityRefusal(
-              sessionCheck: true,
-              status: 403,
-              cfRay: 'abcdef0123456789',
-            ),
-          ],
+          StackTrace.current,
+          operation: DiagnosticOperation.organizationJoin,
         );
         await pumpEventQueue();
         final sent = transport.events.single;
-        expect(sent['level'], 'info');
+        expect(sent['exception'], isNotNull);
+        expect(sent['tags']['account.subject'], 'member');
+        expect(sent['tags']['install.id'], 'installation');
+        expect(sent['breadcrumbs'].single['message'], 'lookup');
         expect(jsonEncode(sent), isNot(contains('previous')));
         expect(sent['contexts']['identity_lookup'], {
           'http_status': 401,
-          if (header == '0123456789ABCDEF-SFO') 'cf_ray': '0123456789abcdef',
+          if (header == valid) 'cf_ray': '0123456789abcdef',
         });
-        expect(sent['contexts']['session_check'], {
-          'http_status': 403,
-          'cf_ray': 'abcdef0123456789',
-        });
+        expect(sent['tags']['join.cause'], cause);
+        expect(
+          sent['contexts']['session_check'],
+          status == null
+              ? isNull
+              : {'http_status': status, 'cf_ray': 'abcdef0123456789'},
+        );
         sent['contexts'].remove('session_check');
         sent['contexts'].remove('identity_lookup');
         final remaining = jsonEncode(sent);

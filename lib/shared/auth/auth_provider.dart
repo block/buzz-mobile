@@ -113,7 +113,6 @@ class AuthNotifier extends AsyncNotifier<AuthState> {
   Future<void> authenticateWithCommunity(
     Community community, {
     bool Function()? shouldContinue,
-    void Function()? onActivated,
     bool activate = true,
   }) async {
     final sync = ref.read(knownCommunitySyncProvider);
@@ -147,7 +146,6 @@ class AuthNotifier extends AsyncNotifier<AuthState> {
         state = AsyncData(
           AuthState(status: AuthStatus.authenticated, community: community),
         );
-        onActivated?.call();
       }
     });
   }

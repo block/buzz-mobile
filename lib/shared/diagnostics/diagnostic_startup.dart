@@ -155,7 +155,6 @@ void configureDiagnostics(SentryFlutterOptions options, String destination) {
     ..enableWatchdogTerminationTracking = true
     ..beforeSend = ((event, hint) => DiagnosticFilter.filterEvent(
       OrganizationJoinTags.apply(RelayErrorTags.apply(event)),
-      hint,
     ))
     ..beforeBreadcrumb = ((crumb, hint) =>
         DiagnosticFilter.filterBreadcrumb(crumb))

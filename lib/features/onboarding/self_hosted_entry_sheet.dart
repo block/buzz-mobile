@@ -62,7 +62,6 @@ Future<bool> showSelfHostedEntry(
   required String name,
   bool fullScreen = false,
   JoinFailureCallback? onJoinFailed,
-  VoidCallback? onJoined,
 }) async {
   if (fullScreen) {
     return await Navigator.of(context, rootNavigator: true).push<bool>(
@@ -72,7 +71,6 @@ Future<bool> showSelfHostedEntry(
               name: name,
               fullScreen: true,
               onJoinFailed: onJoinFailed,
-              onJoined: onJoined,
             ),
           ),
         ) ??
@@ -118,7 +116,6 @@ Future<bool> showSelfHostedEntry(
             await auth.authenticateWithCommunity(
               community,
               shouldContinue: current,
-              onActivated: onJoined,
             );
             final saved = await storage.loadAll();
             if (saved.any(
@@ -148,7 +145,6 @@ Future<bool> showSelfHostedEntry(
           relay: relay,
           name: name,
           onJoinFailed: onJoinFailed,
-          onJoined: onJoined,
         ),
       ) ??
       false;
@@ -161,13 +157,11 @@ class SelfHostedEntrySheet extends HookConsumerWidget {
     required this.name,
     this.fullScreen = false,
     this.onJoinFailed,
-    this.onJoined,
   });
   final String relay;
   final String name;
   final bool fullScreen;
   final JoinFailureCallback? onJoinFailed;
-  final VoidCallback? onJoined;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -206,11 +200,7 @@ class SelfHostedEntrySheet extends HookConsumerWidget {
         admitting = true;
         await ref
             .read(authProvider.notifier)
-            .authenticateWithCommunity(
-              community,
-              shouldContinue: current,
-              onActivated: onJoined,
-            );
+            .authenticateWithCommunity(community, shouldContinue: current);
         // Admission can return early after cancellation. Check the durable
         // record before retiring the only retry copy of a generated key.
         final saved = await storage.loadAll();

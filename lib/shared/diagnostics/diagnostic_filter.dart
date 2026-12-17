@@ -1,6 +1,7 @@
 import 'package:flutter/foundation.dart';
 import 'package:sentry_flutter/sentry_flutter.dart';
 
+import '../hosted/organization_join_failure.dart';
 import 'diagnostic_reporter.dart';
 import 'organization_join_tags.dart';
 import 'relay_error_tags.dart';
@@ -213,10 +214,8 @@ abstract final class DiagnosticFilter {
       key.startsWith('event.') ||
       allowsAttribute(key);
 
-  static const refusalHint = 'organization.identityRefusals';
-
   /// Filters an error report.
-  static SentryEvent filterEvent(SentryEvent event, [Hint? hint]) {
+  static SentryEvent filterEvent(SentryEvent event) {
     event.request = null;
     // Kept by name, like tags: the SDK adds contexts such as the widget and
     // error description, accessibility settings and locale.
@@ -225,17 +224,6 @@ abstract final class DiagnosticFilter {
     // more, such as the device's locale and timezone, which the Dart SDK keeps
     // and writes back out.
     final contexts = event.contexts;
-    // Rebuild from typed, event-local evidence after removing SDK contexts.
-    if (hint?.get(refusalHint) case final List<IdentityRefusal> refusals) {
-      event.user = null;
-      for (final refusal in refusals) {
-        if (refusal.status != 401 && refusal.status != 403) continue;
-        contexts[refusal.sessionCheck ? 'session_check' : 'identity_lookup'] = {
-          'http_status': refusal.status,
-          'cf_ray': ?refusal.rayId,
-        };
-      }
-    }
     if (contexts.device case final device?) {
       contexts.device = SentryDevice.fromJson(_only(device.toJson(), _device));
     }
@@ -252,6 +240,20 @@ abstract final class DiagnosticFilter {
         SentryRuntime.fromJson(_only(runtime.toJson(), _runtime)),
     ];
     event.tags?.removeWhere((key, _) => !_allowsTag(key));
+    // Add only typed evidence from this join after dropping SDK fields.
+    if (event.throwable case final OrganizationJoinFailure failure) {
+      if (failure.subject case final subject?
+          when subject.isNotEmpty && !subject.contains('@')) {
+        event.tags = {...?event.tags, 'account.subject': subject};
+      }
+      for (final refusal in failure.refusals) {
+        if (refusal.status != 401 && refusal.status != 403) continue;
+        contexts[refusal.sessionCheck ? 'session_check' : 'identity_lookup'] = {
+          'http_status': refusal.status,
+          'cf_ray': ?refusal.rayId,
+        };
+      }
+    }
     // Nothing sets additional data today; drop it so nothing later can.
     // ignore: deprecated_member_use
     event.extra = null;
@@ -307,19 +309,7 @@ abstract final class DiagnosticFilter {
 
   /// Filters a count.
   static SentryMetric filterMetric(SentryMetric metric) {
-    final signIn = metric.name == 'organization.sign_in';
-    metric.attributes.removeWhere((key, _) {
-      // The SDK may still have the previous member on its scope.
-      if (signIn) {
-        if (key.startsWith('user.')) return true;
-        if (key == 'account.subject' ||
-            OrganizationJoinTags.tags.contains(key)) {
-          return false;
-        }
-      }
-      return !allowsAttribute(key);
-    });
-
+    metric.attributes.removeWhere((key, _) => !allowsAttribute(key));
     return metric;
   }
 }

@@ -3,7 +3,6 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:sentry_flutter/sentry_flutter.dart';
 
-import '../hosted/organization_environment.dart';
 import 'diagnostic_filter.dart';
 import 'diagnostic_reporter.dart';
 
@@ -35,45 +34,6 @@ class SentryDiagnosticReporter implements DiagnosticReporter {
       withScope: (scope) => scope.setTag('operation', operation.name),
     ),
   );
-
-  @override
-  void countSignIn(
-    SignInEvent event, {
-    List<IdentityRefusal> refusals = const [],
-  }) {
-    if (refusals.isNotEmpty &&
-        event.stage == SignInStage.failed &&
-        event.step == 'identityLookup') {
-      _drop(
-        () => _hub.captureEvent(
-          SentryEvent(
-            level: SentryLevel.info,
-            message: SentryMessage('Organization identity lookup refused'),
-            tags: {'join.step': 'identityLookup', 'join.cause': ?event.cause},
-          ),
-          hint: Hint.withMap({DiagnosticFilter.refusalHint: refusals}),
-        ),
-      );
-    }
-    _drop(() {
-      _metrics.count(
-        'organization.sign_in',
-        1,
-        attributes: {
-          'outcome': SentryAttribute.string(event.stage.name),
-          if (OrganizationEnvironment.origin case final origin?)
-            'backend': SentryAttribute.string(origin.host),
-          if (event.subject case final subject? when !subject.contains('@'))
-            'account.subject': SentryAttribute.string(subject),
-          if (event.step case final step?)
-            'join.step': SentryAttribute.string(step),
-          if (event.cause case final cause?)
-            'join.cause': SentryAttribute.string(cause),
-        },
-      );
-      return null;
-    });
-  }
 
   @override
   void countNetworkEvent(NetworkEvent event) => _drop(() {

@@ -866,6 +866,24 @@ class BuilderlabAccountClient {
   }
 }
 
+/// One refused request during identity lookup. Only the hexadecimal Ray ID
+/// is useful for correlation. Discard the optional data center and all
+/// malformed values, including lists of multiple headers.
+final class IdentityRefusal {
+  IdentityRefusal({
+    required this.sessionCheck,
+    required this.status,
+    String? cfRay,
+  }) : rayId = cfRay == null
+           ? null
+           : _ray.firstMatch(cfRay)?.group(1)?.toLowerCase();
+
+  static final _ray = RegExp(r'^([0-9a-fA-F]{16})(?:-[A-Z]{3})?$');
+  final bool sessionCheck;
+  final int status;
+  final String? rayId;
+}
+
 /// What [BuilderlabAccountClient.observingRefusals] collects for one operation.
 class RefusalEvidence {
   final _refusals = <IdentityRefusal>[];
