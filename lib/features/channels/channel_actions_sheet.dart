@@ -54,6 +54,7 @@ import 'channels_provider.dart';
 import 'channels_page/messages_activity.dart';
 import 'manage_channel_sheet.dart';
 import 'members_sheet.dart';
+import 'membership_authority_observer.dart';
 import 'unread_badge/observed_unread_event.dart';
 import '../../shared/profile/user_cache_provider.dart';
 import '../../shared/read_state/read_state_provider.dart';

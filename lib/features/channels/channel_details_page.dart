@@ -14,6 +14,7 @@ Future<bool?> showChannelDetailsPage({
   String? sectionId,
   Widget Function(Widget)? soloSettings,
   bool personalChat = false,
+  ValueListenable<ObservedMembershipAuthority?>? observedAuthority,
 }) => Navigator.of(context).push<bool>(
   MaterialPageRoute<bool>(
     builder: (_) => CoveredRouteKeyboardInsets(
@@ -24,6 +25,7 @@ Future<bool?> showChannelDetailsPage({
         sectionId: sectionId,
         personalChat: personalChat,
         soloSettings: soloSettings,
+        observedAuthority: observedAuthority,
       ),
     ),
   ),
@@ -80,6 +82,7 @@ class ChannelDetailsPage extends HookConsumerWidget {
     this.inSheet = false,
     this.isUnread = false,
     this.nativePresentation = false,
+    this.observedAuthority,
   });
 
   final Channel channel;
@@ -100,6 +103,11 @@ class ChannelDetailsPage extends HookConsumerWidget {
   final Widget Function(Widget, Widget Function(MeChatSettings))?
   sheetSoloSettings;
   final bool nativePresentation;
+
+  /// The membership authority the open conversation has seen, so settings
+  /// keeps a newer manager or removal the list has since lost. Without it
+  /// (the channel list's sheets) settings follows the list from here on.
+  final ValueListenable<ObservedMembershipAuthority?>? observedAuthority;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -248,50 +256,47 @@ class ChannelDetailsPage extends HookConsumerWidget {
       previewMembers.map((member) => member.pubkey),
     );
     // NIP-MA: the key the relay says signs this channel's member list. Take
-    // it from whichever kind:39000 is newest: the channel list's copy, which
-    // a refresh or a handoff while settings is open updates; the one the
-    // conversation passed in, which may be newer than a directory entry or
-    // a remembered link; or the conversation's own metadata read, which can
-    // still be in flight when settings opens. A newer removal wins too.
-    // Settings starts no metadata read of its own (it reads the
-    // conversation's only if that one exists), and only the winning key
-    // rebuilds the row.
-    String? authority;
-    if (regularChannel) {
-      final id = resolvedChannel.id;
-      final details = channelDetailsProvider(id);
-      // Subscribed only while the conversation's read is in flight, so its
-      // answer rebuilds the row. Once answered it is read, not listened to:
-      // invalidating it later starts no read on settings' behalf.
-      final pending = ref.exists(details) && ref.read(details).isLoading;
-      final answered = pending
-          ? ref.watch(details.select((value) => value.value))
-          : (ref.exists(details) ? ref.read(details).value : null);
-      final read = answered == null
-          ? null
-          : (
-              authority: answered.membershipAuthority,
-              revision: answered.metadataRevision,
-            );
-      final opened = (
-        authority: resolvedChannel.membershipAuthority,
-        revision: resolvedChannel.metadataRevision,
-      );
-      // Only the winning key rebuilds the row, not a newer revision alone.
-      authority = ref.watch(
-        channelByIdProvider(id).select(
-          (listed) => newestMembershipAuthority([
-            opened,
-            if (listed != null)
-              (
-                authority: listed.membershipAuthority,
-                revision: listed.metadataRevision,
-              ),
-            ?read,
-          ], listedWinsTies: listed != null),
-        ),
-      );
+    // it from the newest kind:39000 seen: the copy the conversation passed
+    // in, or what the conversation has seen since from the channel list and
+    // from its own metadata read (which can still be in flight when settings
+    // opens). A newer removal wins too, and an older copy (the list falling
+    // back to a directory entry or dropping the channel) never brings back
+    // a replaced manager. Settings starts no metadata read and subscribes to
+    // none, and only a change of the winning key rebuilds it.
+    final ownObserver = useMembershipAuthorityObserver(
+      context,
+      ref,
+      resolvedChannel.id,
+      enabled: regularChannel && observedAuthority == null,
+    );
+    final observer = observedAuthority ?? ownObserver;
+    final opened = (
+      authority: resolvedChannel.membershipAuthority,
+      revision: resolvedChannel.metadataRevision,
+    );
+    String? winningAuthority() {
+      final seen = observer.value;
+      return newestMembershipAuthority([
+        opened,
+        ?seen?.copy,
+      ], listedWinsTies: seen?.listed ?? false);
     }
+
+    final authority = regularChannel ? winningAuthority() : null;
+    final shownAuthority = useRef(authority);
+    shownAuthority.value = authority;
+    final authorityChanges = useState(0);
+    useEffect(() {
+      if (!regularChannel) return null;
+      void onObserved() {
+        if (winningAuthority() != shownAuthority.value) {
+          authorityChanges.value++;
+        }
+      }
+
+      observer.addListener(onObserved);
+      return () => observer.removeListener(onObserved);
+    }, [observer, regularChannel, opened]);
     if (authority != null) requestLinkedProfiles(ref, {authority});
     final authorityLabel = authority == null
         ? null
@@ -1102,26 +1107,17 @@ class ChannelDetailsPage extends HookConsumerWidget {
 }
 
 /// The membership authority from the newest of [copies] of a channel's
-/// kind:39000: the highest `created_at`, then the lower id, as NIP-01 picks a
-/// replaceable event. A copy without a revision (restored from disk) loses to
-/// one with. With [listedWinsTies] the channel list's copy (the second) wins
-/// when no copy has a revision.
+/// kind:39000 (see [isNewerMetadataRevision]). A copy without a revision
+/// (restored from disk) loses to one with. With [listedWinsTies] the channel
+/// list's copy (the second) wins when neither is newer.
 @visibleForTesting
 String? newestMembershipAuthority(
-  List<({String? authority, ({int createdAt, String id})? revision})> copies, {
+  List<MembershipAuthorityCopy> copies, {
   bool listedWinsTies = false,
 }) {
-  bool newer(
-    ({int createdAt, String id})? a,
-    ({int createdAt, String id})? b,
-  ) =>
-      a != null &&
-      (b == null ||
-          a.createdAt > b.createdAt ||
-          (a.createdAt == b.createdAt && a.id.compareTo(b.id) < 0));
   var best = listedWinsTies && copies.length > 1 ? copies[1] : copies.first;
   for (final copy in copies) {
-    if (newer(copy.revision, best.revision)) best = copy;
+    if (isNewerMetadataRevision(copy.revision, best.revision)) best = copy;
   }
   return best.authority;
 }
