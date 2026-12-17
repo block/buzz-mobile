@@ -687,6 +687,7 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
           index: cursor,
       },
       dmChannels: dmChannelIdSet,
+      mentionCoverage: refill.mentionCoverage,
     );
     _requestUnknownSenders(
       response,
@@ -711,9 +712,11 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
   /// than its last page that loaded, so a row gone from that part isn't
   /// brought back, or any row when even its first page failed. So a DM that
   /// mentions the reader, shown as a mention, stays when the DM read fails
-  /// though the mention read loads. Each category keeps no more rows than the
-  /// larger of its two reads showed, so failing again and again never grows
-  /// it. The result reports the read incomplete.
+  /// though the mention read loads, but not one within what the loaded
+  /// mention read covered ([_Coverage]): that read replaces its own rows
+  /// there, as it does when the DM read loads too. Each category keeps no
+  /// more rows than the larger of its two reads showed, so failing again and
+  /// again never grows it. The result reports the read incomplete.
   HomeFeedResponse _keepFailed(HomeFeedResponse shown, HomeFeedResponse next) {
     final failed = _failedSources[next];
     if (next.complete || failed == null) return next;
@@ -723,7 +726,13 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
         failed.sources.entries.any(
           (source) =>
               _sourceSupplies(source.key, item, failed.dmChannels) &&
-              (source.value == null || source.value!.precedes(item)),
+              (source.value == null || source.value!.precedes(item)) &&
+              !(source.key == 3 &&
+                  item.category == 'mention' &&
+                  // A failed mention read alone decides which cached
+                  // mentions compete for the remaining slots.
+                  (failed.sources.containsKey(0) ||
+                      (failed.mentionCoverage?.omits(item) ?? false))),
         );
     List<FeedItem> rows(HomeFeedResponse feed, String category) => [
       for (final item in feed.all)
@@ -814,9 +823,16 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
   /// filter's newest `limit` matches), then pages past a window that lost
   /// items to the quiet filter, a few pages at most, refilling only up to the
   /// original limit. A filter whose first read failed isn't paged. Returns
-  /// the non-quiet events found on those pages, and the sources (by index) a
-  /// page read failed for, each with the cursor that page started from.
-  Future<({List<NostrEvent> events, Map<int, _Cursor> failed})>
+  /// the non-quiet events found on those pages, the sources (by index) a
+  /// page read failed for, each with the cursor that page started from, and
+  /// the mention window used only for failed DM retention.
+  Future<
+    ({
+      List<NostrEvent> events,
+      Map<int, _Cursor> failed,
+      _Coverage? mentionCoverage,
+    })
+  >
   _refillPastQuiet(
     RelaySessionNotifier session,
     List<NostrFilter> filters,
@@ -826,6 +842,7 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
     const maxPages = 3;
     final found = <NostrEvent>[];
     final failed = <int, _Cursor>{};
+    _Coverage? mentionCoverage;
     for (final (index, filter) in filters.indexed) {
       if (fetched.failed.contains(index)) continue;
       final seen = <String>{};
@@ -833,13 +850,34 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
       // from overlapping sources and may still belong on a later page.
       List<NostrEvent> window(Iterable<NostrEvent> events) {
         final ids = <String>{};
-        final kept = _relayOrder([
+        final candidates = _relayOrder([
           for (final event in events)
             if (_matchesFilter(filter, event) &&
                 !seen.contains(event.id) &&
                 ids.add(event.id))
               event,
-        ]).take(filter.limit).toList();
+        ]);
+        // A workflow DM can displace a real mention in the pager. Track
+        // the exact mention page independently before either quota trims it.
+        if (index == 0) {
+          final recipient = filter.tags['#p']!.single;
+          final hits = candidates
+              .where((e) => _addressesExactly(e.tags, recipient))
+              .take(filter.limit)
+              .toList();
+          // A refill can repeat the displaced hit. Count the full page
+          // before combining its IDs with earlier mention hits.
+          final raw = mentionCoverage?.seen ?? <String>{};
+          raw.addAll(hits.map((e) => e.id));
+          mentionCoverage = (
+            recipient: recipient,
+            seen: raw,
+            end: hits.length < filter.limit
+                ? null
+                : (createdAt: hits.last.createdAt, id: hits.last.id),
+          );
+        }
+        final kept = candidates.take(filter.limit).toList();
         seen.addAll(kept.map((event) => event.id));
         return kept;
       }
@@ -873,7 +911,7 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
         visible += kept.length;
       }
     }
-    return (events: found, failed: failed);
+    return (events: found, failed: failed, mentionCoverage: mentionCoverage);
   }
 
   /// Newest first, ties by ascending id: the relay's history order.
@@ -970,7 +1008,41 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
 /// after it, as `until` with `before_id` does.
 typedef _Cursor = ({int createdAt, String id});
 
-typedef _FailedSources = ({Map<int, _Cursor?> sources, Set<String> dmChannels});
+typedef _FailedSources = ({
+  Map<int, _Cursor?> sources,
+  Set<String> dmChannels,
+  _Coverage? mentionCoverage,
+});
+
+// Both callers have already checked the event kind. Unlike tagsAddress,
+// the history delivery filter compares the recipient case-sensitively.
+bool _addressesExactly(List<List<String>> tags, String recipient) {
+  var owner = false;
+  var workflow = false;
+  for (final tag in tags) {
+    if (tag.length < 2) continue;
+    if (tag[0] == 'p' && tag[1] == recipient) {
+      if (tag.length < 4 || tag[3] != 'owner') return true;
+      owner = true;
+    } else if (tag.length == 2 &&
+        tag[0] == 'buzz:workflow' &&
+        tag[1] == 'true') {
+      workflow = true;
+    }
+  }
+  return owner && !workflow;
+}
+
+/// Raw mention hits through the last successful page, including quiet and
+/// quota-trimmed hits. A short page replaces older rows as on a full refresh.
+typedef _Coverage = ({String recipient, Set<String> seen, _Cursor? end});
+
+extension on _Coverage {
+  bool omits(FeedItem item) =>
+      !seen.contains(item.id) &&
+      (end == null || !end!.precedes(item)) &&
+      _addressesExactly(item.tags, recipient);
+}
 
 extension on _Cursor {
   /// Whether this cursor comes before [item] in relay order (newest first,
