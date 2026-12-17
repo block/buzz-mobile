@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'package:buzz/features/profile/profile_sheet_layout.dart';
+import 'package:buzz/features/profile/status_mention.dart';
 import 'package:buzz/features/profile/user_profile_sheet.dart';
 import 'package:buzz/features/profile/user_status.dart';
 import 'package:buzz/features/profile/user_status_cache_provider.dart';
@@ -12,9 +13,19 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 
+class _RecordingCache extends UserCacheNotifier {
+  final linked = <String>[];
+  @override
+  void requestLinked(Iterable<String> pubkeys) {
+    linked.addAll(pubkeys);
+    super.requestLinked(pubkeys);
+  }
+}
+
 class _ProfileSession extends RelaySessionNotifier {
   final requests = <String>[];
   String? failSecondLookup;
+  String? failPageContaining;
   void connectForTest() =>
       state = const SessionState(status: SessionStatus.connected);
   int statusLookups = 0;
@@ -45,6 +56,10 @@ class _ProfileSession extends RelaySessionNotifier {
   }) async {
     if (filter.kinds.contains(0)) {
       requests.addAll(filter.authors!);
+      if (filter.authors!.contains(failPageContaining)) {
+        failPageContaining = null;
+        throw TimeoutException('profile page');
+      }
       final target = failSecondLookup;
       if (target != null &&
           filter.authors!.contains(target) &&
@@ -83,6 +98,59 @@ void main() {
       expect(session.requests, [scout, scout, scout]);
       session.status.complete([]);
       await tester.pumpAndSettle();
+    },
+  );
+
+  testWidgets(
+    'a timed-out second page of status mentions retries on reconnect',
+    (tester) async {
+      final session = _ProfileSession()..status.complete([]);
+      final cache = _RecordingCache();
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            relaySessionProvider.overrideWith(() => session),
+            userCacheProvider.overrideWith(() => cache),
+          ],
+          child: MaterialApp(
+            home: Scaffold(body: UserProfileSheet(pubkey: scout)),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.pump(const Duration(milliseconds: 100));
+      final keys = [
+        for (var i = 1; i <= 2000; i++) i.toRadixString(16).padLeft(64, '0'),
+      ];
+      session.requests.clear();
+      cache.linked.clear();
+      session.failPageContaining = keys.last;
+      ProviderScope.containerOf(
+            tester.element(find.byType(UserProfileSheet)),
+            listen: false,
+          )
+          .read(userStatusCacheProvider.notifier)
+          .updateStatus(
+            scout,
+            UserStatus(
+              text: 'Working together',
+              emoji: '',
+              updatedAt: 1,
+              renderTags: [
+                for (final key in keys) ['p', key],
+              ],
+            ),
+          );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 60));
+      expect(cache.linked, keys);
+      expect(session.requests.length, 2000);
+      session.requests.clear();
+      session.connectForTest();
+      await tester.pumpAndSettle();
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(session.requests.length, 1000);
+      expect(session.requests, keys.skip(1000));
     },
   );
 
@@ -137,6 +205,7 @@ void main() {
         final mentioned = 'b' * 64;
         final later = 'c' * 64;
         var attempted = false;
+        var handleReads = 0;
         messenger.setMockMethodCallHandler(channel, (call) async {
           if (call.method == 'present') {
             attempted = true;
@@ -149,7 +218,13 @@ void main() {
         addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
         await tester.pumpWidget(
           ProviderScope(
-            overrides: [relaySessionProvider.overrideWith(() => session)],
+            overrides: [
+              relaySessionProvider.overrideWith(() => session),
+              statusMentionProvider('someone').overrideWith((ref) {
+                handleReads++;
+                return null;
+              }),
+            ],
             child: MaterialApp(
               home: Builder(
                 builder: (context) => TextButton(
@@ -268,6 +343,23 @@ void main() {
             await tester.pump(const Duration(milliseconds: 100));
             expect(session.requests.skip(start), unorderedEquals(expected));
           }
+          void setTags(List<List<String>> tags) => statuses.updateStatus(
+            scout,
+            UserStatus(
+              text: 'With @someone',
+              emoji: '',
+              updatedAt: 3,
+              renderTags: tags,
+            ),
+          );
+          setTags([
+            ['p', 'invalid'],
+          ]);
+          await tester.pumpAndSettle();
+          expect(handleReads, 0);
+          setTags([]);
+          await tester.pumpAndSettle();
+          expect(handleReads, 1);
           mention(scout);
           await tester.pumpAndSettle();
           await tester.pump(const Duration(milliseconds: 100));

@@ -260,8 +260,8 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
   void requestLinked(Iterable<String> pubkeys) =>
       _requestLinked(pubkeys, background: false);
 
-  /// An explicit profile opening or a newly visible status mention can
-  /// supersede a recent miss. Keep the normal retry budget and coalescing.
+  /// An explicit profile opening can supersede a recent miss while keeping
+  /// the normal retry budget and coalescing.
   Future<bool> refreshMissingProfiles(List<String> pubkeys) {
     for (final key in pubkeys) {
       _absentSince.remove(key.toLowerCase());

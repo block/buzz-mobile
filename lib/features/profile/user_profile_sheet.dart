@@ -144,7 +144,7 @@ Future<void> _openLead(BuildContext context, ProfileLead lead) =>
 
 Future<String?> _loadProfile(WidgetRef ref, String pk) {
   ref.read(userStatusCacheProvider.notifier).track([pk]);
-  _requestProfiles(ref, [pk]);
+  unawaited(ref.read(userCacheProvider.notifier).refreshMissingProfiles([pk]));
   return ref
       .read(relaySessionProvider.notifier)
       .fetchHistory(NostrFilters.profile(pk))
@@ -165,11 +165,6 @@ List<String> Function(Set<String>) _mentionChanges(String? subject) {
     previous = ordered;
     return ordered.where((key) => key != subject).toList();
   };
-}
-
-void _requestProfiles(WidgetRef ref, List<String> keys) {
-  if (keys.isEmpty) return;
-  unawaited(ref.read(userCacheProvider.notifier).refreshMissingProfiles(keys));
 }
 
 class UserProfileSheet extends HookConsumerWidget {

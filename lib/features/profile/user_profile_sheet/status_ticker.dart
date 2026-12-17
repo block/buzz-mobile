@@ -12,19 +12,19 @@ class _StatusTicker extends HookConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final keys = tags
-        .where(
-          (tag) =>
-              tag.length >= 2 &&
-              (tag.first == 'p' || tag.first == 'mention') &&
-              isHexPubkey(tag[1]),
-        )
-        .map((tag) => tag[1].toLowerCase())
-        .toSet();
+    final keys = <String>{};
+    var hasMentionTags = false;
+    for (final tag in tags) {
+      if (tag.isEmpty || (tag.first != 'p' && tag.first != 'mention')) continue;
+      hasMentionTags = true;
+      if (tag.length >= 2 && isHexPubkey(tag[1])) {
+        keys.add(tag[1].toLowerCase());
+      }
+    }
     final cache = ref.watch(userCacheProvider);
     final names = {for (final key in keys) key: ?cache[key]?.displayName};
     final agents = <String>{};
-    if (keys.isEmpty) {
+    if (!hasMentionTags) {
       for (final handle in statusHandles(text)) {
         final match = ref.watch(statusMentionProvider(handle));
         if (match == null || !isHexPubkey(match.pubkey)) continue;
@@ -34,7 +34,12 @@ class _StatusTicker extends HookConsumerWidget {
     }
     final resolvedKeys = {...keys, ...names.keys};
     useEffect(() {
-      _requestProfiles(ref, newMentions(resolvedKeys));
+      // MessageContent owns linked retries. Preload only on a changed
+      // mention list so fallback cannot enqueue a second refresh.
+      final changed = newMentions(resolvedKeys);
+      if (changed.isNotEmpty) {
+        unawaited(ref.read(userCacheProvider.notifier).preload(changed));
+      }
       return null;
     }, [newMentions, ...resolvedKeys]);
     final reducedMotion = profileReduceMotion(context);
