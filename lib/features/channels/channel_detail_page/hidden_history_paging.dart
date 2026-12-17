@@ -208,8 +208,7 @@ Iterable<TimelineMessage> _visibleHistory(
         position.itemTrailingEdge <= bottom) {
       continue;
     }
-    for (final entry in rows.reversed.elementAt(position.index)) {
-      yield entry.message;
-    }
+    // Only membership notices share a row. None can trigger notice recovery.
+    yield rows[rows.length - 1 - position.index].first.message;
   }
 }
