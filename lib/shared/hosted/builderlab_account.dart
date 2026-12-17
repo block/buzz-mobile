@@ -200,6 +200,11 @@ class BuilderlabAccountClient {
   ValueListenable<int> get sessionChanges => _sessionGeneration;
   final _sessionGeneration = ValueNotifier<int>(0);
 
+  /// A cold restore reveals the saved login that pending relay calls belong
+  /// to. Only replacing that login or clearing it invalidates those calls.
+  int get relayLogin => _relayLogin;
+  int _relayLogin = 0;
+
   /// Runs operations one at a time in call order, so a callback exchange that
   /// arrives during startup restore waits instead of failing.
   Future<T> _serial<T>(Future<T> Function() operation) {
@@ -372,6 +377,9 @@ class BuilderlabAccountClient {
         reauthenticated ||
         _credential != credential ||
         _account?.needsAccountSetup != verified.needsAccountSetup;
+    if (reauthenticated || (_credential != null && _credential != credential)) {
+      _relayLogin++;
+    }
     _credential = credential;
     // Assigned before notifying, so subject listeners see the new account.
     _account = verified;
@@ -487,10 +495,10 @@ class BuilderlabAccountClient {
       );
     }
     // A restore or sign-in ahead of this request may replace the credential.
-    final relayLogin =
+    final requestedLogin =
         path == '/v1/buzz/nostr-identities/current' ||
             path == '/v1/buzz/identity/assertions'
-        ? _sessionGeneration.value
+        ? relayLogin
         : null;
     // Only the session snapshot waits in the queue. The request itself runs
     // outside it, so a slow call (an agent listing) never delays a relay's
@@ -498,7 +506,7 @@ class BuilderlabAccountClient {
     return _serial(() async {
       final credential = _credential;
       if (credential == null) throw AccountFailure.signedOut;
-      if (relayLogin != null && relayLogin != _sessionGeneration.value) {
+      if (requestedLogin != null && requestedLogin != relayLogin) {
         throw AccountFailure.denied;
       }
       _share();
@@ -609,6 +617,7 @@ class BuilderlabAccountClient {
           _credential = null;
           _unshared = null;
           _account = null;
+          _relayLogin++;
           if (!_disposed) {
             _subject.value = null;
             _sessionGeneration.value++;
@@ -665,6 +674,7 @@ class BuilderlabAccountClient {
     _credential = null;
     _unshared = null;
     _account = null;
+    _relayLogin++;
     if (!_disposed) {
       _subject.value = null;
       _sessionGeneration.value++;

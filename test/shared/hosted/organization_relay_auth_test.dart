@@ -178,13 +178,52 @@ void main() {
       expect(auth.failure, isNull);
     });
 
-    for (final (lateSuccess, newWaiter) in [
-      (true, false),
-      (false, false),
-      (false, true),
+    test('a caller joining after restore shares the first refusal', () async {
+      await saveSession();
+      final started = Completer<void>();
+      final release = Completer<void>();
+      var lookups = 0;
+      final client = BuilderlabAccountClient(
+        accountOrigin: organization,
+        httpClient: MockClient((request) async {
+          if (request.url.path.endsWith('/auth/me')) {
+            return http.Response(
+              jsonEncode({
+                'subject': 'member',
+                'expires_at': expiry.toIso8601String(),
+              }),
+              200,
+            );
+          }
+          expect(request.url.path, endsWith('/nostr-identities/current'));
+          if (++lookups == 1) started.complete();
+          await release.future;
+          return http.Response('{}', 403);
+        }),
+      );
+      addTearDown(client.dispose);
+      final auth = relayAuth(client);
+      addTearDown(auth.dispose);
+      final first = auth.headers(relay);
+      await started.future;
+      final second = auth.headers(relay);
+      final failures = [
+        for (final call in [first, second])
+          expectLater(call, throwsA(AccountFailure.denied)),
+      ];
+      release.complete();
+      await Future.wait(failures);
+      expect(lookups, 1);
+    });
+
+    for (final (lateSuccess, newWaiter, cold) in [
+      (true, false, false),
+      (false, false, false),
+      (false, true, false),
+      (true, false, true),
     ]) {
       test(
-        'both old calls stop after a login switch (late success: $lateSuccess, new waiter: $newWaiter)',
+        'both old calls stop after a login switch (late success: $lateSuccess, new waiter: $newWaiter, cold: $cold)',
         () async {
           final started = Completer<void>();
           final release = Completer<void>();
@@ -228,10 +267,11 @@ void main() {
           final auth = relayAuth(client);
           addTearDown(auth.dispose);
           await saveSession();
-          await client.restore();
+          if (!cold) await client.restore();
           final first = auth.headers(relay);
-          await started.future;
+          if (!cold) await started.future;
           final waiting = auth.headers(relay);
+          if (cold) await started.future;
           await client.clearLocalSession();
           await saveSession('other', 'second');
           expect((await client.restore())?.subject, 'other');
