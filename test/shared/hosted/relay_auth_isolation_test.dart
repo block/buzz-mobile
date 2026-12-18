@@ -186,6 +186,10 @@ void main() {
     'assertion',
     'exchange',
     'exchange and reconnect',
+    'exchange then pause',
+    'exchange with hold',
+    'expired restore',
+    'expired restore with newer denial',
     'switch',
     'switch during discovery',
     'first sign-in',
@@ -199,6 +203,10 @@ void main() {
     'failed discovery',
   ]) {
     testWidgets('hosted socket recovery during $stage', (tester) async {
+      final paused = stage == 'exchange then pause';
+      final held = stage == 'exchange with hold';
+      final newerDenial = stage == 'expired restore with newer denial';
+      final expired = stage.startsWith('expired restore');
       final queued = stage == 'queued sign-in';
       final twice = stage == 'renew twice';
       final late = stage == 'renew assertion' || twice;
@@ -228,6 +236,10 @@ void main() {
         httpClient: MockClient((request) async {
           final path = request.url.path;
           if (path.endsWith('/auth/me')) {
+            if (expired &&
+                request.headers['X-BB-Session-Credential'] == 'secret') {
+              return http.Response('{}', 401);
+            }
             if (request.headers['X-BB-Session-Credential'] == 'other') {
               return http.Response(
                 jsonEncode({
@@ -305,7 +317,7 @@ void main() {
         ],
       );
       try {
-        await client.restore();
+        if (!expired) await client.restore();
         await container.read(authProvider.future);
         final login = queued
             ? client.exchange(code: 'code', verifier: 'a' * 43)
@@ -313,7 +325,19 @@ void main() {
         container.listen(relaySessionProvider, (_, _) {});
         await tester.pump();
         expect(started.isCompleted, isTrue);
-        if (exchanging || first || renewal) {
+        if (expired) {
+          final restore = client.restore();
+          final signIn = client.exchange(code: 'code', verifier: 'a' * 43);
+          expect(await restore, isNull);
+          expect((await signIn).subject, 'member');
+          if (newerDenial) {
+            auth.rejected(
+              container.read(relayConfigProvider),
+              'new',
+              terminal: true,
+            );
+          }
+        } else if (exchanging || first || renewal) {
           if (!queued) await client.exchange(code: 'code', verifier: 'a' * 43);
         } else {
           await client.clearLocalSession();
@@ -330,6 +354,13 @@ void main() {
             expect((await client.restore())?.subject, 'other');
           }
         }
+        final releaseHold = held
+            ? fake.session.holdForBackgroundWork(const Duration(seconds: 30))
+            : null;
+        if (paused || held) {
+          fake.session.onAppPaused();
+          await tester.pump(const Duration(seconds: 5));
+        }
         release.complete();
         if (login != null) await login;
         if (racing) {
@@ -340,7 +371,25 @@ void main() {
           );
         }
         await tester.pump();
-        if (twice) {
+        if (held) {
+          expect(fake.sockets.single.isOpen, isTrue);
+          expect(issued, ['renewed']);
+          releaseHold!();
+          await tester.pump(const Duration(seconds: 5));
+          expect(fake.sockets.single.isOpen, isFalse);
+        } else if (paused) {
+          await tester.pump(const Duration(seconds: 3));
+          expect(issued, isEmpty);
+          expect(fake.sockets.single.isOpen, isFalse);
+          expect(
+            container.read(relaySessionProvider).status,
+            SessionStatus.disconnected,
+          );
+          fake.session.onAppResumed();
+          await tester.pump();
+          expect(fake.sockets.last.isOpen, isTrue);
+          expect(issued, ['renewed']);
+        } else if (twice) {
           expect(issued, ['secret', 'renewed']);
           await client.exchange(code: 'again', verifier: 'a' * 43);
           second.complete();
@@ -398,9 +447,27 @@ void main() {
             container.read(relaySessionProvider).status,
             SessionStatus.disconnected,
           );
-          if (switching) {
+          if (switching || expired) {
+            await tester.pump(const Duration(seconds: 3));
             expect(issued, isEmpty);
-            expect(auth.failure, isNull);
+            expect(discoveries, 1);
+            expect(
+              auth.failure,
+              newerDenial ? AccountFailure.denied : AccountFailure.unavailable,
+            );
+            expect(
+              auth.failedRelay,
+              container.read(relayConfigProvider).baseUrl,
+            );
+            expect(auth.failedPubkey, keys.public);
+            if (expired) {
+              unawaited(fake.session.reconnect());
+              await tester.pump();
+              expect(fake.sockets.last.isOpen, isTrue);
+              expect(issued, ['renewed']);
+              expect(discoveries, 2);
+              expect(auth.failure, isNull);
+            }
             return;
           }
           expect(auth.failure, AccountFailure.signedOut);

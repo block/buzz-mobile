@@ -327,6 +327,16 @@ class HostedRelayAuth extends ChangeNotifier {
             );
             throw AccountFailure.signedOut;
           }
+          // A cleared session breaks continuity even if sign-in has already
+          // completed. Offer Retry without carrying this key into a new login.
+          if (isCurrentSocket != null && isCurrentSocket()) {
+            final key = pubkeyFromNsec(config.nsec);
+            // Keep a more specific failure already reported by the new session.
+            if (!_matchesFailure(config, key) ||
+                !identical(_hintSession, client.account)) {
+              _record(config, key, AccountFailure.unavailable);
+            }
+          }
           throw AccountFailure.denied;
         }
         // Without an organization session, connect as before and let the relay

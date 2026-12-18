@@ -582,6 +582,8 @@ class RelaySessionNotifier extends Notifier<SessionState> {
   }
 
   void _pauseNow() {
+    // Pending headers can finish after disconnect, before a channel exists.
+    _connectionGeneration++;
     _paused = true;
     _socketConnected = false;
     _resetLiveness();
