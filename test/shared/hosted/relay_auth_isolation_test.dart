@@ -193,6 +193,7 @@ void main() {
     'expired restore with media retry',
     'expired restore with media failures',
     'exchange with media failures',
+    'exchange with invalid assertion',
     'expired restore with newer denial',
     'expired restore with newer denial then restore',
     'switch',
@@ -208,6 +209,7 @@ void main() {
     'failed discovery',
   ]) {
     testWidgets('hosted socket recovery during $stage', (tester) async {
+      final invalid = stage == 'exchange with invalid assertion';
       final paused = stage == 'exchange then pause';
       final held = stage == 'exchange with hold';
       final newerDenial = stage.startsWith('expired restore with newer denial');
@@ -288,6 +290,7 @@ void main() {
           }
           final credential = request.headers['X-BB-Session-Credential']!;
           issued.add(credential);
+          if (invalid && issued.length == 1) return http.Response('{}', 200);
           await pause(late ? stage : 'assertion');
           if (twice && issued.length == 2) await second.future;
           return http.Response(
@@ -327,7 +330,7 @@ void main() {
           hostedRelayAuthProvider.overrideWithValue(auth),
         ],
       );
-      Future<void> readMedia() async {
+      Future<void> readMedia(AccountFailure? retained) async {
         final config = container.read(relayConfigProvider);
         final media = Uri.parse('${config.baseUrl}/media');
         elapsed = const Duration(minutes: 3);
@@ -348,9 +351,9 @@ void main() {
           headers['Nostr-Federated-Identity'],
           'Bearer ${testAssertion("renewed")}',
         );
-        expect(fake.sockets.single.isOpen, !expired);
+        expect(fake.sockets.single.isOpen, retained == null);
         expect(discoveries, 1);
-        expect(auth.failure, expired ? AccountFailure.unavailable : null);
+        expect(auth.failure, retained);
       }
 
       try {
@@ -409,7 +412,21 @@ void main() {
           );
         }
         await tester.pump();
-        if (held) {
+        if (invalid) {
+          await tester.pump(const Duration(seconds: 3));
+          expect(
+            container.read(relaySessionProvider).status,
+            SessionStatus.disconnected,
+          );
+          expect(auth.failure, AccountFailure.invalidResponse);
+          expect(issued, ['renewed']);
+          await readMedia(AccountFailure.invalidResponse);
+          unawaited(fake.session.reconnect());
+          await tester.pump();
+          expect(fake.sockets.last.isOpen, isTrue);
+          expect(discoveries, 2);
+          expect(auth.failure, isNull);
+        } else if (held) {
           expect(fake.sockets.single.isOpen, isTrue);
           expect(issued, ['renewed']);
           releaseHold!();
@@ -476,7 +493,7 @@ void main() {
           );
           expect(discoveries, explicit || racing ? 2 : 1);
           expect(issued, [if (late) 'secret', 'renewed']);
-          if (stage == 'exchange with media failures') await readMedia();
+          if (stage == 'exchange with media failures') await readMedia(null);
           expect(
             fake.sockets.last.headers['Nostr-Federated-Identity'],
             'Bearer ${testAssertion("renewed")}',
@@ -500,7 +517,7 @@ void main() {
             );
             expect(auth.failedPubkey, keys.public);
             if (stage.startsWith('expired restore with media')) {
-              await readMedia();
+              await readMedia(AccountFailure.unavailable);
             }
             if (expired) {
               unawaited(fake.session.reconnect());
