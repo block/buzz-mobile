@@ -196,6 +196,14 @@ class MediaImageProvider extends ImageProvider<MediaImageProvider> {
   @visibleForTesting
   static void debugResetMissingVariants() => _missingVariants.clear();
 
+  /// Variant downloads, per original, until their bytes are saved: each
+  /// completes with the original's bytes when the relay served them at the
+  /// variant URL, so a load of the original uses them instead of downloading
+  /// them again. Bounded, since a load abandoned before decoding never saves.
+  static final Map<(String, MediaGetAuthService), Future<Uint8List?>>
+  _servedOriginals = {};
+  static const _maxServedOriginals = 8;
+
   /// Background refreshes of stale disk bytes running or queued, per cache
   /// and URL.
   static final Map<(MediaDiskCache, String), Future<Uint8List?>> _refreshing =
@@ -442,25 +450,73 @@ class MediaImageProvider extends ImageProvider<MediaImageProvider> {
 
   /// [source]'s bytes downloaded, and saved once they decode.
   Future<Uint8List> _download(String source, _SharedFetch fetch) async {
-    if (source == url) {
-      // One download of the original serves this load and a full-resolution
-      // load of it, such as a pinch, whichever started first.
-      final key = _originalFetchKey;
-      final other = _inFlight[key];
-      if (other != null && other != fetch) return _join(other, fetch);
-      _inFlight[key] = fetch;
-    }
-    final response = await _fetch(
+    if (source == url) return _downloadOriginal(fetch);
+    final download = _fetch(
       source,
       fetch.aborted,
       onProgress: fetch.reportProgress,
     );
+    final forget = _trackServedOriginal(download);
+    final response = await download;
     fetch.source = source;
     final cache = diskCache;
     if (cache != null) {
-      fetch.onDecoded = () => unawaited(_save(cache, source, response));
+      fetch.onDecoded = () =>
+          unawaited(_save(cache, source, response).whenComplete(forget));
+      fetch.onFailed = forget;
     }
     return response.bytes;
+  }
+
+  /// The original's bytes: from a variant download the relay served them
+  /// at, or else downloaded, and saved once they decode.
+  Future<Uint8List> _downloadOriginal(_SharedFetch fetch) async {
+    // One download of the original serves this load and a full-resolution
+    // load of it, such as a pinch, whichever started first.
+    final key = _originalFetchKey;
+    final other = _inFlight[key];
+    if (other != null && other != fetch) return _join(other, fetch);
+    _inFlight[key] = fetch;
+    final served = await _servedOriginals[(url, auth)];
+    fetch.source = url;
+    if (served != null) return served;
+    final response = await _fetch(
+      url,
+      fetch.aborted,
+      onProgress: fetch.reportProgress,
+    );
+    final cache = diskCache;
+    if (cache != null) {
+      fetch.onDecoded = () => unawaited(_save(cache, url, response));
+    }
+    return response.bytes;
+  }
+
+  /// Offers [download] of a variant to loads of the original until its bytes
+  /// are saved, and returns the callback that withdraws it. Without a disk
+  /// copy to hand over to, it is withdrawn once the download settles.
+  VoidCallback _trackServedOriginal(Future<BoundedResponse> download) {
+    final key = (url, auth);
+    final served = download.then(
+      (response) async => await _isOriginal(response) ? response.bytes : null,
+      onError: (Object _) => null,
+    );
+    _servedOriginals
+      ..remove(key)
+      ..[key] = served;
+    if (_servedOriginals.length > _maxServedOriginals) {
+      _servedOriginals.remove(_servedOriginals.keys.first);
+    }
+    void forget() {
+      if (_servedOriginals[key] == served) _servedOriginals.remove(key);
+    }
+
+    unawaited(
+      served.then((bytes) {
+        if (bytes == null || diskCache == null) forget();
+      }),
+    );
+    return forget;
   }
 
   /// Saves [response], downloaded from [source]. A variant URL serves the
@@ -476,13 +532,10 @@ class MediaImageProvider extends ImageProvider<MediaImageProvider> {
     await cache.write(key, response.bytes, immutable: _isContentAddressed(key));
   }
 
-  Future<bool> _isOriginal(BoundedResponse response) async {
-    final type = response.headers['content-type']?.toLowerCase();
-    if (type != null && !type.startsWith('image/webp')) return true;
-    // A WebP original has a built variant's type; only its hash tells them
-    // apart.
-    return isRelayOriginal(url, auth, response.bytes);
-  }
+  /// Whether [response] holds the original's bytes, by their hash alone: a
+  /// relay may serve the original at a variant URL in any format.
+  Future<bool> _isOriginal(BoundedResponse response) =>
+      isRelayOriginal(url, auth, response.bytes);
 
   /// [other]'s bytes, from the download of the original it started first.
   Future<Uint8List> _join(_SharedFetch other, _SharedFetch fetch) async {
