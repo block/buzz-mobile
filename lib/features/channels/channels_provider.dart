@@ -10,6 +10,7 @@ import 'package:hooks_riverpod/hooks_riverpod.dart';
 import '../../shared/activity/thread_participation.dart';
 import '../../shared/crypto/event_signing.dart';
 import '../../shared/relay/relay.dart';
+import '../../shared/relay/channel_window.dart';
 import '../../shared/channels/channel_list_snapshot.dart';
 import '../../shared/channels/open_channel_directory_storage.dart';
 import '../../shared/channels/saved_message_store.dart';
@@ -169,6 +170,8 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
   int? _historyFollowRevision;
   final _discardedWhileMuted = <String, int>{};
   int _carryRevision = 0;
+  Set<String> _carryMembers = {};
+  final _carryStarts = <String, ({int since, ChannelPageCursor cursor})>{};
   Map<String, NostrEvent> _directoryMetas = const {};
   // The scope and read times of [_directoryMetas]; a switch resets them.
   final _savedDirectory = _SavedDirectory();
@@ -278,6 +281,7 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
       _hasAuthoritativeMemberships = false;
       _visibilityConfirmed = false;
       _discardedWhileMuted.clear();
+      _carryStarts.clear();
       _carryRevision++;
       _directoryMetas = const {};
       _savedDirectory.reset();
