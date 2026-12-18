@@ -15,9 +15,10 @@ import '../relay/nostr_models.dart';
 /// - `failed` means the channel reports a history error and may still have
 ///   events available.
 /// - `denied` means the relay has refused access to the channel.
-/// - `liveResumes` increases when the channel re-establishes its live
-///   subscription after an interruption for the same history owner. A lost
-///   connection, an idle detach or a relay closure can interrupt delivery.
+/// - `liveResumes` increases when the channel's live subscription is
+///   re-established after an interruption for the same history owner. A
+///   lost connection, an idle detach or a relay closure can interrupt
+///   delivery.
 ///   The first attachment and attachments while access is denied leave the
 ///   count unchanged. On an owner change, take the current count as the
 ///   baseline. With the same owner, a changed count tells you that live

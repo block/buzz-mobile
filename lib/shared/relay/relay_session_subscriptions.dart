@@ -32,6 +32,86 @@ class _HistorySubscription {
   });
 }
 
+// Kept beside the subscription state they read, since relay_session.dart is
+// at its size limit.
+final _liveRecoveryObserverLists =
+    Expando<List<void Function(NostrFilter filter)>>();
+
+/// Observation of live subscriptions that the relay closed and this session
+/// re-established on the same connection.
+extension RelaySessionLiveRecoveries on RelaySessionNotifier {
+  /// Calls [observer] when a live subscription that the relay closed is
+  /// answered again on the same connection, with the filter object that
+  /// subscription was made with.
+  ///
+  /// After a retryable or rate-limited `CLOSED`, the session sends the
+  /// subscription's request again without its subscriber subscribing again.
+  /// [observer] is called once for each such interruption: at the first
+  /// event or the end of stored events (`EOSE`) the relay sends for a retry,
+  /// whichever comes first. An `EOSE` with no event before it counts.
+  /// Sending the retry calls nothing, and neither does a retry that the
+  /// relay closes again.
+  ///
+  /// Only a subscription the relay had answered on this connection before
+  /// the `CLOSED` is interrupted, so a subscription's first request never
+  /// calls [observer]. Neither does a terminal `CLOSED`, which ends the
+  /// subscription, or the replay of a subscription on a new connection.
+  ///
+  /// [observer] runs before the events of the retry are delivered. It must
+  /// return at once, and its throw is reported without costing the
+  /// delivery. Returns the function that removes it.
+  void Function() addLiveRecoveryObserver(
+    void Function(NostrFilter filter) observer,
+  ) {
+    final observers = _liveRecoveryObservers..add(observer);
+    return () => observers.remove(observer);
+  }
+
+  List<void Function(NostrFilter filter)> get _liveRecoveryObservers =>
+      _liveRecoveryObserverLists[this] ??= [];
+
+  /// Records that the relay sent an event or the end of stored events for
+  /// [subscription], and tells the observers when that answers the retry
+  /// of an interrupted subscription.
+  void _noteLiveAnswered(_LiveSubscription subscription) {
+    final before = subscription.answer;
+    // No request is out between a CLOSED and its retry, so a frame that
+    // arrives then answers nothing.
+    if (before == _LiveAnswer.interrupted) return;
+    subscription.answer = _LiveAnswer.answered;
+    if (before != _LiveAnswer.retried) return;
+    for (final observer in List.of(_liveRecoveryObservers)) {
+      try {
+        observer(subscription.filter);
+      } catch (error, stackTrace) {
+        _diagnostics.reportError(
+          error,
+          stackTrace,
+          operation: DiagnosticOperation.eventSubscriber,
+        );
+      }
+    }
+  }
+}
+
+/// What the relay has done with a live subscription's requests on the
+/// current connection.
+enum _LiveAnswer {
+  /// No event or end of stored events has answered a request, whether or
+  /// not a `CLOSED` has.
+  none,
+
+  /// An event or the end of stored events answered the latest request.
+  answered,
+
+  /// A retryable or rate-limited `CLOSED` followed an answer, and no retry
+  /// is out: none is sent yet, or the relay closed the last one too.
+  interrupted,
+
+  /// The retry of an interrupted subscription is sent and not answered.
+  retried,
+}
+
 class _LiveSubscription {
   final NostrFilter filter;
   final void Function(NostrEvent) onEvent;
@@ -63,6 +143,19 @@ class _LiveSubscription {
   int? ambiguousGeneration;
   int closedRetryAttempt = 0;
   Timer? closedRetryTimer;
+
+  /// Reset on each new connection: see [RelaySessionLiveRecoveries].
+  _LiveAnswer answer = _LiveAnswer.none;
+
+  /// The relay closed this subscription and the session will retry it.
+  void noteClosedForRetry() {
+    if (answer != _LiveAnswer.none) answer = _LiveAnswer.interrupted;
+  }
+
+  /// The session sent the retry after a `CLOSED`.
+  void noteRetrySent() {
+    if (answer == _LiveAnswer.interrupted) answer = _LiveAnswer.retried;
+  }
 
   _LiveSubscription({
     required this.filter,

@@ -9,7 +9,8 @@ typedef _QueuedLiveEvent = ({
 /// What [ChannelMessagesNotifier.liveResumes] counts from.
 ///
 /// It only observes. Nothing here starts a request, changes when the channel
-/// reads, subscribes or closes its live subscription, or publishes messages.
+/// reads, subscribes or closes its live subscription, or changes the
+/// messages the channel publishes.
 mixin _LiveResumes {
   int _liveResumes = 0;
 
@@ -40,13 +41,24 @@ mixin _LiveResumes {
   /// the interrupted one is established, however many causes the
   /// interruption had.
   ///
+  /// The relay session retries a subscription that the relay closed for a
+  /// reason that may pass, on the same connection and without the channel
+  /// subscribing again. The count then goes up by one when the relay answers
+  /// a retry, with an event or the end of stored events: see
+  /// [RelaySessionLiveRecoveries.addLiveRecoveryObserver]. A retry that is
+  /// sent and not answered, or that the relay closes again, does not count.
+  /// Neither does the retry of a subscription that the relay closed before
+  /// it answered it: that close interrupted nothing.
+  ///
   /// The first subscription of an account, community and relay does not
   /// count. Neither does one established while the relay refuses access to
   /// the channel: a refusal discards what the channel held.
   ///
-  /// A change of this count notifies nobody. A reader sees it with the
-  /// channel's next publish, which is the result of the read that follows
-  /// the subscription.
+  /// A subscription the channel makes notifies nobody of the count. A
+  /// reader sees it with the channel's next publish, which is the result of
+  /// the read that follows the subscription. No read follows a retry by the
+  /// session, so the channel publishes when it counts one: its messages
+  /// are unchanged.
   int get liveResumes => _liveResumes;
 }
 
@@ -66,6 +78,18 @@ extension _ChannelLiveDelivery on ChannelMessagesNotifier {
     _liveOwner = owner;
     _liveClosedSinceEstablished = false;
     _liveConnectionUnchanged = session.captureConnectionCheck();
+  }
+
+  /// Records that the session's retry of the live subscription, which the
+  /// relay had closed, is answered on [session]. Counts it as a
+  /// subscription that replaces an interrupted one, by the rules of
+  /// [_noteLiveEstablished]. Returns whether it counted, which the caller
+  /// then publishes: see [_LiveResumes.liveResumes].
+  bool _noteLiveRecovered(RelaySessionNotifier session) {
+    final resumes = _liveResumes;
+    _liveClosedSinceEstablished = true;
+    _noteLiveEstablished(session);
+    return _liveResumes != resumes;
   }
 
   /// Enqueues a live relay event to be merged and published once in the

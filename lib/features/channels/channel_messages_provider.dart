@@ -396,15 +396,16 @@ class ChannelMessagesNotifier extends Notifier<AsyncValue<List<NostrEvent>>>
       final session = ref.read(relaySessionProvider.notifier);
 
       try {
+        final filter = NostrFilter(
+          kinds: _channelLiveEventKinds,
+          tags: {
+            '#h': [channelId],
+          },
+          since: _currentUnixSeconds(),
+          limit: 200,
+        );
         final unsubscribe = await session.subscribe(
-          NostrFilter(
-            kinds: _channelLiveEventKinds,
-            tags: {
-              '#h': [channelId],
-            },
-            since: _currentUnixSeconds(),
-            limit: 200,
-          ),
+          filter,
           (event) {
             if (!_isCurrentInit(initVersion) || _accessDenial != null) return;
             _enqueueLiveEvent(initVersion, event, cacheScope);
@@ -434,7 +435,19 @@ class ChannelMessagesNotifier extends Notifier<AsyncValue<List<NostrEvent>>>
           unsubscribe();
           return;
         }
-        _unsubscribe = unsubscribe;
+        final stopObserving = session.addLiveRecoveryObserver((recovered) {
+          if (identical(recovered, filter) &&
+              _isCurrentInit(initVersion) &&
+              _noteLiveRecovered(session)) {
+            // No read follows the session's retry, so nothing else would
+            // show the count to a reader. The messages are unchanged.
+            ref.notifyListeners();
+          }
+        });
+        _unsubscribe = () {
+          stopObserving();
+          unsubscribe();
+        };
         _noteLiveEstablished(session);
       } catch (error) {
         if (!_isCurrentInit(initVersion)) return;

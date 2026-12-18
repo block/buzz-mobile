@@ -701,6 +701,8 @@ class RelaySessionNotifier extends Notifier<SessionState> {
     final end = inbound == null || inbound.isAfter(now) ? now : inbound;
     final closedAt = end.millisecondsSinceEpoch ~/ 1000;
     for (final subscription in _liveSubscriptions.values) {
+      // What the relay answered belongs to the connection that closed.
+      subscription.answer = _LiveAnswer.none;
       if (!subscription.liveOnConnection) continue;
       subscription.liveOnConnection = false;
       subscription.liveUntil = closedAt;
@@ -767,6 +769,7 @@ class RelaySessionNotifier extends Notifier<SessionState> {
             continue;
           }
           _pendingClosedRetries.remove(entry.key);
+          entry.value.noteRetrySent();
         }
         _sendLiveReq(entry.key, entry.value);
       }
@@ -817,6 +820,7 @@ class RelaySessionNotifier extends Notifier<SessionState> {
     final liveSub = _liveSubscriptions[subId];
     if (liveSub != null) {
       _resetClosedRetry(liveSub);
+      _noteLiveAnswered(liveSub);
       // Track last seen timestamp for reconnect replay.
       if (liveSub.lastSeenCreatedAt == null ||
           event.createdAt > liveSub.lastSeenCreatedAt!) {
@@ -854,6 +858,7 @@ class RelaySessionNotifier extends Notifier<SessionState> {
       liveSub.liveOnConnection =
           liveSub.ambiguousGeneration != _connectionGeneration;
       _resetClosedRetry(liveSub);
+      _noteLiveAnswered(liveSub);
       _flushBufferedEventsNow();
       liveSub.onStatusChanged?.call(RelaySubscriptionStatus.ready);
     }
@@ -921,6 +926,7 @@ class RelaySessionNotifier extends Notifier<SessionState> {
       readyCompleter.complete();
       liveSub.readyCompleter = null;
     }
+    liveSub.noteClosedForRetry();
     liveSub.onStatusChanged?.call(RelaySubscriptionStatus.retrying);
     if (liveSub.closedRetryTimer != null) return;
 
