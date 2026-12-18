@@ -69,6 +69,7 @@ extension _UnreadCatchUp on ChannelsNotifier {
         _observedUnreadEventsByChannel[id]?.containsKey(event.id) == true) {
       return;
     }
+    _noteDiscarded(event, id);
     _completeWindows.remove(id);
     _mutedSkips.update(id, (count) => count + 1, ifAbsent: () => 1);
   }
@@ -112,30 +113,21 @@ extension _UnreadCatchUp on ChannelsNotifier {
   Future<void> _catchUpUnreadEvents(
     List<Channel> channels,
     _ChannelRefreshFence fence,
-    int subscriptionGeneration, {
-    Set<String>? only,
-  }) async {
+    int subscriptionGeneration,
+  ) async {
     if (!_lifecycleRef.mounted) return;
     // A catch-up that misses channels is retried, as a list read.
     var incomplete = false;
-    var mutedAtStart = const <String>{};
+    final followRevision = _followRevision;
     _settledUnreadGeneration = null;
     var catchUpChannelIds = const <String>{};
     try {
-      _catchUpMutes = null;
-      // Before any read that can throw, so a failed setup marks them unknown.
-      _carryFence = fence;
-      final roster = [
+      final activeChannels = [
         for (final channel in channels)
           if (channel.isMember && !channel.isArchived) channel,
       ];
-      final members = {for (final c in roster) c.id};
-      final activeChannels = only == null
-          ? roster
-          : [
-              for (final c in roster)
-                if (only.contains(c.id)) c,
-            ];
+      final members = {for (final c in activeChannels) c.id};
+      _discardedWhileMuted.removeWhere((id, _) => !members.contains(id));
       final channelById = {
         for (final channel in activeChannels) channel.id: channel,
       };
@@ -148,8 +140,6 @@ extension _UnreadCatchUp on ChannelsNotifier {
 
       final session = _lifecycleRef.read(relaySessionProvider.notifier);
       final mutedChannelIds = _mutedChannelIds();
-      mutedAtStart = mutedChannelIds;
-      _catchUpMutes = mutedChannelIds;
       final mutedSkipsAtStart = Map.of(_mutedSkips);
       final overflowsAtStart = Map.of(_unreadOverflows);
       final readState = _lifecycleRef.read(readStateProvider);
@@ -320,7 +310,7 @@ extension _UnreadCatchUp on ChannelsNotifier {
       // This history pass is synchronous. All events share the same follow
       // choices; resolving the providers per event blocks frames on large reads.
       final follows = _lifecycleRef.read(threadFollowsProvider);
-      _historyFollowRevision = _followRevision;
+      _historyFollowRevision = followRevision;
       final followNotifier = _lifecycleRef.read(threadFollowsProvider.notifier);
       final quiet = _lifecycleRef.read(quietAgentMessagesProvider);
       final recordedAtByChannel = <String, int>{};
@@ -367,6 +357,10 @@ extension _UnreadCatchUp on ChannelsNotifier {
           mutedChannelIds: mutedChannelIds,
           channelId: channel.id,
         )) {
+          if (mutedChannelIds.contains(channelId) &&
+              (channel.isDm || event.threadReference.parentId == null)) {
+            _noteDiscarded(event, channelId);
+          }
           continue;
         }
         if (_isQuiet(event, channel, quiet)) {
@@ -419,6 +413,16 @@ extension _UnreadCatchUp on ChannelsNotifier {
                   _unreadCatchUpLimit) {
             _fullUnreadWindows.remove(id);
           }
+        }
+        // A truncated muted page cannot prove an empty window after an
+        // unmute, even if every returned post was already admitted.
+        if (muted && windowFull) {
+          _discardedWhileMuted[id] = max(
+            requestedAt,
+            _discardedWhileMuted[id] ?? 0,
+          );
+        } else if (complete && !muted) {
+          _discardedWhileMuted.remove(id);
         }
         if (complete) {
           _completeWindows[id] = (
@@ -474,7 +478,7 @@ extension _UnreadCatchUp on ChannelsNotifier {
         _recoverHomeThreadRoots(
           session,
           events,
-          {for (final c in roster) c.id: c},
+          channelById,
           readAtByChannel,
           myPk,
           fence,
@@ -514,28 +518,11 @@ extension _UnreadCatchUp on ChannelsNotifier {
         _lifecycleRef
             .read(_historyStatusProvider.notifier)
             .setIncomplete(incomplete);
+        _carryRevision++;
         _settledUnreadGeneration = subscriptionGeneration;
         _notifyUnreadReadinessChanged();
         if (incomplete) {
-          _unreadCatchUpRetry.schedule(
-            only == null
-                ? _retryUnreadCatchUp
-                : () {
-                    if (!_lifecycleRef.mounted ||
-                        _isCatchUpRetired(fence, subscriptionGeneration)) {
-                      return;
-                    }
-                    _unreadCatchUp = _catchUpUnreadEvents(
-                      channels,
-                      fence,
-                      subscriptionGeneration,
-                      only: only.union(
-                        mutedAtStart.difference(_mutedChannelIds()),
-                      ),
-                    );
-                    unawaited(_unreadCatchUp);
-                  },
-          );
+          _unreadCatchUpRetry.schedule(_retryUnreadCatchUp);
         } else {
           _unreadCatchUpRetry.cancel();
         }

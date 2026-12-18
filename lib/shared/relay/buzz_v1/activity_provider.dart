@@ -695,6 +695,8 @@ class _DeviceCarrySource implements CarryoverSource {
 
   final Ref _ref;
 
+  final _history = CarryHistoryReader();
+
   ChannelsNotifier get _channels => _ref.read(channelsProvider.notifier);
 
   @override
@@ -710,9 +712,7 @@ class _DeviceCarrySource implements CarryoverSource {
   int get revision => _channels.carryRevision;
 
   @override
-  bool get evidenceReady =>
-      _channels.carryHistoryReady &&
-      !_ref.read(unreadHistoryIncompleteProvider);
+  bool get evidenceReady => _history.ready(_channels);
 
   /// From NIP-RS alone: no channel list or unread walk.
   @override
@@ -739,6 +739,15 @@ class _DeviceCarrySource implements CarryoverSource {
       readState: readState,
       channelsNotifier: notifier,
     );
+    for (final channel in channels) {
+      final extra = recoveredHighlights(
+        channel,
+        readState,
+        _history.events(channel.id),
+      );
+      if (extra.rowUnread) highlights.rowUnread.add(channel.id);
+      if (extra.attention) highlights.attention.add(channel.id);
+    }
     final forced = readState.locallyForcedChannelIds;
     return CarryInputs(
       contexts: readState.contexts,

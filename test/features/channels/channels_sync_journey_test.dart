@@ -26,8 +26,9 @@ const _dm = '44444444-4444-4444-8444-444444444444';
 void main() {
   final binding = TestWidgetsFlutterBinding.ensureInitialized();
 
-  for (final hasPost in [false, true]) {
-    test('carry recovers only the unmuted channel (post: $hasPost)', () async {
+  for (final mode in ['empty', 'post', 'live', 'retry']) {
+    final hasPost = mode != 'empty';
+    test('carry recovers only the unmuted channel ($mode)', () async {
       SharedPreferences.setMockInitialValues({});
       final prefs = await SharedPreferences.getInstance();
       fakeAsync((async) {
@@ -52,7 +53,7 @@ void main() {
               ],
             ),
           ],
-          if (hasPost)
+          if (hasPost && mode != 'live')
             relay.sign(
               kind: 9,
               createdAt: now - 5,
@@ -84,13 +85,47 @@ void main() {
         container.listen(channelsProvider, (_, _) {});
         async.elapse(const Duration(seconds: 1));
         final list = container.read(channelsProvider.notifier);
-        expect(list.carryHistoryReady, isTrue);
+        final carry = container.read(buzzV1CarrySourceProvider);
+        expect(carry.evidenceReady, isTrue);
         expect(list.hasCompleteUnreadWindow(_added), isTrue);
+        if (mode == 'live') {
+          relay.deliver(
+            relay.sign(
+              kind: 9,
+              createdAt: now,
+              content: 'incoming',
+              tags: [
+                ['h', _channel],
+              ],
+            ),
+          );
+          async.elapse(const Duration(milliseconds: 100));
+        }
+        if (mode == 'retry') {
+          relay.failQuery((f) => f['kinds']?.contains(9) == true);
+        }
         final before = relay.queries.length;
+        final hold = relay.holdQuery();
         mutes.unmuteChannel(_channel);
-        expect(list.carryHistoryReady, isFalse);
+        expect(carry.evidenceReady, !hasPost);
+        async.elapse(const Duration(milliseconds: 100));
+        expect(carry.evidenceReady, !hasPost);
+        expect(list.hasCompleteUnreadWindow(_added), isTrue);
+        hold.complete();
+        if (mode == 'retry') {
+          async.elapse(const Duration(seconds: 1));
+          expect(container.read(unreadHistoryIncompleteProvider), isFalse);
+          expect(list.hasCompleteUnreadWindow(_added), isTrue);
+          expect(carry.evidenceReady, isFalse);
+        }
+        expect(list.unreadCatchUpSettled, isTrue);
         async.elapse(const Duration(seconds: 1));
-        expect(list.carryHistoryReady, isTrue);
+        expect(carry.evidenceReady, isTrue);
+        expect(
+          carry.inputs().channels.firstWhere((c) => c.id == _channel).rowUnread,
+          hasPost,
+        );
+        expect(list.observedUnreadEventsByChannel[_channel], isNull);
         expect(list.hasCompleteUnreadWindow(_added), isTrue);
         final filters = relay.queries.skip(before).expand((batch) => batch);
         expect(
@@ -102,7 +137,7 @@ void main() {
             for (final f in filters)
               if (f['kinds']?.contains(9) == true) ...f['#h'],
           ],
-          [_channel],
+          [if (hasPost) _channel, if (mode == 'retry') _channel],
         );
       });
     });
