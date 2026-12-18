@@ -1836,10 +1836,10 @@ void main() {
       expect(feed.mentions.map((item) => item.id), contains('channel-0'));
     });
 
-    test(
-      'a mention page that fails brings back no deleted channel mention '
-      'older than a DM mention the batch places in the mention read',
-      () async {
+    for (final approved in [true, false]) {
+      final place = approved ? "before the approval's" : 'before newer DM rows';
+      test('a mention page that fails brings back no deleted channel mention '
+          'older than a DM mention whose copy comes $place', () async {
         final session = _RecordingSessionNotifier()
           ..seed(message('channel-gone', 200, channel: 'channel-1'));
         final container = await start(session);
@@ -1847,9 +1847,10 @@ void main() {
         expect(feed.mentions.map((item) => item.id), ['channel-gone']);
 
         // The DM read counts a DM whose `h` differs in case, so it never
-        // reaches the DM mention; its one copy comes before the approval's,
-        // so the mention read returned it. The quiet mention sends the
-        // mention read to a page that fails.
+        // reaches the DM mention. Its one copy comes before the approval's,
+        // or before DM rows newer than it, which a page returns first: the
+        // mention read returned it. The quiet mention sends the mention read
+        // to a page that fails.
         session.unseed('channel-gone');
         for (var i = 0; i < 49; i++) {
           session.seed(
@@ -1866,10 +1867,9 @@ void main() {
             ),
           );
         }
-        session
-          ..seed(message('dm-mention', 100, channel: 'dm-1'))
-          ..seed(approval(150))
-          ..failPages = true;
+        session.seed(message('dm-mention', 100, channel: 'dm-1'));
+        if (approved) session.seed(approval(150));
+        session.failPages = true;
         feed = await refresh(container);
         expect(feed.complete, isFalse);
         expect(feed.mentions.map((item) => item.id), contains('dm-mention'));
@@ -1877,8 +1877,8 @@ void main() {
           feed.all.map((item) => item.id),
           isNot(contains('channel-gone')),
         );
-      },
-    );
+      });
+    }
 
     test('a DM page that fails brings back no deleted plain DM older than a '
         'DM mention the batch places in the DM read', () async {

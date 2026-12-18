@@ -963,11 +963,11 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
 
   /// For each row of [batch], the filters that could have returned each of
   /// its copies, given the rows each could have returned ([firstPages]). The
-  /// batch holds each filter's rows in filter order, a copy per filter that
-  /// returned a row, so a row with a copy for each filter that could have
-  /// returned it gives each its copy in order. Another copy came from one of
-  /// those whose rows may lie there: after every copy given to an earlier
-  /// filter and before every copy given to a later one.
+  /// batch holds each filter's page in filter order, newest first, a copy per
+  /// filter that returned a row: a row with a copy for each filter that could
+  /// have returned it gives each its copy in order. Another copy came from one
+  /// whose page may hold it there: after earlier filters' copies, before later
+  /// ones', and in relay order among its own.
   static Map<String, List<Set<int>>> _batchOwners(
     List<NostrEvent> batch,
     List<Set<String>> firstPages,
@@ -986,9 +986,10 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
           for (final (i, place) in at.indexed) place: claim[i],
     };
     bool fits(int index, int place) => given.entries.every(
-      (copy) => copy.value < index
-          ? copy.key < place
-          : copy.value == index || copy.key > place,
+      (copy) => copy.value == index
+          ? (copy.key < place) ==
+                (_eventOrder(batch[copy.key], batch[place]) < 0)
+          : (copy.value < index) == (copy.key < place),
     );
     return {
       for (final MapEntry(key: id, value: at) in places.entries)
@@ -1005,12 +1006,14 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
     };
   }
 
-  /// Newest first, ties by ascending id: the relay's history order.
   static List<NostrEvent> _relayOrder(List<NostrEvent> events) =>
-      events..sort((a, b) {
-        final time = b.createdAt.compareTo(a.createdAt);
-        return time != 0 ? time : a.id.compareTo(b.id);
-      });
+      events..sort(_eventOrder);
+
+  /// Newest first, ties by ascending id: the relay's history order.
+  static int _eventOrder(NostrEvent a, NostrEvent b) {
+    final time = b.createdAt.compareTo(a.createdAt);
+    return time != 0 ? time : a.id.compareTo(b.id);
+  }
 
   /// The rows of [batch] the relay returns for [filter] by its exact check,
   /// deduplicated, in relay order and within the filter's limit.
