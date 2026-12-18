@@ -354,10 +354,10 @@ void main() {
       fail('Viewer never showed $what');
     }
 
-    await waitFor(
-      () => requests.contains(url) && progress.evaluate().isNotEmpty,
-      'the original loading',
-    );
+    await waitFor(() => progress.evaluate().isNotEmpty, 'the original loading');
+    // The medium copy may hold the original's bytes, so the original waits
+    // for it instead of downloading the same file twice.
+    expect(requests, isNot(contains(url)));
     medium.complete(bytes);
     final painted = find.descendant(
       of: find.byKey(const ValueKey('message-media-image-viewer-gesture:0')),
@@ -366,7 +366,7 @@ void main() {
       ),
     );
     await waitFor(
-      () => painted.evaluate().isNotEmpty,
+      () => requests.contains(url) && painted.evaluate().isNotEmpty,
       'the medium copy while the original loads',
     );
     expect(painted, findsOneWidget);
