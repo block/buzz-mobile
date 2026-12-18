@@ -376,6 +376,63 @@ void _forumEditRecordJourneys() {
       });
     }
 
+    // The relay serves no reaction that was removed, and a removal's
+    // deletion names only the reaction. A window's `include_aux` reads the
+    // deletions of the reactions it serves, so it sends neither. The
+    // WebSocket read that follows a failed window asks for deletions by
+    // channel, and the relay files a deletion under the channel of what it
+    // deletes, so that read sends the deletions alone.
+    testWidgets('deletions of reactions removed before the first read take '
+        'room in the record of deletions, and an edit by the author that '
+        'arrives afterwards leaves the text unavailable, with no request', (
+      tester,
+    ) async {
+      _limitEditRecords(2);
+      final reactions = [
+        for (var n = 0; n < 3; n++) _reactionTo(_lostPost.id, n),
+      ];
+      final reactionIds = {for (final reaction in reactions) reaction.id};
+      // As the app and the desktop publish a reaction's removal: one `e`
+      // tag naming the reaction, and no channel tag.
+      final deletions = [
+        for (final (n, reaction) in reactions.indexed)
+          NostrEvent(
+            id: _id(80 + n),
+            pubkey: 'alice',
+            createdAt: 450 + n,
+            kind: EventKind.deletion,
+            tags: [
+              ['e', reaction.id],
+            ],
+            content: '',
+            sig: '',
+          ),
+      ];
+      final relay = _ForumRelay()
+        ..window = _bridgeDown
+        ..history = [_lostPost, ...deletions];
+      await tester.pumpWidget(_buildForumList(relay));
+      await _settle(tester);
+      expect(relay.historyReads, hasLength(1));
+      expect(_shownPosts(tester), ['Original text']);
+      expect(deletionTargets(_channelEvents(tester)), reactionIds);
+      expect(_channelEventIds(tester).intersection(reactionIds), isEmpty);
+      expect(_editEvidence(tester).deletedIds, hasLength(2));
+      expect(_editEvidence(tester).deletionsUncertain, isTrue);
+      expect(_editEvidence(tester).unrecordedDeletions, 1);
+
+      relay.emit(_laterEdit);
+      await _elapse(tester, seconds: 1);
+      expect(
+        _editEvidence(tester).heldEdits[_laterEdit.id],
+        ChannelEditStanding.uncertain,
+      );
+      expect(_lostCardText(_unavailable), findsOneWidget);
+      expect(_lostCardText('Later edit'), findsNothing);
+      expect(relay.lookupRequests, isEmpty);
+      await _unmount(tester);
+    });
+
     testWidgets('a deletion that names a reaction the channel holds and an '
         'id it holds no event of takes room for one id in the record of '
         'deletions, a deletion of a post the channel holds takes none and '
