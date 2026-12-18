@@ -172,9 +172,10 @@ class _ForumPostList extends Notifier<List<ForumPost>> {
 ///
 /// If the thread load reports a channel access denial, automatic retries and
 /// polling stop. The Retry button invalidates [forumThreadProvider] to load
-/// the thread again. If its reads fail in different ways, the load waits for
-/// every read and reports the failure that came first, so a denial that
-/// follows an ordinary failure is handled as that ordinary failure.
+/// the thread again. The load waits for all three reads. If more than one
+/// throws, the first error to reach [Future.wait] determines whether the app
+/// retries. An ordinary agent-replies failure returns null, so it doesn't
+/// count as an error here.
 final forumThreadProvider =
     FutureProvider.family<
       ForumThreadResponse,
