@@ -56,9 +56,11 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
     46012,
   ];
 
-  /// For each feed this notifier read, how each of its sources read
-  /// ([_keepFailed]).
+  /// How each source of a feed this notifier read went ([_keepFailed]).
   final _reads = Expando<_Reads>();
+
+  /// The rows main would have kept, for each partial feed ([_keepFailed]).
+  final _mainKept = Expando<List<FeedItem>>();
 
   /// The category main keeps when each source fails, by filter index.
   static const _sourceCategories = [
@@ -715,9 +717,9 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
 
   /// [next], with [shown]'s rows that a source which failed to load in
   /// [next] would still have returned. A row [next] loaded is kept as loaded.
-  /// Main's set decides first: a category whose source failed keeps its
-  /// shown rows past the cursor that source's failed page started from, up
-  /// to as many as it showed or loaded of the rows that source can return.
+  /// Main's set decides first: a failed source's category counts the rows
+  /// main kept ([_mainKept], else those shown) past its failed page's
+  /// cursor, up to as many as it kept or loaded, and keeps those shown.
   /// What each read proves corrects that set both ways. A row main keeps is
   /// gone when a read that would return it surely read past it
   /// ([_Reads.sure]). A row main drops is kept when a failed source would
@@ -733,20 +735,19 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
     final loadedIds = {for (final item in next.all) item.id};
     bool supplies(int source, FeedItem item) =>
         _supplies(reads.filters[source], item);
-    // Whether [source], reading to [cursor] (to its end when null), went past
-    // [item] without returning it.
+    // Whether [source], read to [cursor] (its end when null), skipped [item].
     bool passed(int source, _Cursor? cursor, FeedItem item) =>
         supplies(source, item) &&
         !(cursor?.precedes(item.createdAt, item.id) ?? false) &&
         !(reads.pastLimit[source]?.contains(item.id) ?? false);
     final mainIds = <String>{};
+    final base = _mainKept[shown] ?? shown.all;
     for (final (source, category) in _sourceCategories.indexed) {
       if (!reads.failed.containsKey(source)) continue;
       final cursor = reads.failed[source];
       bool ofCategory(FeedItem item) => item.category == category;
-      final before = [...shown.all.where(ofCategory)]..sort(_feedOrder);
-      bool returns(FeedItem item) => ofCategory(item) && supplies(source, item);
-      final room = before.length - next.all.where(returns).length;
+      final before = [...base.where(ofCategory)]..sort(_feedOrder);
+      final room = before.length - next.all.where(ofCategory).length;
       mainIds.addAll(
         [
           for (final item in before)
@@ -802,15 +803,18 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
       complete: false,
     );
     _reads[kept] = reads;
+    _mainKept[kept] = [
+      ...next.all,
+      ...base.where((item) => mainIds.contains(item.id)),
+    ];
     return kept;
   }
 
   /// Whether the source read with [filter] would return [item], by the
   /// relay's exact check ([_relayReturns]). The mention, approval and
-  /// agent-activity reads ask for their own kinds, and the DM read returns
-  /// chat messages in the DM channels it read, which show as mentions when
-  /// they mention the reader. A row the Inbox counts as a mention only by a
-  /// recipient in another case is not one the mention read returns.
+  /// agent-activity reads ask for their own kinds; the DM read returns chat
+  /// messages in its DM channels. A row the Inbox counts as a mention only
+  /// by a recipient in another case is not one the mention read returns.
   static bool _supplies(NostrFilter filter, FeedItem item) =>
       _relayReturns(filter, item.kind, item.tags);
 
@@ -884,24 +888,21 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
     final sure = <int, _Cursor>{};
     final far = <int, _Cursor?>{};
     final pastLimit = <int, Set<String>>{};
-    // Over the websocket fallback, events that arrive live mix with each
-    // read's own: only rows the feed showed before this read began were
-    // stored before it, so only they show how far it read.
+    // Over the websocket fallback, live events mix with each read's own:
+    // only rows shown before this read began show how far it read.
     List<NostrEvent> proof(List<NostrEvent> read) => _relayOrder([
       for (final event in read)
         if (known.contains(event.id)) event,
     ]);
-    // The batch holds a copy of a row for each filter whose page returned
-    // it, so a row with a copy for each filter that would return it was
-    // returned by each of them. Batch order isn't used.
+    // The batch holds a copy of a row for each filter that returned it.
+    // Batch order isn't used.
     final copies = <String, int>{};
     final rows = <String, NostrEvent>{};
     for (final event in fetched.events) {
       copies[event.id] = (copies[event.id] ?? 0) + 1;
       rows[event.id] = event;
     }
-    // A filter whose rows that way already fill its limit returned no other
-    // row, so the copies of a row it could return came from the rest.
+    // A filter whose proven rows fill its limit returned no other row.
     bool returnedByAll(NostrEvent event, [Set<int> full = const {}]) =>
         copies[event.id]! >=
         [
@@ -1025,8 +1026,7 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
   }
 
   /// Whether the pager counts [event] in [filter]'s window: its kinds and
-  /// exact tag values. This only rebuilds the window to page from; what a
-  /// read proves comes from [_relayReturns].
+  /// exact tag values. What a read proves comes from [_relayReturns].
   static bool _matchesFilter(NostrFilter filter, NostrEvent event) {
     if (!filter.kinds.contains(event.kind)) return false;
     for (final MapEntry(:key, :value) in filter.tags.entries) {

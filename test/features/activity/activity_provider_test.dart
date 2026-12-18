@@ -2340,6 +2340,81 @@ void main() {
       expect(feed.all.map((item) => item.id), isNot(contains('channel-gone')));
     });
 
+    for (final websocket in [false, true]) {
+      test('a mention refill that fails brings back no deleted DM mention, '
+          'though a new DM mention names the reader only in upper case '
+          '(${websocket ? 'websocket' : 'HTTP'} first page)', () async {
+        final session = _RecordingSessionNotifier()
+          ..seed(message('dm-a-gone', 200, channel: 'dm-a'));
+        final container = await start(session, dms: ['dm-a', 'dm-b']);
+        var feed = container.read(activityProvider).requireValue;
+        expect(feed.mentions.map((item) => item.id), ['dm-a-gone']);
+
+        // The deletion is missed. The new DM shows as a mention, though the
+        // mention read can't return it. The mention read's first page is 50
+        // quiet channel mentions, and its refill fails.
+        session
+          ..unseed('dm-a-gone')
+          ..seed(
+            NostrEvent(
+              id: 'dm-b-upper',
+              pubkey: 'agent_pk',
+              createdAt: 1_700_000_250,
+              kind: 9,
+              tags: const [
+                ['p', 'ME_PK'],
+                ['h', 'dm-b'],
+              ],
+              content: 'hi',
+              sig: '',
+            ),
+          );
+        for (var i = 0; i < 50; i++) {
+          session.seed(
+            message('channel-$i', 300 + i, channel: 'channel-1', quiet: true),
+          );
+        }
+        session
+          ..failNextQueryRelay = websocket
+          ..failPages = true;
+        feed = await refresh(container);
+        expect(feed.complete, isFalse);
+        expect(feed.mentions.map((item) => item.id), ['dm-b-upper']);
+      });
+    }
+
+    test('over the websocket fallback, mention reads that fail twice bring '
+        'back no deleted DM mention, though the first kept a channel mention '
+        'past main\'s count', () async {
+      final session = _RecordingSessionNotifier()
+        ..seed(message('channel-read', 100, channel: 'channel-1'));
+      final container = await start(session, dms: ['dm-a', 'dm-b']);
+      var feed = container.read(activityProvider).requireValue;
+      expect(feed.mentions.map((item) => item.id), ['channel-read']);
+
+      session
+        ..seed(message('dm-a-gone', 200, channel: 'dm-a'))
+        ..failNextQueryRelay = true
+        ..failNextMentionFetch = true;
+      feed = await refresh(container);
+      expect(feed.complete, isFalse);
+      expect(feed.mentions.map((item) => item.id), containsAll(['dm-a-gone']));
+
+      // The deletion is missed, and the DM read returns only a newer
+      // mention in another DM.
+      session
+        ..unseed('dm-a-gone')
+        ..seed(message('dm-b-new', 300, channel: 'dm-b'))
+        ..failNextQueryRelay = true
+        ..failNextMentionFetch = true;
+      feed = await refresh(container);
+      expect(feed.complete, isFalse);
+      expect(
+        feed.mentions.map((item) => item.id),
+        isNot(contains('dm-a-gone')),
+      );
+    });
+
     test('a mention read that fails keeps the mentions main keeps, though the '
         'DM read returned a DM the mention read cannot', () async {
       // The mention read matches `#p` exactly, so it never returns the DM
