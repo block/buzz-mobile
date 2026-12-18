@@ -31,6 +31,7 @@ export 'buzz_navigation_metrics.dart' show androidNavigationButtonStyle;
 export 'ios_navigation_bar.dart' show IosNavigationAction;
 
 part 'frosted_title_room.dart';
+part 'frosted_title_semantics.dart';
 
 /// Space below the Android conversation toolbar controls.
 double conversationNavigationBottomPadding(BuildContext context) =>
@@ -667,7 +668,11 @@ class FrostedAppBar extends StatelessWidget {
                   left: insetNativeBar ? railInsets.left : 0,
                   right: insetNativeBar ? railInsets.right : 0,
                   height: barHeight,
-                  child: nativeBar,
+                  child: _namedBar(
+                    nativeBar,
+                    centerExpandedTitle && extra > 0 ? null : nativeBar.title,
+                    native: true,
+                  ),
                 ),
                 if (centerExpandedTitle && extra > 0)
                   Positioned(
@@ -684,8 +689,7 @@ class FrostedAppBar extends StatelessWidget {
                             0.0,
                             1.0,
                           ),
-                          child: Semantics(
-                            header: true,
+                          child: _pageHeading(
                             child: Text(
                               nativeTitle ?? '',
                               key: const ValueKey('expanded-navigation-title'),
@@ -875,7 +879,6 @@ class FrostedAppBar extends StatelessWidget {
                     )
             : null);
 
-    final isPortraitHeading = portraitHeader != null && !useNativeNavigation;
     final rowEndInset =
         horizontalInset +
         (portraitHeader == null
@@ -901,9 +904,7 @@ class FrostedAppBar extends StatelessWidget {
             topAlignedActions: nativeTitleAvatars.isNotEmpty,
             title: title == null
                 ? null
-                : Semantics(
-                    header: isPortraitHeading ? true : null,
-                    headingLevel: isPortraitHeading ? 1 : null,
+                : _pageHeading(
                     child: DefaultTextStyle.merge(
                       style: effectiveTitleStyle,
                       overflow: TextOverflow.ellipsis,
@@ -992,7 +993,7 @@ class FrostedAppBar extends StatelessWidget {
       key: const ValueKey('frosted-app-bar-background'),
       padding: railInsets.copyWith(top: topPadding),
       decoration: const BoxDecoration(),
-      child: content,
+      child: _namedBar(content, title == null ? nativeTitle : null),
     );
 
     if (defaultTargetPlatform == TargetPlatform.android &&
