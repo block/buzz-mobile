@@ -118,80 +118,123 @@ class CarryHistoryReader {
           revision == home.carryRevision &&
           ref.read(appForegroundProvider) &&
           ref.read(relaySessionProvider).status == SessionStatus.connected;
-      final events = await home._fetchChannelHistoryBatch(
-        ref.read(relaySessionProvider.notifier),
-        filters,
-        operation: 'unread carryover',
-        optional: true,
-        eligible: eligible,
-      );
-      if (events == null || !eligible() || !home.unreadCatchUpSettled) {
-        return;
-      }
-      final muted = home._mutedChannelIds();
-      final follows = ref.read(threadFollowsProvider);
-      final deleted = {
-        for (final event in events)
+      Future<List<NostrEvent>?> fetch(List<NostrFilter> page) =>
+          home._fetchChannelHistoryBatch(
+            ref.read(relaySessionProvider.notifier),
+            page,
+            operation: 'unread carryover',
+            optional: true,
+            eligible: () {
+              if (!eligible() || !home.unreadCatchUpSettled) return false;
+              final muted = home._mutedChannelIds();
+              return page.every((filter) {
+                final id = filter.tags['#h']!.single;
+                return !muted.contains(id) && skips[id] == home._mutedSkips[id];
+              });
+            },
+          );
+      final first = await fetch(filters);
+      if (first == null || !eligible() || !home.unreadCatchUpSettled) return;
+
+      // Finish the deletion stream before deciding which messages survive.
+      final deleted = <String>{};
+      var page = first;
+      var requests = filters
+          .where((f) => f.kinds.contains(EventKind.deletion))
+          .toList();
+      while (true) {
+        for (final event in page) {
           if (event.kind == EventKind.deletion ||
-              event.kind == EventKind.nip29DeleteEvent)
-            ...home._deletionTargets(event),
-      };
+              event.kind == EventKind.nip29DeleteEvent) {
+            deleted.addAll(home._deletionTargets(event));
+          }
+        }
+        requests = _continuations(requests, page);
+        if (requests.isEmpty) break;
+        final next = await fetch(requests);
+        if (next == null || !eligible() || !home.unreadCatchUpSettled) return;
+        page = next;
+      }
+
       final result = {
         for (final id in missing.keys) id: <String, ObservedUnreadEvent>{},
       };
-      final quiet = home._quietAgents;
-      final sizes = <String, int>{};
-      final oldest = <String, NostrEvent>{};
-      for (final event in events) {
-        final channel = missing[event.channelId];
-        if (channel == null ||
-            muted.contains(channel.id) ||
-            !EventKind.channelMessageEventKinds.contains(event.kind)) {
-          continue;
-        }
-        sizes.update(channel.id, (n) => n + 1, ifAbsent: () => 1);
-        if (event.pubkey.toLowerCase() == viewer.toLowerCase() ||
-            deleted.contains(event.id) ||
-            home.isUnreadDeleted(event.id, channelId: channel.id) ||
-            !shouldNotifyForEvent(
-              event,
-              viewer,
-              participatedRootIds: home._participatedRootIds,
-              authoredRootIds: home._authoredRootIds,
-              followedRootIds: follows.followedRootIds,
-              mutedRootIds: home._unfollowedRootIdsIn(
-                channel.isDm,
-                false,
-                follows.unfollowedRootIds,
-              ),
-              channelId: channel.id,
-            )) {
-          continue;
-        }
-        if (home._isQuiet(event, channel, quiet)) {
-          final prior = oldest[channel.id];
-          if (prior == null || event.createdAt < prior.createdAt) {
-            oldest[channel.id] = event;
+      page = first;
+      requests = filters
+          .where((f) => !f.kinds.contains(EventKind.deletion))
+          .toList();
+      while (true) {
+        final events = page;
+        final muted = home._mutedChannelIds();
+        final follows = ref.read(threadFollowsProvider);
+        final quiet = home._quietAgents;
+        final sizes = <String, int>{};
+        final oldest = <String, NostrEvent>{};
+        for (final event in events) {
+          final channel = missing[event.channelId];
+          if (channel == null ||
+              muted.contains(channel.id) ||
+              !EventKind.channelMessageEventKinds.contains(event.kind)) {
+            continue;
           }
-          continue;
-        }
-        result[channel.id]![event.id] = home._observedEvent(
-          channel,
-          event,
-          viewer,
-        );
-      }
-      // Match Home when a full page of quiet posts hides older unreads.
-      for (final MapEntry(key: id, value: event) in oldest.entries) {
-        if (result[id]!.isEmpty && sizes[id]! >= _unreadCatchUpLimit) {
-          result[id]![event.id] = home._observedEvent(
-            missing[id]!,
+          sizes.update(channel.id, (n) => n + 1, ifAbsent: () => 1);
+          if (event.pubkey.toLowerCase() == viewer.toLowerCase() ||
+              deleted.contains(event.id) ||
+              home.isUnreadDeleted(event.id, channelId: channel.id) ||
+              !shouldNotifyForEvent(
+                event,
+                viewer,
+                participatedRootIds: home._participatedRootIds,
+                authoredRootIds: home._authoredRootIds,
+                followedRootIds: follows.followedRootIds,
+                mutedRootIds: home._unfollowedRootIdsIn(
+                  channel.isDm,
+                  false,
+                  follows.unfollowedRootIds,
+                ),
+                channelId: channel.id,
+              )) {
+            continue;
+          }
+          if (home._isQuiet(event, channel, quiet)) {
+            final prior = oldest[channel.id];
+            if (prior == null || event.createdAt < prior.createdAt) {
+              oldest[channel.id] = event;
+            }
+            continue;
+          }
+          result[channel.id]![event.id] = home._observedEvent(
+            channel,
             event,
             viewer,
-            countQuiet: true,
           );
         }
+        // Match Home when a full page of quiet posts hides older unreads.
+        for (final MapEntry(key: id, value: event) in oldest.entries) {
+          if (result[id]!.isEmpty && sizes[id]! >= _unreadCatchUpLimit) {
+            result[id]![event.id] = home._observedEvent(
+              missing[id]!,
+              event,
+              viewer,
+              countQuiet: true,
+            );
+          }
+        }
+        // A page of our own posts or unrelated replies proves nothing
+        // about the unread messages behind it.
+        requests = _continuations(requests, events)
+          ..removeWhere((f) {
+            final id = f.tags['#h']!.single;
+            return result[id]!.isNotEmpty ||
+                muted.contains(id) ||
+                skips[id] != home._mutedSkips[id];
+          });
+        if (requests.isEmpty) break;
+        final next = await fetch(requests);
+        if (next == null || !eligible() || !home.unreadCatchUpSettled) return;
+        page = next;
       }
+      final muted = home._mutedChannelIds();
       result.removeWhere(
         (id, _) => muted.contains(id) || skips[id] != home._mutedSkips[id],
       );
@@ -205,5 +248,52 @@ class CarryHistoryReader {
     } finally {
       _reading = false;
     }
+  }
+
+  // The relay orders equal timestamps by ascending event id. A relay that
+  // ignores the cursor cannot establish completeness, even on a short page.
+  List<NostrFilter> _continuations(
+    List<NostrFilter> filters,
+    List<NostrEvent> events,
+  ) {
+    final byId = {for (final f in filters) f.tags['#h']!.single: f};
+    final counts = <String, int>{};
+    final last = <String, NostrEvent>{};
+    for (final event in events) {
+      final id = event.channelId;
+      final filter = byId[id];
+      if (id == null || filter == null || !filter.kinds.contains(event.kind))
+        continue;
+      final until = filter.until;
+      if (until != null &&
+          (event.createdAt > until ||
+              (event.createdAt == until &&
+                  event.id.compareTo(
+                        filter.extensions['before_id'] as String,
+                      ) <=
+                      0))) {
+        throw StateError('Unread recovery cursor did not advance');
+      }
+      counts.update(id, (n) => n + 1, ifAbsent: () => 1);
+      final prior = last[id];
+      if (prior == null ||
+          event.createdAt < prior.createdAt ||
+          (event.createdAt == prior.createdAt &&
+              event.id.compareTo(prior.id) > 0)) {
+        last[id] = event;
+      }
+    }
+    return [
+      for (final MapEntry(key: id, value: cursor) in last.entries)
+        if (counts[id]! >= byId[id]!.limit)
+          NostrFilter(
+            kinds: byId[id]!.kinds,
+            tags: byId[id]!.tags,
+            since: byId[id]!.since,
+            limit: byId[id]!.limit,
+            until: cursor.createdAt,
+            extensions: {'before_id': cursor.id},
+          ),
+    ];
   }
 }

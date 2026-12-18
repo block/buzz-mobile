@@ -32,6 +32,8 @@ void main() {
     'live',
     'retry',
     'quiet',
+    'self',
+    'deletions',
     'during',
     'after',
   ]) {
@@ -61,15 +63,16 @@ void main() {
               ],
             ),
           ],
-          if (mode == 'quiet')
+          if (['quiet', 'self', 'deletions'].contains(mode))
             for (var i = 0; i < 1000; i++)
               relay.sign(
-                kind: 9,
+                kind: mode == 'deletions' ? 5 : 9,
+                author: mode == 'self' ? relay.keys : null,
                 createdAt: now - 1,
                 content: 'quiet $i',
                 tags: [
                   ['h', _channel],
-                  ['audience', 'agents'],
+                  if (mode == 'quiet') ['audience', 'agents'],
                 ],
               ),
           if (hasPost && mode != 'live')
@@ -163,6 +166,14 @@ void main() {
         expect(list.observedUnreadEventsByChannel[_channel], isNull);
         expect(list.hasCompleteUnreadWindow(_added), isTrue);
         final filters = relay.queries.skip(before).expand((batch) => batch);
+        if (mode == 'deletions') {
+          expect(
+            filters.where(
+              (f) => f['kinds']?.contains(5) == true && f['before_id'] != null,
+            ),
+            hasLength(1),
+          );
+        }
         expect(
           filters.where((f) => f['kinds']?.contains(39002) == true),
           isEmpty,
@@ -172,7 +183,10 @@ void main() {
             for (final f in filters)
               if (f['kinds']?.contains(9) == true) ...f['#h'],
           ],
-          [if (hasPost) _channel, if (mode == 'retry') _channel],
+          [
+            if (hasPost) _channel,
+            if (mode == 'retry' || mode == 'self') _channel,
+          ],
         );
       });
     });
