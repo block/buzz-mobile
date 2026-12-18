@@ -12,7 +12,7 @@ class _UnreadThreadExchange extends HookConsumerWidget {
     required this.reactionBubble,
   });
   final List<NostrEvent> replies;
-  final Map<String, String>? expansion;
+  final Map<String, String> expansion;
   final CatchUpEntry item;
   final bool cachedPreview;
   final ValueChanged<String> openThread;
@@ -23,14 +23,6 @@ class _UnreadThreadExchange extends HookConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final cached = _HomeVisibility.cachedOf(context);
-    // Keep only the opener and the three visible replies across layout changes.
-    final expandedMessages = useMemoized(
-      () => expansion ?? <String, String>{},
-      [expansion, item.channel.id, item.replyRootId],
-    );
-    expandedMessages.removeWhere(
-      (id, _) => id != item.replyRootId && !replies.any((r) => r.id == id),
-    );
     final avatarSize = _cardMessageAvatarSize(context);
     final openerAvatar = useMemoized(GlobalKey.new);
     final nextAvatar = useMemoized(GlobalKey.new);
@@ -75,14 +67,8 @@ class _UnreadThreadExchange extends HookConsumerWidget {
             tags: effective.tags,
             own: own,
             ink: ink,
-            initiallyExpanded: expandedMessages[event.id] == effective.content,
-            onExpansionChanged: (expanded) {
-              if (expanded) {
-                expandedMessages[event.id] = effective.content;
-              } else {
-                expandedMessages.remove(event.id);
-              }
-            },
+            messageId: event.id,
+            expansion: expansion,
           ),
         ),
         layout: opener
