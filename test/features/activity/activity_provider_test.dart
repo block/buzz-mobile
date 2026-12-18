@@ -1571,6 +1571,38 @@ void main() {
       expect(feed.activity, hasLength(29));
     });
 
+    test('a DM read that fails keeps a live DM past its own first page, '
+        'though the mention read returned an older DM mention', () async {
+      final session = _RecordingSessionNotifier()
+        ..seed(message('dm-plain', 200, channel: 'dm-1', mention: false))
+        ..seed(message('dm-mention', 100, channel: 'dm-1'));
+      final container = await start(session);
+      var feed = container.read(activityProvider).requireValue;
+      expect(feed.activity.map((item) => item.id), ['dm-plain']);
+
+      // The DM read's first page selects 30 newer rows by channel UUID and
+      // drops the one whose `h` differs in case. The mention read, in the
+      // same batch, returns the older DM mention, which says nothing of how
+      // far the DM read reached. The DM read pages past its quiet row, and
+      // that page fails.
+      for (var i = 0; i < 30; i++) {
+        session.seed(
+          message(
+            'dm-new-$i',
+            300 + i,
+            channel: i == 1 ? 'DM-1' : 'dm-1',
+            mention: false,
+            quiet: i == 0,
+          ),
+        );
+      }
+      session.failPages = true;
+      feed = await refresh(container);
+      expect(feed.complete, isFalse);
+      expect(feed.mentions.map((item) => item.id), ['dm-mention']);
+      expect(feed.activity.map((item) => item.id), contains('dm-plain'));
+    });
+
     test('a mention read that fails keeps a live DM mention past the last row '
         'a short DM page returned', () async {
       // The relay selects the DM page's 30 rows by channel UUID, then drops

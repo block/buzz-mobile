@@ -864,8 +864,10 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
       // anything. A DM read selects rows by channel UUID and only then
       // drops those whose `h` differs, so even a short page proves nothing
       // past its last row. A short mention read reads to the end, as main
-      // has it.
-      void cover(Iterable<NostrEvent> batch) {
+      // has it. The first page comes in one batch with the other filters'
+      // rows, so its cursor rests on a row only this filter returns: a row
+      // another filter returns too may lie past this filter's own page.
+      void cover(Iterable<NostrEvent> batch, {bool batched = false}) {
         final ids = <String>{};
         final exact = _relayOrder([
           for (final event in batch)
@@ -875,13 +877,22 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
         ]).take(filter.limit).toList();
         if (exact.length < filter.limit && !filter.tags.containsKey('#h')) {
           reach[index] = null;
-        } else if (exact.isNotEmpty) {
-          reach[index] = (createdAt: exact.last.createdAt, id: exact.last.id);
+          return;
+        }
+        bool shared(NostrEvent event) => filters.indexed.any(
+          (other) =>
+              other.$1 != index &&
+              _relayReturns(other.$2, event.kind, event.tags),
+        );
+        for (final event in exact.reversed) {
+          if (batched && shared(event)) continue;
+          reach[index] = (createdAt: event.createdAt, id: event.id);
+          return;
         }
       }
 
       var page = window(fetched.events);
-      cover(fetched.events);
+      cover(fetched.events, batched: true);
       var visible = page.where((e) => !isQuietAgentMessage(e.tags)).length;
       for (var i = 0; i < maxPages; i++) {
         if (page.length < filter.limit || visible >= filter.limit) break;
