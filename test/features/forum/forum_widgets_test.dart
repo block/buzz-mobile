@@ -24,6 +24,8 @@ import 'package:buzz/features/profile/profile_provider.dart';
 import 'package:buzz/shared/mentions/agent_identity_provider.dart';
 import 'package:buzz/shared/profile/user_cache_provider.dart';
 import 'package:buzz/shared/profile/user_profile.dart';
+import 'package:buzz/shared/channels/channel_history_source.dart';
+import 'package:buzz/shared/channels/message_edit_rules.dart';
 import 'package:buzz/shared/channels/saved_message_store.dart';
 import 'package:buzz/shared/crypto/event_signing.dart';
 import 'package:buzz/shared/relay/relay.dart';
@@ -36,6 +38,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 part 'forum_channel_retry_journeys.dart';
 part 'forum_deleted_edit_journeys.dart';
+part 'forum_edit_record_journeys.dart';
 part 'forum_list_journeys.dart';
 part 'forum_list_status_room_journeys.dart';
 part 'forum_missed_deletion_journeys.dart';
@@ -208,6 +211,7 @@ void main() {
   _forumMissedDeletionJourneys();
   _forumStoredEditJourneys();
   _forumDeletedEditJourneys();
+  _forumEditRecordJourneys();
   _forumUnavailableTextJourneys();
   _forumThreadJourneys();
 

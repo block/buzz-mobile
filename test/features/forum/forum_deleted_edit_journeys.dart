@@ -102,6 +102,68 @@ void _forumDeletedEditJourneys() {
       });
     }
 
+    testWidgets('an earlier edit by the author that arrives after the later '
+        'one, and after an edit that someone who may not edit dated ahead, '
+        'shows at once with no request when the later one is deleted', (
+      tester,
+    ) async {
+      final relay = _ForumRelay()..window = [_lostPost, _windowEnd()];
+      await tester.pumpWidget(_buildForumList(relay));
+      await _settle(tester);
+      final card = tester.element(_lostCard());
+      relay.emit(
+        _signedEvent(
+          EventKind.streamMessageEdit,
+          'Stranger edit',
+          createdAt: 400,
+          names: _lostPost.id,
+          by: _stranger,
+        ),
+      );
+      relay.emit(_laterEdit);
+      await _elapse(tester, seconds: 1);
+      expect(_lostCardText('Later edit'), findsOneWidget);
+
+      // It ranks below both edits the channel already holds.
+      relay.emit(_earlierEdit);
+      await _elapse(tester, seconds: 1);
+      expect(_lostCardText('Later edit'), findsOneWidget);
+
+      relay.emit(_deletionOf(_laterEdit, createdAt: 330));
+      await _elapse(tester, seconds: 1);
+      expect(_lostCardText('Earlier edit'), findsOneWidget);
+      expect(_lostCardText(_unavailable), findsNothing);
+      expect(tester.element(_lostCard()), same(card));
+      expect(relay.lookupRequests, isEmpty);
+      await _unmount(tester);
+    });
+
+    testWidgets('of three edits the channel has held since they arrived, '
+        'each shows at once with no request when the one above it is '
+        'deleted', (tester) async {
+      final relay = _ForumRelay()..window = [_lostPost, _windowEnd()];
+      await tester.pumpWidget(_buildForumList(relay));
+      await _settle(tester);
+      final latest = _lostPostEdit('Latest edit', createdAt: 325);
+      relay.emit(_earlierEdit);
+      relay.emit(_laterEdit);
+      relay.emit(latest);
+      await _elapse(tester, seconds: 1);
+      expect(_lostCardText('Latest edit'), findsOneWidget);
+
+      relay.emit(_deletionOf(latest, createdAt: 330));
+      await _elapse(tester, seconds: 1);
+      expect(_lostCardText('Later edit'), findsOneWidget);
+      expect(relay.lookupRequests, isEmpty);
+
+      relay.emit(_deletionOf(_laterEdit, createdAt: 331));
+      await _elapse(tester, seconds: 1);
+      expect(_lostCardText('Earlier edit'), findsOneWidget);
+      expect(_lostCardText(_unavailable), findsNothing);
+      expect(relay.lookupRequests, isEmpty);
+      await _unmount(tester);
+    });
+
     testWidgets('with the later of two edits deleted, an earlier one that '
         'left the channel\'s data and came back shows only once the relay '
         'names it, and stops once it is deleted too', (tester) async {
@@ -167,6 +229,44 @@ void _forumDeletedEditJourneys() {
       expect(_lostCardText(_unavailable), findsOneWidget);
       expect(tester.element(_lostCard()), same(card));
       expect(relay.lookupRequests, hasLength(2));
+      await _unmount(tester);
+    });
+
+    testWidgets('with the later of two edits deleted, an earlier one that '
+        'left the channel\'s data and came back does not show once the relay '
+        'says no edit applies, and an edit that arrives below both does', (
+      tester,
+    ) async {
+      final relay = _ForumRelay()..window = [_lostPost, _windowEnd()];
+      await tester.pumpWidget(_buildForumList(relay));
+      await _settle(tester);
+      relay.emit(_earlierEdit);
+      relay.emit(_laterEdit);
+      await _elapse(tester, seconds: 1);
+      await _rereadWindow(tester, relay, const []);
+      relay.emit(_earlierEdit);
+      await _elapse(tester, seconds: 1);
+      expect(_lostCardText('Later edit'), findsOneWidget);
+
+      relay.emit(_deletionOf(_laterEdit, createdAt: 330));
+      await _elapse(tester, seconds: 1);
+      expect(_lostCardText(_unavailable), findsOneWidget);
+      relay.lookupReads.single.complete(_lookupBody(_effectiveEdit(null)));
+      await _settle(tester);
+      expect(_lostCardText('Original text'), findsOneWidget);
+
+      // A later publish still holds the earlier edit. The relay's answer
+      // has settled that it is not in effect.
+      relay.emit(_desktopPost(9, 'Last post', createdAt: 9100));
+      await _elapse(tester, seconds: 1);
+      expect(_lostCardText('Original text'), findsOneWidget);
+      expect(_lostCardText('Earlier edit'), findsNothing);
+
+      // An edit the channel has not held before, dated below both.
+      relay.emit(_lostPostEdit('Lowest edit', createdAt: 305));
+      await _elapse(tester, seconds: 1);
+      expect(_lostCardText('Lowest edit'), findsOneWidget);
+      expect(relay.lookupRequests, hasLength(1));
       await _unmount(tester);
     });
 

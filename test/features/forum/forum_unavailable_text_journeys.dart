@@ -313,7 +313,9 @@ void _forumUnavailableTextJourneys() {
 
     testWidgets('a deleted edit that the relay named, signed by someone who '
         'may not edit and dated ahead, keeps no later edit by the author '
-        'from showing', (tester) async {
+        'from showing, and its deletion sends no second request', (
+      tester,
+    ) async {
       final ahead = _signedEvent(
         EventKind.streamMessageEdit,
         'Stranger edit',
@@ -327,17 +329,18 @@ void _forumUnavailableTextJourneys() {
       );
       expect(_lostCardText(_unavailable), findsOneWidget);
 
-      // The deletion asks again, and the relay names the same edit, which
-      // it chose before the deletion.
+      // The card never showed the edit the relay named, so its deletion
+      // changes nothing the card shows, and nothing is asked again.
+      expect(relay.lookupRequests, hasLength(1));
       relay.emit(_deletionOf(ahead, createdAt: 410));
       await _elapse(tester, seconds: 1);
       expect(_lostCardText(_unavailable), findsOneWidget);
-      expect(relay.lookupRequests, hasLength(2));
+      expect(relay.lookupRequests, hasLength(1));
 
       relay.emit(_lostPostEdit('Newest edit', createdAt: 340));
       await _elapse(tester, seconds: 1);
       expect(_lostCardText('Newest edit'), findsOneWidget);
-      expect(relay.lookupRequests, hasLength(2));
+      expect(relay.lookupRequests, hasLength(1));
       await _unmount(tester);
     });
 
