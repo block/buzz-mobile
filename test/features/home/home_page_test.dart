@@ -4616,7 +4616,7 @@ void main() {
       final requests = <Map>[];
       messenger.setMockMethodCallHandler(channel, (call) async {
         requests.add(call.arguments as Map);
-        return {'type': 'mention', 'sender': 'Agents'};
+        return {'type': 'mention', 'sender': 'Agents', 'view': 'chronological'};
       });
       addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
       tester.view.physicalSize = const Size(390, 844);
@@ -4628,11 +4628,28 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(find.byKey(const ValueKey('activity-filter-chevron')));
       await tester.pumpAndSettle();
+      final colors = utilitySheetThemeData(
+        Theme.of(
+          tester.element(find.byKey(const ValueKey('activity-filter-chevron'))),
+        ),
+      ).colorScheme;
+      expect(requests.single['pageBackgroundArgb'], colors.surface.toARGB32());
+      expect(
+        requests.single['containerBackgroundArgb'],
+        colors.surfaceContainerHighest.toARGB32(),
+      );
       final rows = [
         ...requests.single['types'] as List,
         ...requests.single['senders'] as List,
       ];
-      expect(rows, hasLength(9));
+      expect((requests.single['types'] as List).map((row) => row['label']), [
+        'All',
+        'Threads',
+        'Mentions',
+        'DMs',
+        'Reminders',
+        'Drafts',
+      ]);
       expect(
         rows.singleWhere((row) => row['label'] == 'Threads')['icon'],
         'thread-spool',
@@ -4649,9 +4666,82 @@ void main() {
       expect(requests, hasLength(2));
       expect(requests.last['type'], 'mention');
       expect(requests.last['sender'], 'Agents');
+      expect(requests.first['view'], 'unreadFirst');
+      expect(requests.last['view'], 'chronological');
+      expect(requests.last.containsKey('unreadOnly'), isFalse);
+      expect(
+        (requests.first['views'] as List).map(
+          (row) => (row['label'], row['icon']),
+        ),
+        [('Chronological', 'history'), ('Unread first', 'mail')],
+      );
+      expect(find.text('Mentions · Agents'), findsOneWidget);
     },
     variant: TargetPlatformVariant.only(TargetPlatform.iOS),
   );
+
+  testWidgets('Activity title rolls both ways and respects Reduce Motion', (
+    tester,
+  ) async {
+    const channel = MethodChannel('buzz/activity_filters');
+    final messenger = tester.binding.defaultBinaryMessenger;
+    var type = 'dm';
+    messenger.setMockMethodCallHandler(
+      channel,
+      (_) async => {'type': type, 'sender': 'Anyone', 'view': 'unreadFirst'},
+    );
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(await buildHome());
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('All Activity'));
+    await tester.pumpAndSettle();
+    final arrow = find.byKey(const ValueKey('activity-filter-chevron'));
+    Finder title(String text) =>
+        find.descendant(of: inboxTabs, matching: find.text(text));
+    for (final forward in [true, false]) {
+      type = forward ? 'dm' : 'all';
+      final next = forward ? 'DMs' : 'All Activity';
+      final previous = forward ? 'All Activity' : 'DMs';
+      final start = tester.getCenter(arrow).dx;
+      await tester.tap(arrow);
+      await tester.pump();
+      // The feed lays out first. The ticker starts on the following frame.
+      expect(tester.getCenter(arrow).dx, start);
+      await tester.pump(const Duration(milliseconds: 16));
+      await tester.pump(const Duration(milliseconds: 160));
+      final middle = tester.getCenter(arrow).dx;
+      expect(title(previous), findsOneWidget);
+      final line = find
+          .ancestor(
+            of: title(next),
+            matching: find.byType(FractionalTranslation),
+          )
+          .first;
+      expect(
+        tester.widget<FractionalTranslation>(line).translation.dy,
+        forward ? greaterThan(0) : lessThan(0),
+      );
+      await tester.pumpAndSettle();
+      final end = tester.getCenter(arrow).dx;
+      expect(
+        middle,
+        inExclusiveRange(start < end ? start : end, start < end ? end : start),
+      );
+      expect(title(previous), findsNothing);
+    }
+    tester.platformDispatcher.accessibilityFeaturesTestValue =
+        const FakeAccessibilityFeatures(reduceMotion: true);
+    addTearDown(tester.platformDispatcher.clearAccessibilityFeaturesTestValue);
+    type = 'dm';
+    await tester.tap(arrow);
+    await tester.pump();
+    await tester.pump();
+    expect(title('DMs'), findsOneWidget);
+    expect(title('All Activity'), findsNothing);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
 
   void useFallbackFilters(WidgetTester tester) {
     const channel = MethodChannel('buzz/activity_filters');
@@ -4662,6 +4752,128 @@ void main() {
     );
     addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
   }
+
+  testWidgets('Folded Duo keeps Activity filters beside either rail', (
+    tester,
+  ) async {
+    const channel = MethodChannel('buzz/activity_filters');
+    final messenger = tester.binding.defaultBinaryMessenger;
+    var presentations = 0;
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      expect(call.method, 'present');
+      presentations++;
+      return null;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(466, 678);
+    addTearDown(tester.view.reset);
+    void rail(bool left, {bool consumed = false}) {
+      tester.view.viewPadding = left
+          ? const FakeViewPadding(left: 76)
+          : const FakeViewPadding(right: 76);
+      tester.view.padding = consumed
+          ? const FakeViewPadding()
+          : tester.view.viewPadding;
+    }
+
+    rail(false);
+    await tester.pumpWidget(await buildHome());
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('All Activity'));
+    await tester.pumpAndSettle();
+    for (final left in [true, false]) {
+      rail(left, consumed: true);
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('activity-filter-chevron')));
+      await tester.pumpAndSettle();
+      expect(presentations, left ? 1 : 2);
+      expect(find.text('What to show'), findsNothing);
+    }
+    // Only engines without the UIKit presenter use the shared fallback.
+    useFallbackFilters(tester);
+    await tester.tap(find.byKey(const ValueKey('activity-filter-chevron')));
+    await tester.pumpAndSettle();
+    final close = find.byKey(
+      const ValueKey('duo-toolbar-Close Activity filters'),
+    );
+    final apply = find.byKey(const ValueKey('duo-toolbar-Apply filters'));
+    final sort = find.byKey(const ValueKey('activity-choice-Chronological'));
+    for (final (left, consumed) in [
+      (false, false),
+      (false, true),
+      (true, true),
+      (true, false),
+    ]) {
+      rail(left, consumed: consumed);
+      await tester.pumpAndSettle();
+      expect(
+        tester.getCenter(close).dx,
+        left ? lessThan(76) : greaterThan(390),
+      );
+      expect(tester.getCenter(apply).dx, tester.getCenter(close).dx);
+      expect(
+        tester.getCenter(apply).dy,
+        greaterThan(tester.getCenter(close).dy),
+      );
+      expect(tester.getRect(sort).left, greaterThanOrEqualTo(left ? 76 : 0));
+      expect(tester.getRect(sort).right, lessThanOrEqualTo(left ? 466 : 390));
+    }
+    final header = find.text('Activity filters');
+    expect(tester.getCenter(header).dy, inInclusiveRange(220, 290));
+    await tester.drag(sort, const Offset(0, -170));
+    await tester.pumpAndSettle();
+    expect(tester.getCenter(header).dy, lessThan(80));
+    await tester.dragFrom(tester.getCenter(header), const Offset(0, 180));
+    await tester.pumpAndSettle();
+    expect(tester.getCenter(header).dy, inInclusiveRange(220, 290));
+    await tester.dragFrom(tester.getCenter(header), const Offset(0, -170));
+    await tester.pumpAndSettle();
+    expect(tester.getCenter(header).dy, lessThan(80));
+    await tester.tap(sort);
+    await tester.pumpAndSettle();
+    expect(tester.widget<ListTile>(sort).trailing, isNotNull);
+    await tester.tap(find.byKey(const ValueKey('activity-choice-Mentions')));
+    await tester.pumpAndSettle();
+    Finder title(String name) =>
+        find.descendant(of: inboxTabs, matching: find.text(name));
+    expect(title('All Activity'), findsOneWidget);
+    tester
+        .widget<IosNavigationBar>(
+          find.descendant(of: apply, matching: find.byType(IosNavigationBar)),
+        )
+        .leading!
+        .onPressed!();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 80));
+    expect(title('All Activity'), findsOneWidget);
+    expect(title('Mentions'), findsOneWidget);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('activity-filter-chevron')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('activity-choice-All')));
+    await tester.pumpAndSettle();
+    tester
+        .widget<IosNavigationBar>(
+          find.descendant(of: close, matching: find.byType(IosNavigationBar)),
+        )
+        .leading!
+        .onPressed!();
+    await tester.pumpAndSettle();
+    expect(title('Mentions'), findsOneWidget);
+    expect(sort, findsNothing);
+    await tester.tap(find.byKey(const ValueKey('activity-filter-chevron')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('activity-choice-All')));
+    await tester.pumpAndSettle();
+    await tester.dragFrom(tester.getCenter(header), const Offset(0, 190));
+    await tester.pumpAndSettle();
+    expect(header, findsNothing);
+    expect(title('Mentions'), findsOneWidget);
+    expect(find.byType(ActivityPage), findsOneWidget);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
 
   testWidgets('Inbox chevron and ellipsis share type and sender selections', (
     tester,
@@ -4679,19 +4891,35 @@ void main() {
     await tester.pumpAndSettle();
     Finder choice(String label) =>
         find.byKey(ValueKey('activity-choice-$label'));
-    for (final label in ['Mentions', 'Agents']) {
+    expect(
+      find.descendant(
+        of: choice('Chronological'),
+        matching: find.byIcon(BuzzIcons.history),
+      ),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(
+        of: choice('Unread first'),
+        matching: find.byIcon(BuzzIcons.mail),
+      ),
+      findsOneWidget,
+    );
+    for (final label in ['Chronological', 'Mentions', 'Agents']) {
       await tester.ensureVisible(choice(label));
       await tester.pumpAndSettle();
       await tester.tap(choice(label));
       await tester.pumpAndSettle();
     }
-    Navigator.of(tester.element(choice('Agents'))).pop();
+    expect(find.text('Unread only'), findsNothing);
+    await tester.tap(find.byTooltip('Apply filters'));
     await tester.pumpAndSettle();
+    expect(find.text('Mentions · Agents'), findsOneWidget);
     pressNativeNavigationControl(tester, 'Inbox options');
     await tester.pumpAndSettle();
     await tester.tap(find.text('Activity filters'));
     await tester.pumpAndSettle();
-    for (final label in ['Mentions', 'Agents']) {
+    for (final label in ['Chronological', 'Mentions', 'Agents']) {
       expect(tester.widget<ListTile>(choice(label)).trailing, isNotNull);
     }
     await tester.ensureVisible(choice('Drafts'));
@@ -4699,9 +4927,12 @@ void main() {
     await tester.tap(choice('Drafts'));
     await tester.pumpAndSettle();
     expect(choice('Anyone'), findsNothing);
-    Navigator.of(tester.element(choice('Drafts'))).pop();
+    await tester.tap(find.byTooltip('Apply filters'));
     await tester.pumpAndSettle();
-    expect(find.text('All Activity'), findsOneWidget);
+    expect(
+      find.descendant(of: inboxTabs, matching: find.text('Drafts')),
+      findsOneWidget,
+    );
   }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
 
   void checkToolbarOrder(WidgetTester tester, Finder content) {

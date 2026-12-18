@@ -1,8 +1,10 @@
 import 'package:flutter/foundation.dart';
+import 'package:flutter/gestures.dart' show Drag;
 import 'package:duo_kit/duo_kit.dart';
 import 'package:flutter/material.dart';
 
 import '../theme/theme.dart';
+import '../theme/buzz_icons.dart';
 import 'buzz_sheet_header.dart';
 import 'native_profile_sheet.dart';
 import 'profile_workspace.dart';
@@ -49,6 +51,7 @@ Future<T?> showBuzzModalBottomSheet<T>({
   bool detentCorners = false,
   bool nativeDuoProfile = false,
   bool initiallyExpanded = false,
+  bool useMediumDetent = false,
   bool isScrollControlled = false,
   double scrollControlDisabledMaxHeightRatio = 9.0 / 16.0,
   bool useRootNavigator = false,
@@ -56,6 +59,7 @@ Future<T?> showBuzzModalBottomSheet<T>({
   bool isDismissible = true,
   bool enableDrag = true,
   bool? showDragHandle,
+  ({String label, T result})? confirmation,
   bool showCloseButton = true,
   bool showRailCloseButton = false,
   bool useSafeArea = false,
@@ -96,11 +100,19 @@ Future<T?> showBuzzModalBottomSheet<T>({
         : DuoToolbarScope.maybeOf(sheetContext)?.strip ??
               FoldGeometry.of(sheetContext).strip;
     final fullWidth = strip != null && useDuoFullWidth;
+    final confirm = confirmation == null
+        ? null
+        : IosNavigationAction(
+            label: confirmation.label,
+            symbol: 'checkmark',
+            onPressed: () =>
+                Navigator.of(sheetContext).pop(confirmation.result),
+          );
     final currentTheme = detentCorners ? Theme.of(sheetContext) : sheetTheme;
     final currentSurface = detentCorners
         ? utilitySurfaceThemeData(currentTheme).scaffoldBackgroundColor
         : surfaceColor;
-    final content = _SheetLocalSafeArea(
+    final surface = _SheetLocalSafeArea(
       localize: strip != null && !fullWidth,
       child: DuoToolbarScope(
         strip: strip,
@@ -115,6 +127,7 @@ Future<T?> showBuzzModalBottomSheet<T>({
                 symbol: 'xmark',
                 onPressed: () => Navigator.of(sheetContext).pop(),
               ),
+            ?confirm,
           ],
           child: DuoSheetCloseScope(
             inRail:
@@ -136,10 +149,27 @@ Future<T?> showBuzzModalBottomSheet<T>({
                   child: SafeArea(
                     top: false,
                     bottom: false,
+                    // The cover rail survives even when an ancestor has
+                    // consumed MediaQuery.padding. SafeArea takes the larger
+                    // inset, so an intact rail is never counted twice.
+                    minimum:
+                        fullWidth &&
+                            padHorizontal &&
+                            isCompactDuoWindow(sheetContext)
+                        ? EdgeInsets.only(
+                            left: strip.side == FoldStripSide.left
+                                ? strip.width
+                                : 0,
+                            right: strip.side == FoldStripSide.right
+                                ? strip.width
+                                : 0,
+                          )
+                        : EdgeInsets.zero,
                     left: (fullWidth || localProfile) && padHorizontal,
                     right: (fullWidth || localProfile) && padHorizontal,
                     child: _SheetContent(
                       title: title,
+                      confirm: isIos && fullWidth ? null : confirm,
                       showCloseButton: showCloseButton,
                       showDragHandle: showDragHandle == true,
                       surfaceColor: currentSurface,
@@ -167,6 +197,7 @@ Future<T?> showBuzzModalBottomSheet<T>({
         ),
       ),
     );
+    final content = useMediumDetent ? _MediumSheet(child: surface) : surface;
     if (!isIos || !useDuoFullWidth) return content;
     // The route cannot change useSafeArea after presentation. Apply it here
     // so rail-owned sheets can use the full window after unfolding.
@@ -308,6 +339,40 @@ Future<T?> showBuzzModalBottomSheet<T>({
   return flutterSheet();
 }
 
+/// Match the native two-thirds detent. Dragging past it to the minimum
+/// dismisses the route. The list consumes upward drags once fully expanded.
+class _MediumSheet extends StatelessWidget {
+  const _MediumSheet({required this.child});
+
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    return DraggableScrollableSheet(
+      expand: false,
+      initialChildSize: .67,
+      minChildSize: .34,
+      snap: true,
+      snapSizes: const [.67],
+      builder: (context, scroll) {
+        // Forward drags outside the list (including the grabber) to the
+        // same scroll position so both surfaces snap to the same heights.
+        Drag? drag;
+        return GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onVerticalDragStart: (details) {
+            drag = scroll.position.drag(details, () => drag = null);
+          },
+          onVerticalDragUpdate: (details) => drag?.update(details),
+          onVerticalDragEnd: (details) => drag?.end(details),
+          onVerticalDragCancel: () => drag?.cancel(),
+          child: PrimaryScrollController(controller: scroll, child: child),
+        );
+      },
+    );
+  }
+}
+
 /// Paint the section sheet's dimming in the barrier entry, above Home's
 /// retained UIKit controls and below the sheet's own controls.
 class _NativeBarrierSheetRoute<T> extends ModalBottomSheetRoute<T> {
@@ -386,6 +451,7 @@ class _SheetContent extends StatelessWidget {
   const _SheetContent({
     required this.child,
     required this.title,
+    required this.confirm,
     required this.showCloseButton,
     required this.showDragHandle,
     required this.surfaceColor,
@@ -393,6 +459,7 @@ class _SheetContent extends StatelessWidget {
 
   final Widget child;
   final String? title;
+  final IosNavigationAction? confirm;
   final bool showCloseButton;
   final bool showDragHandle;
   final Color surfaceColor;
@@ -417,6 +484,13 @@ class _SheetContent extends StatelessWidget {
 
     return BuzzTitledSheetLayout(
       title: title!,
+      leading: confirm == null
+          ? null
+          : IconButton(
+              tooltip: confirm!.label,
+              onPressed: confirm!.onPressed,
+              icon: const Icon(BuzzIcons.check),
+            ),
       showDragHandle: showDragHandle,
       surfaceColor: surfaceColor,
       child: child,

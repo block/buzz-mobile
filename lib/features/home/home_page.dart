@@ -587,6 +587,9 @@ class HomePage extends HookConsumerWidget {
             ),
           );
     final activityType = useValueNotifier(InboxFilter.all, [communityId]);
+    final activitySort = useValueNotifier(ActivitySort.unreadFirst, [
+      communityId,
+    ]);
     final activitySender = useValueNotifier('Anyone', [communityId]);
     final (
       :profileButton,
@@ -604,6 +607,7 @@ class HomePage extends HookConsumerWidget {
       cover: cover,
       activityType: activityType,
       activitySender: activitySender,
+      activitySort: activitySort,
       showSummary: showSummary,
       openSearch: openSearch,
       creationActions: creationActions,
@@ -622,6 +626,7 @@ class HomePage extends HookConsumerWidget {
       showAllActivity: () {
         activityType.value = InboxFilter.all;
         activitySender.value = 'Anyone';
+        activitySort.value = ActivitySort.unreadFirst;
         trySelectTabLater.value(MobileTab.activity);
       },
       segmentControl: tabless ? null : segmentControl(),
@@ -897,6 +902,7 @@ class HomePage extends HookConsumerWidget {
                             showSegments: showSummary.value,
                             typeFilter: activityType,
                             senderFilter: activitySender,
+                            sortOrder: activitySort,
                             leading: communityMenuButton(),
                             actions: [
                               inboxOptions(
