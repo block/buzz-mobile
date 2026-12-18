@@ -415,6 +415,69 @@ void main() {
     await _close(tester);
   });
 
+  testWidgets('a post deleted after the channel subscribed again on a new '
+      'connection, and before the relay answered that subscription, goes '
+      'once the relay answers it, with one lookup', (tester) async {
+    const busy = 'error: relay busy';
+    late final NostrEvent deleted;
+    late final NostrEvent other;
+    final relay = _relayWithForum(
+      (relay) => [
+        deleted = _post(relay, 'Deleted before the answer', 20),
+        other = _post(relay, 'Still there', 10),
+      ],
+    );
+    await _openForum(tester, relay);
+    expect(_shownPosts(tester), ['Deleted before the answer', 'Still there']);
+
+    // On the next connection the relay closes every request for the
+    // channel's live events for a reason that may pass. The session returns
+    // the channel's subscription all the same, and the channel reads its
+    // history, which still has the post.
+    final admit = relay.refuseReqs(_channelLive, busy);
+    await _reconnect(tester, relay);
+    expect(relay.sockets, hasLength(2));
+    expect(_channelIsLive(relay), isFalse);
+    expect(
+      ProviderScope.containerOf(
+        tester.element(find.byType(ChannelDetailPage)),
+      ).read(channelMessagesProvider(_channelId).notifier).isCatchingUp,
+      isFalse,
+    );
+    // A subscription the relay has not answered re-establishes nothing.
+    expect(_lookups(relay), isEmpty);
+
+    // The post is deleted now: after that read, and before any answer.
+    _deleteUnseen(relay, deleted);
+    await _elapse(tester, seconds: 20);
+    expect(_lookups(relay), isEmpty);
+    expect(_shownPosts(tester), ['Deleted before the answer', 'Still there']);
+
+    // The relay answers the session's next retry, with no event: the
+    // deletion is older than the subscription. No read follows.
+    final reads = relay.queries.length;
+    admit();
+    await _elapse(tester, seconds: 35);
+    expect(_channelIsLive(relay), isTrue);
+    expect(_shownPosts(tester), ['Still there']);
+    expect(_lookups(relay), [
+      {
+        'kinds': [EventKind.deletion, EventKind.nip29DeleteEvent],
+        '#e': [deleted.id, other.id],
+        '#h': [_channelId],
+        'limit': 1000,
+      },
+    ]);
+    expect(relay.sockets, hasLength(2));
+    expect(relay.queries, hasLength(reads));
+
+    relay.deliver(_livePost(relay, 'Live post'));
+    await _elapse(tester, seconds: 20);
+    expect(_shownPosts(tester), ['Live post', 'Still there']);
+    expect(_lookups(relay), hasLength(1));
+    await _close(tester);
+  });
+
   group('a lookup that names no deletion removes no card:', () {
     // What the relay does with the lookup. The channel's read leaves the
     // post out in every case.

@@ -70,19 +70,43 @@ extension RelaySessionLiveRecoveries on RelaySessionNotifier {
   List<void Function(NostrFilter filter)> get _liveRecoveryObservers =>
       _liveRecoveryObserverLists[this] ??= [];
 
+  /// See [RelaySessionNotifier.whenLiveAnswered].
+  void _whenLiveAnswered(NostrFilter filter, void Function() onAnswered) {
+    for (final subscription in _liveSubscriptions.values) {
+      if (!identical(subscription.filter, filter)) continue;
+      if (subscription.answer == _LiveAnswer.none) {
+        subscription.awaitingAnswer.add(onAnswered);
+      } else {
+        onAnswered();
+      }
+      return;
+    }
+  }
+
   /// Records that the relay sent an event or the end of stored events for
-  /// [subscription], and tells the observers when that answers the retry
-  /// of an interrupted subscription.
+  /// [subscription]. Tells whoever awaits its first answer on a connection,
+  /// and tells the observers when that answers the retry of an interrupted
+  /// subscription.
   void _noteLiveAnswered(_LiveSubscription subscription) {
     final before = subscription.answer;
     // No request is out between a CLOSED and its retry, so a frame that
     // arrives then answers nothing.
     if (before == _LiveAnswer.interrupted) return;
     subscription.answer = _LiveAnswer.answered;
-    if (before != _LiveAnswer.retried) return;
-    for (final observer in List.of(_liveRecoveryObservers)) {
+    if (before == _LiveAnswer.answered) return;
+    final List<void Function()> tell;
+    if (before == _LiveAnswer.none) {
+      tell = List.of(subscription.awaitingAnswer);
+      subscription.awaitingAnswer.clear();
+    } else {
+      tell = [
+        for (final observer in _liveRecoveryObservers)
+          () => observer(subscription.filter),
+      ];
+    }
+    for (final call in tell) {
       try {
-        observer(subscription.filter);
+        call();
       } catch (error, stackTrace) {
         _diagnostics.reportError(
           error,
@@ -146,6 +170,10 @@ class _LiveSubscription {
 
   /// Reset on each new connection: see [RelaySessionLiveRecoveries].
   _LiveAnswer answer = _LiveAnswer.none;
+
+  /// Called and forgotten at the next answer: see
+  /// [RelaySessionNotifier.whenLiveAnswered].
+  final awaitingAnswer = <void Function()>[];
 
   /// The relay closed this subscription and the session will retry it.
   void noteClosedForRetry() {

@@ -435,20 +435,16 @@ class ChannelMessagesNotifier extends Notifier<AsyncValue<List<NostrEvent>>>
           unsubscribe();
           return;
         }
-        final stopObserving = session.addLiveRecoveryObserver((recovered) {
-          if (identical(recovered, filter) &&
-              _isCurrentInit(initVersion) &&
-              _noteLiveRecovered(session)) {
-            // No read follows the session's retry, so nothing else would
-            // show the count to a reader. The messages are unchanged.
-            ref.notifyListeners();
-          }
-        });
+        final stopCounting = _countLiveAnswers(
+          session,
+          filter,
+          initVersion,
+          publish: ref.notifyListeners,
+        );
         _unsubscribe = () {
-          stopObserving();
+          stopCounting();
           unsubscribe();
         };
-        _noteLiveEstablished(session);
       } catch (error) {
         if (!_isCurrentInit(initVersion)) return;
         debugPrint(
@@ -1085,7 +1081,7 @@ class ChannelMessagesNotifier extends Notifier<AsyncValue<List<NostrEvent>>>
     _liveDetachTimer?.cancel();
     _liveDetachTimer = null;
     _liveDetached = true;
-    _liveClosedSinceEstablished = true;
+    _liveClosedSinceAnswered = true;
     // Retire an unfinished init so its subscription can't install later.
     _initVersion++;
     _initInFlight = false;

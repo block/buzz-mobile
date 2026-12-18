@@ -3,7 +3,7 @@ part of 'forum_widgets_test.dart';
 /// The relay's answer to the forum's lookup of deletions it may have missed:
 /// one WebSocket request, sent on the re-establishment of an interrupted
 /// channel subscription. The session reports a reconnect through its
-/// connection check.
+/// connection check, and the relay answers a subscription as it is made.
 mixin _MissedDeletionLookups on RelaySessionNotifier {
   /// What a lookup answers: its events, or the error it fails with. Null
   /// leaves the request in [deletionReads] for the test to answer.
@@ -22,6 +22,10 @@ mixin _MissedDeletionLookups on RelaySessionNotifier {
     final connection = _connection;
     return () => connection == _connection;
   }
+
+  @override
+  void whenLiveAnswered(NostrFilter filter, void Function() onAnswered) =>
+      onAnswered();
 
   bool asksForDeletions(NostrFilter filter) =>
       filter.tags.containsKey('#e') &&
