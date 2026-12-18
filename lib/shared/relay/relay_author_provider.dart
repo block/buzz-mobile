@@ -95,31 +95,28 @@ class ReaderGroupMentions {
   static const groupKinds = {9, 40002, 40003, 45001, 45003};
 
   /// Reads the NIP-11 `live_mentions` descriptor: null unless it carries a
-  /// `reader_groups` object. A marker other than a `t` tag is not one this
-  /// client can send, so it reads as none.
+  /// `reader_groups` object. The markers are pinned by the contract (and
+  /// desktop reads them the same way): a marker other than a `t` tag with
+  /// `buzz:mentions` (NIP-LM) or `buzz:mentions-groups` (`reader_groups`)
+  /// means the feature is unsupported, and mentions are read as main reads
+  /// them. A descriptor that leaves a marker out means the pinned one.
   static ReaderGroupMentions? fromJson(Object? descriptor) {
     if (descriptor is! Map) return null;
     final groups = descriptor['reader_groups'];
     if (groups is! Map) return null;
-    String? marker(Object? value, String fallback) {
-      if (value == null) return fallback;
-      if (value is! Map) return null;
-      final tag = value['tag'];
-      final text = value['value'];
-      if ((tag != null && tag != 't') || text is! String || text.isEmpty) {
-        return null;
-      }
-      return text;
+    bool pinned(Object? value, String expected) =>
+        value == null ||
+        (value is Map && value['tag'] == 't' && value['value'] == expected);
+    if (!pinned(descriptor['marker'], 'buzz:mentions') ||
+        !pinned(groups['marker'], 'buzz:mentions-groups')) {
+      return null;
     }
 
     Set<int>? kinds(Object? value) =>
         value is List ? value.whereType<int>().toSet() : null;
-    final mentions = marker(descriptor['marker'], 'buzz:mentions');
-    final reader = marker(groups['marker'], 'buzz:mentions-groups');
-    if (mentions == null || reader == null) return null;
     final limit = descriptor['max_history_limit'];
     return ReaderGroupMentions(
-      markers: [mentions, reader],
+      markers: const ['buzz:mentions', 'buzz:mentions-groups'],
       kinds: {
         ...?kinds(descriptor['kinds']),
         ...kinds(groups['kinds']) ?? groupKinds,
