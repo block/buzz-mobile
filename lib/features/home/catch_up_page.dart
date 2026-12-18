@@ -61,7 +61,6 @@ import '../../shared/theme/theme.dart';
 import '../../shared/theme/buzz_icons.dart';
 
 import '../channels/open_conversation.dart';
-import '../channels/typing_avatar_cluster.dart';
 import '../../shared/widgets/adaptive_conversation_pane.dart';
 import 'catch_up_feed.dart';
 import 'rolling_count.dart';
@@ -337,6 +336,9 @@ class CatchUpPage extends HookConsumerWidget {
     }
     shownOrder.value = order;
     Widget buildCard(_FeedRow row) => cards.putIfAbsent(row.id, () {
+      // The first card lives outside the list. Keep expansion with the cached
+      // row when a live update moves it between the two parents.
+      final expandedMessages = <String, String>{};
       return _VisibleHomeValue<CatchUpEntry?>(
         key: ValueKey(('card', row.id)),
         initial: null,
@@ -350,6 +352,7 @@ class CatchUpPage extends HookConsumerWidget {
         equals: (a, b) => _SelectedEntry(a) == _SelectedEntry(b),
         builder: (item) => _FeedCard(
           key: ValueKey(('card-body', row.id)),
+          expandedMessages: expandedMessages,
           item: item,
           strokeColor: theme.brightness == Brightness.dark
               ? colors.card

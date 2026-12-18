@@ -5,6 +5,7 @@ class _FeedCard extends HookConsumerWidget {
     required super.key,
     required this.item,
     this.openOnStack = false,
+    this.expandedMessages,
     this.onSwipedRead,
     required this.strokeColor,
     required this.cardColor,
@@ -15,6 +16,7 @@ class _FeedCard extends HookConsumerWidget {
   final CatchUpEntry? item;
   final Color strokeColor, cardColor;
   final bool openOnStack;
+  final Map<String, String>? expandedMessages;
 
   /// A swipe marked this card read; the height is the slot it may vacate.
   final ValueChanged<double>? onSwipedRead;
@@ -242,6 +244,15 @@ class _FeedCard extends HookConsumerWidget {
         item.section == 'Thread replies' ||
         (item.section == 'Mentions' && !standaloneMention) ||
         (item.section == 'DMs' && item.threadId != null);
+    // Remember only the visible messages and, for threads, the opener.
+    final expansion = useMemoized(
+      () => expandedMessages ?? <String, String>{},
+      [expandedMessages, item.channel.id, item.id, community.baseUrl, viewer],
+    );
+    final anchor = threadCard ? item.replyRootId : item.messageId;
+    expansion.removeWhere(
+      (id, _) => id != anchor && !messages.any((message) => message.id == id),
+    );
     Widget reactionBubble(
       String channelId,
       NostrEvent event,
@@ -479,7 +490,7 @@ class _FeedCard extends HookConsumerWidget {
               shortPubkey(item.author)
         : null;
     final groupAvatar = directMessage && peers.length > 1;
-    final shownPeers = groupAvatar ? peers.take(4).toList() : const <String>[];
+    final shownPeers = groupAvatar ? peers.take(5).toList() : const <String>[];
     ref.read(userCacheProvider.notifier).requestLinked({
       item.author,
       ...shownPeers,
@@ -498,10 +509,12 @@ class _FeedCard extends HookConsumerWidget {
         ),
         child: _ChannelRecap(
           messages: messages,
+          expansion: expansion,
           showSenderAvatars: groupAvatar,
           exchange: threadCard && item.channelMessages.isNotEmpty
               ? _UnreadThreadExchange(
                   replies: messages,
+                  expansion: expansion,
                   cachedPreview: openOnStack,
                   item: item,
                   avatar: senderAvatar,
@@ -543,27 +556,16 @@ class _FeedCard extends HookConsumerWidget {
           item: item,
           avatar: senderAvatar,
           reactionBubble: reactionBubble,
-          footer: showReplyFooter || (hasMore && !threadCard)
-              ? Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    if (hasMore && !threadCard)
-                      TextButton(
-                        onPressed: () =>
-                            openMessage(item, selectedId: allMessages.first.id),
-                        child: const Text('View full conversation'),
-                      ),
-                    if (showReplyFooter)
-                      _ReplyFooter(
-                        onReact: reactTo(
-                          item.channel.id,
-                          _originalMessage(
-                            messages.lastOrNull ?? _recapEvent(item),
-                          ),
-                        ),
-                        onReply: replyToCard,
-                      ),
-                  ],
+          openEarlier: hasMore && !threadCard
+              ? () => openMessage(item, selectedId: allMessages.first.id)
+              : null,
+          footer: showReplyFooter
+              ? _ReplyFooter(
+                  onReact: reactTo(
+                    item.channel.id,
+                    _originalMessage(messages.lastOrNull ?? _recapEvent(item)),
+                  ),
+                  onReply: replyToCard,
                 )
               : null,
         ),
