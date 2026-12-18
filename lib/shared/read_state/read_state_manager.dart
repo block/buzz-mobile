@@ -290,12 +290,6 @@ class ReadStateManager {
   /// The live stream dropped: no read before its next ready is current.
   void liveInterrupted() => _invalidateSnapshot(1 << 62);
 
-  void _invalidateSnapshot(int through) {
-    final wasCurrent = snapshotRead;
-    _staleThrough = through;
-    if (wasCurrent && !snapshotRead && !_disposed) onSnapshotChanged?.call();
-  }
-
   /// The merged stored frontier synced overrides use, 0 if absent: the
   /// retention floor decides message reads only, never override liveness.
   int _frontierOf(String contextId) => _effectiveState[contextId] ?? 0;
@@ -584,12 +578,6 @@ class ReadStateManager {
   bool get _liveOpen =>
       _unsubscribeLive != null &&
       _liveOwner == _relaySession!.liveSubscriptionOwner;
-
-  void _awaitLiveReady() {
-    final wasCurrent = snapshotRead;
-    _liveReady = false;
-    if (wasCurrent && !_disposed) onSnapshotChanged?.call();
-  }
 
   Future<bool> _startLiveSubscription() async {
     _unsubscribeLive = null;
