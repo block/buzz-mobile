@@ -36,6 +36,9 @@ class ActivityState {
 typedef ActivityRead =
     Future<ActivityPage> Function({String? since, String? before});
 
+// The relay limits changed rows and removals separately on a since read.
+const _maxSinceRows = 1000;
+
 /// The first-page fill stops after this many pages; a list this long is
 /// still useful, and `since` keeps what it holds current.
 const activityFillPages = 20;
@@ -339,7 +342,9 @@ class ActivityStore extends ChangeNotifier {
   Future<ActivityPage> _readPage(String? since, String? before) async {
     if (since == null) {
       final page = await _read(before: before);
-      if (page.reset || page.rows.length > activityPageLimit) {
+      if (page.reset ||
+          page.removed.isNotEmpty ||
+          page.rows.length > activityPageLimit) {
         throw const ActivityFormatException();
       }
       return page;
@@ -348,6 +353,10 @@ class ActivityStore extends ChangeNotifier {
     final ActivityPage page;
     try {
       page = await _read(since: since);
+      if (page.rows.length > _maxSinceRows ||
+          page.removed.length > _maxSinceRows) {
+        throw const ActivityFormatException();
+      }
     } on BuzzV1Exception catch (error) {
       // Only one invalid_request recovery until a delta succeeds.
       if (_closed ||

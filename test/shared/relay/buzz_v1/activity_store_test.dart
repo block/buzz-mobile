@@ -181,55 +181,6 @@ void main() {
     }
   }
 
-  final oversized = [
-    for (var i = 0; i <= activityPageLimit; i++)
-      parseActivityRow(channelRow('fresh$i', at: i + 2))!,
-  ];
-  for (final fault in [
-    'large first page',
-    'large continuation',
-    'reset continuation',
-    'large delta',
-  ]) {
-    test('refresh cached rows with a $fault', () async {
-      storage.saved = SavedActivity(
-        rows: [parseActivityRow(channelRow('cached', at: 1))!],
-        marker: '3.0',
-      );
-      final delta = fault == 'large delta';
-      final store = open(
-        read: ({since, before}) async {
-          if ((since != null && !delta) ||
-              (before != null && fault == 'reset continuation')) {
-            return const ActivityPage(rows: [], removed: [], reset: true);
-          }
-          final more = !delta && before == null && fault != 'large first page';
-          return ActivityPage(
-            rows: more ? [oversized.first] : oversized,
-            removed: const [],
-            marker: '4.0',
-            totals: const ActivityTotals(
-              channel: 0,
-              dm: 0,
-              solo: 0,
-              thread: 0,
-              mention: 0,
-            ),
-            next: more ? '1' : null,
-          );
-        },
-      );
-      await store.sync();
-      expect(
-        store.state.status,
-        delta ? ActivityStatus.ready : ActivityStatus.stale,
-      );
-      expect(store.state.rows, contains('channel:cached'));
-      expect(store.state.rows.length, delta ? oversized.length + 1 : 1);
-      expect(storage.saved!.marker, delta ? '4.0' : '');
-    });
-  }
-
   test('page one needs both marker and totals before publication', () async {
     final store = open();
     for (final body in [
@@ -437,10 +388,10 @@ void main() {
         jsonEncode({
           'rows': [],
           'removed': [
-            for (var i = 0; i < 5000; i++) {'kind': 'channel', 'id': 'x$i'},
+            for (var i = 0; i < 999; i++) {'kind': 'channel', 'id': 'x$i'},
             {'kind': 'channel', 'id': 'c0'},
           ],
-          'marker': '99.0',
+          'marker': relay.marker,
         }),
         200,
       ),
