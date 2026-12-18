@@ -52,13 +52,10 @@ class _DmHeading extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text(prefix, style: style),
-          if (enlarged)
-            Text(names, style: nameStyle)
-          else
-            LayoutBuilder(
-              builder: (context, constraints) =>
-                  _fitNames(context, constraints.maxWidth, labels, nameStyle),
-            ),
+          LayoutBuilder(
+            builder: (context, constraints) =>
+                _fitNames(context, constraints.maxWidth, labels, nameStyle),
+          ),
         ],
       ),
     );
@@ -74,7 +71,11 @@ class _DmHeading extends StatelessWidget {
   ) {
     final painter = TextPainter(
       textDirection: Directionality.of(context),
-      textScaler: MediaQuery.textScalerOf(context),
+      // Fit at the default scale before applying accessibility scaling.
+      // Otherwise increasing text size can shrink a short name.
+      textScaler: enlarged
+          ? TextScaler.noScaling
+          : MediaQuery.textScalerOf(context),
       maxLines: 1,
     );
     try {
@@ -104,6 +105,7 @@ class _DmHeading extends StatelessWidget {
           }
         }
         final textStyle = base.copyWith(fontSize: low.toDouble());
+        if (enlarged) return Text(labels.join(', '), style: textStyle);
         return Row(
           children: [
             Flexible(

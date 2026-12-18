@@ -1089,6 +1089,17 @@ void main() {
         ),
         findsOneWidget,
       );
+
+      final normalHeight = tester.getSize(name).height;
+      tester.platformDispatcher.textScaleFactorTestValue = 1.25;
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+      await tester.pumpAndSettle();
+      expect(tester.getSize(name).height, greaterThan(normalHeight));
+      expect(tester.widget<Text>(name).style?.fontSize, 26);
+      expect(
+        tester.renderObject<RenderParagraph>(name).didExceedMaxLines,
+        isFalse,
+      );
     },
   );
 
