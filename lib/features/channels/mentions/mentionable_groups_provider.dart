@@ -4,10 +4,8 @@ import 'package:flutter/foundation.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:hooks_riverpod/misc.dart' show ProviderListenable;
 
-import '../../../shared/mentions/mention_tags.dart';
-
 export '../../../shared/mentions/mention_tags.dart'
-    show GroupMentionScope, readGroupMentionTags, tagsAddress;
+    show readGroupMentionTags, tagsAddress;
 import '../../../shared/relay/relay.dart';
 import '../../../shared/relay/relay_author_provider.dart';
 import '../../../shared/relay/relay_document.dart';
@@ -167,8 +165,8 @@ final _groupsMemoProvider = Provider<_GroupsMemo>((ref) {
 });
 
 /// Every mentionable group in the community, for the picker: read once on
-/// each connection, with no live follows. The groups the viewer is in are
-/// kept current by the channel list (see [mentionableGroupsProvider]).
+/// each connection, with no live follows. A send reads the groups it names
+/// again (see [readNamedGroups]).
 class CommunityGroupsNotifier
     extends AsyncNotifier<Map<String, MentionableGroup>> {
   @override
@@ -221,14 +219,8 @@ class CommunityGroupsNotifier
   /// them: a group the relay no longer marks mentionable (or no longer has)
   /// goes. One read, for a few ids. Returns those the relay still marks
   /// mentionable, or null when nothing was read: the read failed, or the
-  /// relay routes no group mentions. A failed read changes nothing. Those of
-  /// [ids] in [keep] stay in the cache even when not found: the viewer's own
-  /// groups are kept current by the channel list, and one the relay turned
-  /// off and on again must still be offered once the viewer has left it.
-  Future<Set<String>?> refreshGroups(
-    Set<String> ids, {
-    Set<String> keep = const {},
-  }) async {
+  /// relay routes no group mentions. A failed read changes nothing.
+  Future<Set<String>?> refreshGroups(Set<String> ids) async {
     final author = ref.read(mentionableGroupsRelayProvider).value?.self;
     if (ids.isEmpty || author == null) return null;
     final List<NostrEvent> events;
@@ -257,7 +249,7 @@ class CommunityGroupsNotifier
     }
     if (!ref.mounted) return null;
     final found = mentionableGroupsFromEvents(events, author);
-    forget(ids.where((id) => !found.containsKey(id) && !keep.contains(id)));
+    forget(ids.where((id) => !found.containsKey(id)));
     if (found.isNotEmpty) {
       _install({...?(state.value ?? _memo.groups), ...found});
     }
@@ -289,14 +281,14 @@ typedef ReadProvider = T Function<T>(ProviderListenable<T> provider);
 
 /// Before a send relies on the picked [groupIds], reads the metadata of every
 /// one of them afresh, the viewer's own groups too: the picker's list is read
-/// once per connection and the channel list's groups lag a change, and the
-/// relay refuses a `g` tag for a group turned off since. Returns the read's
+/// once per connection, and the relay refuses a `g` tag for a group turned
+/// off since. Returns the read's
 /// verdict for each id it checked: true when the relay marks it mentionable,
 /// false when not (the send keeps it as text). An id with no verdict was not
 /// checked, because nothing is read for a send that names no group, or
 /// offline, or when the read fails or the relay routes no group mentions; the
 /// send then judges it from the groups known. A verdict is the last word,
-/// over whatever the picker's list or the channel list holds.
+/// over whatever the picker's list holds.
 Future<Map<String, bool>> readNamedGroups(
   ReadProvider read,
   Iterable<String> groupIds,
@@ -307,14 +299,9 @@ Future<Map<String, bool>> readNamedGroups(
     return const {};
   }
   try {
-    final mine = read(channelGroupsProvider);
-    final found = await read(_communityGroupsProvider.notifier).refreshGroups(
-      ids,
-      keep: {
-        for (final id in ids)
-          if (!(mine[id]?.unknown ?? true)) id,
-      },
-    );
+    final found = await read(
+      _communityGroupsProvider.notifier,
+    ).refreshGroups(ids);
     if (found == null) return const {};
     return {for (final id in ids) id: found.contains(id)};
   } catch (error) {
@@ -350,78 +337,18 @@ Map<String, MentionableGroup> mentionableGroupsFromEvents(
   };
 }
 
-/// One group the viewer is in: its metadata when it is mentionable. A group
-/// with none is off (not mentionable, or archived) when the relay answered,
-/// and [unknown] when a read of it failed: nothing is known of it then, and it
-/// is never taken for off.
-@immutable
-class MyGroup {
-  final MentionableGroup? group;
-  final bool unknown;
-
-  const MyGroup({this.group, this.unknown = false});
-
-  @override
-  bool operator ==(Object other) =>
-      other is MyGroup && other.group == group && other.unknown == unknown;
-
-  @override
-  int get hashCode => Object.hash(group, unknown);
-}
-
-/// The groups the viewer is in, by id. Written only by the channel list's
-/// refresh, under the same fence as the channels it reads beside, so a stale
-/// read never replaces a fresh one. Group ids never enter the channel list.
-class ChannelGroupsNotifier extends Notifier<Map<String, MyGroup>> {
-  String? _scope;
-
-  @override
-  Map<String, MyGroup> build() {
-    // Groups read for another community or identity never stand in for
-    // this one's.
-    _scope = channelGroupsScope(
-      ref.watch(relayConfigProvider.select((config) => config.baseUrl)),
-      ref.watch(myPubkeyProvider),
-    );
-    return const {};
-  }
-
-  /// Installs [groups] read for [scope], unless the scope has changed since.
-  void install(String scope, Map<String, MyGroup> groups) {
-    if (scope != _scope || mapEquals(state, groups)) return;
-    state = groups;
-  }
-}
-
-/// The scope [ChannelGroupsNotifier.install] takes: relay and identity.
-String channelGroupsScope(String relayBaseUrl, String? pubkey) =>
-    '$relayBaseUrl:${pubkey?.toLowerCase() ?? ''}';
-
-final channelGroupsProvider =
-    NotifierProvider<ChannelGroupsNotifier, Map<String, MyGroup>>(
-      ChannelGroupsNotifier.new,
-    );
-
 /// The mentionable groups for the picker, chips and sends: the community's
-/// ([CommunityGroupsNotifier]) with the viewer's own groups as the channel
-/// list last read them, so one of them turned on or off, or renamed, shows
-/// as soon as the list reads it. The viewer's own groups are there while the
-/// community's are still being read, or when that read failed; whether the
-/// community's are known is [communityGroupsSettledProvider]'s to say.
+/// ([CommunityGroupsNotifier]), the viewer's own among them. Whether they are
+/// known is [communityGroupsSettledProvider]'s to say.
 final mentionableGroupsProvider =
-    Provider<AsyncValue<Map<String, MentionableGroup>>>((ref) {
-      final mine = ref.watch(channelGroupsProvider);
-      final community = ref.watch(_communityGroupsProvider);
-      final merged = mentionableGroupsById([
-        // A group of the viewer's the list knows nothing of yet is the
-        // community's.
-        for (final group
-            in community.value?.values ?? const <MentionableGroup>[])
-          if (mine[group.id]?.unknown ?? true) group,
-        for (final entry in mine.values) ?entry.group,
-      ]);
-      return AsyncData(merged);
-    });
+    Provider<AsyncValue<Map<String, MentionableGroup>>>(
+      (ref) => AsyncData(
+        mentionableGroupsById(
+          ref.watch(_communityGroupsProvider).value?.values ??
+              const <MentionableGroup>[],
+        ),
+      ),
+    );
 
 /// Whether the full read of the community's mentionable groups has answered
 /// (not still being read, nor failed, whatever lookups of single groups have
@@ -433,24 +360,4 @@ final communityGroupsSettledProvider = Provider<bool>((ref) {
       community.hasValue &&
       !community.isLoading &&
       !community.hasError;
-});
-
-class _ScopeMemo {
-  GroupMentionScope value = const {};
-}
-
-/// The groups whose `g` mentions address the viewer: every group it is in,
-/// mentionable now or not. Mentionable gates only new sends, so a mention
-/// sent while a group was on still addresses its members after the group is
-/// turned off. The same set until it changes.
-final myMentionableGroupsProvider = Provider<GroupMentionScope>((ref) {
-  final memo = ref.watch(_scopeMemoProvider);
-  final next = ref.watch(channelGroupsProvider).keys.toSet();
-  if (!setEquals(memo.value, next)) memo.value = next;
-  return memo.value;
-});
-
-final _scopeMemoProvider = Provider<_ScopeMemo>((ref) {
-  ref.watch(relayConfigProvider);
-  return _ScopeMemo();
 });

@@ -299,45 +299,13 @@ void main() {
     }
   });
 
-  test('a group mention addresses the members of that group', () {
-    final me = 'a' * 64;
-    const groups = {'g-eng'};
-    for (final (tags, addressed) in [
-      (
-        [
-          ['g', 'g-eng'],
-        ],
-        true,
-      ),
-      // ...also when the viewer is tagged by key too.
-      (
-        [
-          ['g', 'g-eng'],
-          ['p', me],
-        ],
-        true,
-      ),
-      // A group the viewer is not in, or not mentionable.
-      (
-        [
-          ['g', 'g-other'],
-        ],
-        false,
-      ),
-      (
-        [
-          ['g'],
-        ],
-        false,
-      ),
-    ]) {
-      expect(tagsAddress(tags, me, groups: groups), addressed, reason: '$tags');
-    }
-    // Without the viewer's groups a `g` tag addresses no one.
+  // Whether a group mention reaches the viewer is the relay's to say (it
+  // returns it through the mentions-of-me read): its tags alone never do.
+  test('a group tag alone addresses no one', () {
     expect(
       tagsAddress([
         ['g', 'g-eng'],
-      ], me),
+      ], 'a' * 64),
       isFalse,
     );
   });

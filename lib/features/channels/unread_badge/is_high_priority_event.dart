@@ -1,11 +1,7 @@
 import '../../../shared/mentions/mention_tags.dart';
 
-/// Whether [tags] alone earn attention: the message mentions the viewer,
-/// directly or through one of its mentionable [groups] (see [tagsAddress]).
+/// Whether [tags] alone earn attention: the message mentions the viewer.
 /// A reply also sent to the channel earns attention only in one of the
 /// viewer's threads, which tags cannot tell (see [isInViewerThread]).
-bool isHighPriorityEvent(
-  List<List<String>> tags,
-  String currentPubkey, {
-  GroupMentionScope groups = const {},
-}) => tagsAddress(tags, currentPubkey, groups: groups);
+bool isHighPriorityEvent(List<List<String>> tags, String currentPubkey) =>
+    tagsAddress(tags, currentPubkey);

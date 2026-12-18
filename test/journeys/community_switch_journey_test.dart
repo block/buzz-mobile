@@ -3,21 +3,13 @@ import 'dart:convert';
 
 import 'package:buzz/app.dart';
 import 'package:buzz/features/activity/activity_provider.dart';
-import 'package:buzz/features/channels/channel.dart';
-import 'package:buzz/features/channels/channels_provider.dart';
-import 'package:buzz/features/channels/mentions/mentionable_groups_provider.dart';
-import 'package:buzz/shared/channels/channel_list_snapshot.dart';
-import 'package:shared_preferences/shared_preferences.dart';
 import 'package:buzz/features/home/catch_up_page.dart';
-import 'package:buzz/features/channels/channels_page.dart';
 import 'package:buzz/shared/community/community.dart';
 import 'package:buzz/shared/community/community_provider.dart';
 import 'package:buzz/shared/deeplink/pending_deep_link_provider.dart';
 import 'package:buzz/shared/profile/profile_event_parser.dart';
 import 'package:buzz/shared/profile/user_cache_provider.dart';
 import 'package:buzz/shared/relay/relay.dart';
-import 'package:buzz/shared/relay/relay_author_provider.dart'
-    show RelayInformation;
 import 'package:buzz/shared/verified_profiles/verified_profile_discovery_fetch.dart';
 import 'package:nostr/nostr.dart' as nostr;
 import 'package:buzz/shared/shortcuts/keyboard_shortcuts.dart';
@@ -29,7 +21,6 @@ import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:hooks_riverpod/misc.dart' show Override;
 
 import '../helpers/fake_relay.dart';
-import '../helpers/relay_document.dart';
 import 'app_journey.dart';
 
 const _channel = '11111111-1111-4111-8111-111111111111';
@@ -275,127 +266,6 @@ void main() {
     });
   }
 
-  // The unread catch-up never waits for the viewer's groups, so a slow read
-  // of them cannot hold the switch past its budget.
-  testWidgets('a switch lands and the picker closes while the new community '
-      'is slow to answer the read of the phone’s groups', (tester) async {
-    final (app, other, _, second) = await _start(
-      tester,
-      overrides: [
-        relayDocumentOverride(
-          () => Future.value(
-            RelayInformation(
-              self: nostr.Keys.generate().public,
-              extensions: const {'buzz-mentionable-groups'},
-            ),
-          ),
-        ),
-      ],
-    );
-    final container = ProviderScope.containerOf(
-      tester.element(find.byType(App)),
-      listen: false,
-    );
-    await app.openTab('Activity');
-    // Every read of the phone's groups on the new relay is held.
-    final slowRosters = [
-      for (var i = 0; i < 6; i++)
-        other.delayQuery(
-          (filter) =>
-              (filter['kinds'] as List?)?.contains(39002) == true &&
-              (filter['#t'] as List?)?.contains('group') == true,
-        ),
-    ];
-    tester
-        .widget<CatchUpPage>(find.byType(CatchUpPage))
-        .communityActions
-        .firstWhere((action) => action.label == 'Switch community')
-        .onPressed();
-    await app.settle();
-    await app.tapText('second');
-    // Before the held read could time out (seven seconds), the roster still
-    // held.
-    await app.settle(const Duration(seconds: 5));
-    expect(container.read(activeCommunityProvider).value?.id, second.id);
-    expect(find.byType(CommunitySwitcherPage), findsNothing);
-    // What the landing waits for, a catch-up of unread history, is done.
-    var caughtUp = false;
-    unawaited(
-      container
-          .read(channelsProvider.notifier)
-          .waitForUnreadCatchUp()
-          .then((_) => caughtUp = true),
-    );
-    await app.settle(const Duration(seconds: 2));
-    expect(caughtUp, isTrue);
-    for (final held in slowRosters) {
-      held.complete();
-    }
-    await app.quit();
-  });
-
-  // A group notice that the old community's roster read had not yet seen
-  // makes its reads strong (from the writer). That belongs to the old
-  // community: the new one's first read goes to a replica as any other.
-  testWidgets('a group notice pending in one community does not make the '
-      'next community’s group read a strong one', (tester) async {
-    final (app, other, _, _) = await _start(
-      tester,
-      overrides: [
-        relayDocumentOverride(
-          () => Future.value(
-            RelayInformation(
-              self: nostr.Keys.generate().public,
-              extensions: const {'buzz-mentionable-groups'},
-            ),
-          ),
-        ),
-      ],
-    );
-    bool readsGroups(Map<String, dynamic> filter) =>
-        (filter['kinds'] as List?)?.contains(39002) == true &&
-        (filter['#t'] as List?)?.contains('group') == true;
-    await app.openTab('Activity');
-    // A notice, whose strong read never answers before the switch.
-    final stuck = [
-      for (var i = 0; i < 4; i++)
-        app.relay.delayQuery(
-          (filter) => readsGroups(filter) && filter['consistency'] == 'strong',
-        ),
-    ];
-    app.relay.deliver(
-      app.relay.sign(
-        kind: EventKind.memberAddedNotification,
-        author: nostr.Keys.generate(),
-        tags: [
-          ['p', app.relay.pubkey],
-          ['h', 'dddddddd-dddd-4ddd-8ddd-dddddddddddd'],
-          ['t', 'group'],
-        ],
-      ),
-    );
-    await app.settle(const Duration(seconds: 2));
-    tester
-        .widget<CatchUpPage>(find.byType(CatchUpPage))
-        .communityActions
-        .firstWhere((action) => action.label == 'Switch community')
-        .onPressed();
-    await app.settle();
-    await app.tapText('second');
-    await app.settle(const Duration(seconds: 9));
-    final groupReads = [
-      for (final query in other.queries)
-        for (final filter in query)
-          if (readsGroups(filter)) filter,
-    ];
-    expect(groupReads, isNotEmpty);
-    expect(groupReads.where((f) => f['consistency'] == 'strong'), isEmpty);
-    for (final held in stuck) {
-      held.complete();
-    }
-    await app.quit();
-  });
-
   for (final midWait in [false, true]) {
     testWidgets('a switch finishes when the app is backgrounded '
         '${midWait ? 'during' : 'before'} the handoff frame', (tester) async {
@@ -584,98 +454,6 @@ void main() {
     secondDocument.complete();
     await app.settle(const Duration(seconds: 14));
     expect(groupReads(other), isEmpty);
-    await app.quit();
-  });
-
-  // The channel list is held for the new community while the group read
-  // installs: the list then held is still the old community's, and the
-  // group install must not save it under the new community's key.
-  testWidgets('a switch to an uncached community whose group read installs '
-      'before its list does not save the old list for it', (tester) async {
-    final relayKeys = nostr.Keys.generate();
-    const groupId = '55555555-5555-4555-8555-555555555555';
-    final (app, other, _, second) = await _start(
-      tester,
-      overrides: [
-        relayDocumentOverride(
-          () => Future.value(
-            RelayInformation(
-              self: relayKeys.public,
-              extensions: const {'buzz-mentionable-groups'},
-            ),
-          ),
-        ),
-      ],
-    );
-    other.seed([
-      other.sign(
-        kind: 39000,
-        author: relayKeys,
-        tags: [
-          ['d', groupId],
-          ['name', 'eng'],
-          ['t', 'group'],
-          ['t', 'mentionable'],
-          ['handle', 'eng'],
-          ['mentionable'],
-        ],
-      ),
-      other.sign(
-        kind: 39002,
-        author: relayKeys,
-        tags: [
-          ['d', groupId],
-          ['t', 'group'],
-          ['p', other.pubkey],
-        ],
-      ),
-    ]);
-    await app.openTab('Messages');
-    await app.settle(const Duration(seconds: 5));
-    final container = ProviderScope.containerOf(
-      tester.element(find.byType(App)),
-      listen: false,
-    );
-    bool names(Channel channel) => channel.id == _channel;
-    expect(container.read(channelsProvider).value?.any(names), isTrue);
-
-    // The new community's own list read waits; its group read does not.
-    final held = other.delayQuery(
-      (filter) =>
-          (filter['kinds'] as List?)?.contains(39002) == true &&
-          filter['#p'] != null &&
-          filter['#t'] == null,
-    );
-    await container
-        .read(communityListProvider.notifier)
-        .switchCommunity(second.id);
-    for (var i = 0; i < 40; i++) {
-      if (container.read(channelGroupsProvider).containsKey(groupId)) break;
-      await app.settle(const Duration(milliseconds: 100));
-    }
-    expect(container.read(activeCommunityProvider).value?.id, second.id);
-    expect(container.read(channelGroupsProvider), contains(groupId));
-    // The list is still the old community's (otherwise the group install
-    // would have nothing to mistake for the new list).
-    expect(
-      container.read(channelsProvider).value?.any(names),
-      isTrue,
-      reason: 'the new list is still held',
-    );
-
-    final prefs = await SharedPreferences.getInstance();
-    final secondList = ChannelListSnapshotStorage.key(
-      other.pubkey,
-      second.relayUrl,
-    );
-    expect(prefs.containsKey(secondList), isFalse);
-    // The groups are saved for the community they were read in.
-    final groupsKey = ChannelListSnapshotStorage.groupsKey(
-      other.pubkey,
-      second.relayUrl,
-    );
-    expect(jsonDecode(prefs.getString(groupsKey)!)['ids'], [groupId]);
-    held.complete();
     await app.quit();
   });
 }

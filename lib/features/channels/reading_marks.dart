@@ -11,7 +11,6 @@ import '../../shared/read_state/read_state_provider.dart';
 import '../activity/inbox_local_state_provider.dart';
 import 'timeline_message.dart';
 import 'unread_badge/is_high_priority_event.dart';
-import '../../shared/mentions/mention_tags.dart' show GroupMentionScope;
 
 /// How long a row must stay readable ([isReadableRow]) before it counts as
 /// read. This is the same dwell the web and desktop app (`buzz-app`) uses.
@@ -59,7 +58,6 @@ Map<String, int> readingMarks({
   bool flat = false,
   int? now,
   void Function(String scope)? onCatchUp,
-  GroupMentionScope mentionGroups = const {},
 }) {
   final marks = <String, int>{};
   int? markerOf(String contextId) =>
@@ -74,9 +72,7 @@ Map<String, int> readingMarks({
     final ordinary = readByChannelCatchUp(
       isDm: isDm,
       isReply: message.parentId != null || _isBroadcast(message),
-      highPriority:
-          self == null ||
-          isHighPriorityEvent(message.tags, self, groups: mentionGroups),
+      highPriority: self == null || isHighPriorityEvent(message.tags, self),
     );
     final readAt = maxReadAt([
       markerOf(contextId),

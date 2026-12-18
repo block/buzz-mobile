@@ -45,8 +45,6 @@ extension _ChannelThreadFollows on ChannelsNotifier {
   /// starts once the channel list has loaded, so it never builds read state
   /// ahead of the community it belongs to.
   void _listenThreadFollows() {
-    // What the kept evidence is judged with from here on.
-    _groups.judgedWith = _mentionGroups();
     ref.listen(threadFollowsProvider, _onThreadFollowsChanged);
     ref.listen(channelMutesProvider.select(_mutedChannelKey), (previous, next) {
       if (previous == null) return;
@@ -60,87 +58,6 @@ extension _ChannelThreadFollows on ChannelsNotifier {
       changed.forEach(_observedUnreadRevisions.touch);
       state = state.whenData((channels) => List<Channel>.of(channels));
     });
-    // Joining or leaving a group changes which kept messages
-    // mention the viewer: each is judged again, both ways, from the event
-    // kept. Listening also keeps the groups read while the channel list
-    // lives. A change to the installed groups that leaves the effective set
-    // as it was (a read installing what was saved) judges nothing again and
-    // publishes nothing. Nor does one when no kept message names a group:
-    // nothing the list or observed Activity shows depends on the groups then.
-    ref.listen(myMentionableGroupsProvider, (previous, next) {
-      if (previous == null || identical(previous, next)) return;
-      if (!_mentionGroupsChanged()) return;
-      if (!_groups.observedNamesGroup) return;
-      _rejudgeGroupMentions();
-      // Admission reads the groups too (see [_admittedObserved]).
-      state = state.whenData((channels) => List<Channel>.of(channels));
-    });
-  }
-
-  /// Whether the effective groups differ from those the kept evidence was last
-  /// judged with, remembering them as what it now is judged with.
-  /// [fallback] stands for them before any were remembered.
-  bool _mentionGroupsChanged({Set<String>? fallback}) {
-    final now = _mentionGroups();
-    final last = _groups.judgedWith ?? fallback;
-    _groups.judgedWith = now;
-    return last == null || !setEquals(last, now);
-  }
-
-  /// Judges the kept evidence again when some of it names a group: with none,
-  /// the groups change nothing it is judged by.
-  void _rejudgeGroupMentionsIfNamed() {
-    if (_groups.observedNamesGroup) _rejudgeGroupMentions();
-  }
-
-  /// Judges again every kept unread message that names a group, with the
-  /// viewer's current groups, and keeps it as what that makes it: a mention
-  /// of the viewer, or ordinary unread. Nothing is removed: whether a kept
-  /// message counts at all is judged where it is read, so leaving a group
-  /// takes its mentions out of a muted channel, and joining it again brings
-  /// them back from the message kept.
-  void _rejudgeGroupMentions() {
-    final myPk = ref.read(myPubkeyProvider);
-    final channels = state.value;
-    if (myPk == null || channels == null) return;
-    // Copies are made only of what holds a group event, since recording
-    // changes the maps it reads.
-    List<(String, List<NostrEvent>)>? named;
-    for (final MapEntry(key: channelId, value: events)
-        in _observedUnreadEventsByChannel.entries) {
-      List<NostrEvent>? groupEvents;
-      for (final observed in events.values) {
-        final event = observed.recapEvent ?? observed.activityEvent;
-        if (event == null || readGroupMentionTags(event.tags).isEmpty) continue;
-        (groupEvents ??= []).add(event);
-      }
-      if (groupEvents != null) (named ??= []).add((channelId, groupEvents));
-    }
-    if (named == null) return;
-    final byId = {for (final channel in channels) channel.id: channel};
-    for (final (channelId, groupEvents) in named) {
-      final channel = byId[channelId];
-      if (channel == null) continue;
-      for (final event in groupEvents) {
-        _recordUnreadEvent(channel, event, myPk, rejudge: true);
-      }
-      // Recording stamps a channel only when the kept entry changes, and a
-      // DM's never does (it is always high priority), yet what counts of it
-      // can still change; readers keyed on the revision, like Updates' cached
-      // window, would keep the old answer.
-      _observedUnreadRevisions.touch(channelId);
-    }
-  }
-
-  Set<String> _mutedChannelIds() =>
-      mutedChannelIdsOf(ref.read(channelMutesProvider));
-
-  /// The viewer's groups, whose `g` mentions address it.
-  GroupMentionScope _mentionGroups() {
-    final installed = ref.read(myMentionableGroupsProvider);
-    final cached = _groups.cachedGroupIds;
-    if (cached.isEmpty) return installed;
-    return installed.isEmpty ? cached : _groups.union(installed, cached);
   }
 
   static String _mutedChannelKey(ChannelMutesState mutes) =>
@@ -157,7 +74,6 @@ extension _ChannelThreadFollows on ChannelsNotifier {
   }) => shouldNotifyForEvent(
     event,
     myPk,
-    groups: _mentionGroups(),
     participatedRootIds: _participatedRootIds,
     followedRootIds: followed,
     authoredRootIds: _authoredRootIds,
@@ -185,7 +101,6 @@ extension _ChannelThreadFollows on ChannelsNotifier {
         muted,
         follows.followedRootIds,
         follows.unfollowedRootIds,
-        _mentionGroups(),
       ),
     );
   }
@@ -209,9 +124,7 @@ extension _ChannelThreadFollows on ChannelsNotifier {
       _observedUnreadRevisions.of,
       admit: (channelId, events) =>
           rules.myPk == null ||
-              (rules.unfollowed.isEmpty &&
-                  !_groups.observedNamesGroup &&
-                  !rules.muted.contains(channelId))
+              (rules.unfollowed.isEmpty && !rules.muted.contains(channelId))
           ? events
           : _admittedObserved(channelId, events, rules, isDm: isDm(channelId)),
     );
@@ -232,10 +145,7 @@ extension _ChannelThreadFollows on ChannelsNotifier {
   }) {
     final myPk = rules.myPk;
     final muted = rules.muted.contains(channelId);
-    if (myPk == null ||
-        (!muted &&
-            (isDm ||
-                (rules.unfollowed.isEmpty && !_groups.observedNamesGroup)))) {
+    if (myPk == null || (!muted && (isDm || rules.unfollowed.isEmpty))) {
       return events;
     }
     final key = (
@@ -276,8 +186,7 @@ extension _ChannelThreadFollows on ChannelsNotifier {
       final event = observed.activityEvent ?? observed.recapEvent;
       return event == null ||
           (!muted &&
-              !rules.unfollowed.contains(event.threadReference.rootId) &&
-              readGroupMentionTags(event.tags).isEmpty) ||
+              !rules.unfollowed.contains(event.threadReference.rootId)) ||
           _admits(
             event,
             channelId,
@@ -356,42 +265,8 @@ extension _ChannelThreadFollows on ChannelsNotifier {
   }
 }
 
-/// The groups a mention is judged by: the viewer's installed groups, and until
-/// the groups are read, the ones saved with the channel list. Messages judge by
-/// these; so do Activity's inbox and the read actions, which would otherwise
-/// leave out what Messages flags until the roster lands. The same set until
-/// either changes.
-final effectiveMentionGroupsProvider = Provider<GroupMentionScope>((ref) {
-  ref.watch(myMentionableGroupsProvider);
-  final notifier = ref.watch(channelsProvider.notifier);
-  // The saved groups go when the groups are read, and the list is published
-  // again then, even when the installed ones do not change. Only that change
-  // matters here, not every publish.
-  ref.watch(channelsProvider.select((_) => notifier._groups.cachedGroupIds));
-  // A read that confirms the saved groups swaps them for an equal set: the
-  // same one is kept, so Inbox and the read actions don't redo their work.
-  final memo = ref.watch(_effectiveScopeMemoProvider);
-  final next = notifier.effectiveMentionGroups;
-  if (!setEquals(memo.value, next)) memo.value = next;
-  return memo.value;
-});
-
-class _EffectiveScopeMemo {
-  GroupMentionScope value = const {};
-}
-
-/// Kept per relay and account: another's equal set is never reused.
-final _effectiveScopeMemoProvider = Provider<_EffectiveScopeMemo>((ref) {
-  ref.watch(relayConfigProvider);
-  ref.watch(myPubkeyProvider);
-  return _EffectiveScopeMemo();
-});
-
 /// Unread admission for surfaces that read events outside the channel list.
 extension UnreadAdmission on ChannelsNotifier {
-  /// [effectiveMentionGroupsProvider]'s value as of now.
-  GroupMentionScope get effectiveMentionGroups => _mentionGroups();
-
   /// The judged evidence cached for [channelId], to show when it is reused.
   @visibleForTesting
   Object? admittedCacheEntry(String channelId) =>
@@ -433,32 +308,29 @@ typedef _UnreadAdmissionRules = ({
 });
 
 /// Numbers the admission rules by value: the number changes only when the
-/// reader, the muted chats, the followed or unfollowed threads or the
-/// viewer's groups change, not whenever their providers rebuild (a read mark
-/// rebuilds thread follows).
+/// reader, the muted chats or the followed or unfollowed threads change, not
+/// whenever their providers rebuild (a read mark rebuilds thread follows).
 class _AdmissionVersion {
   int _version = 0;
-  (String?, Set<String>, Set<String>, Set<String>, Set<String>)? _last;
+  (String?, Set<String>, Set<String>, Set<String>)? _last;
 
   int of(
     String? myPk,
     Set<String> muted,
     Set<String> followed,
     Set<String> unfollowed,
-    Set<String> groups,
   ) {
     final last = _last;
     if (last == null ||
         last.$1 != myPk ||
         !setEquals(last.$2, muted) ||
         !setEquals(last.$3, followed) ||
-        !setEquals(last.$4, unfollowed) ||
-        !setEquals(last.$5, groups)) {
+        !setEquals(last.$4, unfollowed)) {
       _version++;
     }
     // Kept even when equal, so the next read with these same sets stops at
     // setEquals' identity check instead of walking them again.
-    _last = (myPk, muted, followed, unfollowed, groups);
+    _last = (myPk, muted, followed, unfollowed);
     return _version;
   }
 }

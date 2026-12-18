@@ -279,7 +279,6 @@ extension _ChannelsNotifierLiveSubscriptions on ChannelsNotifier {
     _listReadDueAfterGap = false;
     _listReadRetry.cancel();
     _unreadCatchUpRetry.cancel();
-    _groups.retry.cancel();
   }
 
   /// Reads the list again, keeping existing state on transient failure.
@@ -441,12 +440,12 @@ extension _ChannelsNotifierLiveSubscriptions on ChannelsNotifier {
   /// reopening is checked the same way, so a relay that admits a REQ and then
   /// closes it costs no reads.
   void _noteReopenedSubscriptions() {
-    if (_listNotices.reopened &&
-        _listNotices.unsubscribe != null &&
-        !_listNotices.interrupted) {
+    if (_listNoticesReopened &&
+        _listNoticesUnsubscribe != null &&
+        !_listNoticesInterrupted) {
       _channelListChanges++;
     }
-    _listNotices.reopened = false;
+    _listNoticesReopened = false;
     if (_reopenedLiveChunks.any(
       (key) => _liveSubscriptionsByChunk[key]?.interrupted == false,
     )) {

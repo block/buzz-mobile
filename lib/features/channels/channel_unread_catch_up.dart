@@ -218,13 +218,6 @@ extension _UnreadCatchUp on ChannelsNotifier {
       _completeWindows.removeWhere((id, _) => !channelById.containsKey(id));
       _mutedSkips.removeWhere((id, _) => !channelById.containsKey(id));
       _unreadOverflows.removeWhere((id, _) => !channelById.containsKey(id));
-      // Who a message mentions depends on the viewer's groups as well as its
-      // pubkey, but this read never waits for them: it judges with the groups
-      // known when its answer arrives (the saved list's, before they are read).
-      if (!_lifecycleRef.mounted ||
-          _isCatchUpRetired(fence, subscriptionGeneration)) {
-        return;
-      }
       final myPk = _lifecycleRef.read(myPubkeyProvider);
       if (myPk == null) return;
 
@@ -434,7 +427,6 @@ extension _UnreadCatchUp on ChannelsNotifier {
         if (!shouldNotifyForEvent(
           event,
           myPk,
-          groups: _mentionGroups(),
           participatedRootIds: _participatedRootIds,
           followedRootIds: follows.followedRootIds,
           authoredRootIds: _authoredRootIds,
@@ -769,7 +761,6 @@ extension _UnreadCatchUp on ChannelsNotifier {
             !shouldNotifyForEvent(
               event,
               myPk,
-              groups: _mentionGroups(),
               participatedRootIds: _participatedRootIds,
               followedRootIds: follows.followedRootIds,
               authoredRootIds: _authoredRootIds,

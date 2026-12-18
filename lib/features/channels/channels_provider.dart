@@ -25,7 +25,6 @@ import 'channel_management_provider.dart'
 import 'channel_mutes/channel_mutes_provider.dart';
 import 'huddle_channel_filter.dart';
 import 'membership_authority_store.dart';
-import 'mentions/mentionable_groups_provider.dart';
 import 'saved_channel_page.dart';
 import '../../shared/read_state/read_state_provider.dart';
 import '../../shared/read_state/read_state_time.dart';
@@ -46,7 +45,6 @@ part 'channel_snapshot.dart';
 part 'channel_member_snapshots.dart';
 part 'channels_provider_lifecycle.dart';
 part 'channel_list_changes.dart';
-part 'channel_groups.dart';
 part 'channels_provider_joins.dart';
 part 'channel_thread_follows.dart';
 part 'channel_latest_activity.dart';
@@ -115,12 +113,17 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
   // Its own backoff: the list read that retries a catch-up can succeed and
   // restart [_listReadRetry] while the catch-up keeps failing.
   final _unreadCatchUpRetry = _Backoff();
-  final _listNotices = _NoticeSubscription();
-  // The viewer's group notices, opened beside them when groups are enabled.
-  final _groupNotices = _NoticeSubscription();
-  // What the list tracks about the viewer's groups.
-  final _groups = _GroupReads();
+  void Function()? _listNoticesUnsubscribe;
+  bool _listNoticesSubscribed = false;
+  // Refused for good, so left alone until the next connection.
+  bool _listNoticesRefused = false;
+  // Closed by the relay and being reopened by RelaySession itself.
+  bool _listNoticesInterrupted = false;
+  int _listNoticesGeneration = 0;
+  final _listNoticesRetry = _Backoff();
   final _liveChunksRetry = _Backoff();
+  // Reopened by a retry since the last list read was due.
+  bool _listNoticesReopened = false;
   final Set<String> _reopenedLiveChunks = {};
   final Map<String, int> _latestObservedByChannel = {};
   final _activity = _ChannelActivity();
@@ -154,7 +157,6 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
   bool _backgroundRefreshQueued = false;
   int _buildGeneration = 0;
   void Function(List<Channel>, Set<String>)? _saveSnapshot;
-  void Function(Set<String>)? _saveGroupIds;
   String? _memberSnapshotRelayBaseUrl;
   String? _memberSnapshotPubkey;
   Map<String, List<ChannelMember>> _memberSnapshotsByChannelId = const {};
@@ -272,8 +274,6 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
       _verifiedHuddleIds.clear();
       _checkedHuddleReceiptIds.clear();
       _forgetConfirmedMemberships();
-      _groups.reset();
-      _restoreSavedGroups(pubkey, relayBaseUrl);
       // Retire any in-flight directory request: its response describes the
       // previous relay or identity and must not reach this scope's state.
       _refreshCoordinator.retireScope();
@@ -291,9 +291,6 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
     _saveSnapshot = pubkey == null
         ? null
         : _captureSnapshotWriter(pubkey, relayBaseUrl);
-    _saveGroupIds = pubkey == null
-        ? null
-        : _captureGroupWriter(pubkey, relayBaseUrl);
     final connected = Completer<void>();
     var connectionVersion = 0;
     final sessionState = ref.read(relaySessionProvider);
@@ -314,8 +311,11 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
         _terminallyClosedLiveChunks.clear();
         _refusedLiveChunks.clear();
         _liveChunksRetry.cancel();
-        _listNotices.onConnected();
-        _groupNotices.clear();
+        _listNoticesRetry.cancel();
+        if (_listNoticesRefused) {
+          _listNoticesRefused = false;
+          _listNoticesSubscribed = false;
+        }
         // Live events sent while disconnected are not replayed, so the list
         // may have changed. Counting that lets a failed read be retried.
         _channelListChanges++;
@@ -323,13 +323,10 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
       }
     });
 
-    _listenGroupsEnabled();
-
     // Re-fetch when the app returns to foreground so channels created on
     // another device while mobile was backgrounded appear immediately.
     ref.listen(appForegroundProvider, (_, foreground) {
       if (!foreground) return;
-      _resumeGroupRetry();
       // Resume is published before the session hears it. Let the session
       // decide first: one that reconnects reconciles when it connects, so
       // refreshing here too would fetch the same list twice.
@@ -361,7 +358,6 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
       _clearLiveSubscriptions();
       _latestObservedByChannel.clear();
       _observedUnreadEventsByChannel.clear();
-      _groups.observedNamesGroup = false;
       _observedUnreadRevisions.touchAll();
       _unreadCaughtUpByChannel.clear();
       _completeWindows.clear();
@@ -426,7 +422,6 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
 
     // Notices from here on arrive live, so this read covers everything before.
     unawaited(_subscribeChannelListNotices(myPk));
-    _beginGroupRead(fence, session, myPk);
     // Live changes from here on may not be in this read.
     final listChanges = _channelListChanges;
 
@@ -638,7 +633,6 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
           !shouldNotifyForEvent(
             event,
             myPk,
-            groups: _mentionGroups(),
             mutedChannelIds: mutedChannelIds,
             channelId: channelId,
           )) {
@@ -949,7 +943,6 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
         shouldNotifyForEvent(
           event,
           myPk,
-          groups: _mentionGroups(),
           participatedRootIds: _participatedRootIds,
           followedRootIds: _followedRootIds(),
           authoredRootIds: _authoredRootIds,
@@ -975,12 +968,14 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
     state = AsyncData(updated);
   }
 
+  Set<String> _mutedChannelIds() =>
+      mutedChannelIdsOf(ref.read(channelMutesProvider));
+
   void clearObservedUnreadForChannel(String channelId) {
     _latestObservedByChannel.remove(channelId);
     _fullUnreadWindows.remove(channelId);
     if (_observedUnreadEventsByChannel.remove(channelId) != null) {
       _observedUnreadRevisions.touch(channelId);
-      _groups.observedNamesGroup &= _observedUnreadEventsByChannel.isNotEmpty;
     }
     state = state.whenData((channels) => List<Channel>.of(channels));
   }

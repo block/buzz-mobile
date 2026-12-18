@@ -5,22 +5,17 @@ import 'package:clock/clock.dart';
 import 'package:flutter/foundation.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 
+import '../../shared/mentions/mention_tags.dart';
 import '../../shared/relay/relay.dart';
 import '../channels/channel.dart';
 import '../channels/channel_management_provider.dart';
 import '../channels/channel_mutes/channel_mutes_provider.dart';
 import '../channels/channels_provider.dart';
-import '../channels/mentions/mentionable_groups_provider.dart';
 import '../../shared/agents/is_quiet_agent_message.dart';
 import '../../shared/agents/quiet_agent_messages.dart';
 import 'dm_resurface.dart';
 import '../../shared/activity/feed_item.dart';
 import 'inbox_item.dart';
-
-part 'activity_inbox_providers.dart';
-
-/// The event kinds the feed reads as a mention when they address the viewer.
-const feedMentionKinds = {9, 40002, 1, 45001, 45003};
 
 typedef DmResurfaceAction = Future<String> Function(List<String> pubkeys);
 
@@ -613,6 +608,7 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
         e.pubkey.toLowerCase() != myPk.toLowerCase();
     bool isAddressedToMe(NostrEvent event) => tagsAddress(event.tags, myPk);
 
+    const mentionKinds = {9, 40002, 1, 45001, 45003};
     const needsActionKinds = {46010, 46011, 46012};
     const agentActivityKinds = {43001, 43002, 43003, 43004, 43005, 43006};
     final dmChannelIdSet = dmChannelIds.toSet();
@@ -641,7 +637,7 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
     add(
       events.where(
         (event) =>
-            feedMentionKinds.contains(event.kind) &&
+            mentionKinds.contains(event.kind) &&
             isAddressedToMe(event) &&
             isFromOther(event),
       ),
@@ -975,3 +971,133 @@ final activityProvider =
     AsyncNotifierProvider<ActivityNotifier, HomeFeedResponse>(
       ActivityNotifier.new,
     );
+
+/// Activity items for the DM messages, mentions and eligible thread replies
+/// the channel list received. Channel discovery already catches up and
+/// subscribes to joined channels, so Activity, the bell and the icon have
+/// these even when a history read fails, lags or misses them, and no extra
+/// subscription or read is needed. They always belong to the current
+/// community: the channel list resets when it changes.
+final observedActivityItemsProvider = Provider<List<FeedItem>>((ref) {
+  final channels =
+      ref.watch(channelsProvider).asData?.value ?? const <Channel>[];
+  final myPk = ref.watch(myPubkeyProvider);
+  return [
+    for (final event
+        in ref.read(channelsProvider.notifier).observedActivityEvents(channels))
+      FeedItem(
+        id: event.id,
+        kind: event.kind,
+        pubkey: event.pubkey,
+        content: event.content,
+        createdAt: event.createdAt,
+        channelId: event.channelId,
+        channelName: '',
+        tags: event.tags,
+        category: myPk != null && tagsAddress(event.tags, myPk)
+            ? 'mention'
+            : 'activity',
+      ),
+  ];
+});
+
+/// Conversation-grouped inbox rows derived from the raw feed. DM messages
+/// group by DM channel so one conversation renders as one row.
+final inboxItemsProvider = Provider<List<InboxItem>>((ref) {
+  final feed = ref.watch(activityProvider).value;
+  final channelsNotifier = ref.read(channelsProvider.notifier);
+  // A mute applies to DM traffic the feed already read, as the channel list
+  // applies it to what it received; follows count only while it's muted, and
+  // a follow change rebuilds this through the channel list. Mentions still
+  // count.
+  ref.watch(channelMutesProvider.select(ActivityNotifier._mutedKey));
+  final muted = mutedChannelIdsOf(ref.read(channelMutesProvider));
+  // Agents found after the feed was read are quiet here too. The channel
+  // list is watched anyway (see [_inboxRows]).
+  final quiet = ref.watch(quietAgentMessagesProvider);
+  final channelTypes = _channelTypes(ref.watch(channelsProvider));
+  bool quieted(FeedItem item) {
+    final channelId = item.channelId;
+    if (channelId == null) return false;
+    if (_isQuietItem(quiet, item, channelTypes)) return true;
+    if (item.category != 'activity') return false;
+    // Plain activity is DM traffic, and an unmuted DM is never filtered.
+    if (!muted.contains(channelId)) return false;
+    return !channelsNotifier.admitsUnread(
+      _itemEvent(item),
+      channelId,
+      isDm: true,
+      muted: muted,
+    );
+  }
+
+  final byId = <String, FeedItem>{
+    for (final item in ref.watch(observedActivityItemsProvider)) item.id: item,
+    // The addressed feed owns category precedence for overlapping events.
+    // The channel list applies live deletions; the feed does not see them.
+    for (final item in feed?.all ?? const <FeedItem>[])
+      if (!quieted(item) &&
+          !channelsNotifier.isUnreadDeleted(item.id, channelId: item.channelId))
+        item.id: item,
+  };
+  return _inboxRows(ref, byId.values);
+});
+
+/// Whether [item], read by the feed earlier, is quiet now.
+bool _isQuietItem(
+  QuietAgentMessages quiet,
+  FeedItem item,
+  Map<String, String> channelTypes,
+) {
+  final channelId = item.channelId;
+  if (channelId == null) return false;
+  return quiet.isQuiet(
+    _itemEvent(item),
+    channelType: channelTypes[channelId],
+    channelId: channelId,
+  );
+}
+
+/// The event [item] was read from, unsigned, for the classifiers.
+NostrEvent _itemEvent(FeedItem item) => NostrEvent(
+  id: item.id,
+  pubkey: item.pubkey,
+  createdAt: item.createdAt,
+  kind: item.kind,
+  tags: item.tags,
+  content: item.content,
+  sig: '',
+);
+
+/// Each listed channel's type, for the quiet classifier: a channel that isn't
+/// listed has no type yet, so agents there aren't quiet.
+Map<String, String> _channelTypes(AsyncValue<List<Channel>> channels) => {
+  for (final channel in channels.asData?.value ?? const <Channel>[])
+    channel.id: channel.channelType,
+};
+
+/// Inbox rows for only the events the channel list received. The icon reads
+/// these while the feed loads, because a loading feed can still hold the
+/// previous community's rows.
+final observedInboxItemsProvider = Provider<List<InboxItem>>(
+  (ref) => _inboxRows(ref, ref.watch(observedActivityItemsProvider)),
+);
+
+List<InboxItem> _inboxRows(Ref ref, Iterable<FeedItem> items) {
+  final channels =
+      ref.watch(channelsProvider).asData?.value ?? const <Channel>[];
+  final dmChannelIds = {
+    for (final channel in channels)
+      if (channel.isDm) channel.id,
+  };
+  // During refresh the feed can still contain messages admitted only
+  // because a now-hidden DM was visible. Addressed posts remain eligible
+  // and still belong to one DM, even after it leaves the channel list.
+  final hidden = ref.read(channelsProvider.notifier).hiddenDmIds;
+  return buildInboxItems(
+    items.where(
+      (item) => item.category != 'activity' || !hidden.contains(item.channelId),
+    ),
+    isDmChannel: (id) => dmChannelIds.contains(id) || hidden.contains(id),
+  );
+}

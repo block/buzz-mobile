@@ -784,7 +784,6 @@ class _ThreadDetailView extends HookConsumerWidget {
       // Displaying a row ends its device-local unread before it is read.
       final endCatchUp = clearCovered(visible);
       final marks = readingMarks(
-        mentionGroups: ref.read(effectiveMentionGroupsProvider),
         readState: ref.read(readStateProvider),
         channelId: channelId,
         isDm: isDm,

@@ -25,9 +25,6 @@ const _channelChangeSystemTypes = {
   'visibility_changed',
 };
 
-/// How far before its roster read's start the group notices are asked for.
-const _groupNoticeLookbackSeconds = 10;
-
 /// Tracks whether the channel list may have changed since it was last read.
 ///
 /// The list is read on every launch, resume, reconnect and pull to refresh.
@@ -51,140 +48,83 @@ extension _ChannelListChanges on ChannelsNotifier {
     return changed;
   }
 
-  /// Subscribes [sub] to [filter] unless already subscribed. The notifier
-  /// rebuilds when the relay or identity changes, so one subscription serves
-  /// its whole lifetime. A refused or failed subscription is retried with
-  /// backoff. Notices sent while it was down are not replayed, so reopening
-  /// it ([isRetry]) schedules a read (see
+  /// Subscribes to [_channelListNoticeKinds] unless already subscribed. The
+  /// notifier rebuilds when the relay or identity changes, so one subscription
+  /// serves its whole lifetime. A refused or failed subscription is retried
+  /// with backoff. Notices sent while it was down are not replayed, so
+  /// reopening it ([isRetry]) schedules a read (see
   /// [_ChannelsNotifierLiveSubscriptions._noteReopenedSubscriptions]).
-  Future<void> _subscribeNotices(
-    _NoticeSubscription sub,
-    NostrFilter filter, {
+  Future<void> _subscribeChannelListNotices(
+    String myPk, {
     bool isRetry = false,
   }) async {
-    if (sub.subscribed) return;
-    sub.subscribed = true;
-    sub.retry.cancelPending();
-    final generation = ++sub.generation;
-    // Group notices change only the groups, which have a read of their own:
-    // none of them costs a channel list read.
-    final groups = identical(sub, _groupNotices);
+    if (_listNoticesSubscribed) return;
+    _listNoticesSubscribed = true;
+    _listNoticesRetry.cancelPending();
+    final generation = ++_listNoticesGeneration;
     var closed = false;
     try {
       final unsubscribe = await _lifecycleRef
           .read(relaySessionProvider.notifier)
           .subscribeWithStatus(
-            filter,
+            NostrFilter(
+              kinds: _channelListNoticeKinds,
+              tags: {
+                '#p': [myPk],
+              },
+              limit: 0,
+            ),
             (event) {
-              if (generation != sub.generation) return;
-              if (groups) {
-                // A notice proves a change a replica may not show yet, so
-                // the roster read goes to the writer, one replayed after a
-                // reconnect too: a replica read there could undo a join the
-                // writer confirmed.
-                _readGroupsSoon(strong: true);
-                return;
-              }
+              if (generation != _listNoticesGeneration) return;
               _noteListChanged();
               if (event.kind == EventKind.memberAddedNotification) {
                 _recheckRefusedChannel(event.channelId);
               }
             },
             onClosed: (message) {
-              if (generation != sub.generation) return;
+              if (generation != _listNoticesGeneration) return;
               closed = true;
-              sub.unsubscribe = null;
-              sub.interrupted = false;
+              _listNoticesUnsubscribe = null;
+              _listNoticesInterrupted = false;
               debugPrint(
                 '[ChannelsNotifier] channel list notices closed: $message',
               );
               if (_isRelayCapacityClose(message)) {
-                _retryNotices(sub, filter);
+                _retryChannelListNotices(myPk);
               } else {
-                sub.refused = true;
+                _listNoticesRefused = true;
               }
             },
             // RelaySession reopens a REQ the relay closed for a transient
             // reason itself, and reports it only here.
             onStatusChanged: (status) {
-              if (generation != sub.generation) return;
-              if (groups && status == RelaySubscriptionStatus.ready) {
-                _groups.noticesLiveAt = _noticeClockSeconds();
-              }
+              if (generation != _listNoticesGeneration) return;
               if (status == RelaySubscriptionStatus.retrying) {
-                sub.interrupted = true;
-              } else if (sub.interrupted) {
-                sub.interrupted = false;
-                // What it missed while down is not replayed.
-                if (groups) {
-                  _readGroupsSoon();
-                } else {
-                  sub.reopened = true;
-                  _scheduleListRead();
-                }
+                _listNoticesInterrupted = true;
+              } else if (_listNoticesInterrupted) {
+                _listNoticesInterrupted = false;
+                _listNoticesReopened = true;
+                _scheduleListRead();
               }
             },
           );
-      if (generation != sub.generation || closed) {
+      if (generation != _listNoticesGeneration || closed) {
         unsubscribe();
         return;
       }
-      sub.unsubscribe = unsubscribe;
+      _listNoticesUnsubscribe = unsubscribe;
       if (isRetry) {
-        sub.retry.opened();
-        if (groups) {
-          _readGroupsSoon();
-        } else {
-          sub.reopened = true;
-          _scheduleListRead();
-        }
+        _listNoticesReopened = true;
+        _listNoticesRetry.opened();
+        _scheduleListRead();
       }
     } catch (error) {
       // A refusal before readiness also throws; onClosed has handled it.
-      if (generation != sub.generation || sub.refused) return;
+      if (generation != _listNoticesGeneration || _listNoticesRefused) return;
       debugPrint('[ChannelsNotifier] channel list notices failed: $error');
-      _retryNotices(sub, filter);
+      _retryChannelListNotices(myPk);
     }
   }
-
-  /// The viewer's own notices on every channel kind but groups, and its
-  /// DM visibility snapshots.
-  Future<void> _subscribeChannelListNotices(String myPk) => _subscribeNotices(
-    _listNotices,
-    NostrFilter(
-      kinds: _channelListNoticeKinds,
-      tags: {
-        '#p': [myPk],
-      },
-      limit: 0,
-    ),
-  );
-
-  /// The viewer's notices for groups, which the relay sends only to a
-  /// subscription that asks for them with `#t: ["group"]`. Asked for from when
-  /// they were last live ([_GroupReads.noticesLiveAt]), or from when the roster
-  /// read that opens them starts on the first connection, so a change between
-  /// that read and the subscription's admission, or while the connection was
-  /// down, is replayed by the subscription itself. Each connection opens it
-  /// afresh (see [ChannelsNotifier.build]). The few seconds of lookback cover
-  /// a clock that runs a little behind the relay's; a notice already read
-  /// replays as one more read of the groups.
-  Future<void> _subscribeGroupNotices(String myPk) => _subscribeNotices(
-    _groupNotices,
-    NostrFilter(
-      kinds: const [
-        EventKind.memberAddedNotification,
-        EventKind.memberRemovedNotification,
-      ],
-      tags: {
-        '#p': [myPk],
-        '#t': const ['group'],
-      },
-      since:
-          (_groups.noticesLiveAt ?? _noticeClockSeconds()) -
-          _groupNoticeLookbackSeconds,
-    ),
-  );
 
   /// A refused chat stays refused until a read succeeds. Being added back
   /// reads it again, as Retry would; a refusal still in force shows again.
@@ -215,56 +155,28 @@ extension _ChannelListChanges on ChannelsNotifier {
     }
   }
 
-  void _retryNotices(_NoticeSubscription sub, NostrFilter filter) {
-    sub.subscribed = false;
-    sub.retry.schedule(() {
+  void _retryChannelListNotices(String myPk) {
+    _listNoticesSubscribed = false;
+    _listNoticesRetry.schedule(() {
       // Disconnected: the reconnect's list read subscribes again.
       if (!_lifecycleRef.mounted ||
           _lifecycleRef.read(relaySessionProvider).status !=
               SessionStatus.connected) {
         return;
       }
-      unawaited(_subscribeNotices(sub, filter, isRetry: true));
+      unawaited(_subscribeChannelListNotices(myPk, isRetry: true));
     });
   }
 
   void _clearChannelListNotices() {
-    _listNotices.clear();
-    _groupNotices.clear();
-  }
-}
-
-/// One live notice subscription of the channel list and how it recovers.
-class _NoticeSubscription {
-  void Function()? unsubscribe;
-  bool subscribed = false;
-  // Refused for good, so left alone until the next connection.
-  bool refused = false;
-  // Closed by the relay and being reopened by RelaySession itself.
-  bool interrupted = false;
-  // Reopened by a retry since the last list read was due.
-  bool reopened = false;
-  int generation = 0;
-  final retry = _Backoff();
-
-  /// A new connection retries what was refused at once.
-  void onConnected() {
-    retry.cancel();
-    if (refused) {
-      refused = false;
-      subscribed = false;
-    }
-  }
-
-  void clear() {
-    generation++;
-    retry.cancel();
-    reopened = false;
-    interrupted = false;
-    refused = false;
-    unsubscribe?.call();
-    unsubscribe = null;
-    subscribed = false;
+    _listNoticesGeneration++;
+    _listNoticesRetry.cancel();
+    _listNoticesReopened = false;
+    _listNoticesInterrupted = false;
+    _listNoticesRefused = false;
+    _listNoticesUnsubscribe?.call();
+    _listNoticesUnsubscribe = null;
+    _listNoticesSubscribed = false;
   }
 }
 

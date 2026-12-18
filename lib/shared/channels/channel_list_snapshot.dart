@@ -9,11 +9,6 @@ import '../theme/community_theme_preference.dart';
 import '../theme/theme_provider.dart';
 
 const _keyPrefix = 'buzz.channel-list.v1';
-
-/// The viewer's group ids live in their own store, keyed by the same scope as
-/// the list: a group change then rewrites a few ids, never the whole list, and
-/// a list from another scope is never saved by a group install.
-const _groupsKeyPrefix = 'buzz.channel-groups.v1';
 const _version = 1;
 
 /// Snapshots beyond these bounds are not stored; the list loads from the relay.
@@ -101,8 +96,6 @@ class ChannelListSnapshotStorage {
         hiddenDmIds: {
           for (final id in json['hidden_dm_ids'] as List<dynamic>) id as String,
         },
-        // A `group_ids` field is ignored on purpose: groups are saved in
-        // their own store (see [readGroupIds]); no shipped build wrote it here.
       );
     } catch (_) {
       // Unusable cache: drop it without retiring in-flight writers.
@@ -110,61 +103,6 @@ class ChannelListSnapshotStorage {
       _prefs.remove(key).ignore();
       return null;
     }
-  }
-
-  /// The scope's group key: the list's key under the groups prefix.
-  static String groupsKey(String pubkey, String relayUrl) =>
-      _groupsKeyOf(ChannelListSnapshotStorage.key(pubkey, relayUrl));
-
-  static String _groupsKeyOf(String listKey) =>
-      '$_groupsKeyPrefix${listKey.substring(_keyPrefix.length)}';
-
-  static String _listKeyOf(String groupsKey) =>
-      '$_keyPrefix${groupsKey.substring(_groupsKeyPrefix.length)}';
-
-  /// The ids of the groups the viewer was in when they were last saved for the
-  /// scope, or null when not known (never saved, or unusable): the groups are
-  /// then read from scratch. Like the list, a cache of relay state.
-  Set<String>? readGroupIds(String pubkey, String relayUrl) {
-    final key = groupsKey(pubkey, relayUrl);
-    final raw = _prefs.getString(key);
-    if (raw == null) return null;
-    try {
-      if (raw.length > maxChannelListSnapshotBytes) {
-        throw const FormatException('size');
-      }
-      final json = jsonDecode(raw) as Map<String, dynamic>;
-      if (json['v'] != _version) throw const FormatException('version');
-      return {for (final id in json['ids'] as List<dynamic>) id as String};
-    } catch (_) {
-      _savedValues.remove(key);
-      _prefs.remove(key).ignore();
-      return null;
-    }
-  }
-
-  /// Replaces the scope's saved group ids, under the same fence as [write]:
-  /// returns false when [token] was retired, the ids are too many, or
-  /// storage rejected the write.
-  Future<bool> writeGroupIds(
-    ChannelListSnapshotToken token,
-    Set<String> ids,
-  ) async {
-    if ((_epochs[token._key] ?? 0) != token._epoch) return false;
-    final key = _groupsKeyOf(token._key);
-    final raw = jsonEncode({'v': _version, 'ids': ids.toList()..sort()});
-    if (raw.length > maxChannelListSnapshotBytes) {
-      _savedValues.remove(key);
-      await _prefs.remove(key);
-      return false;
-    }
-    if (_savedValues[key] == raw && _prefs.getString(key) == raw) return true;
-    _savedValues.remove(key);
-    final saved = await _prefs.setString(key, raw);
-    if (saved && (_epochs[token._key] ?? 0) == token._epoch) {
-      _savedValues[key] = raw;
-    }
-    return saved;
   }
 
   /// Captures write permission for the scope before its fetch starts.
@@ -210,49 +148,33 @@ class ChannelListSnapshotStorage {
     return saved;
   }
 
-  /// Deletes the scope's snapshot and saved groups, and retires its
-  /// outstanding tokens.
+  /// Deletes the scope's snapshot and retires its outstanding tokens.
   ///
   /// Throws on storage failure. Community sign-out treats this as best-effort;
   /// orphan cleanup retries the remaining disk entry.
   Future<void> remove(String pubkey, String relayUrl) async {
-    await _removeScope(ChannelListSnapshotStorage.key(pubkey, relayUrl));
+    await _removeKey(ChannelListSnapshotStorage.key(pubkey, relayUrl));
   }
 
   /// Retires and deletes snapshots without a stored community. Failed deletes
   /// remain on disk for retry at the next startup or community mutation.
   Future<void> removeOrphans(Set<String> retainedKeys) async {
-    // A scope is named by its list key, whichever of its two entries is left.
-    final scopes = <String>{
-      for (final key in {..._prefs.getKeys(), ..._epochs.keys})
-        if (key.startsWith('$_keyPrefix:'))
-          key
-        else if (key.startsWith('$_groupsKeyPrefix:'))
-          _listKeyOf(key),
-    };
+    final keys = {..._prefs.getKeys(), ..._epochs.keys};
     // Start every deletion before yielding: later community additions must not
     // have a new writer retired by an older cleanup's delayed next iteration.
     await Future.wait([
-      for (final key in scopes)
-        if (!retainedKeys.contains(key))
-          _removeScope(key).catchError((Object error) {
+      for (final key in keys)
+        if (key.startsWith('$_keyPrefix:') && !retainedKeys.contains(key))
+          _removeKey(key).catchError((Object error) {
             debugPrint('[ChannelListSnapshotStorage] cleanup failed: $error');
           }),
     ]);
   }
 
-  Future<void> _removeScope(String key) async {
-    final groups = _groupsKeyOf(key);
+  Future<void> _removeKey(String key) async {
     _savedValues.remove(key);
-    _savedValues.remove(groups);
     _epochs[key] = (_epochs[key] ?? 0) + 1;
-    // Both removals start before either is awaited. A groups entry never
-    // saved needs no delete, so a scope without one costs the one it had.
-    final removed = await Future.wait([
-      _prefs.remove(key),
-      if (_prefs.containsKey(groups)) _prefs.remove(groups),
-    ]);
-    if (removed.contains(false)) {
+    if (!await _prefs.remove(key)) {
       throw StateError('Channel list snapshot could not be removed.');
     }
   }

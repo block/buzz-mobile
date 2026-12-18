@@ -522,7 +522,6 @@ extension _ObservedUnreadRecording on ChannelsNotifier {
     String myPk, {
     bool countQuiet = false,
     QuietAgentMessages? quiet,
-    bool rejudge = false,
   }) {
     if (_unscopedUnreadDeletedIds.contains(event.id) ||
         _unreadDeletedIdsByChannel[channel.id]?.contains(event.id) == true) {
@@ -547,7 +546,7 @@ extension _ObservedUnreadRecording on ChannelsNotifier {
     final isHighPriority =
         channel.isDm ||
         (!countQuiet &&
-            (isHighPriorityEvent(event.tags, myPk, groups: _mentionGroups()) ||
+            (isHighPriorityEvent(event.tags, myPk) ||
                 (isBroadcast &&
                     isInViewerThread(
                       thread.rootId,
@@ -578,12 +577,7 @@ extension _ObservedUnreadRecording on ChannelsNotifier {
             : null,
       ),
       _unreadCatchUpLimit,
-      replace: rejudge,
     );
-
-    if (readGroupMentionTags(event.tags).isNotEmpty) {
-      _groups.observedNamesGroup = true;
-    }
 
     // Refresh and reconnect replay history the registry already holds. Only
     // an insertion changes the channel's events, so only it stamps them.

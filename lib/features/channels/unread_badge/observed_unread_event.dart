@@ -155,18 +155,10 @@ bool recordObservedUnreadEvent(
   Map<String, Map<String, ObservedUnreadEvent>> eventsByChannel,
   String channelId,
   ObservedUnreadEvent event,
-  int limit, {
-  bool replace = false,
-}) {
+  int limit,
+) {
   final eventsById = eventsByChannel.putIfAbsent(channelId, () => {});
-  final kept = eventsById[event.id];
-  if (kept != null) {
-    // An event already kept is never dropped. With [replace] it is kept as
-    // judged again, when that changes whether it earns attention.
-    if (!replace || kept.highPriority == event.highPriority) return false;
-    eventsById[event.id] = event;
-    return true;
-  }
+  if (eventsById.containsKey(event.id)) return false;
 
   eventsById[event.id] = event;
   if (eventsById.length <= limit) return true;

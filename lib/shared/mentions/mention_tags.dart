@@ -23,25 +23,16 @@ bool isMentionKey(String key) => _key.hasMatch(key);
 /// workflow does mention its owner. This matches the relay's
 /// `is_workflow_owner_attribution`.
 ///
-/// A `["g", <group id>]` tag addresses the viewer too when the group is in
-/// [groups], the groups the viewer is in.
-///
 /// Unread catch-up asks this of every message it reads, most of which carry
 /// no `p` tag, so it is one pass that does nothing for the other tags.
-bool tagsAddress(
-  Iterable<List<String>> tags,
-  String pubkey, {
-  GroupMentionScope groups = const {},
-}) {
+bool tagsAddress(Iterable<List<String>> tags, String pubkey) {
   String? normalized;
   var workflow = false;
   var ownerAttribution = false;
   for (final tag in tags) {
     if (tag.length < 2) continue;
     final name = tag[0];
-    if (name == 'g') {
-      if (groups.contains(tag[1])) return true;
-    } else if (name == 'p') {
+    if (name == 'p') {
       if (tag[1].toLowerCase() != (normalized ??= pubkey.toLowerCase())) {
         continue;
       }
@@ -66,9 +57,6 @@ String groupMentionKey(String groupId) => '$_groupKeyPrefix$groupId';
 String? groupIdOfMentionKey(String key) => key.startsWith(_groupKeyPrefix)
     ? key.substring(_groupKeyPrefix.length)
     : null;
-
-/// The ids of the groups the viewer is in, mentionable now or not.
-typedef GroupMentionScope = Set<String>;
 
 /// The group ids a message's `["g", <id>]` tags name, in first-seen order.
 List<String> readGroupMentionTags(Iterable<List<String>> tags) {

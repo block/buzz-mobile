@@ -622,11 +622,7 @@ bool messageActionShowsUnread(
               (tag) =>
                   tag.length >= 2 && tag[0] == 'broadcast' && tag[1] == '1',
             ),
-        highPriority: isHighPriorityEvent(
-          message.tags,
-          readerPubkey,
-          groups: ref.read(effectiveMentionGroupsProvider),
-        ),
+        highPriority: isHighPriorityEvent(message.tags, readerPubkey),
       );
   return isMessageUnread(
     readState,
@@ -704,11 +700,7 @@ class _MarkReadUnreadTile extends ConsumerWidget {
                 readByChannelCatchUp(
                   isDm: channel.isDm,
                   isReply: message.parentId != null,
-                  highPriority: isHighPriorityEvent(
-                    message.tags,
-                    readerPubkey,
-                    groups: ref.read(effectiveMentionGroupsProvider),
-                  ),
+                  highPriority: isHighPriorityEvent(message.tags, readerPubkey),
                 ),
           );
         }
