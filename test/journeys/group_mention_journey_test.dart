@@ -1888,6 +1888,16 @@ void main() {
         ],
         beforeLaunch: (app) {
           app.relay.readerGroups.add(_eng);
+          // The plain `#p` request is refused; the mentions filter is a
+          // request of its own, and opens all the same.
+          if (readerGroups) {
+            app.relay.refuseReq(
+              (filter) =>
+                  (filter['kinds'] as List?)?.contains(43001) == true &&
+                  filter['#t'] == null,
+              'restricted: not now',
+            );
+          }
           app.relay.seed([
             app.relay.sign(
               kind: 39000,
@@ -1947,6 +1957,30 @@ void main() {
           _groupMention(app.relay, launch, 'after reopening', avery, tick()),
         );
         await app.settle();
+
+        // A live mention, then a history read from a replica that has not
+        // seen it: Activity keeps the live one.
+        app.relay.lagReplica();
+        app.relay.deliver(
+          _groupMention(app.relay, launch, 'during lag', avery, tick()),
+        );
+        await app.settle();
+        expect([
+          for (final row in ProviderScope.containerOf(
+            tester.element(find.byType(App)),
+            listen: false,
+          ).read(inboxItemsProvider))
+            for (final item in row.groupItems)
+              if (item.category == 'mention') item.content,
+        ], contains('@eng during lag'));
+        app.relay.catchUpReplica();
+
+        // The relay drops one from live delivery without a word: the
+        // foreground check of the mentions' history finds it.
+        app.relay.seed([
+          _groupMention(app.relay, launch, 'dropped live', avery, tick()),
+        ]);
+        await app.settle(const Duration(minutes: 2, seconds: 10));
       }
 
       // Left: the relay no longer returns the group's mentions.
@@ -1978,6 +2012,8 @@ void main() {
                 '@eng live general note',
                 '@eng live launch note',
                 '@eng after reopening',
+                '@eng during lag',
+                '@eng dropped live',
               }
             : isEmpty,
       );
