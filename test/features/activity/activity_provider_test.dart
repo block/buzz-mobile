@@ -2900,6 +2900,119 @@ void main() {
       expect(feed.mentions.map((item) => item.id), ['dm-new-29', 'dm-2-read']);
     });
 
+    // Star Lord's r4983874840: main's count is right, but the rows that fill
+    // it must be the rows main kept.
+    test('mention reads that keep failing keep the DM mention main kept, not '
+        'a channel mention main dropped', () async {
+      final session = _RecordingSessionNotifier()
+        ..seed(message('channel-200', 200, channel: 'channel-1'))
+        ..seed(message('dm2-100', 100, channel: 'dm-2'));
+      final container = await start(session, dms: ['dm-1', 'dm-2']);
+      final rounds = <List<String>>[
+        [
+          for (final item
+              in container.read(activityProvider).requireValue.mentions)
+            item.id,
+        ],
+      ];
+
+      session
+        ..seed(message('dm1-300', 300, channel: 'dm-1'))
+        ..failNextQueryRelay = true
+        ..failNextMentionFetch = true;
+      var feed = await refresh(container);
+      rounds.add([for (final item in feed.mentions) item.id]);
+
+      // Newer plain DM 1 messages push DM 2's mention out of the DM read.
+      for (var i = 0; i < 29; i++) {
+        session.seed(
+          message('dm1-plain-$i', 400 + i, channel: 'dm-1', mention: false),
+        );
+      }
+      session
+        ..failNextQueryRelay = true
+        ..failNextMentionFetch = true;
+      feed = await refresh(container);
+      rounds.add([for (final item in feed.mentions) item.id]);
+      printOnFailure('rounds: $rounds');
+      expect(feed.complete, isFalse);
+      expect(rounds.last, contains('dm2-100'));
+    });
+
+    test('mention reads that keep failing give a deleted DM mention no place '
+        'that main gives a mention grouped in another DM', () async {
+      final session = _RecordingSessionNotifier()
+        ..seed(message('dm1-300', 300, channel: 'dm-1'))
+        ..seed(message('dm2-200', 200, channel: 'dm-2'));
+      final container = await start(session, dms: ['dm-1', 'dm-2']);
+      final rounds = <List<String>>[
+        [
+          for (final item
+              in container.read(activityProvider).requireValue.mentions)
+            item.id,
+        ],
+      ];
+
+      // 300 is deleted, and reloading 200 proves it gone.
+      session
+        ..unseed('dm1-300')
+        ..failNextQueryRelay = true
+        ..failNextMentionFetch = true;
+      var feed = await refresh(container);
+      rounds.add([for (final item in feed.mentions) item.id]);
+
+      // 200's deletion is missed, and DM 1 gets a newer mention.
+      session
+        ..unseed('dm2-200')
+        ..seed(message('dm1-400', 400, channel: 'dm-1'))
+        ..failNextQueryRelay = true
+        ..failNextMentionFetch = true;
+      feed = await refresh(container);
+      rounds.add([for (final item in feed.mentions) item.id]);
+      printOnFailure('rounds: $rounds');
+      expect(feed.complete, isFalse);
+      expect(rounds.last, isNot(contains('dm2-200')));
+    });
+
+    test('mention reads that fail the same way twice keep main\'s count, so '
+        'a DM that main keeps stays', () async {
+      final session = _RecordingSessionNotifier()
+        ..seed(message('dm-2-read', 300, channel: 'dm-2'))
+        ..seed(message('dm-old', 200, channel: 'dm-1'))
+        ..seed(message('dm-plain', 150, channel: 'dm-1', mention: false));
+      final container = await start(session, dms: ['dm-1', 'dm-2']);
+      final rounds = <List<String>>[
+        [
+          for (final item
+              in container.read(activityProvider).requireValue.mentions)
+            item.id,
+        ],
+      ];
+
+      session.unseed('dm-old');
+      for (var round = 0; round < 2; round++) {
+        session
+          ..failNextQueryRelay = true
+          ..failNextMentionFetch = true;
+        final feed = await refresh(container);
+        rounds.add([for (final item in feed.mentions) item.id]);
+      }
+
+      for (var i = 0; i < 30; i++) {
+        session.seed(
+          message('dm-new-$i', 400 + i, channel: 'dm-1', mention: i == 29),
+        );
+      }
+      session
+        ..failNextQueryRelay = true
+        ..failNextMentionFetch = true;
+      final feed = await refresh(container);
+      rounds.add([for (final item in feed.mentions) item.id]);
+      printOnFailure('rounds: $rounds');
+      expect(feed.complete, isFalse);
+      expect(rounds.last, ['dm-new-29', 'dm-2-read']);
+    });
+
     test('a DM read that fails keeps no more DM rows than its own limit, '
         'counting the DM mentions the mention read loads, and the rows that '
         'fell off return only with the DM read', () async {
