@@ -344,5 +344,40 @@ void _forumThreadJourneys() {
       expect(notice, findsOneWidget);
       await tester.pumpWidget(const SizedBox());
     });
+
+    testWidgets('a thread with no reply to show does not say it has none '
+        'while the read of agent replies fails, and says so once that read '
+        'answers with none', (tester) async {
+      const empty = 'No replies yet. Be the first to respond.';
+      final total = find.textContaining(RegExp(r'^\d+ repl'));
+      final relay = _ThreadRelay([
+        _mobilePost(1, 'Opening post', createdAt: 100),
+      ], agentRepliesError: _bridgeDown);
+      await _openThread(tester, relay);
+
+      // The other read answered with no reply. The thread may have agent
+      // replies, so it gives no count and does not say it is empty.
+      expect(find.text('Opening post'), findsOneWidget);
+      expect(notice, findsOneWidget);
+      expect(find.text(empty), findsNothing);
+      expect(total, findsNothing);
+
+      // The next poll's reads all answer, with no reply.
+      relay.agentRepliesError = null;
+      await tester.pump(const Duration(seconds: 10));
+      await tester.pump();
+      expect(notice, findsNothing);
+      expect(find.text('0 replies'), findsOneWidget);
+      expect(find.text(empty), findsOneWidget);
+
+      // The agent read fails again, with nothing saved to show.
+      relay.agentRepliesError = _bridgeDown;
+      await tester.pump(const Duration(seconds: 10));
+      await tester.pump();
+      expect(notice, findsOneWidget);
+      expect(find.text(empty), findsNothing);
+      expect(total, findsNothing);
+      await tester.pumpWidget(const SizedBox());
+    });
   });
 }

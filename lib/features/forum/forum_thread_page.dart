@@ -326,9 +326,14 @@ class _ThreadContent extends HookConsumerWidget {
   /// The post, the count of replies and the replies, then room for
   /// [_AgentRepliesNotice]. The room is there whether or not the notice
   /// shows, so the list is the same length either way.
+  ///
+  /// With no reply to show while the agent replies are unavailable, the
+  /// thread may still have replies. The list then shows the post alone,
+  /// with no count and no text that says there are none.
   Widget _replyList(BuildContext context, double bottomInset) {
     final post = thread.post;
     final replies = thread.replies;
+    final repliesUnknown = thread.agentRepliesUnavailable && replies.isEmpty;
     return ListView(
       padding: EdgeInsets.only(
         top: frostedAppBarHeight(context),
@@ -337,32 +342,34 @@ class _ThreadContent extends HookConsumerWidget {
       children: [
         _OriginalPost(post: post),
 
-        Padding(
-          padding: const EdgeInsets.symmetric(
-            horizontal: Grid.gutter,
-            vertical: Grid.xxs,
-          ),
-          child: Row(
-            children: [
-              Icon(
-                BuzzIcons.messageSquare,
-                size: 16,
-                color: context.colors.onSurfaceVariant,
-              ),
-              const SizedBox(width: Grid.half),
-              Text(
-                '${replies.length} ${replies.length == 1 ? 'reply' : 'replies'}',
-                style: context.textTheme.labelMedium?.copyWith(
+        if (!repliesUnknown)
+          Padding(
+            padding: const EdgeInsets.symmetric(
+              horizontal: Grid.gutter,
+              vertical: Grid.xxs,
+            ),
+            child: Row(
+              children: [
+                Icon(
+                  BuzzIcons.messageSquare,
+                  size: 16,
                   color: context.colors.onSurfaceVariant,
-                  fontWeight: FontWeight.w600,
                 ),
-              ),
-            ],
+                const SizedBox(width: Grid.half),
+                Text(
+                  '${replies.length} ${replies.length == 1 ? 'reply' : 'replies'}',
+                  style: context.textTheme.labelMedium?.copyWith(
+                    color: context.colors.onSurfaceVariant,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ],
+            ),
           ),
-        ),
 
-        // Reply list
-        if (replies.isEmpty)
+        // Reply list. While the replies are unknown there is none to list,
+        // so the loop adds nothing.
+        if (replies.isEmpty && !repliesUnknown)
           Padding(
             padding: const EdgeInsets.all(Grid.sm),
             child: Text(
