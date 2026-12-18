@@ -57,6 +57,53 @@ public struct BuzzCommunicationNotificationDescriptor: Equatable, Sendable {
   import Intents
   import UserNotifications
 
+  extension BuzzPushResolution {
+    /// Writes the message into `content`: its sender and text, the conversation it
+    /// groups under, where a tap leads and, in the community selected in the app, the
+    /// Reply action.
+    public func apply(to content: UNMutableNotificationContent, selectedCommunityID: String?) {
+      content.title = title
+      content.body = body
+      if let subtitle {
+        content.subtitle = subtitle
+      }
+      if let threadIdentifier {
+        content.threadIdentifier = threadIdentifier
+      }
+      guard let navigationTarget else { return }
+      var userInfo = content.userInfo
+      userInfo[BuzzPushNavigationTarget.userInfoKey] = navigationTarget.userInfoValue
+      if let replyContext, navigationTarget.communityID == selectedCommunityID {
+        userInfo[BuzzNotificationReplyContext.userInfoKey] = replyContext.userInfoValue
+        content.categoryIdentifier = BuzzNotificationReplyContext.categoryIdentifier
+      }
+      content.userInfo = userInfo
+    }
+  }
+
+  extension BuzzPushResolveOutcome {
+    /// The notification for a push whose outcome is known, as a copy of `fallback`:
+    /// the message when there is one to show, otherwise the generic text marked with
+    /// what it waits on.
+    ///
+    /// `fallback` is the content prepared for an extension that runs out of time, and
+    /// another thread may hand it back at any moment. It is read and never edited, so
+    /// it can't be delivered holding part of a message, or the generic text without
+    /// the marker it was prepared with.
+    public func content(
+      replacing fallback: UNNotificationContent, receivedAt: Date, selectedCommunityID: String?
+    ) -> UNMutableNotificationContent {
+      let content =
+        (fallback.mutableCopy() as? UNMutableNotificationContent)
+        ?? UNMutableNotificationContent()
+      content.userInfo = BuzzGenericNotificationMarker.setting(
+        BuzzGenericNotificationMarker(outcome: self, receivedAt: receivedAt),
+        in: content.userInfo)
+      resolution?.apply(to: content, selectedCommunityID: selectedCommunityID)
+      return content
+    }
+  }
+
   /// Applies Apple's Communication Notifications intent to an incoming message.
   ///
   /// The intent is not donated: iOS renders the sender avatar and app badge
