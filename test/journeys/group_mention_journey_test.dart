@@ -3,6 +3,9 @@ import 'dart:convert';
 import 'dart:math' show max;
 
 import 'package:buzz/app.dart';
+import 'package:buzz/features/channels/channels_provider.dart';
+import 'package:buzz/features/channels/channel_mutes/channel_mutes_provider.dart';
+import 'package:buzz/shared/mentions/reader_mentions.dart';
 import 'package:buzz/features/activity/activity_provider.dart';
 import 'package:clock/clock.dart' as fake;
 import 'package:buzz/features/channels/mentions/mentionable_groups_provider.dart';
@@ -1922,6 +1925,29 @@ void main() {
       );
       expect(app.badges.keys.where((name) => name.contains('launch')), isEmpty);
 
+      if (readerGroups) {
+        // The relay ends the live mentions after admitting them (the switch
+        // turned off and on, say): the phone opens them again after a
+        // backoff, so a later mention from a channel it is not in still
+        // reaches Activity without a refresh of its own.
+        bool marked(Map<String, dynamic> filter) =>
+            (filter['#t'] as List?)?.contains('buzz:mentions') == true;
+        int liveReqs() => app.relay.reqs
+            .where(
+              (req) =>
+                  req.skip(2).any((f) => marked(f as Map<String, dynamic>)),
+            )
+            .length;
+        final before = liveReqs();
+        app.relay.closeLive(marked, 'unsupported: live mentions are off');
+        await app.settle(const Duration(seconds: 8));
+        expect(liveReqs(), before + 1);
+        app.relay.deliver(
+          _groupMention(app.relay, launch, 'after reopening', avery, tick()),
+        );
+        await app.settle();
+      }
+
       // Left: the relay no longer returns the group's mentions.
       app.relay.readerGroups.remove(_eng);
       app.relay.deliver(
@@ -1950,6 +1976,7 @@ void main() {
                 '@eng stored launch note',
                 '@eng live general note',
                 '@eng live launch note',
+                '@eng after reopening',
               }
             : isEmpty,
       );
@@ -1970,6 +1997,11 @@ void main() {
         final pairs = filters.where(marked).toList();
         expect(pairs, isNotEmpty);
         for (final filter in pairs) {
+          // A history read always carries a window.
+          if (filter['limit'] != 0 &&
+              app.relay.queries.any((q) => q.contains(filter))) {
+            expect(filter['since'], isNotNull, reason: '$filter');
+          }
           expect(filter['#t'], readerMentionsMarkers);
           expect(filter['#p'], [app.relay.pubkey]);
           expect(filter['#g'], isNull);
@@ -2005,6 +2037,82 @@ void main() {
       await app.quit();
     });
   }
+
+  // The relay's verdict is kept with the message: once the bounded set of
+  // what it returned has moved past a group mention, the mention still
+  // counts, in a channel muted after that too.
+  testWidgets('a kept group mention stays a mention after the relay’s '
+      'newer mentions crowd it out and its channel is muted', (tester) async {
+    final relayKeys = nostr.Keys.generate();
+    final avery = nostr.Keys.generate();
+    const elsewhere = 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee';
+    var clock = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+    int tick() =>
+        clock = max(clock + 1, fake.clock.now().millisecondsSinceEpoch ~/ 1000);
+    final app = await AppJourney.start(
+      tester,
+      channels: {_general: 'general', _random: 'random'},
+      overrides: [
+        relayDocumentOverride(
+          () => Future.value(
+            RelayInformation(
+              self: relayKeys.public,
+              extensions: const {
+                'buzz-mentionable-groups',
+                'buzz-live-mentions',
+              },
+              readerGroupMentions: readerGroupMentions,
+            ),
+          ),
+        ),
+      ],
+      beforeLaunch: (app) => app.relay.readerGroups.add(_eng),
+    );
+    final container = ProviderScope.containerOf(
+      tester.element(find.byType(App)),
+      listen: false,
+    );
+    await app.openTab('Messages');
+    await app.settle();
+    final mention = _groupMention(app.relay, _random, 'crowded', avery, tick());
+    app.relay.deliver(mention);
+    await app.settle();
+    expect(app.badges['random'], 'Needs your attention');
+
+    // More of the relay's mentions than the set keeps, from a channel the
+    // phone is not in.
+    container.read(readerMentionsProvider.notifier).add([
+      for (var i = 0; i <= maxReaderMentions; i++)
+        _groupMention(app.relay, elsewhere, 'elsewhere $i', avery, tick()),
+    ]);
+    await app.settle();
+    expect(
+      container.read(readerMentionsProvider).contains(mention.id),
+      isFalse,
+    );
+
+    // Muting judges the channel's kept messages again.
+    container.read(channelMutesProvider.notifier).muteChannel(_random);
+    await app.settle();
+    expect(app.badges['random'], 'Needs your attention');
+    // The muted channel still counts it: a mention gets through a mute.
+    expect(
+      container
+          .read(channelsProvider.notifier)
+          .observedUnreadEventsByChannel[_random]
+          ?.containsKey(mention.id),
+      isTrue,
+    );
+    // And reading it takes its own mark, as a mention does, not the
+    // channel's catch-up.
+    expect(
+      container
+          .read(channelsProvider.notifier)
+          .readerMentioned(_random, mention.id),
+      isTrue,
+    );
+    await app.quit();
+  });
 }
 
 /// A message from [author] in [channel] that names only eng.
