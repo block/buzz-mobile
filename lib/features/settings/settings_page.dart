@@ -133,11 +133,8 @@ class SettingsPage extends HookConsumerWidget {
         appBar: FrostedAppBar(
           nativeTitle: name,
           title: Text(name),
-          automaticallyImplyLeading: !usesConversationPanes(
+          automaticallyImplyLeading: ConversationPaneScope.showsBackOf(
             detailContext,
-            windowSize:
-                View.of(detailContext).physicalSize /
-                View.of(detailContext).devicePixelRatio,
           ),
         ),
         body: ListView(
@@ -265,7 +262,29 @@ class SettingsPage extends HookConsumerWidget {
                     const _FollowUpSetting(),
                     const _NotificationsSection(),
                     if (_extensionsVisible(ref))
-                      const _ExtensionsSection(label: 'Extensions'),
+                      AppListCard(
+                        verticalPadding: Grid.twelve,
+                        children: [
+                          // The only phone entry to the switches, so it
+                          // keeps a control role for button navigation.
+                          Semantics(
+                            button: true,
+                            child: AppListRow(
+                              key: const Key('settings-extensions'),
+                              title: 'Extensions',
+                              trailing: const _RowChevron(),
+                              onTap: () => Navigator.of(context).push(
+                                MaterialPageRoute<void>(
+                                  builder: (_) => detail(
+                                    'Extensions',
+                                    const _ExtensionsSection(),
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
                     _ConnectionSection(
                       identityRecoveryPageBuilder: identityRecoveryPageBuilder,
                     ),
