@@ -233,11 +233,20 @@ Widget _buildLiveForum(
   // a retry policy of its own, which this does not replace.
   Duration? Function(int retryCount, Object error) retry = _noRetry,
   List<Override> overrides = const [],
+  // What gives the forum the channel's history, in place of the app's.
+  WatchChannelHistory? watchHistory,
 }) => ProviderScope(
   retry: retry,
   overrides: [
     ...overrides,
-    ...channelHistoryBinding,
+    if (watchHistory == null)
+      ...channelHistoryBinding
+    else ...[
+      watchChannelHistoryProvider.overrideWithValue(watchHistory),
+      retryChannelHistoryProvider.overrideWithValue(
+        retryChannelMessagesHistory,
+      ),
+    ],
     relaySessionProvider.overrideWith(() => session),
     userCacheProvider.overrideWith(() => _FakeUserCacheNotifier(const {})),
     knownAgentPubkeysProvider.overrideWithValue(const {}),

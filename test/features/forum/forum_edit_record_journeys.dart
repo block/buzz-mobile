@@ -697,3 +697,253 @@ void _forumEditRecordJourneys() {
     });
   });
 }
+
+/// The posts the forum keeps once the channel's data has let them go, under
+/// the channel's record of the deletions delivered to it.
+void _forumRecordedDeletionJourneys() {
+  group('forum list kept posts under the channel\'s record of deletions', () {
+    const lost = 'Original text';
+    const other = 'Other kept post';
+    final newer = _desktopPost(6, 'Newer post', createdAt: 400);
+
+    /// Opens a forum on [_lostPost] and another post, and has the channel
+    /// read a window without them: the forum keeps both, and the channel
+    /// holds neither.
+    Future<_ForumRelay> keepOutsideWindow(WidgetTester tester) async {
+      final relay = _ForumRelay()
+        ..window = [
+          _lostPost,
+          _desktopPost(2, other, createdAt: 200),
+          _windowEnd(),
+        ];
+      await tester.pumpWidget(_buildForumList(relay));
+      await _settle(tester);
+      await _rereadWindow(tester, relay, [newer]);
+      expect(_channelEventIds(tester), isNot(contains(_lostPost.id)));
+      expect(_channelEventIds(tester), isNot(contains(_id(2))));
+      expect(_shownPosts(tester), ['Live post', 'Newer post', lost, other]);
+      return relay;
+    }
+
+    // Whether the record of deletions, lowered to two ids, is full before
+    // the deletion of the kept post is delivered.
+    for (final (name, full) in [
+      (
+        'leaves at the next build of the forum when the record holds its id',
+        false,
+      ),
+      (
+        'keeps its card when the record was full and does not hold its id, '
+            'a known limit',
+        true,
+      ),
+    ]) {
+      testWidgets('a kept post whose deletion came and went between two '
+          'builds of the forum $name, with no request', (tester) async {
+        _limitEditRecords(2);
+        final relay = await keepOutsideWindow(tester);
+        final deletionRequests = relay.deletionRequests.length;
+
+        // An id in the record that is no kept post's takes no card.
+        for (var n = 0; n < (full ? 3 : 1); n++) {
+          relay.emit(_deletionOfUnknown(n));
+        }
+        await _elapse(tester, seconds: 1);
+        expect(_editEvidence(tester).deletionsUncertain, full);
+        expect(_shownPosts(tester), ['Live post', 'Newer post', lost, other]);
+
+        _publishAndTakeBack(tester, _deletionOf(_lostPost, createdAt: 600));
+        expect(_editEvidence(tester).deletedIds.contains(_lostPost.id), !full);
+        expect(
+          deletionTargets(_channelEvents(tester)),
+          isNot(contains(_lostPost.id)),
+        );
+        await _elapse(tester, seconds: 1);
+        // An id absent from a full record proves nothing, so that card
+        // stays.
+        expect(_shownPosts(tester), [
+          'Live post',
+          'Newer post',
+          if (full) lost,
+          other,
+        ]);
+        expect(relay.deletionRequests, hasLength(deletionRequests));
+        expect(relay.lookupRequests, isEmpty);
+        await _unmount(tester);
+      });
+    }
+
+    // Whether the channel holds [_lostPost] when its deletion is delivered
+    // under a route that covers the forum, and what the relay answers the
+    // lookup of missed deletions that follows the route.
+    for (final (name, inWindow, answer, shownAfterAnswer) in [
+      (
+        'a post the channel no longer holds leaves at the next build of the '
+            'forum, by the record alone',
+        false,
+        null,
+        ['Live post', 'Newer post'],
+      ),
+      (
+        'a post the channel holds, whose id the record does not take, shows '
+            'at the next build of the forum and leaves when the lookup of '
+            'missed deletions answers',
+        true,
+        [_deletionOf(_lostPost, createdAt: 600)],
+        ['Live post', 'Newer post'],
+      ),
+      (
+        'a post the channel holds, whose id the record does not take, keeps '
+            'its card when the lookup of missed deletions fails, a known '
+            'limit',
+        true,
+        _bridgeDown,
+        ['Live post', 'Newer post', lost],
+      ),
+    ]) {
+      testWidgets('delivered and gone again under a route that covers the '
+          'forum and keeps reading the channel, a deletion of $name', (
+        tester,
+      ) async {
+        // What each build of the forum was given of the post: whether the
+        // channel held it, and whether a deletion event or the record
+        // named it.
+        final builds = <({bool held, bool named, bool recorded})>[];
+        ChannelHistory watchHistory(Ref ref, String channelId) {
+          final history = watchChannelMessagesHistory(ref, channelId);
+          builds.add((
+            held: history.events.any((event) => event.id == _lostPost.id),
+            named: deletionTargets(history.events).contains(_lostPost.id),
+            recorded: history.editEvidence.deletedIds.contains(_lostPost.id),
+          ));
+          return history;
+        }
+
+        final relay = _ForumRelay()
+          ..window = [newer, _lostPost, _windowEnd()]
+          ..deletions = null;
+        await tester.pumpWidget(
+          _buildForumList(relay, watchHistory: watchHistory),
+        );
+        await _settle(tester);
+        if (!inWindow) await _rereadWindow(tester, relay, [newer]);
+        expect(_shownPosts(tester), [
+          if (!inWindow) 'Live post',
+          'Newer post',
+          lost,
+        ]);
+        expect(builds.last.held, inWindow);
+        final container = ProviderScope.containerOf(
+          tester.element(find.byType(ForumPostsView)),
+        );
+        List<NostrEvent> channelEvents() =>
+            container.read(channelMessagesProvider(_channelId)).value!;
+
+        // The route reads the channel, as the thread of one of its
+        // messages does, so the channel goes on reading under it. The forum
+        // stops listening a frame after the route's transition.
+        final navigator = Navigator.of(
+          tester.element(find.byType(ForumPostsView)),
+        );
+        unawaited(
+          navigator.push(
+            MaterialPageRoute<void>(
+              builder: (_) => Consumer(
+                builder: (context, ref, _) {
+                  ref.watch(channelMessagesProvider(_channelId));
+                  return const Scaffold(body: Text('Covering route'));
+                },
+              ),
+            ),
+          ),
+        );
+        await _elapse(tester, seconds: 2);
+        final buildsBefore = builds.length;
+        final lookupsBefore = relay.deletionRequests.length;
+
+        // The relay delivers the deletion. The channel records the id only
+        // when it does not hold the post.
+        relay.emit(_deletionOf(_lostPost, createdAt: 600));
+        await _elapse(tester, seconds: 1);
+        expect(deletionTargets(channelEvents()), contains(_lostPost.id));
+        expect(
+          container
+              .read(channelMessagesProvider(_channelId).notifier)
+              .editEvidence
+              .deletedIds,
+          inWindow ? isEmpty : [_lostPost.id],
+        );
+
+        // The connection drops and returns, and the relay's window holds
+        // neither the deleted post nor its deletion.
+        await _rereadWindow(tester, relay, [newer]);
+        expect(deletionTargets(channelEvents()), isNot(contains(_lostPost.id)));
+        expect(
+          channelEvents().map((event) => event.id),
+          isNot(contains(_lostPost.id)),
+        );
+        // The forum built from none of it.
+        expect(builds, hasLength(buildsBefore));
+        expect(relay.deletionRequests, hasLength(lookupsBefore));
+
+        navigator.pop();
+        await _elapse(tester, seconds: 1);
+        // The forum missed the deletion's snapshot: no build of it was
+        // given the deletion event.
+        expect(builds.length, greaterThan(buildsBefore));
+        expect(builds.where((build) => build.named), isEmpty);
+        expect(builds.last, (held: false, named: false, recorded: !inWindow));
+        expect(_shownPosts(tester), [
+          'Live post',
+          'Newer post',
+          if (inWindow) lost,
+        ]);
+        // The interrupted subscription resumed, so the forum asks once for
+        // the deletions of the posts it still keeps.
+        expect(relay.deletionRequests, hasLength(lookupsBefore + 1));
+        expect(
+          relay.deletionRequests.last.tags['#e'],
+          inWindow ? contains(_lostPost.id) : isNot(contains(_lostPost.id)),
+        );
+        expect(relay.deletionReads.last.isCompleted, isFalse);
+
+        switch (answer) {
+          case null:
+            break;
+          case final List<NostrEvent> events:
+            relay.deletionReads.last.complete(events);
+          case final error:
+            relay.deletionReads.last.completeError(error);
+        }
+        await _elapse(tester, seconds: 60);
+        expect(_shownPosts(tester), shownAfterAnswer);
+        expect(relay.deletionRequests, hasLength(lookupsBefore + 1));
+        expect(relay.lookupRequests, isEmpty);
+
+        if (!inWindow) {
+          // No lookup answered: the record alone took the card. No relay
+          // serves a deleted post again. A window that holds a stale copy
+          // of it, without its deletion, does not show it while the record
+          // names it.
+          expect(
+            relay.deletionReads.where((read) => read.isCompleted),
+            isEmpty,
+          );
+          await _rereadWindow(tester, relay, [newer, _lostPost]);
+          expect(_channelEventIds(tester), contains(_lostPost.id));
+          expect(
+            deletionTargets(_channelEvents(tester)),
+            isNot(contains(_lostPost.id)),
+          );
+          expect(_shownPosts(tester), shownAfterAnswer);
+
+          // The channel lets the copy go, and the forum kept nothing of it.
+          await _rereadWindow(tester, relay, [newer]);
+          expect(_channelEventIds(tester), isNot(contains(_lostPost.id)));
+          expect(_shownPosts(tester), shownAfterAnswer);
+        }
+        await _unmount(tester);
+      });
+    }
+  });
+}

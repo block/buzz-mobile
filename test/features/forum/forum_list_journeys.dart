@@ -249,10 +249,12 @@ Widget _buildForumList(
   _ForumRelay relay, {
   Duration? Function(int retryCount, Object error) retry = relayProviderRetry,
   List<Override> overrides = const [],
+  WatchChannelHistory? watchHistory,
 }) => _buildLiveForum(
   relay,
   _ChannelPage(currentPubkey: relay.keys.public),
   retry: retry,
+  watchHistory: watchHistory,
   overrides: [
     ...overrides,
     relayConfigProvider.overrideWithBuild(

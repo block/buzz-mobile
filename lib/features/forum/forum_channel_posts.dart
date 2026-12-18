@@ -54,7 +54,7 @@ typedef ForumChannelPosts = ({
 /// after a failed or refused channel read.
 ///
 /// A post shows with the edit [winningEdits] accepts for it applied, and
-/// is left out when a deletion event names it. A post stays once loaded
+/// is left out when a deletion is known to name it. A post stays once loaded
 /// when a later read of the channel leaves it out, with one edit stored for
 /// it: the edit that last won. The stored edit is judged again on every
 /// publish, so it stops showing once the evidence its authority rests on
@@ -73,9 +73,17 @@ typedef ForumChannelPosts = ({
 /// [ForumChannelPostsNotifier._lookUp]. Reconnecting or exceeding a
 /// record's limit does not trigger an edit lookup.
 ///
-/// A post goes when a deletion event names it, when newer posts fill the
-/// list, when the relay refuses access to the channel, and when the account
-/// or the community changes. What is retained for a post goes with it.
+/// A post goes when a deletion is known to name it, when newer posts fill
+/// the list, when the relay refuses access to the channel, and when the
+/// account or the community changes. What is retained for a post goes with
+/// it. A deletion is known to name a post when a deletion event in the
+/// channel's data names it, when the channel's record of deletions holds
+/// its id ([ChannelEditEvidence.deletedIds]), or when the lookup below
+/// found one. The record holds the id of a post only when the channel
+/// could not tell what the deletion named, and only while it has room, so
+/// an id absent from it removes nothing: a post the channel held when its
+/// deletion arrived, or one deleted after the record filled, stays if the
+/// forum builds from none of the channel's data that held the deletion.
 ///
 /// When an interrupted channel subscription resumes, the forum sends one
 /// WebSocket request for deletions naming its retained post IDs, if it has
@@ -279,8 +287,9 @@ class ForumChannelPostsNotifier extends Notifier<ForumChannelPosts> {
     final merged = <String, _KeptPost>{};
     final candidates = <ForumPost>[];
     for (final post in posts.values) {
-      if (deletions.named.contains(post.id) ||
-          _deletedByLookup.contains(post.id)) {
+      // The channel's record counts as well as its deletion events: a
+      // deletion of a kept post can come and go between two publishes here.
+      if (deletions.names(post.id) || _deletedByLookup.contains(post.id)) {
         continue;
       }
       final id = post.id.toLowerCase();
@@ -571,7 +580,8 @@ class _Deletions {
   }
 
   /// The ids the channel's deletion events name at this publish, whatever
-  /// they are the ids of. A post that one of them names leaves the list.
+  /// they are the ids of. A post that one of them names leaves the list, as
+  /// does one the channel's record names: see [names].
   final Set<String> named;
 
   /// The channel's record of deletions and of the edits it holds.
@@ -593,7 +603,12 @@ class _Deletions {
   /// its limit.
   late final bool complete;
 
-  /// Whether a deletion is known to name [id].
+  /// Whether a deletion is known to name [id], the id of an edit or of a
+  /// post: a deletion event at this publish names it, or the channel's
+  /// record holds it. The record holds only ids that deletion events named,
+  /// so an id in it that is a post's names that post, whatever the channel
+  /// took it for. An id absent from the record may still have been named:
+  /// see [ChannelEditEvidence.deletedIds].
   bool names(String id) =>
       named.contains(id) ||
       _evidence.deletedIds.contains(id) ||

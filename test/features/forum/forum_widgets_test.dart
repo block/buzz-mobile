@@ -12,6 +12,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:hooks_riverpod/misc.dart' show Override;
 import 'package:buzz/features/channels/channel.dart';
+import 'package:buzz/features/channels/channel_history_adapter.dart';
 import 'package:buzz/features/channels/channel_messages_provider.dart';
 import 'package:buzz/features/forum/forum_channel_posts.dart';
 import 'package:buzz/features/forum/forum_models.dart';
@@ -221,6 +222,7 @@ void main() {
   _forumStoredEditJourneys();
   _forumDeletedEditJourneys();
   _forumEditRecordJourneys();
+  _forumRecordedDeletionJourneys();
   _forumUnavailableTextJourneys();
   _forumThreadJourneys();
 
