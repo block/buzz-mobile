@@ -300,35 +300,43 @@ class HostedRelayAuth extends ChangeNotifier {
       if (background) return const {};
       rethrow;
     }
-    try {
-      return await _headers(config, client, background, login);
-    } on AccountFailure catch (failure) {
-      // Cleanup still reaches a relay that does not enforce assertions; an
-      // enforcing relay refuses, and the caller's durable retry tries again.
-      if (background) return const {};
-      if (!_disposed &&
-          !identical(client, organization) &&
-          login != client.relayLogin) {
-        // A fresh socket can retry after initial sign-in or renewal. Never resume
-        // this operation with another credential.
-        if (client.canReconnectSince(login)) throw AccountFailure.unavailable;
-        if (client.account == null) {
-          _record(
-            config,
-            pubkeyFromNsec(config.nsec),
-            AccountFailure.signedOut,
-          );
-          throw AccountFailure.signedOut;
+    for (var retried = false; ; retried = true) {
+      try {
+        return await _headers(config, client, background, login);
+      } on AccountFailure catch (failure) {
+        // Cleanup still reaches a relay that does not enforce assertions; an
+        // enforcing relay refuses, and the caller's durable retry tries again.
+        if (background) return const {};
+        if (!_disposed &&
+            !identical(client, organization) &&
+            login != client.relayLogin) {
+          if (client.canReconnectSince(login)) {
+            // Discard the interrupted acquisition. The same socket can reuse
+            // public discovery once, even if sign-in finished during restore.
+            if (retried || isCurrentSocket == null || !isCurrentSocket()) {
+              throw AccountFailure.unavailable;
+            }
+            login = client.relayLogin;
+            continue;
+          }
+          if (client.account == null) {
+            _record(
+              config,
+              pubkeyFromNsec(config.nsec),
+              AccountFailure.signedOut,
+            );
+            throw AccountFailure.signedOut;
+          }
+          throw AccountFailure.denied;
         }
-        throw AccountFailure.denied;
+        // Without an organization session, connect as before and let the relay
+        // decide: an enforcing relay refuses, and sign-in is offered.
+        if (failure == AccountFailure.signedOut &&
+            identical(client, organization)) {
+          return const {};
+        }
+        rethrow;
       }
-      // Without an organization session, connect as before and let the relay
-      // decide: an enforcing relay refuses, and sign-in is offered.
-      if (failure == AccountFailure.signedOut &&
-          identical(client, organization)) {
-        return const {};
-      }
-      rethrow;
     }
   }
 

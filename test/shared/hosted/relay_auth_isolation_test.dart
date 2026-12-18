@@ -189,6 +189,9 @@ void main() {
     'switch',
     'switch during discovery',
     'first sign-in',
+    'queued sign-in',
+    'renew assertion',
+    'renew twice',
     'renew discovery',
     'renew and reconnect',
     'explicit reconnect',
@@ -196,13 +199,19 @@ void main() {
     'failed discovery',
   ]) {
     testWidgets('hosted socket recovery during $stage', (tester) async {
+      final queued = stage == 'queued sign-in';
+      final twice = stage == 'renew twice';
+      final late = stage == 'renew assertion' || twice;
       final switching = stage.startsWith('switch');
       final exchanging = stage.startsWith('exchange');
       final renewal = stage.startsWith('renew');
       final racing = stage == 'simultaneous discovery and reconnect';
       final explicit = !racing && stage.endsWith('reconnect');
       final first =
-          stage == 'first sign-in' || stage == 'explicit reconnect' || racing;
+          queued ||
+          stage == 'first sign-in' ||
+          stage == 'explicit reconnect' ||
+          racing;
       final failed = stage == 'failed discovery';
       if (!first) await saveMember();
       final started = Completer<void>();
@@ -214,6 +223,7 @@ void main() {
       }
 
       final issued = <String>[];
+      final second = Completer<void>();
       final client = BuilderlabAccountClient(
         httpClient: MockClient((request) async {
           final path = request.url.path;
@@ -230,6 +240,7 @@ void main() {
             return me();
           }
           if (path.endsWith('/login/exchange')) {
+            if (queued) await pause(stage);
             return http.Response(
               jsonEncode({
                 'session_credential': 'renewed',
@@ -255,7 +266,8 @@ void main() {
           }
           final credential = request.headers['X-BB-Session-Credential']!;
           issued.add(credential);
-          await pause('assertion');
+          await pause(late ? stage : 'assertion');
+          if (twice && issued.length == 2) await second.future;
           return http.Response(
             jsonEncode({
               'assertion': testAssertion(credential),
@@ -272,7 +284,11 @@ void main() {
         enabled: true,
         discover: (_) async {
           discoveries++;
-          if (!exchanging && stage != 'switch' && stage != 'assertion') {
+          if (!queued &&
+              !late &&
+              !exchanging &&
+              stage != 'switch' &&
+              stage != 'assertion') {
             await pause(stage);
           }
           if (failed) throw Exception('offline');
@@ -291,11 +307,14 @@ void main() {
       try {
         await client.restore();
         await container.read(authProvider.future);
+        final login = queued
+            ? client.exchange(code: 'code', verifier: 'a' * 43)
+            : null;
         container.listen(relaySessionProvider, (_, _) {});
         await tester.pump();
         expect(started.isCompleted, isTrue);
         if (exchanging || first || renewal) {
-          await client.exchange(code: 'code', verifier: 'a' * 43);
+          if (!queued) await client.exchange(code: 'code', verifier: 'a' * 43);
         } else {
           await client.clearLocalSession();
           if (switching) {
@@ -312,6 +331,7 @@ void main() {
           }
         }
         release.complete();
+        if (login != null) await login;
         if (racing) {
           scheduleMicrotask(
             () => unawaited(
@@ -320,7 +340,25 @@ void main() {
           );
         }
         await tester.pump();
-        if (failed) {
+        if (twice) {
+          expect(issued, ['secret', 'renewed']);
+          await client.exchange(code: 'again', verifier: 'a' * 43);
+          second.complete();
+          await tester.pump();
+          expect(
+            container.read(relaySessionProvider).status,
+            SessionStatus.reconnecting,
+          );
+          expect(discoveries, 1);
+          expect(issued, ['secret', 'renewed']);
+          await tester.pump(const Duration(seconds: 3));
+          expect(
+            container.read(relaySessionProvider).status,
+            SessionStatus.connected,
+          );
+          expect(discoveries, 2);
+          expect(issued, ['secret', 'renewed', 'renewed']);
+        } else if (failed) {
           expect(
             container.read(relaySessionProvider).status,
             SessionStatus.reconnecting,
@@ -331,7 +369,7 @@ void main() {
           expect(discoveries, racing ? 2 : 1);
           expect(
             container.read(relaySessionProvider).status,
-            exchanging ? SessionStatus.reconnecting : SessionStatus.connected,
+            SessionStatus.connected,
           );
           if (explicit) {
             unawaited(
@@ -349,8 +387,12 @@ void main() {
             container.read(relaySessionProvider).status,
             SessionStatus.connected,
           );
-          expect(discoveries, exchanging || explicit || racing ? 2 : 1);
-          expect(issued, ['renewed']);
+          expect(discoveries, explicit || racing ? 2 : 1);
+          expect(issued, [if (late) 'secret', 'renewed']);
+          expect(
+            fake.sockets.last.headers['Nostr-Federated-Identity'],
+            'Bearer ${testAssertion("renewed")}',
+          );
         } else {
           expect(
             container.read(relaySessionProvider).status,
