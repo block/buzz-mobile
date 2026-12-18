@@ -421,6 +421,37 @@ void _forumUnavailableTextJourneys() {
       await _unmount(tester);
     });
 
+    testWidgets('removals of as many reactions the channel holds as the '
+        'lookup records ids take no room in it, and the answer that comes '
+        'after them shows', (tester) async {
+      final relay = await _deleteLaterEdit(tester);
+      expect(_lostCardText(_unavailable), findsOneWidget);
+      expect(relay.lookupRequests, hasLength(1));
+      final reactions = [
+        for (var n = 0; n < 16; n++) _reactionTo(_lostPost.id, n),
+      ];
+      final reactionIds = {for (final reaction in reactions) reaction.id};
+      reactions.forEach(relay.emit);
+      await _elapse(tester, seconds: 1);
+      expect(_channelEventIds(tester).intersection(reactionIds), reactionIds);
+
+      for (final reaction in reactions) {
+        relay.emit(_deletionOf(reaction, createdAt: 450));
+      }
+      await _elapse(tester, seconds: 1);
+      expect(deletionTargets(_channelEvents(tester)), containsAll(reactionIds));
+      expect(_editEvidence(tester).deletedIds, [_laterEdit.id]);
+      expect(_lostCardText(_unavailable), findsOneWidget);
+
+      relay.lookupReads.single.complete(
+        _lookupBody(_effectiveEdit(_earlierEdit)),
+      );
+      await _settle(tester);
+      expect(_lostCardText('Earlier edit'), findsOneWidget);
+      expect(relay.lookupRequests, hasLength(1));
+      await _unmount(tester);
+    });
+
     testWidgets('an answer that comes after newer posts took the post\'s '
         'place among the fifty kept changes nothing', (tester) async {
       final relay = await _deleteOnlyEditSeen(tester);

@@ -250,34 +250,58 @@ void _forumEditRecordJourneys() {
       await _unmount(tester);
     });
 
-    testWidgets('with the record of deletions full, a deletion of the stored '
-        'edit, which the channel no longer holds, asks once, and a deletion '
-        'that arrives during the lookup still discards the answer that '
-        'names its edit', (tester) async {
-      final relay = await _fillDeletionRecord(tester);
-      await _rereadWindow(tester, relay, const []);
-      expect(_lostCardText('Later edit'), findsOneWidget);
+    // How many reactions the channel holds are removed during the lookup,
+    // before the deletion that names the edit the answer names.
+    for (final removals in [0, 16]) {
+      final after = removals == 0
+          ? ''
+          : 'after removals of $removals reactions the channel holds ';
+      testWidgets('with the record of deletions full, a deletion of the '
+          'stored edit, which the channel no longer holds, asks once, and a '
+          'deletion that arrives during the lookup ${after}still discards '
+          'the answer that names its edit', (tester) async {
+        final relay = await _fillDeletionRecord(tester);
+        await _rereadWindow(tester, relay, const []);
+        expect(_lostCardText('Later edit'), findsOneWidget);
+        final reactions = [
+          for (var n = 0; n < removals; n++) _reactionTo(_id(9000), n),
+        ];
+        final reactionIds = {for (final reaction in reactions) reaction.id};
+        reactions.forEach(relay.emit);
+        await _elapse(tester, seconds: 1);
+        expect(_channelEventIds(tester).intersection(reactionIds), reactionIds);
 
-      relay.emit(_deletionOf(_laterEdit, createdAt: 330));
-      await _elapse(tester, seconds: 1);
-      expect(_lostCardText(_unavailable), findsOneWidget);
-      expect(relay.lookupRequests, hasLength(1));
+        relay.emit(_deletionOf(_laterEdit, createdAt: 330));
+        await _elapse(tester, seconds: 1);
+        expect(_lostCardText(_unavailable), findsOneWidget);
+        expect(relay.lookupRequests, hasLength(1));
 
-      // The relay chose the earlier edit before that edit was deleted. The
-      // record has no room for its id, and the channel lets the deletion
-      // go.
-      relay.emit(_deletionOf(_earlierEdit, createdAt: 335));
-      await _elapse(tester, seconds: 1);
-      await _rereadWindow(tester, relay, const []);
-      relay.lookupReads.single.complete(
-        _lookupBody(_effectiveEdit(_earlierEdit)),
-      );
-      await _settle(tester);
-      expect(_lostCardText(_unavailable), findsOneWidget);
-      expect(_lostCardText('Earlier edit'), findsNothing);
-      expect(relay.lookupRequests, hasLength(1));
-      await _unmount(tester);
-    });
+        for (final reaction in reactions) {
+          relay.emit(_deletionOf(reaction, createdAt: 520));
+        }
+        await _elapse(tester, seconds: 1);
+        expect(
+          deletionTargets(_channelEvents(tester)),
+          containsAll(reactionIds),
+        );
+        expect(_editEvidence(tester).unrecordedIds, [_laterEdit.id]);
+
+        // The relay chose the earlier edit before that edit was deleted. The
+        // record has no room for its id, and the channel lets the deletion
+        // go.
+        relay.emit(_deletionOf(_earlierEdit, createdAt: 335));
+        await _elapse(tester, seconds: 1);
+        await _rereadWindow(tester, relay, const []);
+        relay.lookupReads.single.complete(
+          _lookupBody(_effectiveEdit(_earlierEdit)),
+        );
+        await _settle(tester);
+        expect(_lostCardText(_unavailable), findsOneWidget);
+        expect(_lostCardText('Earlier edit'), findsNothing);
+        expect(relay.lookupRequests, hasLength(1));
+        await _unmount(tester);
+      });
+    }
 
     testWidgets('with the record of deletions full, a deletion that comes '
         'and goes between two builds of the forum leaves the text of a '
