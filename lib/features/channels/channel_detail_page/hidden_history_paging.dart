@@ -55,12 +55,7 @@ Widget? _useHiddenHistoryPaging(
 
   if (!active) return null;
   if (isLoadingOlder.value || (!capped && !olderFetchPaused.value)) {
-    return const Center(
-      child: BuzzLoadingIndicator(
-        size: 24,
-        semanticLabel: 'Loading older messages',
-      ),
-    );
+    return _olderPageLoader(shown || isLoadingOlder.value);
   }
   return _LoadEarlierButton(
     onPressed: () {
@@ -78,14 +73,19 @@ Widget _aboveHiddenHistory(Widget? hiddenHistory, Widget child) =>
     ? child
     : Column(mainAxisSize: MainAxisSize.min, children: [hiddenHistory, child]);
 
-const _olderPageLoader = Padding(
-  padding: EdgeInsets.symmetric(vertical: Grid.xs),
-  child: Center(
-    child: BuzzLoadingIndicator(
-      size: 24,
-      semanticLabel: 'Loading older messages',
-    ),
-  ),
+// Deferred paging keeps the same geometry without announcing a request.
+Widget _olderPageLoader(bool loading) => Center(
+  child: loading
+      ? const BuzzLoadingIndicator(
+          size: 24,
+          semanticLabel: 'Loading older messages',
+        )
+      : const SizedBox.square(dimension: 24),
+);
+
+Widget _olderPageSlot(bool loading) => Padding(
+  padding: const EdgeInsets.symmetric(vertical: Grid.xs),
+  child: _olderPageLoader(loading),
 );
 
 /// Resumes paging older history when automatic paging stopped.
@@ -139,10 +139,13 @@ class _HistoryScrollAction extends ScrollAction {
 
   @override
   void invoke(ScrollIntent intent, [BuildContext? context]) {
-    if (Scrollable.maybeOf(context!)?.axisDirection == AxisDirection.up) {
+    final scrollable = Scrollable.maybeOf(context!);
+    if (scrollable != null && scrollable.axisDirection == AxisDirection.up) {
       if (intent.direction == AxisDirection.up) {
         onScroll(ScrollDirection.reverse);
-      } else if (intent.direction == AxisDirection.down) {
+      } else if (intent.direction == AxisDirection.down &&
+          scrollable.position.extentBefore > 0) {
+        // A clamped Page Down emits no scroll end to restore following.
         onScroll(ScrollDirection.forward);
       }
     }

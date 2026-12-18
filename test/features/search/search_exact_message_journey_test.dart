@@ -40,6 +40,8 @@ void main() {
     (120, 'latest'),
     (120, 'second hit'),
     (120, 'Page Up'),
+    (120, 'Page Down'),
+    (120, 'oldest hidden Page Up'),
     (120, 'oldest hit'),
     (120, 'both oldest'),
     (120, 'oldest newer'),
@@ -89,20 +91,24 @@ void main() {
         for (var i = 0; i < 41; i++) message('later $i', second + 2 + i),
       ]);
       final latest = relay.stored.last;
+      // A short jump keeps the list anchored away from index zero, so
+      // following must actively bring a new post into view.
       final keyboardHit = relay.stored.firstWhere(
-        (e) => e.content == 'later 4',
+        (e) => e.content == (leave == 'Page Down' ? 'later 32' : 'later 4'),
       );
-      if (leave == 'Page Up') {
+      final down = leave == 'Page Down';
+      final replyRoot = down ? latest : keyboardHit;
+      if (down || leave == 'Page Up') {
         relay.seed([
           relay.sign(
             kind: EventKind.channelThreadSummary,
             content:
                 '{"reply_count":1,"descendant_count":1,'
-                '"last_reply_at":${second + 25},"participants":["${author.public}"]}',
-            createdAt: second + 25,
+                '"last_reply_at":${second + 60},"participants":["${author.public}"]}',
+            createdAt: second + 60,
             tags: [
               ['h', _channelId],
-              ['e', keyboardHit.id],
+              ['e', replyRoot.id],
             ],
           ),
         ]);
@@ -189,9 +195,15 @@ void main() {
       expect(reads(), 1);
       await open(id: latest.id, search: true);
       expect(reads(), 1);
-      if (leave == 'Page Up') {
+      if (down || leave == 'Page Up') {
         await open(id: keyboardHit.id, search: true);
-        final link = find.byKey(ValueKey('thread-summary-${keyboardHit.id}'));
+        if (down) {
+          await tester.tap(
+            find.byKey(const ValueKey('channel-jump-to-latest')),
+          );
+          await tester.pumpAndSettle();
+        }
+        final link = find.byKey(ValueKey('thread-summary-${replyRoot.id}'));
         expect(link, findsOneWidget);
         final focus = Focus.of(
           tester.element(
@@ -202,6 +214,23 @@ void main() {
         await tester.pumpAndSettle();
         expect(focus.hasPrimaryFocus, isTrue);
         expect(reads(), 1);
+        if (down) {
+          final position = Scrollable.of(tester.element(link)).position;
+          expect(position.pixels, position.minScrollExtent);
+          await tester.sendKeyEvent(LogicalKeyboardKey.pageDown);
+          await tester.pumpAndSettle();
+          final remote = message(
+            'remote arrival',
+            DateTime.now().millisecondsSinceEpoch ~/ 1000 + 60,
+          );
+          relay.deliver(remote);
+          await tester.pump(const Duration(milliseconds: 20));
+          await tester.pumpAndSettle();
+          expect(find.text(remote.content).hitTestable(), findsOneWidget);
+          expect(position.pixels, position.minScrollExtent);
+          expect(reads(), 1);
+          return;
+        }
         for (var i = 0; i < 4 && reads() == 1; i++) {
           await tester.sendKeyEvent(LogicalKeyboardKey.pageUp);
           await tester.pumpAndSettle();
@@ -279,6 +308,21 @@ void main() {
               );
             }
 
+            if (leave.endsWith('Page Up')) {
+              final context = tester.element(button);
+              final position = Scrollable.of(context).position;
+              Focus.of(context).requestFocus();
+              await tester.pumpAndSettle();
+              position.jumpTo(position.maxScrollExtent);
+              await tester.pumpAndSettle();
+              expect(position.pixels, position.maxScrollExtent);
+              expect(reads(), 2);
+              await tester.sendKeyEvent(LogicalKeyboardKey.pageUp);
+              await tester.pumpAndSettle();
+              expect(reads(), 4);
+              expectVisibleHistory();
+              return;
+            }
             if (leave.contains('held')) {
               final page = relay.holdQuery();
               await tester.tap(button);
@@ -300,6 +344,13 @@ void main() {
                 page.complete();
                 await tester.pumpAndSettle();
                 expect(reads(), 3);
+                expect(
+                  find.byKey(
+                    const ValueKey('buzz-loading-indicator-spinner'),
+                    skipOffstage: false,
+                  ),
+                  findsNothing,
+                );
                 navigator.pop();
                 await tester.pumpAndSettle();
                 expect(reads(), 8);

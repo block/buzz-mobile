@@ -608,12 +608,12 @@ class _MessageList extends HookConsumerWidget {
           );
           // Reserve the loader through layout on return so the retry stays
           // below the header. Only a visible list spends its remaining pages.
-          if (!shown) {
-            if (fetch || offerLoadEarlier) olderSlot.value = _OlderSlot.waiting;
-            return;
-          }
-          olderSlot.value = offerLoadEarlier ? _OlderSlot.retry : null;
-          if (navigatingOldest.value) return;
+          olderSlot.value = offerLoadEarlier
+              ? _OlderSlot.retry
+              : !shown && fetch
+              ? _OlderSlot.waiting
+              : null;
+          if (!shown || navigatingOldest.value) return;
           if (!fetch || isLoadingOlder.value) {
             if (paging.scrollingOlder) {
               // At a clamped edge a drag can join a preload before it lands.
@@ -1026,7 +1026,7 @@ class _MessageList extends HookConsumerWidget {
                     );
                   }
                   if (index >= displayEntries.length) {
-                    return _olderPageLoader;
+                    return _olderPageSlot(isLoadingOlder.value);
                   }
 
                   // Reversed list: index 0 = newest (bottom of screen).
