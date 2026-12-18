@@ -9,6 +9,7 @@ import 'package:buzz/shared/relay/channel_event_order.dart';
 import 'package:buzz/shared/relay/relay.dart';
 import 'package:buzz/shared/theme/theme.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:nostr/nostr.dart' as nostr;
@@ -38,6 +39,7 @@ void main() {
     (120, 'stay'),
     (120, 'latest'),
     (120, 'second hit'),
+    (120, 'Page Up'),
     (120, 'oldest hit'),
     (120, 'both oldest'),
     (120, 'oldest newer'),
@@ -48,6 +50,7 @@ void main() {
     (120, 'oldest hidden held Back'),
     (120, 'oldest hidden reverse drag'),
     (120, 'oldest hidden reverse tap'),
+    (370, 'oldest hidden held thread'),
     (370, 'oldest hidden capped'),
     (370, 'oldest hidden reverse drag'),
     (370, 'oldest hidden reverse tap'),
@@ -85,6 +88,25 @@ void main() {
         hit,
         for (var i = 0; i < 41; i++) message('later $i', second + 2 + i),
       ]);
+      final latest = relay.stored.last;
+      final keyboardHit = relay.stored.firstWhere(
+        (e) => e.content == 'later 4',
+      );
+      if (leave == 'Page Up') {
+        relay.seed([
+          relay.sign(
+            kind: EventKind.channelThreadSummary,
+            content:
+                '{"reply_count":1,"descendant_count":1,'
+                '"last_reply_at":${second + 25},"participants":["${author.public}"]}',
+            createdAt: second + 25,
+            tags: [
+              ['h', _channelId],
+              ['e', keyboardHit.id],
+            ],
+          ),
+        ]);
+      }
       if (leave.startsWith('oldest hidden')) {
         // Pages of job events advance the relay cursor without adding rows.
         final ordered =
@@ -140,10 +162,53 @@ void main() {
         if (settle) await tester.pumpAndSettle();
       }
 
+      Future<void> cover(NavigatorState navigator) async {
+        final messages = formatTimeline([hit]);
+        unawaited(
+          navigator.push(
+            MaterialPageRoute<void>(
+              builder: (_) => ThreadDetailPage(
+                threadHead: messages.single,
+                allMessages: messages,
+                channelId: _channelId,
+                currentPubkey: null,
+                isMember: true,
+                isArchived: false,
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 500));
+        await tester.pump();
+        expect(find.byType(ChannelDetailPage), findsNothing);
+        expect(find.byType(ThreadDetailPage), findsOneWidget);
+      }
+
       await open();
       expect(reads(), 1);
-      await open(id: relay.stored.last.id, search: true);
+      await open(id: latest.id, search: true);
       expect(reads(), 1);
+      if (leave == 'Page Up') {
+        await open(id: keyboardHit.id, search: true);
+        final link = find.byKey(ValueKey('thread-summary-${keyboardHit.id}'));
+        expect(link, findsOneWidget);
+        final focus = Focus.of(
+          tester.element(
+            find.descendant(of: link, matching: find.byType(Text)).first,
+          ),
+        );
+        focus.requestFocus();
+        await tester.pumpAndSettle();
+        expect(focus.hasPrimaryFocus, isTrue);
+        expect(reads(), 1);
+        for (var i = 0; i < 4 && reads() == 1; i++) {
+          await tester.sendKeyEvent(LogicalKeyboardKey.pageUp);
+          await tester.pumpAndSettle();
+        }
+        expect(reads(), 2);
+        return;
+      }
       await open(id: hit.id);
       expect(noticeReads(), 1);
       if (burst == 17 && leave != 'stay') {
@@ -156,26 +221,7 @@ void main() {
         final covered = leave == 'thread';
         final navigator = tester.state<NavigatorState>(find.byType(Navigator));
         if (covered) {
-          final messages = formatTimeline([hit]);
-          unawaited(
-            navigator.push(
-              MaterialPageRoute<void>(
-                builder: (_) => ThreadDetailPage(
-                  threadHead: messages.single,
-                  allMessages: messages,
-                  channelId: _channelId,
-                  currentPubkey: null,
-                  isMember: true,
-                  isArchived: false,
-                ),
-              ),
-            ),
-          );
-          await tester.pump();
-          await tester.pump(const Duration(milliseconds: 500));
-          await tester.pump();
-          expect(find.byType(ChannelDetailPage), findsNothing);
-          expect(find.byType(ThreadDetailPage), findsOneWidget);
+          await cover(navigator);
         } else {
           await open(closed: true);
         }
@@ -244,6 +290,23 @@ void main() {
                 await tester.pumpAndSettle();
                 expect(tester.takeException(), isNull);
                 expect(reads(), 3);
+                return;
+              }
+              if (leave.endsWith('thread')) {
+                final navigator = tester.state<NavigatorState>(
+                  find.byType(Navigator),
+                );
+                await cover(navigator);
+                page.complete();
+                await tester.pumpAndSettle();
+                expect(reads(), 3);
+                navigator.pop();
+                await tester.pumpAndSettle();
+                expect(reads(), 8);
+                await tester.tap(button);
+                await tester.pumpAndSettle();
+                expect(reads(), 9);
+                expectVisibleHistory();
                 return;
               }
               // A long jump replaces the list that built the button.

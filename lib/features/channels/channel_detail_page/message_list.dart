@@ -136,7 +136,7 @@ class _MessageList extends HookConsumerWidget {
     if (paging.takeHiddenPage(slotIndexById)) olderFetchPaused.value = true;
     final checkOlderPages = useRef<VoidCallback?>(null);
     final boundaryFetchInFlight = useRef(false);
-    final showLoadEarlier = useState(false);
+    final olderSlot = useState<_OlderSlot?>(null);
     final oldestNavigationGeneration = useRef(0);
     final isAtLatest = useState(true);
     final isJumpToLatestVisible = useState(false);
@@ -562,6 +562,9 @@ class _MessageList extends HookConsumerWidget {
       });
     }
 
+    final shown =
+        TickerMode.valuesOf(context).enabled &&
+        (ModalRoute.isCurrentOf(context) ?? true);
     useEffect(
       () => _watchHistoryPositions(
         itemPositionsListener,
@@ -602,11 +605,14 @@ class _MessageList extends HookConsumerWidget {
             bottom: timelineBottomInset(),
             busy: boundaryFetchInFlight.value || isLoadingOlder.value,
             paging: paging,
-            paused: olderFetchPaused.value,
           );
-          if (showLoadEarlier.value != offerLoadEarlier) {
-            showLoadEarlier.value = offerLoadEarlier;
+          // Reserve the loader through layout on return so the retry stays
+          // below the header. Only a visible list spends its remaining pages.
+          if (!shown) {
+            if (fetch || offerLoadEarlier) olderSlot.value = _OlderSlot.waiting;
+            return;
           }
+          olderSlot.value = offerLoadEarlier ? _OlderSlot.retry : null;
           if (navigatingOldest.value) return;
           if (!fetch || isLoadingOlder.value) {
             if (paging.scrollingOlder) {
@@ -625,16 +631,11 @@ class _MessageList extends HookConsumerWidget {
             }
             return;
           }
-          paging.pages++;
-          _fetchOlderPage(
+          paging.fetchNext(
             context,
             notifier,
             isLoadingOlder,
-            olderFetchPaused,
-            searchPage: searchContext
-                ? () => paging.searchPage(notifier, slotIndexById)
-                : null,
-            // Re-check: a page of hidden notices adds no entry to re-run this.
+            searchIndex: searchContext ? slotIndexById : null,
             continueFill: paging.manualFill || (searchHit && paging.olderDemand)
                 ? checkOlderPages
                 : null,
@@ -645,6 +646,7 @@ class _MessageList extends HookConsumerWidget {
       [
         channelId,
         searchHit,
+        shown,
         paging,
         displayEntries,
         itemPositionsListener,
@@ -892,13 +894,11 @@ class _MessageList extends HookConsumerWidget {
     );
 
     final hiddenHistory = _useHiddenHistoryPaging(
-      context: context,
-      noRows: entries.isEmpty,
-      relayHistoryReady: relayHistoryReady,
-      loaded: allMessages,
-      notifier: notifier,
-      isLoadingOlder: isLoadingOlder,
-      olderFetchPaused: olderFetchPaused,
+      context,
+      this,
+      shown,
+      isLoadingOlder,
+      olderFetchPaused,
     );
 
     if (entries.isEmpty) {
@@ -917,7 +917,20 @@ class _MessageList extends HookConsumerWidget {
     final channelNamesMap = ref.watch(channelIdsByNameProvider);
     final rowCache = _useRowCache(this, [channelNamesMap]);
 
-    return Stack(
+    void userScroll(ScrollDirection direction) {
+      navigatingOldest.value = false;
+      releaseInitialMessage(drag: true);
+      oldestNavigationGeneration.value++;
+      paging.drag(direction, searchHit);
+      hasUserScrolled.value = true;
+      followsLatest.value = false;
+      // A drag at a clamped older edge moves no positions.
+      if (paging.scrollingOlder) checkOlderPages.value?.call();
+      if (showUnreadNavigation) detachedWhileUnreadShown.value = true;
+    }
+
+    final hasOlderSlot = isLoadingOlder.value || olderSlot.value != null;
+    final timeline = Stack(
       children: [
         NotificationListener<Notification>(
           onNotification: (notification) {
@@ -945,19 +958,7 @@ class _MessageList extends HookConsumerWidget {
             updateJumpToLatestVisibility();
             if (notification is UserScrollNotification &&
                 notification.direction != ScrollDirection.idle) {
-              navigatingOldest.value = false;
-              releaseInitialMessage(drag: true);
-              oldestNavigationGeneration.value++;
-              paging.drag(notification.direction, searchHit);
-              hasUserScrolled.value = true;
-              followsLatest.value = false;
-              // A drag at a clamped older edge moves no positions.
-              if (paging.scrollingOlder) {
-                checkOlderPages.value?.call();
-              }
-              if (showUnreadNavigation) {
-                detachedWhileUnreadShown.value = true;
-              }
+              userScroll(notification.direction);
             } else if (notification is ScrollEndNotification &&
                 hasUserScrolled.value) {
               WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -986,9 +987,7 @@ class _MessageList extends HookConsumerWidget {
                 },
                 findItemIndex: (key) {
                   if (key == const ValueKey<int>(0)) {
-                    return isLoadingOlder.value || showLoadEarlier.value
-                        ? displayEntries.length
-                        : null;
+                    return hasOlderSlot ? displayEntries.length : null;
                   }
                   final chron = key is ValueKey<String>
                       ? slotIndexById[key.value]
@@ -1009,22 +1008,19 @@ class _MessageList extends HookConsumerWidget {
                   ),
                   bottom: bottom,
                 ),
-                itemCount:
-                    displayEntries.length +
-                    (isLoadingOlder.value || showLoadEarlier.value ? 1 : 0),
+                itemCount: displayEntries.length + (hasOlderSlot ? 1 : 0),
                 itemBuilder: (context, index) {
-                  if (index >= displayEntries.length && !isLoadingOlder.value) {
+                  if (index >= displayEntries.length &&
+                      olderSlot.value == _OlderSlot.retry) {
                     return _LoadEarlierButton(
                       onPressed: () {
-                        showLoadEarlier.value = false;
+                        olderSlot.value = null;
                         if (searchHit) releaseInitialMessage();
-                        paging.loadEarlier();
-                        _fetchOlderPage(
+                        paging.loadEarlier(
                           messageListContext,
                           notifier,
                           isLoadingOlder,
-                          olderFetchPaused,
-                          continueFill: checkOlderPages,
+                          checkOlderPages,
                         );
                       },
                     );
@@ -1195,6 +1191,10 @@ class _MessageList extends HookConsumerWidget {
             ),
           ),
       ],
+    );
+    return Actions(
+      actions: {if (searchHit) ScrollIntent: _HistoryScrollAction(userScroll)},
+      child: timeline,
     );
   }
 }

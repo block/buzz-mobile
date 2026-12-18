@@ -6,44 +6,52 @@ part of '../channel_detail_page.dart';
 const _maxAutoOlderPages = 5;
 
 /// A loaded page can hold only hidden self-joins and leaves, leaving no row to
-/// scroll for older history. While nothing renders ([noRows]) but hidden
-/// notices are [loaded] and older history remains, pages older history
-/// automatically, at most [_maxAutoOlderPages] times. Returns what to show in
-/// place of the empty list: a loading indicator, or a button that resumes
-/// paging after the cap or a failed fetch. Null otherwise.
-Widget? _useHiddenHistoryPaging({
-  required BuildContext context,
-  required bool noRows,
-  required bool relayHistoryReady,
-  required List<TimelineMessage> loaded,
-  required ChannelMessagesNotifier notifier,
-  required ValueNotifier<bool> isLoadingOlder,
-  required ObjectRef<bool> olderFetchPaused,
-}) {
+/// scroll for older history. Keep the budget while the list is covered.
+Widget? _useHiddenHistoryPaging(
+  BuildContext context,
+  _MessageList list,
+  bool shown,
+  ValueNotifier<bool> isLoadingOlder,
+  ObjectRef<bool> olderFetchPaused,
+) {
+  final notifier = list.notifier;
   final active =
-      relayHistoryReady &&
-      noRows &&
+      list.relayHistoryReady &&
+      list.entries.isEmpty &&
       !notifier.reachedOldest &&
-      loaded.any(isHiddenMembershipNotice);
+      list.allMessages.any(isHiddenMembershipNotice);
   final autoPages = useRef(0);
   final resume = useState(0);
   if (!active) autoPages.value = 0;
   final capped = autoPages.value >= _maxAutoOlderPages;
-  useEffect(() {
-    if (!active || capped || isLoadingOlder.value || olderFetchPaused.value) {
-      return null;
-    }
-    var cancelled = false;
-    // After this build: fetching updates providers and this widget's state.
-    unawaited(
-      Future<void>(() {
-        if (cancelled || !context.mounted) return;
-        autoPages.value++;
-        _fetchOlderPage(context, notifier, isLoadingOlder, olderFetchPaused);
-      }),
-    );
-    return () => cancelled = true;
-  }, [active, loaded.length, isLoadingOlder.value, resume.value]);
+  useEffect(
+    () {
+      if (!shown ||
+          !active ||
+          capped ||
+          isLoadingOlder.value ||
+          olderFetchPaused.value) {
+        return null;
+      }
+      var cancelled = false;
+      // After this build: fetching updates providers and this widget's state.
+      unawaited(
+        Future<void>(() {
+          if (cancelled || !context.mounted) return;
+          autoPages.value++;
+          _fetchOlderPage(context, notifier, isLoadingOlder, olderFetchPaused);
+        }),
+      );
+      return () => cancelled = true;
+    },
+    [
+      shown,
+      active,
+      list.allMessages.length,
+      isLoadingOlder.value,
+      resume.value,
+    ],
+  );
 
   if (!active) return null;
   if (isLoadingOlder.value || (!capped && !olderFetchPaused.value)) {
@@ -122,6 +130,28 @@ bool _newestRowVisible(Iterable<ItemPosition> positions, double bottom) =>
           p.index == 0 && p.itemLeadingEdge < 1 && p.itemTrailingEdge > bottom,
     );
 
+/// Flutter's keyboard scroll moves the position without a user-scroll
+/// notification. Keep the standard movement and share the drag's intent.
+class _HistoryScrollAction extends ScrollAction {
+  _HistoryScrollAction(this.onScroll);
+
+  final ValueChanged<ScrollDirection> onScroll;
+
+  @override
+  void invoke(ScrollIntent intent, [BuildContext? context]) {
+    if (Scrollable.maybeOf(context!)?.axisDirection == AxisDirection.up) {
+      if (intent.direction == AxisDirection.up) {
+        onScroll(ScrollDirection.reverse);
+      } else if (intent.direction == AxisDirection.down) {
+        onScroll(ScrollDirection.forward);
+      }
+    }
+    super.invoke(intent, context);
+  }
+}
+
+enum _OlderSlot { retry, waiting }
+
 /// Paging intent outlives the placement anchor and the drag itself. A page
 /// containing only hidden rows can finish after the gesture ends.
 class _HistoryPaging {
@@ -163,10 +193,38 @@ class _HistoryPaging {
     return ids != null && !ids.any(displayed.containsKey);
   }
 
-  void loadEarlier() {
+  void fetchNext(
+    BuildContext context,
+    ChannelMessagesNotifier notifier,
+    ValueNotifier<bool> loading, {
+    required Map<String, int>? searchIndex,
+    required ObjectRef<VoidCallback?>? continueFill,
+    required VoidCallback onDone,
+  }) {
+    pages++;
+    _fetchOlderPage(
+      context,
+      notifier,
+      loading,
+      paused,
+      searchPage: searchIndex == null
+          ? null
+          : () => searchPage(notifier, searchIndex),
+      continueFill: continueFill,
+      onDone: onDone,
+    );
+  }
+
+  void loadEarlier(
+    BuildContext context,
+    ChannelMessagesNotifier notifier,
+    ValueNotifier<bool> loading,
+    ObjectRef<VoidCallback?> check,
+  ) {
     pages = 0;
     olderDemand = true;
     manualFill = true;
+    _fetchOlderPage(context, notifier, loading, paused, continueFill: check);
   }
 }
 
@@ -185,7 +243,6 @@ class _HistoryPaging {
   required bool scrolled,
   required bool busy,
   required _HistoryPaging paging,
-  required bool paused,
 }) {
   // Releasing the placement anchor (e.g. Jump to Latest) does not request
   // older history. Until an older drag, both ends must clear the padding.
@@ -215,7 +272,7 @@ class _HistoryPaging {
       !notifier.windowRefreshDue &&
       !notifier.isDetachedTarget(rows.first.first.message.id) &&
       positions.any((p) => p.index == searchAnchor);
-  final stopped = paused || paging.pages >= _maxAutoOlderPages;
+  final stopped = paging.paused.value || paging.pages >= _maxAutoOlderPages;
   return (
     fetch:
         nearEdge &&
