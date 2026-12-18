@@ -883,7 +883,7 @@ class FrostedAppBar extends StatelessWidget {
                 0.0,
                 MediaQuery.sizeOf(context).width - portraitHeader.right,
               ));
-    final titleRow = SizedBox(
+    final row = SizedBox(
       height: barContentHeight,
       child: Padding(
         padding: EdgeInsets.only(left: horizontalInset, right: rowEndInset),
@@ -951,6 +951,10 @@ class FrostedAppBar extends StatelessWidget {
         ),
       ),
     );
+    final titleRow = _titleRowSemantics(
+      row,
+      title == null && collapsingTitle == null ? nativeTitle : null,
+    );
     final contentBody = bottomHeight > 0
         ? SizedBox(
             height: max(barContentHeight, bottomTop) + bottomHeight,
@@ -989,7 +993,7 @@ class FrostedAppBar extends StatelessWidget {
       key: const ValueKey('frosted-app-bar-background'),
       padding: railInsets.copyWith(top: topPadding),
       decoration: const BoxDecoration(),
-      child: _namedBar(content, title == null ? nativeTitle : null),
+      child: content,
     );
 
     if (defaultTargetPlatform == TargetPlatform.android &&
