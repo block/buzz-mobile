@@ -59,8 +59,9 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
   /// How each source of a feed this notifier read went ([_keepFailed]).
   final _reads = Expando<_Reads>();
 
-  /// The rows main would have kept, for each partial feed ([_keepFailed]).
-  final _mainKept = Expando<List<FeedItem>>();
+  /// For each partial feed, the newest page per source of rows that fell off
+  /// the list, so a websocket read can still show how far it read.
+  final _fellOff = Expando<List<FeedItem>>();
 
   /// The category main keeps when each source fails, by filter index.
   static const _sourceCategories = [
@@ -590,11 +591,11 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
     bool dropped(NostrEvent event) =>
         isQuietAgentMessage(event.tags) || quiet(event);
     final generation = _subscriptionGeneration;
-    // What the feed showed, or kept hidden as main would, before this read
-    // began, from earlier reads only.
+    // What the feed showed, or let fall off ([_fellOff]), before this
+    // read began, from earlier reads only.
     final feed = state.asData?.value;
     final known = <String>{
-      for (final item in [...?feed?.all, if (feed != null) ...?_mainKept[feed]])
+      for (final item in [...?feed?.all, if (feed != null) ...?_fellOff[feed]])
         item.id,
     };
     final fetched = await _queryWithWebSocketFallback(
@@ -718,17 +719,17 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
         classifier.isQuiet(event, channelType: channelTypes[event.channelId]);
   }
 
-  /// [next], with the rows [shown] had, or main kept hidden ([_mainKept]),
-  /// that a source which failed in [next] would still return; a row [next]
-  /// loaded is kept as loaded. Main's set decides first: a failed
-  /// source's category counts the rows main kept ([_mainKept], else those
-  /// shown) past its failed page's cursor, up to as many as it kept or
+  /// [next], with the rows [shown] still has on screen that a source which
+  /// failed in [next] would still return; a row [next] loaded is kept as
+  /// loaded. Main's rule decides first: a failed source's category keeps the
+  /// rows shown past its failed page's cursor, up to as many as it showed or
   /// loaded. Proof corrects it both ways: a main row is gone when a read
   /// that returns it surely read past it ([_Reads.sure]); another is kept
   /// when a failed source returns it and no read that returns it could have
   /// read that far ([_Reads.far]). A page's rows past its limit are live
   /// ([_Reads.pastLimit]). A failed source keeps no more rows than its limit,
-  /// counting [next]'s; a row seen deleted fills no place. It is incomplete.
+  /// counting [next]'s; a row seen deleted fills no place. A row that leaves
+  /// the list comes back with a read that loads it. It is incomplete.
   HomeFeedResponse _keepFailed(HomeFeedResponse shown, HomeFeedResponse next) {
     final reads = _reads[next];
     if (next.complete || reads == null) return next;
@@ -741,12 +742,11 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
         !(cursor?.precedes(item.createdAt, item.id) ?? false) &&
         !(reads.pastLimit[source]?.contains(item.id) ?? false);
     final mainIds = <String>{};
-    final base = _mainKept[shown] ?? shown.all;
     for (final (source, category) in _sourceCategories.indexed) {
       if (!reads.failed.containsKey(source)) continue;
       final cursor = reads.failed[source];
       bool ofCategory(FeedItem item) => item.category == category;
-      final before = [...base.where(ofCategory)]..sort(_feedOrder);
+      final before = [...shown.all.where(ofCategory)]..sort(_feedOrder);
       final room = before.length - next.all.where(ofCategory).length;
       mainIds.addAll(
         [
@@ -767,14 +767,10 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
           !reads.far.entries.any((r) => passed(r.key, r.value, item));
     }
 
-    // Rows shown, and rows main still keeps that the limit hid, once each.
-    final missed = <String, FeedItem>{
-      for (final item in [
-        ...shown.all,
-        ...base.where((item) => mainIds.contains(item.id)),
-      ])
-        if (!loadedIds.contains(item.id) && keeps(item)) item.id: item,
-    }.values.toList();
+    final missed = [
+      for (final item in shown.all)
+        if (!loadedIds.contains(item.id) && keeps(item)) item,
+    ];
     final channels = ref.read(channelsProvider.notifier);
     bool deleted(FeedItem item) =>
         channels.isUnreadDeleted(item.id, channelId: item.channelId);
@@ -805,11 +801,14 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
       complete: false,
     );
     _reads[kept] = reads;
-    _mainKept[kept] = [
-      ...next.all,
-      for (final item in missed)
-        if (mainIds.contains(item.id) && !deleted(item)) item,
-    ];
+    final gone = {
+      for (final item in [...shown.all, ...?_fellOff[shown]])
+        if (!kept.all.any((row) => row.id == item.id)) item.id: item,
+    }.values.toList()..sort(_feedOrder);
+    _fellOff[kept] = {
+      for (final filter in reads.filters)
+        ...gone.where((item) => _supplies(filter, item)).take(filter.limit),
+    }.toList();
     return kept;
   }
 
