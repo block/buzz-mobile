@@ -177,9 +177,8 @@ void _forumDeletedEditJourneys() {
       expect(_lostCardText('Later edit'), findsOneWidget);
 
       // The channel lets both edits go, and the earlier one is delivered
-      // again by hand. That the channel holds it does not establish that
-      // it is in effect: its deletion may have named it while it was not
-      // held.
+      // again by hand. The channel has not held it without a break, so it
+      // may not stand in for the later one.
       await _rereadWindow(tester, relay, const []);
       relay.emit(_earlierEdit);
       await _elapse(tester, seconds: 1);
