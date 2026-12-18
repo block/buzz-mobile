@@ -4,6 +4,7 @@ import 'package:buzz/features/forum/forum_models.dart';
 import 'package:buzz/features/forum/forum_provider.dart';
 import 'package:buzz/main.dart' show channelHistoryBinding;
 import 'package:buzz/shared/relay/relay.dart';
+import 'package:fake_async/fake_async.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:nostr/nostr.dart' as nostr;
@@ -39,12 +40,15 @@ NostrEvent _event(
 /// A relay holding [stored]. It answers a read with the newest
 /// [NostrFilter.limit] events the filter matches, as the Buzz relay does.
 class _FakeRelaySession extends RelaySessionNotifier {
-  _FakeRelaySession(this.stored, {this.agentRepliesError});
+  _FakeRelaySession(this.stored, {this.agentRepliesError, this.readError});
 
   final List<NostrEvent> stored;
 
   /// What the read of agent replies fails with, while set.
   Object? agentRepliesError;
+
+  /// What every read fails with, while set.
+  Object? readError;
 
   /// What the next read of agent replies waits for, before it answers with
   /// what was stored when it was asked.
@@ -61,6 +65,11 @@ class _FakeRelaySession extends RelaySessionNotifier {
     Duration timeout = const Duration(seconds: 8),
   }) async {
     historyFilters.add(filter);
+    // No test here reads this often. More is a read that does not stop.
+    if (historyFilters.length > 600) {
+      throw StateError('Read ${historyFilters.length} times');
+    }
+    if (readError case final error?) throw error;
     final error = agentRepliesError;
     if (error != null &&
         filter.kinds.contains(_agentMessage) &&
@@ -97,10 +106,16 @@ int _newestFirst(NostrEvent a, NostrEvent b) => a.createdAt != b.createdAt
 final _thread = forumThreadProvider((channelId: _forum, eventId: _id(1)));
 
 /// A container over [session]'s relay, signed in to one account.
-ProviderContainer _container(_FakeRelaySession session) {
+///
+/// [retry] is the policy of the container. The thread has a policy of its
+/// own, which this does not replace.
+ProviderContainer _container(
+  _FakeRelaySession session, {
+  Duration? Function(int retryCount, Object error)? retry,
+}) {
   final container = ProviderContainer(
     // A failed read stays failed, so a test can read the error.
-    retry: (_, _) => null,
+    retry: retry ?? (_, _) => null,
     overrides: [
       ...channelHistoryBinding,
       relaySessionProvider.overrideWith(() => session),
@@ -369,6 +384,46 @@ void main() {
         ], agentRepliesError: failure);
 
         await expectLater(_readThread(session), throwsA(same(failure)));
+      }
+    });
+
+    test('retries a failed load as the app does, except one refused access '
+        'to the channel', () {
+      const notAMember = 'restricted: not a channel member';
+      // The loads of a minute, each of three reads. The app retries an
+      // ordinary failure ten times, and a relay deadline never.
+      for (final (failure, loads) in <(Object, int)>[
+        (RelayClosedException(RelayCall.history, notAMember), 1),
+        (RelayQueryException(403, '{"error":"$notAMember"}'), 1),
+        (
+          RelayClosedException(
+            RelayCall.history,
+            'restricted: channel access revoked',
+          ),
+          1,
+        ),
+        (Exception('error: query timed out'), 1),
+        (RelayQueryException(500, '{"error":"internal server error"}'), 11),
+      ]) {
+        fakeAsync((async) {
+          final session = _FakeRelaySession([
+            _event(1, kind: _forumPost, createdAt: 100),
+          ], readError: failure);
+          // A container as the app's. The thread's own policy is the one
+          // these loads follow.
+          final container = _container(session, retry: relayProviderRetry);
+          container.listen(_thread, (_, _) {});
+
+          async.elapse(const Duration(minutes: 1));
+          expect(
+            session.historyFilters,
+            hasLength(loads * 3),
+            reason: '$failure',
+          );
+          final state = container.read(_thread);
+          expect(state.error, same(failure));
+          expect(state.isLoading, isFalse);
+        });
       }
     });
   });

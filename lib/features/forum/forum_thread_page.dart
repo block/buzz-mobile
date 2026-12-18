@@ -56,7 +56,8 @@ class ForumThreadPage extends HookConsumerWidget {
 
     final paneShown = ConversationPaneScope.isShownOf(context);
     // Periodic refresh (every 10s, matching desktop). A settled deadline
-    // pauses polling; reopening the thread is the explicit retry.
+    // pauses polling; reopening the thread is the explicit retry. A settled
+    // refusal of access to the channel pauses it until Retry is tapped.
     useEffect(() {
       // A conversation hidden behind another tab doesn't poll.
       if (!paneShown) return null;
@@ -73,7 +74,9 @@ class ForumThreadPage extends HookConsumerWidget {
         });
       }
       final timer = Stream.periodic(const Duration(seconds: 10)).listen((_) {
-        if (!isSettledRelayDeadline(ref.read(provider))) {
+        final thread = ref.read(provider);
+        if (!isSettledRelayDeadline(thread) &&
+            !_isSettledAccessRefusal(thread)) {
           ref.invalidate(provider);
         }
       });
@@ -220,6 +223,14 @@ class ForumThreadPage extends HookConsumerWidget {
     );
   }
 }
+
+/// Whether [thread] has settled on a refusal of access to its channel. The
+/// page does not poll while it has: the refusal is of the whole channel, so
+/// another read would be refused too. Retry reads again.
+bool _isSettledAccessRefusal(AsyncValue<Object?> thread) =>
+    thread.hasError &&
+    !thread.isLoading &&
+    isRelayChannelAccessDenied(thread.error!);
 
 class _ThreadContent extends HookConsumerWidget {
   final ForumThreadResponse thread;

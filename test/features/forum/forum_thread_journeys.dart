@@ -78,14 +78,57 @@ List<NostrEvent> _longThread() => [
     ),
 ];
 
+/// The reads a forum thread makes each time it loads.
+enum _ThreadRead { root, replies, agentReplies }
+
+/// A [_ThreadRelay] that counts the reads of the thread, and fails those
+/// named in [failing] with [failure].
+class _CountedThreadRelay extends _ThreadRelay {
+  _CountedThreadRelay(
+    super.stored, {
+    required this.failure,
+    required this.failing,
+  });
+
+  /// What a read named in [failing] fails with.
+  final Object failure;
+
+  Set<_ThreadRead> failing;
+
+  /// The reads of the thread so far: three each time it loads.
+  int reads = 0;
+
+  @override
+  Future<List<NostrEvent>> fetchHistory(
+    NostrFilter filter, {
+    Duration timeout = const Duration(seconds: 8),
+  }) async {
+    final read = switch (filter) {
+      NostrFilter(ids: _?) => _ThreadRead.root,
+      _ when !filter.tags.containsKey('#e') => null,
+      _ when filter.kinds.contains(EventKind.streamMessageV2) =>
+        _ThreadRead.agentReplies,
+      _ => _ThreadRead.replies,
+    };
+    if (read == null) return super.fetchHistory(filter, timeout: timeout);
+    // The journeys here end within a few hundred reads. More is a thread
+    // that reads without stopping.
+    if (++reads > 600) throw StateError('The thread read $reads times');
+    if (failing.contains(read)) throw failure;
+    return super.fetchHistory(filter, timeout: timeout);
+  }
+}
+
 Future<void> _openThread(
   WidgetTester tester,
   _ThreadRelay relay, {
   TextScaler textScaler = TextScaler.noScaling,
+  Duration? Function(int retryCount, Object error) retry = _noRetry,
 }) async {
   await tester.pumpWidget(
     _buildLiveForum(
       relay,
+      retry: retry,
       Builder(
         builder: (context) => MediaQuery(
           data: MediaQuery.of(context).copyWith(textScaler: textScaler),
@@ -137,6 +180,90 @@ void _forumThreadJourneys() {
   final notice = find.byKey(
     const ValueKey('forum-thread-agent-replies-notice'),
   );
+
+  group('forum thread whose load fails, under the retry policy of the '
+      'app', () {
+    final failed = find.text('Failed to load thread');
+    final retry = find.byKey(const ValueKey('load-error-retry'));
+
+    /// Taps Retry and lets the reads it makes answer.
+    Future<void> tapRetry(WidgetTester tester) async {
+      await tester.tap(retry);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 100));
+    }
+
+    for (final (name, refused) in [
+      ('its root read', {_ThreadRead.root}),
+      ('its read of desktop and forum replies', {_ThreadRead.replies}),
+      ('its read of agent replies', {_ThreadRead.agentReplies}),
+      ('all three of its reads', _ThreadRead.values.toSet()),
+    ]) {
+      testWidgets('with $name refused access to the channel, shows the '
+          'failure and reads nothing more until Retry is tapped', (
+        tester,
+      ) async {
+        final relay = _CountedThreadRelay(
+          _shortThread(),
+          failure: _notAMember,
+          failing: refused,
+        );
+        await _openThread(tester, relay, retry: relayProviderRetry);
+        expect(failed, findsOneWidget);
+        expect(retry, findsOneWidget);
+        expect(relay.reads, 3);
+
+        // A minute: six of the page's polls, and longer than the app keeps
+        // retrying a failed read.
+        await _elapse(tester, seconds: 60);
+        expect(relay.reads, 3);
+        expect(failed, findsOneWidget);
+
+        // A Retry that is refused again reads once more and stops again.
+        await tapRetry(tester);
+        expect(relay.reads, 6);
+        expect(failed, findsOneWidget);
+        await _elapse(tester, seconds: 60);
+        expect(relay.reads, 6);
+
+        // Access is back. Retry shows the thread, and the page polls again.
+        relay.failing = const {};
+        await tapRetry(tester);
+        expect(relay.reads, 9);
+        expect(failed, findsNothing);
+        expect(find.text('Opening post'), findsOneWidget);
+        expect(find.text('3 replies'), findsOneWidget);
+        await _elapse(tester, seconds: 10);
+        expect(relay.reads, 12);
+        await tester.pumpWidget(const SizedBox());
+      });
+    }
+
+    testWidgets('with a read that fails in an ordinary way, keeps retrying '
+        'and polling, and shows the thread once a poll reads it', (
+      tester,
+    ) async {
+      final relay = _CountedThreadRelay(
+        _shortThread(),
+        failure: Exception('reset'),
+        failing: {_ThreadRead.root},
+      );
+      await _openThread(tester, relay, retry: relayProviderRetry);
+      expect(relay.reads, 3);
+
+      await _elapse(tester, seconds: 60);
+      expect(relay.reads, 51);
+      expect(failed, findsOneWidget);
+
+      relay.failing = const {};
+      await _elapse(tester, seconds: 10);
+      expect(failed, findsNothing);
+      expect(find.text('Opening post'), findsOneWidget);
+      // The profiles of the authors are asked for.
+      await tester.pump(const Duration(milliseconds: 100));
+      await tester.pumpWidget(const SizedBox());
+    });
+  });
 
   group('forum thread whose agent read fails on a poll', () {
     const replies = ['Desktop reply', 'Forum reply', 'Agent reply'];

@@ -229,7 +229,8 @@ class _CountingForumSession extends RelaySessionNotifier {
 Widget _buildLiveForum(
   RelaySessionNotifier session,
   Widget child, {
-  // Isolate the timers from Riverpod's own error retry.
+  // Isolate the timers from Riverpod's own error retry. A forum thread has
+  // a retry policy of its own, which this does not replace.
   Duration? Function(int retryCount, Object error) retry = _noRetry,
   List<Override> overrides = const [],
 }) => ProviderScope(

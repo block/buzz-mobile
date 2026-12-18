@@ -96,6 +96,21 @@ void main() {
         const Duration(seconds: 10),
       ),
     };
+    final retry = find.byKey(const ValueKey('load-error-retry'));
+
+    /// Waits for a failed load to show Retry. The thread has a retry policy
+    /// of its own, which the policy of the scope does not replace: it
+    /// retries an ordinary error as the app does, for most of a minute,
+    /// before it shows Retry.
+    Future<void> showRetry(WidgetTester tester) async {
+      await tester.pump();
+      await tester.pump();
+      for (var second = 0; second < 90 && retry.evaluate().isEmpty; second++) {
+        await tester.pump(const Duration(seconds: 1));
+      }
+      expect(retry, findsOneWidget);
+    }
+
     for (final MapEntry(key: name, value: (surface, interval))
         in surfaces.entries) {
       testWidgets('$name pauses on a deadline', (tester) async {
@@ -131,10 +146,7 @@ void main() {
         testWidgets('$name Retry after a $kind loads once', (tester) async {
           final session = _CountingForumSession(error);
           await tester.pumpWidget(_buildLiveForum(session, surface));
-          await tester.pump();
-          await tester.pump();
-          final retry = find.byKey(const ValueKey('load-error-retry'));
-          expect(retry, findsOneWidget);
+          await showRetry(tester);
           final before = session.forumAttempts;
           session.error = null;
           await tester.tap(retry);
@@ -152,10 +164,7 @@ void main() {
         ) async {
           final session = _CountingForumSession(error);
           await tester.pumpWidget(_buildLiveForum(session, surface));
-          await tester.pump();
-          await tester.pump();
-          final retry = find.byKey(const ValueKey('load-error-retry'));
-          expect(retry, findsOneWidget);
+          await showRetry(tester);
           final before = session.forumAttempts;
           final park = session.park = Completer<void>();
           await tester.tap(retry);
