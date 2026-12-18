@@ -41,6 +41,7 @@ import 'thread_follows/thread_follows_provider.dart';
 import 'timeline_message.dart';
 import 'native_photo_zoom_preview.dart';
 import 'unread_badge/is_high_priority_event.dart';
+import '../../shared/mentions/reader_mentions.dart';
 
 part 'message_actions/quick_reaction_row.dart';
 
@@ -622,7 +623,13 @@ bool messageActionShowsUnread(
               (tag) =>
                   tag.length >= 2 && tag[0] == 'broadcast' && tag[1] == '1',
             ),
-        highPriority: isHighPriorityEvent(message.tags, readerPubkey),
+        highPriority: isHighPriorityEvent(
+          message.tags,
+          readerPubkey,
+          returnedAsMention: ref
+              .read(readerMentionsProvider)
+              .contains(message.id),
+        ),
       );
   return isMessageUnread(
     readState,
@@ -700,7 +707,13 @@ class _MarkReadUnreadTile extends ConsumerWidget {
                 readByChannelCatchUp(
                   isDm: channel.isDm,
                   isReply: message.parentId != null,
-                  highPriority: isHighPriorityEvent(message.tags, readerPubkey),
+                  highPriority: isHighPriorityEvent(
+                    message.tags,
+                    readerPubkey,
+                    returnedAsMention: ref
+                        .read(readerMentionsProvider)
+                        .contains(message.id),
+                  ),
                 ),
           );
         }

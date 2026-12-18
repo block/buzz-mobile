@@ -19,3 +19,24 @@ class _FixedRelayDocument extends RelayDocumentNotifier {
 /// until then, no document has been read. Asked again for each launch.
 Override relayDocumentOverride(Future<RelayInformation> Function() document) =>
     relayDocumentProvider.overrideWith(() => _FixedRelayDocument(document));
+
+/// A relay's `live_mentions.reader_groups`, as block/buzz's NIP-LM gives it:
+/// the mentions-of-me filter returns the events that `g`-tag a group the
+/// reader is in as well as those that `p`-tag the reader.
+const readerGroupsDescriptor = {
+  'version': 1,
+  'marker': {'tag': 't', 'value': 'buzz:mentions'},
+  'kinds': [9, 40003, 40007, 46010],
+  'max_p_values': 256,
+  'max_subscriptions_per_connection': 4,
+  'max_history_limit': 200,
+  'reader_groups': {
+    'marker': {'tag': 't', 'value': 'buzz:mentions-groups'},
+    'kinds': [9, 40002, 40003, 45001, 45003],
+  },
+};
+
+/// [readerGroupsDescriptor] as the app reads it.
+final readerGroupMentions = ReaderGroupMentions.fromJson(
+  readerGroupsDescriptor,
+)!;

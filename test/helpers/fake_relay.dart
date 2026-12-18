@@ -7,11 +7,19 @@ import 'package:buzz/shared/relay/relay.dart';
 import 'package:buzz/shared/relay/read_state_snapshot.dart';
 import 'package:buzz/shared/relay/relay_query_response.dart';
 import 'package:clock/clock.dart';
+import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hooks_riverpod/misc.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:nostr/nostr.dart' as nostr;
+
+/// What the relay says when a `g` tag names a group that is not mentionable.
+const groupTagRefusal = 'invalid: g tag must name a mentionable group';
+
+/// `#t` of the mentions-of-me filter: the NIP-LM marker, then the opt-in
+/// to the reader's groups (`live_mentions.reader_groups`).
+const readerMentionsMarkers = ['buzz:mentions', 'buzz:mentions-groups'];
 
 /// An in-memory relay behind the real [RelaySessionNotifier].
 ///
@@ -25,9 +33,6 @@ import 'package:nostr/nostr.dart' as nostr;
 /// with the relay and socket tests. A request it cannot answer faithfully is
 /// recorded and fails the test at teardown, because app code often catches
 /// relay errors and falls back.
-/// What the relay says when a `g` tag names a group that is not mentionable.
-const groupTagRefusal = 'invalid: g tag must name a mentionable group';
-
 class FakeRelay {
   /// [now] is the session's wall clock, so a test can model OS suspension:
   /// time passes while no timer runs. [elapsed] is its monotonic clock for
@@ -59,6 +64,13 @@ class FakeRelay {
   /// The subscription ids clients closed, in order.
   final closes = <String>[];
   final unanswerable = <String>[];
+
+  /// The groups the app user is in now, as the relay's membership cache holds
+  /// them. The mentions-of-me filter (`#p` exactly the user, `#t` with both
+  /// [readerMentionsMarkers]) returns the events that `p`-tag the user and
+  /// those that `g`-tag one of these, stored and live. Leaving a group stops
+  /// its mentions from the next read or delivery.
+  final readerGroups = <String>{};
   final _rejections = <({bool Function(NostrEvent) match, String message})>[];
   final _requests = <bool Function(NostrEvent)>[];
   final _refusals =
@@ -305,6 +317,14 @@ class FakeRelay {
                 ) ==
                 true,
           );
+          // NIP-LM: a marked filter is the only filter of its REQ.
+          if (filters.length > 1 &&
+              filters.any(
+                (f) => (f['#t'] as List?)?.contains('buzz:mentions') == true,
+              )) {
+            unanswerable.add('marked filter beside another in one REQ');
+            return;
+          }
           final history = _query(filters, from: notices ? null : _replica);
           if (history == null) return;
           socket._live[subId] = filters;
@@ -415,9 +435,24 @@ class FakeRelay {
           (key) => !_filterKeys.contains(key) && !key.startsWith('#'),
         ),
     };
-    if (unknown.isEmpty) return true;
-    unanswerable.add('filter keys ${unknown.toList()}');
-    return false;
+    if (unknown.isNotEmpty) {
+      unanswerable.add('filter keys ${unknown.toList()}');
+      return false;
+    }
+    for (final filter in filters) {
+      final markers = (filter['#t'] as List?)?.cast<String>() ?? const [];
+      if (!markers.contains(readerMentionsMarkers.last)) continue;
+      // The relay takes the groups opt-in only beside the NIP-LM marker, for
+      // exactly the authenticated reader, with no `#g` or `#h`.
+      if (!markers.contains(readerMentionsMarkers.first) ||
+          filter['#g'] != null ||
+          filter['#h'] != null ||
+          !listEquals(filter['#p'] as List?, [pubkey])) {
+        unanswerable.add('mentions filter $filter');
+        return false;
+      }
+    }
+    return true;
   }
 
   /// NIP-01 matching for a filter [_answerable] accepted.
@@ -446,6 +481,16 @@ class FakeRelay {
       return false;
     }
     if (!_reachesGroupState(filter, event)) return false;
+    final markers = (filter['#t'] as List?)?.cast<String>() ?? const [];
+    if (markers.contains(readerMentionsMarkers.last)) {
+      // The markers are stripped: what is left is mentions of the reader.
+      return event.tags.any(
+        (tag) =>
+            tag.length > 1 &&
+            ((tag[0] == 'p' && tag[1] == pubkey) ||
+                (tag[0] == 'g' && readerGroups.contains(tag[1]))),
+      );
+    }
     for (final MapEntry(:key, :value) in filter.entries) {
       if (!key.startsWith('#')) continue;
       final name = key.substring(1);

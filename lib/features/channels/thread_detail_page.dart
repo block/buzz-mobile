@@ -78,6 +78,7 @@ import 'send_message_provider.dart';
 import 'sticky_date_header.dart';
 import 'date_header_scroll_activity.dart';
 import 'reading_marks.dart';
+import '../../shared/mentions/reader_mentions.dart';
 import 'saved_channel_page.dart';
 import 'timeline_message.dart';
 
@@ -794,6 +795,7 @@ class _ThreadDetailView extends HookConsumerWidget {
         threadRootId: queryRootId,
         isRootThread: threadHead.parentId == null,
         onCatchUp: endCatchUp,
+        mentions: ref.read(readerMentionsProvider),
       );
       final notifier = ref.read(readStateProvider.notifier);
       for (final mark in marks.entries) {

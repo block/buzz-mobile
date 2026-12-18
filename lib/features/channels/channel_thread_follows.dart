@@ -45,6 +45,7 @@ extension _ChannelThreadFollows on ChannelsNotifier {
   /// starts once the channel list has loaded, so it never builds read state
   /// ahead of the community it belongs to.
   void _listenThreadFollows() {
+    _listenReaderMentions();
     ref.listen(threadFollowsProvider, _onThreadFollowsChanged);
     ref.listen(channelMutesProvider.select(_mutedChannelKey), (previous, next) {
       if (previous == null) return;
@@ -74,6 +75,7 @@ extension _ChannelThreadFollows on ChannelsNotifier {
   }) => shouldNotifyForEvent(
     event,
     myPk,
+    returnedAsMention: _readerMentioned(event.id),
     participatedRootIds: _participatedRootIds,
     followedRootIds: followed,
     authoredRootIds: _authoredRootIds,

@@ -522,6 +522,7 @@ extension _ObservedUnreadRecording on ChannelsNotifier {
     String myPk, {
     bool countQuiet = false,
     QuietAgentMessages? quiet,
+    bool rejudge = false,
   }) {
     if (_unscopedUnreadDeletedIds.contains(event.id) ||
         _unreadDeletedIdsByChannel[channel.id]?.contains(event.id) == true) {
@@ -546,7 +547,11 @@ extension _ObservedUnreadRecording on ChannelsNotifier {
     final isHighPriority =
         channel.isDm ||
         (!countQuiet &&
-            (isHighPriorityEvent(event.tags, myPk) ||
+            (isHighPriorityEvent(
+                  event.tags,
+                  myPk,
+                  returnedAsMention: _readerMentioned(event.id),
+                ) ||
                 (isBroadcast &&
                     isInViewerThread(
                       thread.rootId,
@@ -577,6 +582,7 @@ extension _ObservedUnreadRecording on ChannelsNotifier {
             : null,
       ),
       _unreadCatchUpLimit,
+      replace: rejudge,
     );
 
     // Refresh and reconnect replay history the registry already holds. Only
