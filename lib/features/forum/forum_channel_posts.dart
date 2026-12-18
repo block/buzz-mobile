@@ -585,9 +585,12 @@ class _Deletions {
   /// such as a reaction, is not among them.
   late final Set<String> arrived;
 
-  /// Whether [arrived] is known to hold every id that may be an edit's
-  /// which a deletion has named since the publish before. It always is
-  /// until the channel's record of deletions is full.
+  /// Whether the forum has evidence for every deletion target that could be
+  /// an edit and was newly named since the previous build. The forum
+  /// compares the increase in the channel's overflow count with the number
+  /// of newly named overflow targets still visible in the snapshot. It
+  /// always has that evidence until the channel's record of deletions is
+  /// full.
   late final bool complete;
 
   /// Whether a deletion is known to name [id].
