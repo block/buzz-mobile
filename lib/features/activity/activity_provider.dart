@@ -678,8 +678,7 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
       failed: {...fetched.failed, ...refill.failed},
       reach: refill.reach,
       pastLimit: refill.pastLimit,
-      limits: [for (final filter in filters) filter.limit],
-      dmChannels: dmChannelIdSet,
+      filters: filters,
     );
     _requestUnknownSenders(
       response,
@@ -700,13 +699,13 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
   /// [next], with [shown]'s rows that a source which failed to load in
   /// [next] would still have returned. A row [next] loaded is kept as loaded.
   /// A row it didn't load is gone when a source that would return it read
-  /// that far: one that loaded reached its place in relay order, and no
-  /// page returned it past the limit ([_Reads.pastLimit]). So a DM
-  /// that mentions the reader and is missing from a DM read that loaded is
-  /// gone, though the mention read failed, and the reverse. Otherwise each
-  /// failed source keeps the rows it would return ([_supplies]) that lie
-  /// past what its own query read: older than its last page that loaded, or
-  /// any when even its first page failed. Each keeps no more rows than its
+  /// that far: one that loaded returned a row at or past its place in relay
+  /// order, and no page returned it past the limit ([_Reads.pastLimit]). So
+  /// a DM that mentions the reader and is missing from a DM read that
+  /// returned older rows is gone, though the mention read failed, and the
+  /// reverse. Otherwise each failed source keeps the rows it would return
+  /// ([_supplies]) that lie past what its own query read: older than its
+  /// last page that loaded, or any when even its first page failed. Each keeps no more rows than its
   /// own limit allows, counting what [next] loaded that it would return
   /// too, so failing again and again never grows the feed. A row the channel
   /// list saw deleted fills no place, since the Inbox hides it. The result
@@ -716,13 +715,11 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
     if (next.complete || reads == null) return next;
     final loadedIds = {for (final item in next.all) item.id};
     bool supplies(int source, FeedItem item) =>
-        _supplies(source, item, reads.dmChannels);
+        _supplies(reads.filters[source], item);
     bool reached(FeedItem item) =>
         !reads.pastLimit.contains(item.id) &&
         reads.reach.entries.any(
-          (read) =>
-              supplies(read.key, item) &&
-              (read.value == null || !read.value!.precedes(item)),
+          (read) => supplies(read.key, item) && !read.value.precedes(item),
         );
     final missed = [
       for (final item in shown.all)
@@ -738,7 +735,7 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
             item,
       ]..sort(_feedOrder);
       keptIds.addAll([
-        for (final item in window.take(reads.limits[source]))
+        for (final item in window.take(reads.filters[source].limit))
           if (!loadedIds.contains(item.id)) item.id,
       ]);
     }
@@ -763,18 +760,14 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
     return kept;
   }
 
-  /// Whether the source at [source] in [_fetch]'s filters would return
-  /// [item]: the mention, approval and agent-activity reads each return
-  /// their own category, and the DM read returns chat messages in the DM
-  /// channels it read, which show as mentions when they mention the reader.
-  static bool _supplies(int source, FeedItem item, Set<String> dmChannels) =>
-      switch (source) {
-        0 => item.category == 'mention',
-        1 => item.category == 'needs_action',
-        2 => item.category == 'agent_activity',
-        3 => item.kind == 9 && dmChannels.contains(item.channelId),
-        _ => false,
-      };
+  /// Whether the source read with [filter] would return [item], by the
+  /// relay's exact check ([_relayReturns]). The mention, approval and
+  /// agent-activity reads ask for their own kinds, and the DM read returns
+  /// chat messages in the DM channels it read, which show as mentions when
+  /// they mention the reader. A row the Inbox counts as a mention only by a
+  /// recipient in another case is not one the mention read returns.
+  static bool _supplies(NostrFilter filter, FeedItem item) =>
+      _relayReturns(filter, item.kind, item.tags);
 
   /// Newest first, ties by ascending id, as the relay pages.
   static int _feedOrder(FeedItem a, FeedItem b) {
@@ -823,14 +816,14 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
   /// items to the quiet filter, a few pages at most, refilling only up to the
   /// original limit. A filter whose first read failed isn't paged. Returns
   /// the non-quiet events found on those pages, the sources (by index) a
-  /// page read failed for, how far each source whose first page loaded read
-  /// ([_Reads.reach]), and the events a page returned past the limit
-  /// ([_Reads.pastLimit]).
+  /// page read failed for, how far each source whose pages that loaded
+  /// returned anything read ([_Reads.reach]), and the events a page
+  /// returned past the limit ([_Reads.pastLimit]).
   Future<
     ({
       List<NostrEvent> events,
       Set<int> failed,
-      Map<int, _Cursor?> reach,
+      Map<int, _Cursor> reach,
       Set<String> pastLimit,
     })
   >
@@ -843,7 +836,7 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
     const maxPages = 3;
     final found = <NostrEvent>[];
     final failed = <int>{};
-    final reach = <int, _Cursor?>{};
+    final reach = <int, _Cursor>{};
     final pastLimit = <String>{};
     for (final (index, filter) in filters.indexed) {
       if (fetched.failed.contains(index)) continue;
@@ -863,7 +856,20 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
         return kept;
       }
 
+      // How far the relay read: the last row a page that loaded returned
+      // for this filter. The relay limits a read before its exact tag check
+      // drops rows, so even a short page proves nothing past its last row.
+      void cover(List<NostrEvent> page) {
+        for (final event in page.reversed) {
+          if (_relayReturns(filter, event.kind, event.tags)) {
+            reach[index] = (createdAt: event.createdAt, id: event.id);
+            return;
+          }
+        }
+      }
+
       var page = window(fetched.events);
+      cover(page);
       var visible = page.where((e) => !isQuietAgentMessage(e.tags)).length;
       for (var i = 0; i < maxPages; i++) {
         if (page.length < filter.limit || visible >= filter.limit) break;
@@ -884,19 +890,13 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
           break;
         }
         page = window(next.events);
+        cover(page);
         final shown = page.where((e) => !isQuietAgentMessage(e.tags)).toList();
         final kept = shown.take(filter.limit - visible).toList();
         pastLimit.addAll(shown.skip(kept.length).map((event) => event.id));
         found.addAll(kept);
         visible += kept.length;
       }
-      // A short page read to the end, and a full one stopped at its last
-      // event, as when the page read after it failed. A page the limit cut
-      // short still read to its end: what it returned past the limit is
-      // live, and what it didn't return is gone.
-      reach[index] = page.length < filter.limit
-          ? null
-          : (createdAt: page.last.createdAt, id: page.last.id);
     }
     return (events: found, failed: failed, reach: reach, pastLimit: pastLimit);
   }
@@ -908,20 +908,44 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
         return time != 0 ? time : a.id.compareTo(b.id);
       });
 
-  /// Whether the relay would return [event] for [filter]. As on the relay, a
-  /// workflow message's owner attribution matches no `#p` ([tagsAddress]).
+  /// Whether the pager counts [event] in [filter]'s window: its kinds and
+  /// exact tag values. This only rebuilds the window to page from; what a
+  /// read proves comes from [_relayReturns].
   static bool _matchesFilter(NostrFilter filter, NostrEvent event) {
     if (!filter.kinds.contains(event.kind)) return false;
     for (final MapEntry(:key, :value) in filter.tags.entries) {
       final name = key.startsWith('#') ? key.substring(1) : key;
-      if (name == 'p') {
-        if (!value.any((pubkey) => tagsAddress(event.tags, pubkey))) {
-          return false;
-        }
-        continue;
-      }
       if (!event.tags.any(
         (tag) => tag.length > 1 && tag[0] == name && value.contains(tag[1]),
+      )) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  /// Whether the relay delivers an event of [kind] with [tags] for [filter]:
+  /// an exact, case-sensitive match of each tag value, where a workflow
+  /// message's owner attribution, `["p", <owner>, "", "owner"]` beside
+  /// `["buzz:workflow", "true"]`, matches no `#p`, as the relay's
+  /// `filters_match` decides.
+  static bool _relayReturns(
+    NostrFilter filter,
+    int kind,
+    List<List<String>> tags,
+  ) {
+    if (!filter.kinds.contains(kind)) return false;
+    final workflow = tags.any(
+      (tag) => tag.length == 2 && tag[0] == 'buzz:workflow' && tag[1] == 'true',
+    );
+    for (final MapEntry(:key, :value) in filter.tags.entries) {
+      final name = key.startsWith('#') ? key.substring(1) : key;
+      if (!tags.any(
+        (tag) =>
+            tag.length > 1 &&
+            tag[0] == name &&
+            value.contains(tag[1]) &&
+            !(workflow && name == 'p' && tag.length > 3 && tag[3] == 'owner'),
       )) {
         return false;
       }
@@ -1005,16 +1029,14 @@ typedef _Cursor = ({int createdAt, String id});
 
 /// How a feed's sources read, by index in [ActivityNotifier._fetch]'s
 /// filters: those that failed, on their first page or a later one; how far
-/// each whose first page loaded read, null when it read to the end, else
-/// the raw cursor where its last page ends; the events a page returned past
-/// its source's limit, which are live though not shown; each source's
-/// limit; and the DM channels the DM source read.
+/// each read, the last row its pages that loaded returned for it, absent
+/// when they returned none; the events a page returned past its source's
+/// limit, which are live though not shown; and the filters themselves.
 typedef _Reads = ({
   Set<int> failed,
-  Map<int, _Cursor?> reach,
+  Map<int, _Cursor> reach,
   Set<String> pastLimit,
-  List<int> limits,
-  Set<String> dmChannels,
+  List<NostrFilter> filters,
 });
 
 extension on _Cursor {

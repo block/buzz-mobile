@@ -19,7 +19,6 @@ import 'package:buzz/features/channels/channels_provider.dart';
 import 'package:buzz/features/channels/thread_follows/thread_follows_provider.dart';
 import 'package:buzz/shared/extensions/quiet_agent_scopes.dart';
 import 'package:buzz/shared/mentions/agent_identity_provider.dart';
-import 'package:buzz/shared/mentions/mention_tags.dart';
 import 'package:buzz/shared/profile/user_cache_provider.dart';
 import 'package:buzz/shared/profile/user_profile.dart';
 import 'package:buzz/shared/read_state/read_state_provider.dart';
@@ -247,17 +246,22 @@ class _RecordingSessionNotifier extends RelaySessionNotifier {
   /// The relay stops returning [id], as after an approval is acted on.
   void unseed(String id) => _history.removeWhere((event) => event.id == id);
 
-  /// The newest [NostrFilter.limit] matches, as a relay returns them.
+  /// The newest [NostrFilter.limit] matches, as a relay returns them: it
+  /// selects them by channel UUID or by the mention index, both of which
+  /// ignore case, and only then drops what its exact check refuses.
   List<NostrEvent> _window(NostrFilter filter) =>
-      (_history.where((event) => _matches(filter, event)).toList()
+      (_history.where((event) => _matches(filter, event, select: true)).toList()
             ..sort((a, b) {
               final time = b.createdAt.compareTo(a.createdAt);
               return time != 0 ? time : a.id.compareTo(b.id);
             }))
           .take(filter.limit)
+          .where((event) => _matches(filter, event))
           .toList();
 
-  bool _matches(NostrFilter filter, NostrEvent event) {
+  /// Whether the relay delivers [event] for [filter], or with [select],
+  /// whether its database counts [event] in the limit.
+  bool _matches(NostrFilter filter, NostrEvent event, {bool select = false}) {
     if (!filter.kinds.contains(event.kind)) return false;
     final until = filter.until;
     if (until != null && event.createdAt > until) return false;
@@ -272,15 +276,23 @@ class _RecordingSessionNotifier extends RelaySessionNotifier {
           ? entry.key.substring(1)
           : entry.key;
       // As on the relay, a workflow's owner attribution addresses no one.
-      if (tagName == 'p') {
-        if (!entry.value.any((key) => tagsAddress(event.tags, key))) {
-          return false;
-        }
-        continue;
-      }
+      final workflow = event.tags.any(
+        (tag) =>
+            tag.length == 2 && tag[0] == 'buzz:workflow' && tag[1] == 'true',
+      );
+      String fold(String value) => select && (tagName == 'p' || tagName == 'h')
+          ? value.toLowerCase()
+          : value;
+      final values = entry.value.map(fold).toSet();
       final matchesTag = event.tags.any(
         (tag) =>
-            tag.length > 1 && tag[0] == tagName && entry.value.contains(tag[1]),
+            tag.length > 1 &&
+            tag[0] == tagName &&
+            values.contains(fold(tag[1])) &&
+            !(workflow &&
+                tagName == 'p' &&
+                tag.length > 3 &&
+                tag[3] == 'owner'),
       );
       if (!matchesTag) return false;
     }
@@ -1344,14 +1356,18 @@ void main() {
     }
 
     /// A container whose feed was read once, and stays listened to.
-    Future<ProviderContainer> start(_RecordingSessionNotifier session) async {
+    Future<ProviderContainer> start(
+      _RecordingSessionNotifier session, {
+      List<String> dms = const ['dm-1'],
+    }) async {
       final container = ProviderContainer(
         overrides: [
           relayConfigProvider.overrideWith(_FixedRelayConfigNotifier.new),
           myPubkeyProvider.overrideWithValue('me_pk'),
           relaySessionProvider.overrideWith(() => session),
           channelsProvider.overrideWith(
-            () => _FixedChannelsNotifier([_dmChannel('dm-1')]),
+            () =>
+                _FixedChannelsNotifier([for (final dm in dms) _dmChannel(dm)]),
           ),
         ],
       );
@@ -1455,17 +1471,18 @@ void main() {
     });
 
     test('a DM read that fails brings back no deleted mention the mention '
-        'read reached', () async {
+        'read returned an older row than', () async {
       final session = _RecordingSessionNotifier()
         ..seed(message('dm', 100, channel: 'dm-1'))
-        ..seed(message('dm-plain', 90, channel: 'dm-1', mention: false));
+        ..seed(message('dm-plain', 90, channel: 'dm-1', mention: false))
+        ..seed(message('note', 80, channel: 'channel-1'));
       final container = await start(session);
       var feed = container.read(activityProvider).requireValue;
-      expect(feed.mentions.map((item) => item.id), ['dm']);
+      expect(feed.mentions.map((item) => item.id), ['dm', 'note']);
 
       // The DM mention is deleted with no live deletion seen, and the DM
-      // read fails: the mention read read to its end without it, so it's
-      // gone, while the plain DM only the DM read supplies stays.
+      // read fails: the mention read returned an older row without it, so
+      // it's gone, while the plain DM only the DM read supplies stays.
       session
         ..unseed('dm')
         ..failDmHistory = true;
@@ -1474,9 +1491,69 @@ void main() {
         await pumpEventQueue();
         feed = container.read(activityProvider).requireValue;
         expect(feed.complete, isFalse);
-        expect(feed.mentions, isEmpty);
+        expect(feed.mentions.map((item) => item.id), ['note']);
         expect(feed.activity.map((item) => item.id), ['dm-plain']);
       }
+    });
+
+    test('a mention read that fails keeps a live DM mention past the last row '
+        'a short DM page returned', () async {
+      // The relay selects the DM page's 30 rows by channel UUID, then drops
+      // the one whose `h` differs in case: 29 rows that look the same
+      // whether the older mention in DM A is live or deleted.
+      final session = _RecordingSessionNotifier()
+        ..seed(message('dm-a', 100, channel: 'dm-a'));
+      for (var i = 0; i < 30; i++) {
+        session.seed(
+          message(
+            'dm-b-$i',
+            200 + i,
+            channel: i == 0 ? 'DM-B' : 'dm-b',
+            mention: false,
+          ),
+        );
+      }
+      final container = await start(session, dms: ['dm-a', 'dm-b']);
+      var feed = container.read(activityProvider).requireValue;
+      expect(feed.mentions.map((item) => item.id), ['dm-a']);
+
+      session
+        ..failNextQueryRelay = true
+        ..failNextMentionFetch = true;
+      feed = await refresh(container);
+      expect(feed.complete, isFalse);
+      expect(feed.activity, hasLength(29));
+      expect(feed.mentions.map((item) => item.id), ['dm-a']);
+    });
+
+    test('a DM read that fails keeps a live DM whose only recipient tag '
+        'differs in case', () async {
+      // The Inbox shows the DM as a mention, but the mention read, matching
+      // `#p` exactly, never returns it: only the DM read does.
+      final session = _RecordingSessionNotifier()
+        ..seed(
+          NostrEvent(
+            id: 'dm-upper',
+            pubkey: 'agent_pk',
+            createdAt: 1_700_000_100,
+            kind: 9,
+            tags: const [
+              ['p', 'ME_PK'],
+              ['h', 'dm-1'],
+            ],
+            content: 'hi',
+            sig: '',
+          ),
+        )
+        ..seed(message('note', 50, channel: 'channel-1'));
+      final container = await start(session);
+      var feed = container.read(activityProvider).requireValue;
+      expect(feed.mentions.map((item) => item.id), ['dm-upper', 'note']);
+
+      session.failDmHistory = true;
+      feed = await refresh(container);
+      expect(feed.complete, isFalse);
+      expect(feed.mentions.map((item) => item.id), ['dm-upper', 'note']);
     });
 
     test('a DM read that fails brings back no deleted mention the mention '
@@ -1588,38 +1665,20 @@ void main() {
       }
     });
 
-    test('a workflow message that only names the reader as owner does not '
-        'fill the mention window', () async {
-      // The relay returns no owner attribution for `#p`, so the mention read
-      // returns 49 rows and reads to the end. Counting the DM's workflow
-      // message as a mention would make that window look full and stop
-      // short of the deleted DM mention, which the failed DM read then
-      // brought back.
+    test('the mention pager counts a workflow DM that names the reader as '
+        'owner, as before, and reads no extra page for it', () async {
+      // The relay's mention page holds 49 mentions and a quiet 50th; a newer
+      // workflow DM that only names the reader as owner comes with the DM
+      // read. The pager's window takes it in place of the quiet one, as it
+      // always has, so it reads no page past the window.
       final session = _RecordingSessionNotifier()
-        ..seed(message('dm', 50, channel: 'dm-1'));
-      for (var i = 0; i < 49; i++) {
-        session.seed(message('channel-$i', 200 + i, channel: 'channel-1'));
-      }
-      for (var i = 0; i < 28; i++) {
-        session.seed(
-          message('dm-plain-$i', 100 + i, channel: 'dm-1', mention: false),
-        );
-      }
-      session
-        ..seed(
-          message(
-            'dm-quiet',
-            130,
-            channel: 'dm-1',
-            mention: false,
-            quiet: true,
-          ),
-        )
+        ..seed(message('older', 100, channel: 'channel-1'))
+        ..seed(message('quiet', 150, channel: 'channel-1', quiet: true))
         ..seed(
           NostrEvent(
             id: 'dm-workflow',
             pubkey: 'agent_pk',
-            createdAt: 1_700_000_131,
+            createdAt: 1_700_000_300,
             kind: 9,
             tags: const [
               ['p', 'me_pk', '', 'owner'],
@@ -1630,24 +1689,14 @@ void main() {
             sig: '',
           ),
         );
-      final container = await start(session);
-      var feed = container.read(activityProvider).requireValue;
-      expect(feed.mentions, hasLength(50));
-      expect(feed.mentions.last.id, 'dm');
-
-      // The DM mention is deleted, and the DM read's refill page fails.
-      session
-        ..unseed('dm')
-        ..failPages = true;
-      feed = await refresh(container);
-      expect(feed.complete, isFalse);
+      for (var i = 0; i < 49; i++) {
+        session.seed(message('channel-$i', 200 + i, channel: 'channel-1'));
+      }
+      final feed = await load(session);
+      expect(session.queries, hasLength(1));
+      expect(session.histories, isEmpty);
       expect(feed.mentions, hasLength(49));
-      expect(feed.mentions.map((item) => item.id), isNot(contains('dm')));
-      expect(
-        feed.activity.map((item) => item.id),
-        contains('dm-workflow'),
-        reason: 'the workflow message is DM traffic, not a mention',
-      );
+      expect(feed.activity.map((item) => item.id), ['dm-workflow']);
     });
 
     test('a DM read that fails keeps its mentions past what the mention read '
@@ -1718,6 +1767,7 @@ void main() {
         () async {
           final session = _RecordingSessionNotifier()
             ..seed(message('dm-old', 200, channel: 'dm-1'))
+            ..seed(message('dm-plain', 150, channel: 'dm-1', mention: false))
             ..seed(message('person', 100, channel: 'channel-1'));
           final container = await start(session);
           expect(
@@ -1730,7 +1780,8 @@ void main() {
           );
 
           // The DM mention is deleted with no live deletion seen; the batch
-          // and the mention read's fallback fail, and the DM read loads.
+          // and the mention read's fallback fail, and the DM read loads an
+          // older row without it.
           session.unseed('dm-old');
           if (newer) session.seed(message('dm-new', 300, channel: 'dm-1'));
           session
@@ -1742,6 +1793,7 @@ void main() {
             if (newer) 'dm-new',
             'person',
           ]);
+          expect(feed.activity.map((item) => item.id), ['dm-plain']);
         },
       );
     }
