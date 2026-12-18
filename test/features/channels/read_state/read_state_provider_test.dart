@@ -33,6 +33,7 @@ void main() {
 
   Future<ReadStateNotifier> pumpNotifier({
     bool refuseLive = false,
+    bool readyOnSubscribe = true,
     Map<String, Object> Function(String pubkey)? stored,
   }) async {
     final keys = nostr.Keys.generate();
@@ -46,7 +47,10 @@ void main() {
         savedPrefsProvider.overrideWithValue(prefs),
         relayConfigProvider.overrideWith(() => config),
         relaySessionProvider.overrideWith(
-          () => _FakeRelaySession(refuseLive: refuseLive),
+          () => _FakeRelaySession(
+            refuseLive: refuseLive,
+            readyOnSubscribe: readyOnSubscribe,
+          ),
         ),
         activeCommunityProvider.overrideWith((ref) async => null),
         appLifecycleProvider.overrideWith(_FakeAppLifecycle.new),
@@ -496,10 +500,29 @@ void main() {
   );
 
   test(
+    'an HTTP snapshot before the first live ready cannot release marks',
+    () async {
+      await pumpNotifier(readyOnSubscribe: false);
+      expect(session.fetchCount, greaterThan(0));
+      expect(container.read(nipRsSettledProvider), isFalse);
+      final snapshot = Completer<List<NostrEvent>>();
+      session.pending.add(snapshot);
+      session._open.single(RelaySubscriptionStatus.ready);
+      await flushMicrotasks();
+      expect(session.pending, isEmpty);
+      expect(container.read(nipRsSettledProvider), isFalse);
+      snapshot.complete([]);
+      await flushMicrotasks();
+      expect(container.read(nipRsSettledProvider), isTrue);
+    },
+  );
+
+  test(
     'terminal live closure requires a new subscription and snapshot',
     () async {
       await pumpNotifier();
       expect(container.read(nipRsSettledProvider), isTrue);
+      session.readyOnSubscribe = false;
       session.closeLive!('closed');
       expect(container.read(nipRsSettledProvider), isFalse);
       session.setStatus(SessionStatus.disconnected);
@@ -782,7 +805,8 @@ class _SessionRebuild extends Notifier<int> {
 Future<void>? _subscribeGate;
 
 class _FakeRelaySession extends RelaySessionNotifier {
-  _FakeRelaySession({this.refuseLive = false});
+  _FakeRelaySession({this.refuseLive = false, this.readyOnSubscribe = true});
+  bool readyOnSubscribe;
   final bool refuseLive;
   final pending = <Completer<List<NostrEvent>>>[];
   void Function(String)? closeLive;
@@ -877,6 +901,7 @@ class _FakeRelaySession extends RelaySessionNotifier {
     }
     final unsubscribe = await subscribe(filter, onEvent, onClosed: onClosed);
     _open.add(onStatusChanged);
+    if (readyOnSubscribe) onStatusChanged(RelaySubscriptionStatus.ready);
     closeLive = (reason) {
       _open.remove(onStatusChanged);
       unsubscribe();

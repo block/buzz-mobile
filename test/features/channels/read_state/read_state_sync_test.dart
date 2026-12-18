@@ -317,6 +317,7 @@ class _MemoryRelay extends RelaySessionNotifier {
   }) async {
     final unsubscribe = await subscribe(filter, onEvent, onClosed: onClosed);
     _statusListeners.add(onStatusChanged);
+    onStatusChanged(RelaySubscriptionStatus.ready);
     return () {
       _statusListeners.remove(onStatusChanged);
       unsubscribe();
