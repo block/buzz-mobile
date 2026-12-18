@@ -382,9 +382,9 @@ class ForumChannelPostsNotifier extends Notifier<ForumChannelPosts> {
       // show in its place.
       textUnknown: winner != null || textWasUnknown,
       // A deletion that arrives during a lookup may name the edit the
-      // relay has already chosen. Once the ids no longer fit, or one may
-      // have come and gone unseen, the lookup is given up, and the text
-      // stays unknown.
+      // relay has already chosen. Once the ids that may be an edit's no
+      // longer fit, or one may have come and gone unseen, the lookup is
+      // given up, and the text stays unknown.
       lookup:
           lookup != null &&
               deletions.complete &&
@@ -401,9 +401,11 @@ class ForumChannelPostsNotifier extends Notifier<ForumChannelPosts> {
   /// card shows and no established edit takes its place. Tracks at most one
   /// current lookup for each retained post. A superseded response is
   /// discarded. Evicting a post or superseding its lookup leaves the
-  /// request already sent in flight. If new deletion targets would exceed
-  /// the lookup's tracking limit, the forum discards the response and the
-  /// text stays unavailable. The forum sends no automatic retries. If the
+  /// request already sent in flight. If new deletion targets that may be
+  /// an edit's would exceed the lookup's tracking limit, the forum discards
+  /// the response and the text stays unavailable. A target the channel
+  /// identified as a non-edit event, such as a reaction, does not count:
+  /// see [_Deletions.arrived]. The forum sends no automatic retries. If the
   /// lookup cannot establish the text, the card stays unavailable until the
   /// channel supplies an established edit that the edit rules accept. A
   /// response that names an edit which a deletion is known to name,
@@ -545,14 +547,10 @@ class ForumChannelPostsNotifier extends Notifier<ForumChannelPosts> {
 }
 
 /// What one publish knows of deletions: the ids the channel's deletion
-/// events name, the channel's record, and what has arrived since the
-/// publish before.
+/// events name, the channel's record, and which ids that may be an edit's
+/// deletions have named since the publish before.
 class _Deletions {
-  _Deletions(this.named, this._evidence, {required _Deletions? since})
-    : arrived = {
-        ...named.difference(since?.named ?? const {}),
-        ..._evidence.deletedIds.skip(since?._evidence.deletedIds.length ?? 0),
-      } {
+  _Deletions(this.named, this._evidence, {required _Deletions? since}) {
     // The channel counts each id that its record had no room for, and
     // lists those its deletion events still name. If every one counted
     // since the publish before is newly among them, none came and went
@@ -562,25 +560,34 @@ class _Deletions {
     final unrecorded =
         _evidence.unrecordedDeletions -
         (since?._evidence.unrecordedDeletions ?? 0);
-    final seen = _evidence.unrecordedIds.where(
-      (id) => !(since?.named.contains(id) ?? false),
-    );
+    final seen = _evidence.unrecordedIds
+        .where((id) => !(since?.named.contains(id) ?? false))
+        .toList();
     complete = unrecorded == seen.length;
+    arrived = {
+      ..._evidence.deletedIds.skip(since?._evidence.deletedIds.length ?? 0),
+      ...seen,
+    };
   }
 
-  /// The ids the channel's deletion events name at this publish.
+  /// The ids the channel's deletion events name at this publish, whatever
+  /// they are the ids of. A post that one of them names leaves the list.
   final Set<String> named;
 
   /// The channel's record of deletions and of the edits it holds.
   final ChannelEditEvidence _evidence;
 
-  /// The ids that deletions are known to name now and were not at the
-  /// publish before.
-  final Set<String> arrived;
+  /// The ids that may be an edit's which deletions are known to name now
+  /// and were not at the publish before: those the channel has added to
+  /// its record since, and those it had no room for that its deletion
+  /// events newly name. The channel decides which ids may be an edit's: see
+  /// [ChannelEditEvidence]. An id it knew for an event that is not an edit,
+  /// such as a reaction, is not among them.
+  late final Set<String> arrived;
 
-  /// Whether [arrived] is known to hold every id a deletion has named
-  /// since the publish before. It always is until the channel's record of
-  /// deletions is full.
+  /// Whether [arrived] is known to hold every id that may be an edit's
+  /// which a deletion has named since the publish before. It always is
+  /// until the channel's record of deletions is full.
   late final bool complete;
 
   /// Whether a deletion is known to name [id].
@@ -659,9 +666,11 @@ class _EditLookup {
   final EditRank rank;
 
   /// The id of the edit whose deletion started the lookup, and the ids
-  /// that deletion events have named since. Such an id can be an edit the
-  /// forum has never held, which is why the ids are recorded and not
-  /// matched to a post.
+  /// that may be an edit's which deletion events have named since: see
+  /// [_Deletions.arrived]. Such an id can be an edit the forum has never
+  /// held, which is why the ids are recorded and not matched to a post. An
+  /// id the channel knew for an event that is not an edit, such as a
+  /// reaction, is not recorded and takes none of the room.
   ///
   /// Bound: at most [_lookupDeletionLimit] ids.
   final Set<String> _deleted;
@@ -669,8 +678,9 @@ class _EditLookup {
   /// Whether a deletion named [editId] at the start of the lookup or since.
   bool names(String editId) => _deleted.contains(editId);
 
-  /// Records [arrived], the ids that deletion events newly name. Returns
-  /// false, and records none, when they do not fit within the bound.
+  /// Records [arrived], the ids that may be an edit's which deletion
+  /// events newly name. Returns false, and records none, when they do not
+  /// fit within the bound.
   bool record(Set<String> arrived) {
     if (arrived.isEmpty) return true;
     final added = arrived.where((id) => !_deleted.contains(id)).length;
