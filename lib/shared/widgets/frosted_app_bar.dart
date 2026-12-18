@@ -668,11 +668,7 @@ class FrostedAppBar extends StatelessWidget {
                   left: insetNativeBar ? railInsets.left : 0,
                   right: insetNativeBar ? railInsets.right : 0,
                   height: barHeight,
-                  child: _namedBar(
-                    nativeBar,
-                    centerExpandedTitle && extra > 0 ? null : nativeBar.title,
-                    native: true,
-                  ),
+                  child: nativeBar,
                 ),
                 if (centerExpandedTitle && extra > 0)
                   Positioned(
