@@ -69,6 +69,9 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
   Timer? _readerMentionsRetry;
   int _readerMentionsAttempts = 0;
   final List<NostrEvent> _pendingReaderMentions = [];
+  final Map<String, NostrEvent> _liveReaderMentions = {};
+  Timer? _readerMentionsCheck;
+  int _readerMentionsCheckedAt = 0;
   bool _readerMentionsFlushScheduled = false;
   final List<void Function()> _unsubscribeDms = [];
   final List<void Function()> _unsubscribeHiddenDms = [];
@@ -120,6 +123,7 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
     if (_dmResurfaceScope != currentScope) {
       _dmResurfaceScope = currentScope;
       _pendingDmResurfaceRetry.clear();
+      _liveReaderMentions.clear();
     }
     _clearLiveSubscriptions();
     ref.onDispose(() {
@@ -155,6 +159,8 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
     if (myPk == null || generation != _subscriptionGeneration) return;
 
     final session = ref.read(relaySessionProvider.notifier);
+    // On its own: neither waits for, nor is skipped by, the requests below.
+    unawaited(_startReaderMentions(session, generation, myPk, since));
     try {
       final unsubscribeAddressed = await session.subscribe(
         NostrFilter(
@@ -172,8 +178,6 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
         return;
       }
       _unsubscribeAddressed = unsubscribeAddressed;
-      await _subscribeReaderMentions(session, generation, myPk, since);
-      if (generation != _subscriptionGeneration) return;
 
       final channels =
           ref.read(channelsProvider).asData?.value ?? const <Channel>[];
@@ -658,7 +662,13 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
       ),
       'mention',
     );
-    add(readerRead.events.where(isFromOther), 'mention');
+    add(
+      [
+        ...readerRead.events,
+        ..._liveReaderMentions.values.where((event) => !dropped(event)),
+      ].where(isFromOther),
+      'mention',
+    );
     add(
       events.where(
         (event) =>

@@ -11,6 +11,14 @@ const _readerMentionKinds = [9, 40002, 1, 45001, 45003];
 /// carries one: thirty days, Activity's page of recent mentions.
 const _readerMentionsLookBack = Duration(days: 30);
 
+/// How often, in the foreground, the mentions filter's history is read again
+/// for what live delivery may have dropped without a CLOSED (NIP-LM asks for
+/// a periodic read and names no interval).
+const _readerMentionsCheckEvery = Duration(minutes: 2);
+
+/// Most live mentions Activity keeps until a history read returns them.
+const _maxLiveReaderMentions = 50;
+
 /// The mentions of the reader, its groups' included, where the relay
 /// advertises `live_mentions.reader_groups`: one history read beside the
 /// feed's own sources and one live subscription. Without the descriptor
@@ -48,8 +56,88 @@ extension _ActivityReaderMentions on ActivityNotifier {
     ];
     if (generation == _subscriptionGeneration) {
       ref.read(readerMentionsProvider.notifier).add(events);
+      // What this read returned it owns from now on (a later deletion
+      // drops it); a live mention it missed, read from a lagging replica,
+      // stays.
+      if (read.failed.isEmpty) {
+        for (final event in read.events) {
+          _liveReaderMentions.remove(event.id);
+        }
+      }
     }
     return (events: events, failed: read.failed.isNotEmpty);
+  }
+
+  /// Follows the mentions of [myPk] live ([_subscribeReaderMentions]), and
+  /// reads their history again every [_readerMentionsCheckEvery] while the app
+  /// is in the foreground and connected ([_checkReaderMentions]): NIP-LM lets
+  /// the relay drop a live mention without a CLOSED. The check stops in the
+  /// background and with this generation.
+  Future<void> _startReaderMentions(
+    RelaySessionNotifier session,
+    int generation,
+    String myPk,
+    int since,
+  ) async {
+    if (ref.read(readerGroupMentionsProvider) == null ||
+        generation != _subscriptionGeneration) {
+      return;
+    }
+    _readerMentionsCheckedAt = since;
+    void arm() {
+      _readerMentionsCheck?.cancel();
+      _readerMentionsCheck = Timer.periodic(
+        _readerMentionsCheckEvery,
+        (_) => unawaited(_checkReaderMentions(session, generation, myPk)),
+      );
+    }
+
+    if (ref.read(appForegroundProvider)) arm();
+    ref.listen(appForegroundProvider, (_, foreground) {
+      if (generation != _subscriptionGeneration) return;
+      if (foreground) {
+        arm();
+      } else {
+        _readerMentionsCheck?.cancel();
+        _readerMentionsCheck = null;
+      }
+    });
+    await _subscribeReaderMentions(session, generation, myPk, since);
+  }
+
+  /// One read of the mentions filter since the last check (a minute of
+  /// overlap), at most 50 events. Those not yet known are taken as if live.
+  Future<void> _checkReaderMentions(
+    RelaySessionNotifier session,
+    int generation,
+    String myPk,
+  ) async {
+    final reader = ref.read(readerGroupMentionsProvider);
+    if (reader == null ||
+        generation != _subscriptionGeneration ||
+        !ref.read(appForegroundProvider) ||
+        ref.read(relaySessionProvider).status != SessionStatus.connected) {
+      return;
+    }
+    final startedAt = clock.now().millisecondsSinceEpoch ~/ 1000;
+    final filter = reader.filter(
+      myPk,
+      kinds: _readerMentionKinds,
+      limit: 50,
+      since: _readerMentionsCheckedAt - 60,
+    );
+    if (filter.kinds.isEmpty) return;
+    try {
+      final events = await session.queryRelay([filter]);
+      if (generation != _subscriptionGeneration) return;
+      _readerMentionsCheckedAt = startedAt;
+      final known = ref.read(readerMentionsProvider);
+      for (final event in events) {
+        if (!known.contains(event.id)) _handleReaderMention(event, generation);
+      }
+    } catch (error) {
+      debugPrint('[ActivityNotifier] mentions check failed: $error');
+    }
   }
 
   /// Follows the mentions of [myPk] live with the relay's filter: events that
@@ -145,6 +233,14 @@ extension _ActivityReaderMentions on ActivityNotifier {
       final events = List.of(_pendingReaderMentions);
       _pendingReaderMentions.clear();
       ref.read(readerMentionsProvider.notifier).add(events);
+      // Kept for Activity until a history read returns them, so a stale or
+      // failed read cannot hide one from a channel the reader is not in.
+      for (final event in events) {
+        _liveReaderMentions[event.id] = event;
+      }
+      while (_liveReaderMentions.length > _maxLiveReaderMentions) {
+        _liveReaderMentions.remove(_liveReaderMentions.keys.first);
+      }
       _scheduleLiveRefresh(generation);
     });
   }
@@ -156,5 +252,7 @@ extension _ActivityReaderMentions on ActivityNotifier {
     _readerMentionsRetry = null;
     _readerMentionsAttempts = 0;
     _pendingReaderMentions.clear();
+    _readerMentionsCheck?.cancel();
+    _readerMentionsCheck = null;
   }
 }
