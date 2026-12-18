@@ -4,6 +4,7 @@ const _landingHighlightOpacity = 0.12;
 
 class _ThreadMessage extends HookConsumerWidget {
   final TimelineMessage message;
+  final bool latest;
   final Map<String, String> channelNames;
   final String channelId;
   final String? currentPubkey;
@@ -26,6 +27,7 @@ class _ThreadMessage extends HookConsumerWidget {
 
   const _ThreadMessage({
     required this.message,
+    required this.latest,
     required this.channelNames,
     required this.channelId,
     required this.currentPubkey,
@@ -213,7 +215,7 @@ class _ThreadMessage extends HookConsumerWidget {
                       : (showAvatar ? Grid.quarter : Grid.quarter / 2),
                 ),
                 child: MessageFooterLayout(
-                  animateSize: true,
+                  animateSize: !isDetailsMessage(message.tags),
                   overlap: message.reactions.isNotEmpty ? Grid.xs : 0,
                   footer: (isThreadHead || message.reactions.isNotEmpty)
                       ? Align(
@@ -345,6 +347,13 @@ class _ThreadMessage extends HookConsumerWidget {
                                       channelId: channelId,
                                       child: MessageContent(
                                         key: swipeContentKey,
+                                        detailsId: message.id,
+                                        openDetails:
+                                            latest &&
+                                            currentPubkey != null &&
+                                            profile?.ownerPubkey
+                                                    ?.toLowerCase() ==
+                                                currentPubkey?.toLowerCase(),
                                         content: message.content,
                                         edited: message.edited,
                                         bubble: true,

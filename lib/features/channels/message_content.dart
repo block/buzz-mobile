@@ -18,6 +18,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/rendering.dart';
+import 'package:flutter/physics.dart';
 import 'package:flutter_hooks/flutter_hooks.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:gpt_markdown/gpt_markdown.dart';
@@ -29,6 +30,7 @@ import 'package:url_launcher/url_launcher.dart';
 
 import '../../shared/clipboard_utils.dart';
 import '../../shared/widgets/media_loading_placeholder.dart';
+import '../../shared/widgets/reduce_motion.dart';
 import '../../shared/widgets/modal_presentation.dart';
 import '../../shared/widgets/sheet_action_section.dart';
 import '../../shared/mentions/mention_bindings.dart';
@@ -66,6 +68,7 @@ import 'message_media_avatar.dart';
 import 'message_media_geometry.dart';
 import 'voice_note_attachment.dart';
 
+part 'message_content/details.dart';
 part 'message_content/media_carousel.dart';
 part 'message_content/mention_markdown.dart';
 part 'message_content/media_stack.dart';
@@ -126,6 +129,8 @@ final _authCallbackScheme = Uri.parse(BrowserAuth.callback).scheme;
 /// and media-aware markdown images/videos.
 class MessageContent extends HookConsumerWidget {
   final String content;
+  final String? detailsId;
+  final bool openDetails;
 
   /// Paint conversation text bubbles while keeping attachments on the page.
   final bool bubble;
@@ -217,6 +222,8 @@ class MessageContent extends HookConsumerWidget {
   const MessageContent({
     super.key,
     required this.content,
+    this.detailsId,
+    this.openDetails = false,
     this.bubble = false,
     this.additionalTextWidth = 0,
     this.ownMessage = false,
@@ -246,6 +253,78 @@ class MessageContent extends HookConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    // Qualified mentions later in a message can disambiguate or invalidate
+    // an alias in its opening. Resolve once, before splitting the Markdown.
+    final signedMentionPubkeys = loadMentionProfiles(ref, tags, mentionNames);
+    final (resolvedMentionNames, mentionBindings) = _resolveTaggedMentions(
+      ref,
+      content,
+      mentionNames,
+      signedMentionPubkeys,
+    );
+    Widget body(String source, {bool details = false, bool last = true}) =>
+        HookConsumer(
+          builder: (context, ref, _) => _body(
+            context,
+            ref,
+            source,
+            signedMentionPubkeys,
+            resolvedMentionNames,
+            mentionBindings,
+            details: details,
+            last: last,
+          ),
+        );
+    final id = detailsId;
+    if (id != null && bubble && isDetailsMessage(tags)) {
+      return ConstrainedBox(
+        constraints: BoxConstraints(
+          maxWidth:
+              MediaQuery.sizeOf(context).width * messageTextMaxWidthFraction +
+              additionalTextWidth,
+        ),
+        child: MessageReplyDragTarget(
+          child: LocalSendBubbleSurface(
+            color: ownMessage
+                ? ChatColors.of(context).outgoing
+                : receivedMessageSurface(context.colors.brightness),
+            shape: const _MessageBubbleShape(),
+            child: Padding(
+              padding: EdgeInsets.symmetric(
+                horizontal: messageBubbleHorizontalInset,
+                vertical: messageBubbleVerticalInset,
+              ),
+              child: _DetailsBody(
+                ink: ownMessage
+                    ? ChatColors.of(context).foreground
+                    : context.colors.onSurface,
+                key: ValueKey(id),
+                id: id,
+                content: content,
+                initiallyOpen: openDetails,
+                style: baseStyle ?? chatBodyTextStyle,
+                builder: (source, {required last}) =>
+                    body(source, details: true, last: last),
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+    return body(content);
+  }
+
+  Widget _body(
+    BuildContext context,
+    WidgetRef ref,
+    String content,
+    Set<String> signedMentionPubkeys,
+    Map<String, String> resolvedMentionNames,
+    Map<String, Set<String>> mentionBindings, {
+    bool details = false,
+    bool last = true,
+  }) {
+    final edited = this.edited && last;
     final markdownTheme = GptMarkdownTheme.of(context);
     final resolvedChatColors = ChatColors.of(context);
     // The fallback palette is newly allocated; keep the nested theme stable so
@@ -290,13 +369,6 @@ class MessageContent extends HookConsumerWidget {
                   color: context.colors.onSurface,
                 ))
             ?.copyWith(color: _onOutgoingBubble ? ownTextColor : null);
-    final signedMentionPubkeys = loadMentionProfiles(ref, tags, mentionNames);
-    final (resolvedMentionNames, mentionBindings) = _resolveTaggedMentions(
-      ref,
-      content,
-      mentionNames,
-      signedMentionPubkeys,
-    );
     final resolvedAgentMentionPubkeys = {
       ...agentMentionPubkeys.map((pubkey) => pubkey.toLowerCase()),
     };
@@ -432,7 +504,7 @@ class MessageContent extends HookConsumerWidget {
 
     final inlinePatterns = _useMessageInlinePatterns(
       ownBubble: _onOutgoingBubble,
-      content: content,
+      content: this.content,
       finalContent: finalContent,
       mentionNames: resolvedMentionNames,
       mentionLabels: mentionLabels,
@@ -567,6 +639,8 @@ class MessageContent extends HookConsumerWidget {
                       child: renderMarkdown(segment.text),
                     ),
                   )
+                else if (details)
+                  themedBody(segment.text, last: index == segments.length - 1)
                 else
                   Padding(
                     key: ValueKey('message-text-bubble-$index'),

@@ -2,6 +2,7 @@ part of '../channel_detail_page.dart';
 
 class _MessageBubble extends HookConsumerWidget {
   final TimelineMessage message;
+  final bool latest;
   final bool showAuthor;
   final bool typingHandoff;
   final bool showAvatar;
@@ -20,6 +21,7 @@ class _MessageBubble extends HookConsumerWidget {
 
   const _MessageBubble({
     required this.message,
+    required this.latest,
     required this.showAuthor,
     this.typingHandoff = false,
     this.showAvatar = true,
@@ -186,7 +188,7 @@ class _MessageBubble extends HookConsumerWidget {
                     : (showAvatar ? Grid.quarter : Grid.quarter / 2),
               ),
               child: MessageFooterLayout(
-                animateSize: true,
+                animateSize: !isDetailsMessage(message.tags),
                 overlap: message.reactions.isNotEmpty ? Grid.xs : 0,
                 footer: message.reactions.isNotEmpty || replyFooter != null
                     ? Align(
@@ -345,6 +347,13 @@ class _MessageBubble extends HookConsumerWidget {
                                       channelId: currentChannelId,
                                       child: MessageContent(
                                         key: swipeContentKey,
+                                        detailsId: message.id,
+                                        openDetails:
+                                            latest &&
+                                            currentPubkey != null &&
+                                            profile?.ownerPubkey
+                                                    ?.toLowerCase() ==
+                                                currentPubkey?.toLowerCase(),
                                         content: message.content,
                                         edited: message.edited,
                                         bubble: true,
