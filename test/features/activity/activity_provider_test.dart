@@ -2893,6 +2893,17 @@ void main() {
         expect(feed.activity, hasLength(25), reason: 'round $round');
         expect(feed.activity.last.id, plain(5), reason: 'round $round');
       }
+
+      // With the mentions deleted and the DM read still down, all 30 plain
+      // DMs fit again, the oldest included.
+      for (var i = 0; i < 5; i++) {
+        session.unseed('dm-mention-$i');
+      }
+      final feed = await refresh(container);
+      expect(feed.complete, isFalse);
+      expect(feed.mentions, isEmpty);
+      expect(feed.activity, hasLength(30));
+      expect(feed.activity.last.id, plain(0));
     });
 
     test('an approval or agent-activity read that fails keeps its own rows, '

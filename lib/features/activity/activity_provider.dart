@@ -62,6 +62,9 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
   /// The rows main would have kept, for each partial feed ([_keepFailed]).
   final _mainKept = Expando<List<FeedItem>>();
 
+  /// Rows each partial feed left out only for a source's limit.
+  final _limited = Expando<List<FeedItem>>();
+
   /// The category main keeps when each source fails, by filter index.
   static const _sourceCategories = [
     'mention',
@@ -715,20 +718,17 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
         classifier.isQuiet(event, channelType: channelTypes[event.channelId]);
   }
 
-  /// [next], with [shown]'s rows that a source which failed to load in
-  /// [next] would still have returned. A row [next] loaded is kept as loaded.
-  /// Main's set decides first: a failed source's category counts the rows
-  /// main kept ([_mainKept], else those shown) past its failed page's
-  /// cursor, up to as many as it kept or loaded, and keeps those shown.
-  /// What each read proves corrects that set both ways. A row main keeps is
-  /// gone when a read that would return it surely read past it
-  /// ([_Reads.sure]). A row main drops is kept when a failed source would
-  /// return it and no read that would return it, failed or not, could have
-  /// read that far ([_Reads.far]). A row a page returned past the limit is
-  /// live as far as that read knows ([_Reads.pastLimit]). A failed source
-  /// keeps no more of its rows than its limit allows, counting what [next]
-  /// loaded. A row the channel list saw deleted fills no place, since the
-  /// Inbox hides it. The result reports the read incomplete.
+  /// [next], with the rows [shown] had (or left out only for a limit,
+  /// [_limited]) that a source which failed in [next] would still return; a
+  /// row [next] loaded is kept as loaded. Main's set decides first: a failed
+  /// source's category counts the rows main kept ([_mainKept], else those
+  /// shown) past its failed page's cursor, up to as many as it kept or
+  /// loaded. Proof corrects it both ways: a main row is gone when a read
+  /// that returns it surely read past it ([_Reads.sure]); another is kept
+  /// when a failed source returns it and no read that returns it could have
+  /// read that far ([_Reads.far]). A page's rows past its limit are live
+  /// ([_Reads.pastLimit]). A failed source keeps no more rows than its limit,
+  /// counting [next]'s; a row seen deleted fills no place. It is incomplete.
   HomeFeedResponse _keepFailed(HomeFeedResponse shown, HomeFeedResponse next) {
     final reads = _reads[next];
     if (next.complete || reads == null) return next;
@@ -768,17 +768,17 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
     }
 
     final missed = [
-      for (final item in shown.all)
+      for (final item in [...shown.all, ...?_limited[shown]])
         if (!loadedIds.contains(item.id) && keeps(item)) item,
     ];
     final channels = ref.read(channelsProvider.notifier);
+    bool deleted(FeedItem item) =>
+        channels.isUnreadDeleted(item.id, channelId: item.channelId);
     final keptIds = <String>{};
     for (final source in reads.failed.keys) {
       final window = [
         for (final item in [...next.all, ...missed])
-          if (supplies(source, item) &&
-              !channels.isUnreadDeleted(item.id, channelId: item.channelId))
-            item,
+          if (supplies(source, item) && !deleted(item)) item,
       ]..sort(_feedOrder);
       keptIds.addAll([
         for (final item in window.take(reads.filters[source].limit))
@@ -806,6 +806,10 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
     _mainKept[kept] = [
       ...next.all,
       ...base.where((item) => mainIds.contains(item.id)),
+    ];
+    _limited[kept] = [
+      for (final item in missed)
+        if (!rows.contains(item) && !deleted(item)) item,
     ];
     return kept;
   }
@@ -1143,16 +1147,13 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
   }
 }
 
-/// A relay history cursor: a page ends at this event, and the next one starts
-/// after it, as `until` with `before_id` does.
+/// A relay history cursor: a page ends at this event (`until`, `before_id`).
 typedef _Cursor = ({int createdAt, String id});
 
-/// How a feed's sources read, by index in [ActivityNotifier._fetch]'s
-/// filters: those that failed, with the cursor the failed page started from
-/// (null for a first page); how far each surely read, to the oldest row it
-/// surely returned; how far each could have read, to the last row of a full
-/// page it surely returned (null for its end); the rows each returned past
-/// its limit, live as far as that read knows; and the filters.
+/// How a feed's sources read, by filter index: those that failed, from the
+/// cursor of the failed page (null for a first); how far each surely read,
+/// to its oldest sure row; how far each could have read, to the last row of
+/// a full sure page (null for its end); rows past its limit; the filters.
 typedef _Reads = ({
   Map<int, _Cursor?> failed,
   Map<int, _Cursor> sure,
@@ -1161,9 +1162,8 @@ typedef _Reads = ({
   List<NostrFilter> filters,
 });
 
-/// A history read's events, the filters (by index) it failed for, and each
-/// filter's own events when it came over the websocket fallback (null over
-/// HTTP, which returns one batch).
+/// A history read's events, the filters it failed for, and each filter's own
+/// events over the websocket fallback (null over HTTP's one batch).
 typedef _Fetched = ({
   List<NostrEvent> events,
   Set<int> failed,
