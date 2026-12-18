@@ -803,7 +803,7 @@ class CommunityListNotifier extends AsyncNotifier<List<Community>> {
     String id, {
     required List<BuzzPushSubscription> subscriptions,
     List<BuzzPushSubscription>? leased,
-    String? eligibilityInstallationId,
+    String? groupsInstallationId,
     required int generation,
   }) => _serializePushMutation(() async {
     final storage = ref.read(communityStorageProvider);
@@ -829,7 +829,7 @@ class CommunityListNotifier extends AsyncNotifier<List<Community>> {
         // (the desired set) never has.
         subscriptions: leased ?? subscriptions,
         generation: generation,
-        eligibilityInstallationId: eligibilityInstallationId,
+        groupsInstallationId: groupsInstallationId,
       ),
     );
     await storage.save(updated);
