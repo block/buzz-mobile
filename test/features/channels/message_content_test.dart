@@ -1460,6 +1460,64 @@ void main() {
         expect(allText, isNot(contains('(https://example.com)')));
       });
 
+      for (final preview in [false, true]) {
+        testWidgets('relay navigation from ${preview ? 'preview' : 'message'}', (
+          tester,
+        ) async {
+          const channel = '580ca78b-9dae-46f3-8854-bd671853ba32';
+          final id = 'a' * 64;
+          final root = 'b' * 64;
+          const origin = 'https://relay.example:8443';
+          const path = '/open/channel/$channel';
+          final message =
+              '$origin/open/message?channel=$channel&id=$id&thread=$root';
+          const foreign = 'https://relay.example$path';
+          final malformed = '$message&id=$root';
+          final content =
+              '[reply]($message) $origin$path [other]($foreign) [invalid]($malformed)';
+          final launcher = _FakeUrlLauncher();
+          String? opened;
+          void onChannel(String id) => opened = id;
+          final widget = preview
+              ? MessagePreview(
+                  content: content,
+                  openLinks: true,
+                  maxLines: 5,
+                  onChannelTap: onChannel,
+                )
+              : MessageContent(content: content, onChannelTap: onChannel);
+          await tester.pumpWidget(
+            _testable(
+              widget,
+              overrides: [
+                relayConfigProvider.overrideWith(
+                  () => _FixedRelayConfig(
+                    const RelayConfig(baseUrl: 'wss://relay.example:8443'),
+                  ),
+                ),
+              ],
+            ),
+          );
+          final container = ProviderScope.containerOf(
+            tester.element(find.byWidget(widget)),
+          );
+          for (final label in ['other', 'invalid', '$origin$path', 'reply']) {
+            await tester.tapAt(linkCenter(tester, label));
+            await tester.pump();
+          }
+          expect(launcher.launched, [foreign, malformed]);
+          expect(opened, channel);
+          expect(
+            container.read(pendingDeepLinkProvider),
+            MessageDeepLink(
+              channelId: channel,
+              messageId: id,
+              threadRootId: root,
+            ),
+          );
+        });
+      }
+
       testWidgets('renders and routes a buzz message link', (tester) async {
         const url =
             'buzz://message?channel=580ca78b-9dae-46f3-8854-bd671853ba32&id=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb&thread=dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd';
