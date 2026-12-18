@@ -14,6 +14,7 @@ import 'package:buzz/shared/channels/channel_list_snapshot.dart';
 import 'package:buzz/shared/home/home_feed_snapshot_storage.dart';
 import 'package:buzz/shared/relay/channel_window.dart';
 import 'package:buzz/shared/read_state/read_state_format.dart';
+import 'package:flutter/rendering.dart' show RenderParagraph;
 import 'package:flutter/semantics.dart';
 import 'package:buzz/shared/widgets/skeleton.dart';
 import 'package:buzz/shared/widgets/ios_navigation_bar.dart';
@@ -371,6 +372,10 @@ Future<void> _scrollToCard(WidgetTester tester, String section) async {
   }
   await Scrollable.ensureVisible(tester.element(card), alignment: .12);
 }
+
+final _previewLayout = find.byWidgetPredicate(
+  (widget) => widget.runtimeType.toString() == '_PreviewLayout',
+);
 
 void main() {
   testWidgets(
@@ -1312,6 +1317,7 @@ void main() {
   testWidgets('A long Home card expands and collapses in place', (
     tester,
   ) async {
+    final semantics = tester.ensureSemantics();
     await tester.binding.setSurfaceSize(const Size(500, 1200));
     addTearDown(() => tester.binding.setSurfaceSize(null));
     await _openHome(
@@ -1322,14 +1328,38 @@ void main() {
         'Second',
         '[Help](mailto:help@example.org)',
         '[Info](mailto:info@example.org)',
-        ...List.filled(86, 'Long message line'),
+        'Long message line',
+        '[Docs](mailto:docs@example.org)',
+        ...List.filled(84, 'Long message line'),
       ].join('\n'),
     );
+    // A link below the fourth line stays out of reach until expanded.
+    bool docsHidden() => find.semantics
+        .byLabel('Docs')
+        .evaluate()
+        .single
+        .getSemanticsData()
+        .flagsCollection
+        .isHidden;
+
+    expect(docsHidden(), isTrue);
     final more = find.text('See more');
     expect(more, findsOneWidget);
     final card = find.byKey(const ValueKey('mention'));
     final cardElement = tester.element(card);
     final collapsedHeight = tester.getSize(card).height;
+    const lines = 4 * 21.0; // Four chat lines.
+    const limit = lines + 48; // Plus the button row.
+    final preview = find.ancestor(of: more, matching: _previewLayout).first;
+    expect(tester.getSize(preview).height, closeTo(limit, 1));
+    final previewBox = tester.renderObject<RenderBox>(preview);
+    // The last line fades into the card.
+    expect(
+      previewBox,
+      paints
+        ..clipRect(rect: Offset.zero & Size(previewBox.size.width, lines))
+        ..rect(rect: Rect.fromLTWH(0, lines - 21, previewBox.size.width, 21)),
+    );
     // Exercise both a visible link and one underneath the last-line fade.
     for (final label in ['Help', 'Info']) {
       await tester.tapAt(linkCenter(tester, label));
@@ -1343,6 +1373,8 @@ void main() {
       expect(more, findsOneWidget);
     }
     final button = find.ancestor(of: more, matching: find.byType(TextButton));
+    expect(tester.getSize(button).height, 48);
+    expect(tester.getBottomLeft(button).dy, tester.getBottomLeft(preview).dy);
     expect(
       tester.getTopLeft(button).dy -
           tester.getTopLeft(findLinkParagraph('Help')).dy,
@@ -1367,6 +1399,20 @@ void main() {
     expect(more, findsNothing);
     expect(cardElement.size!.height, greaterThan(collapsedHeight));
     final less = find.text('Show less');
+    expect(docsHidden(), isFalse);
+    final lessButton = find.ancestor(
+      of: less,
+      matching: find.byType(TextButton),
+    );
+    expect(tester.getSize(lessButton).height, 48);
+    expect(
+      tester.getBottomLeft(lessButton).dy,
+      tester
+          .getBottomLeft(
+            find.ancestor(of: less, matching: _previewLayout).first,
+          )
+          .dy,
+    );
     await Scrollable.ensureVisible(tester.element(less), alignment: 0.5);
     await tester.pumpAndSettle();
     await tester.tap(less);
@@ -1374,8 +1420,669 @@ void main() {
     expect(less, findsNothing);
     expect(more, findsOneWidget);
     expect(cardElement.size!.height, collapsedHeight);
+    expect(tester.getSize(preview).height, closeTo(limit, 1));
+    expect(docsHidden(), isTrue);
     expect(find.byType(CatchUpPage), findsOneWidget);
+    semantics.dispose();
   });
+
+  // Keyboard paths around a clipped Home card: a collapsed, overflowing
+  // message is out of traversal, and its button is the way in.
+  const reduceMotion = FakeAccessibilityFeatures(reduceMotion: true);
+  const noAnimations = FakeAccessibilityFeatures(disableAnimations: true);
+  const defaults = FakeAccessibilityFeatures();
+  const phone = Size(390, 844);
+  const tablet = Size(820, 1180);
+  ({
+    String name,
+    TargetPlatform platform,
+    String path,
+    Size size,
+    List<String> body,
+    FakeAccessibilityFeatures? features,
+    FakeAccessibilityFeatures? turnedTo,
+  })
+  row(
+    String name,
+    TargetPlatform platform,
+    String path, {
+    Size size = const Size(500, 700),
+    int lines = 6,
+    List<String>? code,
+    FakeAccessibilityFeatures? features,
+    FakeAccessibilityFeatures? turnedTo,
+  }) => (
+    name: name,
+    platform: platform,
+    path: path,
+    size: size,
+    body: [
+      ...List.filled(lines, 'Long message line'),
+      '```',
+      ...(code ?? ['final copied = true;']),
+      '```',
+    ],
+    features: features,
+    turnedTo: turnedTo,
+  );
+  for (final r in [
+    row('Tab, Shift+Tab, expand and collapse', TargetPlatform.android, 'keys'),
+    row(
+      'Tab, Shift+Tab, expand and collapse with iOS Reduce Motion',
+      TargetPlatform.iOS,
+      'keys',
+      features: reduceMotion,
+    ),
+    for (final platform in [TargetPlatform.android, TargetPlatform.iOS]) ...[
+      row(
+        'one Tab then Enter on a phone',
+        platform,
+        'one tab',
+        size: phone,
+        lines: 45,
+      ),
+      row(
+        'one Tab then Enter on a tablet',
+        platform,
+        'one tab',
+        size: tablet,
+        lines: 90,
+      ),
+    ],
+    // The first frame that shows a clipped card, before any later frame
+    // could rebuild it.
+    for (final platform in [TargetPlatform.android, TargetPlatform.iOS]) ...[
+      row('keys on the first frame', platform, 'mount'),
+      row('keys on the first frame after a remount', platform, 'remount'),
+      row('keys on the first frame of an edit', platform, 'edit', size: tablet),
+    ],
+    // Its padding doesn't scale, so three code lines fit the clip at large
+    // text and overflow it at the default size.
+    row(
+      'a text size change that clips the focused control',
+      TargetPlatform.android,
+      'relayout',
+      lines: 0,
+      code: ['line0', 'line1', 'line2'],
+    ),
+    row(
+      'iOS Reduce Motion turned on',
+      TargetPlatform.iOS,
+      'motion',
+      turnedTo: reduceMotion,
+    ),
+    row(
+      'iOS Reduce Motion turned off',
+      TargetPlatform.iOS,
+      'motion',
+      features: reduceMotion,
+      turnedTo: defaults,
+    ),
+    row(
+      'animations turned off',
+      TargetPlatform.android,
+      'motion',
+      turnedTo: noAnimations,
+    ),
+    row(
+      'animations turned back on',
+      TargetPlatform.android,
+      'motion',
+      features: noAnimations,
+      turnedTo: defaults,
+    ),
+  ]) {
+    testWidgets('A clipped Home card keeps keyboard focus visible: '
+        '${r.name}', (tester) async {
+      if (r.features case final features?) {
+        tester.platformDispatcher.accessibilityFeaturesTestValue = features;
+      }
+      addTearDown(
+        tester.platformDispatcher.clearAccessibilityFeaturesTestValue,
+      );
+      if (r.path == 'relayout') {
+        tester.platformDispatcher.textScaleFactorTestValue = 2;
+      }
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = r.size;
+      addTearDown(tester.view.reset);
+      final copies = <String>[];
+      final messenger = tester.binding.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+        if (call.method == 'Clipboard.setData') {
+          copies.add((call.arguments as Map)['text'] as String);
+        }
+        return null;
+      });
+      addTearDown(
+        () => messenger.setMockMethodCallHandler(SystemChannels.platform, null),
+      );
+      final text = r.body.join('\n');
+      final live = ValueNotifier(inboxRows(text));
+      addTearDown(live.dispose);
+      final edited = 'c' * 64;
+      final relay = _SummaryRelay(1);
+      await _openHome(
+        tester,
+        viewer: r.path == 'edit' ? 'observer' : author,
+        mentionBody: text,
+        settle: r.path != 'mount',
+        liveInbox: r.path == 'remount' ? live : null,
+        relay: r.path == 'edit' ? relay : null,
+        inbox: r.path == 'edit'
+            ? buildInboxItems([
+                FeedItem(
+                  id: edited,
+                  kind: 9,
+                  pubkey: author,
+                  createdAt: 99,
+                  channelId: 'mobile',
+                  channelName: 'mobile',
+                  content: 'Original',
+                  tags: [
+                    ['h', 'mobile'],
+                  ],
+                  category: 'mention',
+                ),
+              ])
+            : null,
+        history: [
+          if (r.path == 'motion')
+            NostrEvent(
+              id: 'reaction-mention',
+              pubkey: author,
+              createdAt: 110,
+              kind: EventKind.reaction,
+              tags: [
+                ['e', 'mention'],
+              ],
+              content: '🌱',
+              sig: '',
+            ),
+        ],
+      );
+      final card = find.byKey(ValueKey(r.path == 'edit' ? edited : 'mention'));
+      final copy = find.descendant(
+        of: card,
+        matching: find.byTooltip('Copy code'),
+      );
+      final more = find.descendant(of: card, matching: find.text('See more'));
+      final less = find.descendant(
+        of: card,
+        matching: find.ancestor(
+          of: find.text('Show less'),
+          matching: find.byType(TextButton),
+        ),
+      );
+      late final position = tester
+          .state<ScrollableState>(
+            find.ancestor(of: card, matching: find.byType(Scrollable)).first,
+          )
+          .position;
+      bool copyFocused() {
+        final focused = FocusManager.instance.primaryFocus?.context;
+        if (focused == null) return false;
+        var found = false;
+        focused.visitAncestorElements((element) {
+          final widget = element.widget;
+          found = widget is Tooltip && widget.message == 'Copy code';
+          return !found;
+        });
+        return found;
+      }
+
+      String? tooltipFocused() => FocusManager.instance.primaryFocus?.context
+          ?.findAncestorWidgetOfExactType<Tooltip>()
+          ?.message;
+
+      Future<void> firstFrame() async {
+        for (var frame = 0; copy.evaluate().isEmpty; frame++) {
+          expect(frame, lessThan(20), reason: 'the card never showed');
+          await tester.pump();
+        }
+        expect(more, findsOneWidget);
+      }
+
+      bool buttonFocused(String label) {
+        final button = FocusManager.instance.primaryFocus?.context
+            ?.findAncestorWidgetOfExactType<TextButton>();
+        return (button?.child as Text?)?.data == label;
+      }
+
+      Future<void> shiftTab() async {
+        await tester.sendKeyDownEvent(LogicalKeyboardKey.shift);
+        await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+        await tester.sendKeyUpEvent(LogicalKeyboardKey.shift);
+        await tester.pumpAndSettle();
+      }
+
+      switch (r.path) {
+        case 'keys':
+          // Collapsed, Tab reaches See more without landing on Copy, and
+          // Shift+Tab from it leaves the message too.
+          for (var step = 0; !buttonFocused('See more'); step++) {
+            expect(step, lessThan(100), reason: 'Tab never reached See more');
+            await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+            await tester.pump();
+            expect(copyFocused(), isFalse);
+          }
+          await shiftTab();
+          expect(copyFocused(), isFalse);
+          expect(buttonFocused('See more'), isFalse);
+          await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+          await tester.pumpAndSettle();
+          expect(buttonFocused('See more'), isTrue);
+          // Expanding keeps focus on the button and leaves the list where
+          // it is.
+          final offset = position.pixels;
+          await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+          await tester.pumpAndSettle();
+          expect(more, findsNothing);
+          expect(buttonFocused('Show less'), isTrue);
+          expect(position.pixels, offset);
+          // Expanded, Copy sits just above the button and on screen.
+          await shiftTab();
+          expect(copyFocused(), isTrue);
+          expect(copy.hitTestable(), findsOneWidget);
+          expect(
+            tester.getBottomLeft(copy).dy,
+            lessThanOrEqualTo(tester.getTopLeft(less).dy),
+          );
+          // Collapsing with a tap takes focus off the control it hides.
+          await tester.tap(less);
+          await tester.pumpAndSettle();
+          expect(more, findsOneWidget);
+          expect(copyFocused(), isFalse);
+        case 'one tab':
+          // The first Tab lands on See more, not on the clipped Copy, and
+          // Enter expands the card before the animation could finish.
+          await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+          await tester.pump();
+          for (var frame = 0; frame < 9; frame++) {
+            await tester.pump(const Duration(milliseconds: 16));
+          }
+          expect(buttonFocused('See more'), isTrue);
+          await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+          await tester.pumpAndSettle();
+          expect(less, findsOneWidget);
+        case 'relayout':
+          expect(more, findsNothing);
+          for (var step = 0; !copyFocused(); step++) {
+            expect(step, lessThan(100), reason: 'Tab never reached Copy');
+            await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+            await tester.pump();
+          }
+          // Smaller text clips the message, which takes it out of traversal.
+          tester.platformDispatcher.textScaleFactorTestValue = 1;
+          await tester.pump();
+          await tester.pump();
+          expect(more, findsOneWidget);
+          expect(copyFocused(), isFalse);
+        case 'mount' || 'remount':
+          // Keys pressed before another frame never reach the clipped Copy.
+          if (r.path == 'remount') {
+            live.value = [
+              for (final row in inboxRows(text))
+                if (row.id != 'mention') row,
+            ];
+            await tester.pumpAndSettle();
+            expect(copy, findsNothing);
+            live.value = inboxRows(text);
+          }
+          await firstFrame();
+          await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+          await tester.idle();
+          await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+          await tester.idle();
+          expect(copyFocused(), isFalse);
+        case 'edit':
+          for (var step = 0; tooltipFocused() != 'React with emoji'; step++) {
+            expect(step, lessThan(20), reason: 'Tab never reached React');
+            await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+            await tester.pumpAndSettle();
+          }
+          relay.deliver(
+            'mobile',
+            NostrEvent(
+              id: 'e' * 64,
+              pubkey: author,
+              createdAt: 111,
+              kind: EventKind.streamMessageEdit,
+              tags: [
+                ['h', 'mobile'],
+                ['e', edited],
+              ],
+              content: text,
+              sig: '',
+            ),
+          );
+          await firstFrame();
+          expect(tooltipFocused(), 'React with emoji');
+          await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+          await tester.idle();
+          expect(copyFocused(), isFalse);
+          expect(tooltipFocused(), 'React with emoji');
+        case 'motion':
+          // The card stays expanded, keeps focus on its button, and the list
+          // stays put when its size animation comes or goes. The reactions
+          // under it stay too, with any sheet they opened.
+          for (var step = 0; !buttonFocused('See more'); step++) {
+            expect(step, lessThan(100), reason: 'Tab never reached See more');
+            await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+            await tester.pump();
+          }
+          await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+          await tester.pumpAndSettle();
+          final offset = position.pixels;
+          final reactions = tester.element(
+            find.descendant(of: card, matching: find.byType(ReactionRow)),
+          );
+          tester.platformDispatcher.accessibilityFeaturesTestValue =
+              r.turnedTo!;
+          await tester.pumpAndSettle();
+          expect(less, findsOneWidget);
+          expect(buttonFocused('Show less'), isTrue);
+          expect(position.pixels, offset);
+          expect(
+            tester.element(
+              find.descendant(of: card, matching: find.byType(ReactionRow)),
+            ),
+            same(reactions),
+          );
+      }
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      if (r.path == 'edit') {
+        // Enter on React opened the emoji picker.
+        await tester.pump();
+        await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      }
+      await tester.pumpAndSettle();
+      expect(copies, isEmpty);
+      expect(tester.takeException(), isNull);
+    }, variant: TargetPlatformVariant.only(r.platform));
+  }
+
+  for (final (name, features, platform) in [
+    ('default motion', null, TargetPlatform.android),
+    (
+      'disabled animations',
+      const FakeAccessibilityFeatures(disableAnimations: true),
+      TargetPlatform.android,
+    ),
+    (
+      'iOS Reduce Motion',
+      const FakeAccessibilityFeatures(reduceMotion: true),
+      TargetPlatform.iOS,
+    ),
+  ]) {
+    testWidgets('A long Home card has its final height on its first frame '
+        'with $name', (tester) async {
+      if (features != null) {
+        tester.platformDispatcher.accessibilityFeaturesTestValue = features;
+        addTearDown(
+          tester.platformDispatcher.clearAccessibilityFeaturesTestValue,
+        );
+      }
+      await tester.binding.setSurfaceSize(const Size(500, 1200));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      await _openHome(
+        tester,
+        viewer: author,
+        mentionBody: List.filled(6, 'Long message line').join('\n'),
+        settle: false,
+      );
+      final card = find.byKey(const ValueKey('mention'));
+      for (var frame = 0; card.evaluate().isEmpty; frame++) {
+        expect(frame, lessThan(100));
+        await tester.pump();
+      }
+      final first = tester.getSize(card).height;
+      expect(find.text('See more'), findsOneWidget);
+      // The button box and the card match the themed button's settled layout.
+      final button = find.ancestor(
+        of: find.text('See more'),
+        matching: find.byType(TextButton),
+      );
+      final box = tester.getSize(button);
+      final label = tester.getSize(find.text('See more'));
+      expect(box.height, 48);
+      expect(box.width, greaterThanOrEqualTo(48));
+      expect(box.width, moreOrLessEquals(label.width + 32, epsilon: .01));
+      expect(first, 440);
+      await tester.pumpAndSettle();
+      expect(tester.getSize(card).height, first);
+      expect(tester.takeException(), isNull);
+    }, variant: TargetPlatformVariant.only(platform));
+  }
+
+  FeedItem threadReply(String id, String body, {String who = author}) =>
+      FeedItem(
+        id: id,
+        kind: 9,
+        pubkey: who,
+        content: body,
+        createdAt: 100 + int.parse(id.substring(1)),
+        channelId: 'mobile',
+        channelName: 'mobile',
+        tags: [
+          ['h', 'mobile'],
+          if (who != author) ['p', author],
+          ['e', root, '', 'reply'],
+        ],
+        category: 'activity',
+      );
+  Finder replyRow(String id) => find.byKey(ValueKey(('unread-reply', id)));
+  Future<void> openReplies(
+    WidgetTester tester,
+    List<FeedItem> replies, {
+    double width = 390,
+  }) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = Size(width, 1000);
+    addTearDown(tester.view.reset);
+    await _openHome(
+      tester,
+      viewer: 'observer',
+      relay: _SummaryRelay(10),
+      inbox: buildInboxItems(replies),
+    );
+    await _scrollToCard(tester, 'Thread replies');
+    await tester.pumpAndSettle();
+  }
+
+  // Dry layout and intrinsics agree with the laid-out preview around [label].
+  void expectMeasuredSize(WidgetTester tester, Finder label) {
+    final preview = tester.renderObject<RenderBox>(
+      find.ancestor(of: label, matching: _previewLayout).first,
+    );
+    final constraints = preview.constraints;
+    expect(preview.getDryLayout(constraints), preview.size);
+    expect(
+      preview.getMaxIntrinsicHeight(preview.size.width),
+      closeTo(preview.size.height, .01),
+    );
+  }
+
+  // Whether a label paints all of its text inside its button, wrapping only
+  // when [oneLine] is false.
+  void expectLabelFits(
+    WidgetTester tester,
+    Finder label, {
+    bool oneLine = false,
+  }) {
+    final text = tester.renderObject<RenderParagraph>(
+      find.descendant(of: label, matching: find.byType(RichText)),
+    );
+    final widest = oneLine
+        ? text.getMaxIntrinsicWidth(double.infinity)
+        : text.getMinIntrinsicWidth(double.infinity);
+    expect(text.size.width, greaterThanOrEqualTo(widest - 0.01));
+    // Every word lies inside the paragraph, so nothing is clipped. (A space
+    // left at the end of a wrapped line may hang past it.)
+    final words = RegExp(r'\S+').allMatches(text.text.toPlainText());
+    for (final word in words) {
+      for (final box in text.getBoxesForSelection(
+        TextSelection(baseOffset: word.start, extentOffset: word.end),
+      )) {
+        expect(box.left, greaterThanOrEqualTo(-0.01));
+        expect(box.right, lessThanOrEqualTo(text.size.width + 0.01));
+        expect(box.bottom, lessThanOrEqualTo(text.size.height + 0.01));
+      }
+    }
+    expect(
+      text.size.height,
+      greaterThanOrEqualTo(text.getMinIntrinsicHeight(text.size.width) - .01),
+    );
+    if (oneLine) {
+      expect(
+        text.size.height,
+        closeTo(text.getMinIntrinsicHeight(double.infinity), 0.01),
+      );
+    }
+    final button = find.ancestor(of: label, matching: find.byType(TextButton));
+    final bounds = tester.getRect(button);
+    final rect = tester.getRect(label);
+    expect(bounds.left, lessThanOrEqualTo(rect.left + 0.01));
+    expect(bounds.right, greaterThanOrEqualTo(rect.right - 0.01));
+    expect(bounds.top, lessThanOrEqualTo(rect.top + 0.01));
+    expect(bounds.bottom, greaterThanOrEqualTo(rect.bottom - 0.01));
+    expect(bounds.width, greaterThanOrEqualTo(44));
+    expectMeasuredSize(tester, label);
+  }
+
+  testWidgets('A mention in a clipped thread reply keeps its tap', (
+    tester,
+  ) async {
+    const content = 'Attention\nPeople\n@Honey\nFinal note\nOne more';
+    await openReplies(tester, [threadReply('r0', content, who: 'peer')]);
+    final more = find.descendant(
+      of: replyRow('r0'),
+      matching: find.text('See more'),
+    );
+    expect(more, findsOneWidget);
+    final chip = find.descendant(
+      of: replyRow('r0'),
+      matching: find.byType(MessageMentionPill),
+    );
+    await tester.tapAt(tester.getCenter(chip));
+    await tester.pumpAndSettle();
+    final sheet = find.byWidgetPredicate(
+      (widget) => widget.runtimeType.toString() == 'UserProfileSheet',
+    );
+    expect(sheet, findsOneWidget);
+    expect(more, findsOneWidget);
+    await Navigator.of(tester.element(sheet)).maybePop();
+    await tester.pumpAndSettle();
+    await tester.tap(more);
+    await tester.pumpAndSettle();
+    expect(
+      find.descendant(of: replyRow('r0'), matching: find.text('Show less')),
+      findsOneWidget,
+    );
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump(const Duration(seconds: 1));
+  });
+
+  testWidgets('Narrow replies size the expansion label only when needed', (
+    tester,
+  ) async {
+    await openReplies(tester, [
+      threadReply('r0', '1\n2\n3\n4\n5'),
+      threadReply('r1', 'i i i i i'),
+    ]);
+    // This reply wraps past the limit only at its minimum width.
+    final box = tester.renderObject<RenderBox>(
+      find.descendant(of: replyRow('r1'), matching: _previewLayout),
+    );
+    expect(
+      box.getMinIntrinsicWidth(double.infinity),
+      lessThanOrEqualTo(box.getMaxIntrinsicWidth(double.infinity)),
+    );
+    final more = find.descendant(
+      of: replyRow('r0'),
+      matching: find.text('See more'),
+    );
+    expectLabelFits(tester, more, oneLine: true);
+  });
+
+  for (final (name, scale, width, bold) in [
+    ("iOS's largest text size", 53 / 17, 375.0, false),
+    ('text scale 3 on a compact phone', 3.0, 320.0, false),
+    // Text applies Bold Text after resolving its style.
+    ('the default text size with Bold Text', 1.0, 390.0, true),
+  ]) {
+    testWidgets('Expansion labels fit at $name', (tester) async {
+      await tester.runAsync(
+        () => (FontLoader(
+          'Inter',
+        )..addFont(rootBundle.load('assets/fonts/InterVariable.ttf'))).load(),
+      );
+      tester.platformDispatcher.textScaleFactorTestValue = scale;
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+      tester.platformDispatcher.accessibilityFeaturesTestValue =
+          FakeAccessibilityFeatures(boldText: bold);
+      addTearDown(
+        tester.platformDispatcher.clearAccessibilityFeaturesTestValue,
+      );
+      await openReplies(tester, [
+        threadReply('r0', 'A\nB\nC\nD\nE\nF'),
+      ], width: width);
+      expect(tester.takeException(), isNull);
+      final more = find.descendant(
+        of: replyRow('r0'),
+        matching: find.text('See more'),
+      );
+      await Scrollable.ensureVisible(tester.element(more), alignment: .5);
+      await tester.pumpAndSettle();
+      expectLabelFits(tester, more, oneLine: bold);
+      if (bold) {
+        tester.platformDispatcher.accessibilityFeaturesTestValue =
+            const FakeAccessibilityFeatures(boldText: false);
+        await tester.pump();
+        expect(tester.takeException(), isNull);
+        expectLabelFits(tester, more, oneLine: true);
+        await tester.pumpAndSettle();
+      }
+      await tester.tap(more);
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      final less = find.descendant(
+        of: replyRow('r0'),
+        matching: find.text('Show less'),
+      );
+      expectLabelFits(tester, less, oneLine: bold);
+    }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
+  }
+
+  testWidgets('With iOS Reduce Motion, an expanded reply never overlaps the '
+      'next one', (tester) async {
+    final long = List.filled(10, 'Just some ordinary text').join('\n');
+    await openReplies(tester, [
+      threadReply('r0', long),
+      threadReply('r1', 'next', who: 'peer'),
+    ]);
+    // iOS can change just this flag while the feed stays mounted.
+    tester.platformDispatcher.accessibilityFeaturesTestValue =
+        const FakeAccessibilityFeatures(reduceMotion: true);
+    addTearDown(tester.platformDispatcher.clearAccessibilityFeaturesTestValue);
+    await tester.pumpAndSettle();
+    final more = find.descendant(
+      of: replyRow('r0'),
+      matching: find.text('See more'),
+    );
+    await Scrollable.ensureVisible(tester.element(more), alignment: .5);
+    await tester.pumpAndSettle();
+    await tester.tap(more);
+    await tester.pump();
+    expect(tester.takeException(), isNull);
+    expect(
+      tester.getTopLeft(replyRow('r1')).dy,
+      greaterThanOrEqualTo(tester.getBottomLeft(find.text(long)).dy),
+    );
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
 
   testWidgets('mention card renders emphasis and a signed mention chip', (
     tester,
