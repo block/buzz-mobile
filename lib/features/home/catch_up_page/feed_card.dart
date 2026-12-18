@@ -244,6 +244,15 @@ class _FeedCard extends HookConsumerWidget {
         item.section == 'Thread replies' ||
         (item.section == 'Mentions' && !standaloneMention) ||
         (item.section == 'DMs' && item.threadId != null);
+    // Remember only the visible messages and, for threads, the opener.
+    final expansion = useMemoized(
+      () => expandedMessages ?? <String, String>{},
+      [expandedMessages, item.channel.id, item.id, community.baseUrl, viewer],
+    );
+    final anchor = threadCard ? item.replyRootId : item.messageId;
+    expansion.removeWhere(
+      (id, _) => id != anchor && !messages.any((message) => message.id == id),
+    );
     Widget reactionBubble(
       String channelId,
       NostrEvent event,
@@ -500,11 +509,12 @@ class _FeedCard extends HookConsumerWidget {
         ),
         child: _ChannelRecap(
           messages: messages,
+          expansion: expansion,
           showSenderAvatars: groupAvatar,
           exchange: threadCard && item.channelMessages.isNotEmpty
               ? _UnreadThreadExchange(
                   replies: messages,
-                  expansion: expandedMessages,
+                  expansion: expansion,
                   cachedPreview: openOnStack,
                   item: item,
                   avatar: senderAvatar,

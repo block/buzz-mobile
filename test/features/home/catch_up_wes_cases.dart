@@ -125,13 +125,30 @@ void _wesRegressionTests() {
     await _openHome(
       tester,
       inbox: buildInboxItems([
-        for (var i = 0; i < 12; i++)
+        for (var i = 0; i < 13; i++)
           feedMessage(
             'mention-$i',
             List.filled(i % 4 * 5 + 1, 'mention $i').join('\n'),
+            at: 120 - i,
           ),
       ]),
     );
+    // Swiping the first card promotes the next one out of the list.
+    final second = find.byKey(const ValueKey('mention-1'));
+    Finder control(String label) =>
+        find.descendant(of: second, matching: find.text(label));
+    await Scrollable.ensureVisible(
+      tester.element(control('See more')),
+      alignment: .8,
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(control('See more'));
+    await tester.pumpAndSettle();
+    expect(control('Show less'), findsOneWidget);
+    await tester.drag(find.text('mention 0'), const Offset(-340, 0));
+    await tester.pumpAndSettle();
+    expect(find.text('mention 0'), findsNothing);
+    expect(control('Show less'), findsOneWidget);
     await _scrollToCard(tester, 'Solo');
     await tester.pumpAndSettle();
     expect(

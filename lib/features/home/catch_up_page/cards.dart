@@ -114,14 +114,14 @@ class _CardMessage extends ConsumerWidget {
     required this.ink,
     this.tags = const [],
     this.own = false,
-    this.initiallyExpanded = false,
-    this.onExpansionChanged,
+    required this.messageId,
+    required this.expansion,
   });
-  final String text, channelId;
+  final String text, channelId, messageId;
   final Color ink;
   final List<List<String>> tags;
-  final bool own, initiallyExpanded;
-  final ValueChanged<bool>? onExpansionChanged;
+  final bool own;
+  final Map<String, String> expansion;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -183,9 +183,15 @@ class _CardMessage extends ConsumerWidget {
       ),
     );
     return _ExpandableHomeCard(
-      key: ValueKey(text),
-      initiallyExpanded: initiallyExpanded,
-      onExpansionChanged: onExpansionChanged,
+      key: ValueKey((messageId, text)),
+      initiallyExpanded: expansion[messageId] == text,
+      onExpansionChanged: (expanded) {
+        if (expanded) {
+          expansion[messageId] = text;
+        } else {
+          expansion.remove(messageId);
+        }
+      },
       foreground: own ? ink : null,
       color: own
           ? ChatColors.of(context).outgoing
@@ -406,6 +412,7 @@ class _ChannelRecap extends StatelessWidget {
     this.sender,
     this.senderTitle,
     required this.messages,
+    required this.expansion,
     required this.showSenderAvatars,
     required this.reactionBubble,
     this.exchange,
@@ -418,6 +425,7 @@ class _ChannelRecap extends StatelessWidget {
   final Widget? sender, exchange;
   final String? senderTitle;
   final List<NostrEvent> messages;
+  final Map<String, String> expansion;
   final bool showSenderAvatars;
   final _BubbleBuilder reactionBubble;
   final String? source;
@@ -461,6 +469,8 @@ class _ChannelRecap extends StatelessWidget {
         ),
         child: _CardMessage(
           message.content,
+          messageId: event.id,
+          expansion: expansion,
           channelId: item.channel.id,
           tags: message.tags,
           ink: ink,
@@ -535,6 +545,8 @@ class _ChannelRecap extends StatelessWidget {
         else if (sender == null)
           _CardMessage(
             item.message,
+            messageId: item.messageId,
+            expansion: expansion,
             channelId: item.channel.id,
             tags: item.tags,
             ink: ink,
