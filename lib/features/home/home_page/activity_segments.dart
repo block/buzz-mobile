@@ -319,6 +319,17 @@ class _InboxPager extends HookWidget {
   }
 }
 
+class _InboxViewport extends CustomClipper<Rect> {
+  const _InboxViewport(this.insets);
+  final EdgeInsets insets;
+
+  @override
+  Rect getClip(Size size) => insets.deflateRect(Offset.zero & size);
+
+  @override
+  bool shouldReclip(_InboxViewport oldClipper) => insets != oldClipper.insets;
+}
+
 class _InboxSlide extends StatelessWidget {
   const _InboxSlide({
     required this.index,
@@ -346,9 +357,15 @@ class _InboxSlide extends StatelessWidget {
       // Both halves of the stationary tabs need the same canvas while the
       // lists move. Use the same progress for drags, reversals and taps.
       final theme = Theme.of(context);
-      final blendCanvas =
-          DuoToolbarScope.maybeStripOf(context) != null &&
-          theme.brightness == Brightness.light;
+      final hasRail = DuoToolbarScope.maybeStripOf(context) != null;
+      // Keep the rail outside the moving viewport. Each list already pads
+      // its content, so moving by the entire screen would leave a gap.
+      final insets = hasRail && isCompactDuoWindow(context)
+          ? duoContentInsetsOf(context)
+          : EdgeInsets.zero;
+      final viewport = insets.horizontal > 0 ? _InboxViewport(insets) : null;
+      final distance = math.max(1.0, bounds.maxWidth - insets.horizontal);
+      final blendCanvas = hasRail && theme.brightness == Brightness.light;
       final updatesColor = blendCanvas
           ? utilitySurfaceThemeData(theme).scaffoldBackgroundColor
           : null;
@@ -366,7 +383,7 @@ class _InboxSlide extends StatelessWidget {
               : null,
           onHorizontalDragUpdate: enabled
               ? (details) {
-                  progress.value -= sign * details.delta.dx / bounds.maxWidth;
+                  progress.value -= sign * details.delta.dx / distance;
                 }
               : null,
           onHorizontalDragCancel: enabled
@@ -380,7 +397,7 @@ class _InboxSlide extends StatelessWidget {
           onHorizontalDragEnd: enabled
               ? (details) {
                   final velocity = sign * details.velocity.pixelsPerSecond.dx;
-                  final threshold = math.min(.25, 64 / bounds.maxWidth);
+                  final threshold = math.min(.25, 64 / distance);
                   final crossed = activity
                       ? progress.value <= 1 - threshold
                       : progress.value >= threshold;
@@ -392,18 +409,20 @@ class _InboxSlide extends StatelessWidget {
           child: MediaQueryOverride(
             transform: (media) => media.copyWith(gestureSettings: gestures),
             child: ClipRect(
+              clipper: viewport,
               child: AnimatedBuilder(
                 animation: progress,
                 child: InboxPageOffset(
                   progress: progress,
                   index: index,
-                  distance: bounds.maxWidth,
+                  distance: distance,
                   paintsCanvas: blendCanvas,
                   child: child,
                 ),
-                builder: (context, child) => FractionalTranslation(
-                  translation: Offset(sign * (index - progress.value), 0),
+                builder: (context, child) => Transform.translate(
+                  offset: Offset(sign * (index - progress.value) * distance, 0),
                   child: ClipRect(
+                    clipper: viewport,
                     child: ColoredBox(
                       key: ValueKey('inbox-canvas-$index'),
                       color: blendCanvas

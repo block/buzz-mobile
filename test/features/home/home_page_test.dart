@@ -5316,12 +5316,13 @@ void main() {
         closeTo(105, .01),
       );
       if (wide) expect(tester.getRect(detail), chat);
+      final rail = wide ? 0.0 : 76.0;
       if (!dark) {
         final theme = Theme.of(tester.element(find.byType(HomePage)));
         final expected = Color.lerp(
           utilitySurfaceThemeData(theme).scaffoldBackgroundColor,
           theme.colorScheme.surface,
-          1 - 105 / tester.getSize(find.byType(ActivityPage)).width,
+          1 - 105 / (tester.getSize(find.byType(ActivityPage)).width - rail),
         );
         for (final index in [0, 1]) {
           final canvas = find.byKey(ValueKey('inbox-canvas-$index'));
@@ -5363,8 +5364,11 @@ void main() {
       final outgoing = tester.getRect(find.byType(CatchUpPage));
       final incoming = tester.getRect(find.byType(ActivityPage));
       expect(outgoing.width, width);
-      expect(outgoing.right, closeTo(incoming.left, .01));
-      expect(-outgoing.left, closeTo(width * Curves.easeOut.transform(.5), 1));
+      expect(outgoing.right - rail, closeTo(incoming.left, .01));
+      expect(
+        -outgoing.left,
+        closeTo((width - rail) * Curves.easeOut.transform(.5), 1),
+      );
       if (wide) expect(tester.getRect(detail), chat);
       await tester.pump(const Duration(milliseconds: 110));
       expect(tester.getRect(inboxTabs), tabs);
