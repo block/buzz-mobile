@@ -700,7 +700,8 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
   /// [next] would still have returned. A row [next] loaded is kept as loaded.
   /// A row it didn't load is gone when a source that would return it read
   /// that far: one that loaded returned a row at or past its place in relay
-  /// order, and no page returned it past the limit ([_Reads.pastLimit]). So
+  /// order, and none of its own pages returned it past the limit
+  /// ([_Reads.pastLimit]): another read's overflow says nothing of it. So
   /// a DM that mentions the reader and is missing from a DM read that
   /// returned older rows is gone, though the mention read failed, and the
   /// reverse. Otherwise each failed source keeps the rows it would return
@@ -716,11 +717,12 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
     final loadedIds = {for (final item in next.all) item.id};
     bool supplies(int source, FeedItem item) =>
         _supplies(reads.filters[source], item);
-    bool reached(FeedItem item) =>
-        !reads.pastLimit.contains(item.id) &&
-        reads.reach.entries.any(
-          (read) => supplies(read.key, item) && !read.value.precedes(item),
-        );
+    bool reached(FeedItem item) => reads.reach.entries.any(
+      (read) =>
+          supplies(read.key, item) &&
+          !read.value.precedes(item) &&
+          !(reads.pastLimit[read.key]?.contains(item.id) ?? false),
+    );
     final missed = [
       for (final item in shown.all)
         if (!loadedIds.contains(item.id) && !reached(item)) item,
@@ -818,13 +820,13 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
   /// the non-quiet events found on those pages, the sources (by index) a
   /// page read failed for, how far each source whose pages that loaded
   /// returned anything read ([_Reads.reach]), and the events a page
-  /// returned past the limit ([_Reads.pastLimit]).
+  /// returned past its limit, by source ([_Reads.pastLimit]).
   Future<
     ({
       List<NostrEvent> events,
       Set<int> failed,
       Map<int, _Cursor> reach,
-      Set<String> pastLimit,
+      Map<int, Set<String>> pastLimit,
     })
   >
   _refillPastQuiet(
@@ -837,7 +839,7 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
     final found = <NostrEvent>[];
     final failed = <int>{};
     final reach = <int, _Cursor>{};
-    final pastLimit = <String>{};
+    final pastLimit = <int, Set<String>>{};
     for (final (index, filter) in filters.indexed) {
       if (fetched.failed.contains(index)) continue;
       final seen = <String>{};
@@ -893,7 +895,9 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
         cover(page);
         final shown = page.where((e) => !isQuietAgentMessage(e.tags)).toList();
         final kept = shown.take(filter.limit - visible).toList();
-        pastLimit.addAll(shown.skip(kept.length).map((event) => event.id));
+        (pastLimit[index] ??= {}).addAll(
+          shown.skip(kept.length).map((event) => event.id),
+        );
         found.addAll(kept);
         visible += kept.length;
       }
@@ -1030,12 +1034,13 @@ typedef _Cursor = ({int createdAt, String id});
 /// How a feed's sources read, by index in [ActivityNotifier._fetch]'s
 /// filters: those that failed, on their first page or a later one; how far
 /// each read, the last row its pages that loaded returned for it, absent
-/// when they returned none; the events a page returned past its source's
-/// limit, which are live though not shown; and the filters themselves.
+/// when they returned none; the events each source's pages returned past
+/// its limit, which are live though not shown, as far as that read knows;
+/// and the filters themselves.
 typedef _Reads = ({
   Set<int> failed,
   Map<int, _Cursor> reach,
-  Set<String> pastLimit,
+  Map<int, Set<String>> pastLimit,
   List<NostrFilter> filters,
 });
 

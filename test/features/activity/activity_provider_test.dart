@@ -45,6 +45,10 @@ class _RecordingSessionNotifier extends RelaySessionNotifier {
   Completer<void>? pageGate;
   bool failPages = false;
 
+  /// Runs before each page read past a window, on both transports; a throw
+  /// fails that read.
+  void Function(NostrFilter filter)? onPage;
+
   /// Every filter [fetchHistory] was asked for, in order.
   final List<NostrFilter> histories = [];
 
@@ -87,6 +91,7 @@ class _RecordingSessionNotifier extends RelaySessionNotifier {
     Duration timeout = const Duration(seconds: 8),
   }) async {
     histories.add(filter);
+    if (filter.until != null) onPage?.call(filter);
     if (failHistory) throw StateError('relay unavailable');
     if (filter.kinds.any(failKinds.contains)) {
       throw StateError('read for these kinds failed');
@@ -134,6 +139,9 @@ class _RecordingSessionNotifier extends RelaySessionNotifier {
       final page = pageGate;
       if (page != null) await page.future;
       if (failPages) throw StateError('page read failed');
+      for (final filter in filters) {
+        if (filter.until != null) onPage?.call(filter);
+      }
     }
     if (failHistory) throw StateError('relay unavailable');
     if (filters.any((f) => f.kinds.any(failKinds.contains))) {
@@ -1494,6 +1502,74 @@ void main() {
         expect(feed.mentions.map((item) => item.id), ['note']);
         expect(feed.activity.map((item) => item.id), ['dm-plain']);
       }
+    });
+
+    test('a DM read that fails brings back no DM mention its own page read '
+        'past, though the mention read returned it past its limit', () async {
+      final session = _RecordingSessionNotifier()
+        ..seed(message('dm-a', 100, channel: 'dm-a'));
+      final container = await start(session, dms: ['dm-a', 'dm-b']);
+      expect(
+        container
+            .read(activityProvider)
+            .requireValue
+            .mentions
+            .map((item) => item.id),
+        ['dm-a'],
+      );
+
+      // The mention read's first window holds 49 visible mentions and a
+      // quiet one, so it pages on: only the channel mention fits, and the
+      // page returns the DM mention past the limit.
+      for (var i = 0; i < 49; i++) {
+        session.seed(message('channel-$i', 500 + i, channel: 'channel-1'));
+      }
+      session
+        ..seed(message('quiet', 400, channel: 'channel-1', quiet: true))
+        ..seed(message('channel-old', 150, channel: 'channel-1'));
+      // The DM read's first window holds 29 plain messages and a quiet one,
+      // all newer than the DM mention; its next page holds quiet messages
+      // spanning the mention's time.
+      for (var i = 0; i < 29; i++) {
+        session.seed(
+          message('dm-b-$i', 300 + i, channel: 'dm-b', mention: false),
+        );
+      }
+      session.seed(
+        message(
+          'dm-b-quiet',
+          299,
+          channel: 'dm-b',
+          mention: false,
+          quiet: true,
+        ),
+      );
+      for (var i = 0; i < 40; i++) {
+        session.seed(
+          message(
+            'dm-b-old-$i',
+            75 + i,
+            channel: 'dm-b',
+            mention: false,
+            quiet: true,
+          ),
+        );
+      }
+      // The DM mention is deleted after the mention read, before the DM
+      // read's next page; the page after that fails.
+      session.onPage = (filter) {
+        if (!filter.tags.containsKey('#h')) return;
+        if (filter.until == 1_700_000_299) {
+          session.unseed('dm-a');
+        } else {
+          throw StateError('DM page read failed');
+        }
+      };
+      final feed = await refresh(container);
+      expect(feed.complete, isFalse);
+      expect(feed.mentions.map((item) => item.id), isNot(contains('dm-a')));
+      expect(feed.mentions, hasLength(50));
+      expect(feed.activity, hasLength(29));
     });
 
     test('a mention read that fails keeps a live DM mention past the last row '
