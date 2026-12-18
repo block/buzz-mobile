@@ -1010,10 +1010,14 @@ class _MessageList extends HookConsumerWidget {
                 ),
                 itemCount: displayEntries.length + (hasOlderSlot ? 1 : 0),
                 itemBuilder: (context, index) {
-                  if (index >= displayEntries.length &&
-                      olderSlot.value == _OlderSlot.retry) {
+                  if (index >= displayEntries.length) {
+                    if (isLoadingOlder.value ||
+                        olderSlot.value != _OlderSlot.retry) {
+                      return _olderPageSlot(isLoadingOlder.value);
+                    }
                     return _LoadEarlierButton(
                       onPressed: () {
+                        if (isLoadingOlder.value) return;
                         olderSlot.value = null;
                         if (searchHit) releaseInitialMessage();
                         paging.loadEarlier(
@@ -1025,10 +1029,6 @@ class _MessageList extends HookConsumerWidget {
                       },
                     );
                   }
-                  if (index >= displayEntries.length) {
-                    return _olderPageSlot(isLoadingOlder.value);
-                  }
-
                   // Reversed list: index 0 = newest (bottom of screen).
                   final chronIdx = displayEntries.length - 1 - index;
                   final entryGroup = displayEntries[chronIdx];

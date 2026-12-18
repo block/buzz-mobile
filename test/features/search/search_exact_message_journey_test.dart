@@ -787,6 +787,85 @@ void main() {
     expect(find.text('old hit'), findsOneWidget);
     expect(idReads(), 2);
   });
+
+  testWidgets('status bar owns a retry through three older pages', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({});
+    final prefs = await SharedPreferences.getInstance();
+    final relay = FakeRelay();
+    final author = nostr.Keys('1'.padLeft(64, '0'));
+    // Keep one visible row and enough hidden pages to exceed the gesture limit.
+    relay.seed([
+      for (var i = 0; i < 225; i++)
+        relay.sign(
+          author: author,
+          kind: i == 224 ? EventKind.streamMessage : EventKind.jobProgress,
+          content: 'row $i',
+          createdAt: 1751500000 + i,
+          tags: [
+            ['h', _channelId],
+          ],
+        ),
+    ]);
+    int reads() => relay.queries
+        .expand((q) => q)
+        .where((f) => f['top_level'] == true)
+        .length;
+    relay.failQuery(
+      (f) => f['top_level'] == true && f.containsKey('before_id'),
+    );
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          ...relay.overrides,
+          savedPrefsProvider.overrideWithValue(prefs),
+          appLifecycleProvider.overrideWith(_Resumed.new),
+        ],
+        child: MaterialApp(
+          theme: AppTheme.light(),
+          home: ChannelDetailPage(channel: _channel),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final retry = find.text('Load earlier messages');
+    final point = tester.getCenter(retry);
+    final pendingTap = tester
+        .widget<TextButton>(
+          find.ancestor(of: retry, matching: find.byType(TextButton)),
+        )
+        .onPressed!;
+    final spinner = find.byKey(
+      const ValueKey('buzz-loading-indicator-spinner'),
+    );
+    expect(reads(), 2);
+    final first = relay.holdQuery();
+    await tester.binding.defaultBinaryMessenger.handlePlatformMessage(
+      'flutter/status_bar',
+      const JSONMethodCodec().encodeMethodCall(
+        const MethodCall('handleScrollToTop'),
+      ),
+      (_) {},
+    );
+    await tester.pump();
+    expect(spinner, findsOneWidget);
+    expect(retry, findsNothing);
+    await tester.tapAt(point);
+    // A callback captured before the rebuild must not join the same read.
+    pendingTap();
+    expect(reads(), 3);
+    final second = relay.holdQuery();
+    first.complete();
+    await tester.pump();
+    await tester.pump();
+    expect(reads(), 4);
+    expect(spinner, findsOneWidget);
+    second.complete();
+    await tester.pumpAndSettle();
+    expect(reads(), 5);
+    expect(retry.hitTestable(), findsOneWidget);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
 }
 
 class _Resumed extends AppLifecycleNotifier {
