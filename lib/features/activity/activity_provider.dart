@@ -18,6 +18,8 @@ import 'dm_resurface.dart';
 import '../../shared/activity/feed_item.dart';
 import 'inbox_item.dart';
 
+part 'activity_reader_mentions.dart';
+
 typedef DmResurfaceAction = Future<String> Function(List<String> pubkeys);
 
 final dmResurfaceActionProvider = Provider<DmResurfaceAction>(
@@ -56,10 +58,6 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
     46012,
   ];
 
-  /// The feed's mention kinds, which the relay's mentions filter is asked
-  /// for where it takes them (see [ReaderGroupMentionsFilter.filter]).
-  static const _readerMentionKinds = [9, 40002, 1, 45001, 45003];
-
   /// For each incomplete feed this notifier read, the categories of the
   /// sources that failed to load, each with how far its own query read
   /// ([_keepFailed]): the raw relay cursor of its last page that loaded, or
@@ -68,6 +66,8 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
 
   void Function()? _unsubscribeAddressed;
   void Function()? _unsubscribeReaderMentions;
+  Timer? _readerMentionsRetry;
+  int _readerMentionsAttempts = 0;
   final List<void Function()> _unsubscribeDms = [];
   final List<void Function()> _unsubscribeHiddenDms = [];
   Timer? _liveRefreshTimer;
@@ -320,50 +320,6 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
     _scheduleLiveRefresh(generation);
   }
 
-  /// Where the relay advertises `live_mentions.reader_groups`, follows the
-  /// mentions of the reader live with its filter: events that `p`-tag the
-  /// reader, or `g`-tag a group the reader is in, from every channel the
-  /// reader may read. The marked filter is alone in its REQ, as NIP-LM
-  /// requires; the session retries a CLOSED it may retry and replays from
-  /// where it left off, as for every live subscription. Each event is kept as
-  /// a mention ([readerMentionsProvider]) and reads the feed again. Refused,
-  /// it leaves the other live subscriptions as they are.
-  Future<void> _subscribeReaderMentions(
-    RelaySessionNotifier session,
-    int generation,
-    String myPk,
-    int since,
-  ) async {
-    final reader = ref.read(readerGroupMentionsProvider);
-    if (reader == null) return;
-    try {
-      final unsubscribe = await session.subscribe(
-        reader.filter(
-          myPk,
-          kinds: _readerMentionKinds,
-          since: since,
-          limit: min(100, reader.maxHistoryLimit),
-        ),
-        (event) => _handleReaderMention(event, generation),
-      );
-      if (generation != _subscriptionGeneration) {
-        unsubscribe();
-        return;
-      }
-      _unsubscribeReaderMentions = unsubscribe;
-    } catch (error) {
-      if (generation == _subscriptionGeneration) {
-        debugPrint('[ActivityNotifier] mentions subscription failed: $error');
-      }
-    }
-  }
-
-  void _handleReaderMention(NostrEvent event, int generation) {
-    if (generation != _subscriptionGeneration) return;
-    ref.read(readerMentionsProvider.notifier).add([event]);
-    _scheduleLiveRefresh(generation);
-  }
-
   void _handleHiddenDmLiveEvent(NostrEvent event, int generation) {
     if (generation != _subscriptionGeneration) return;
     final myPk = ref.read(myPubkeyProvider);
@@ -535,8 +491,7 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
     _refreshQueued = false;
     _unsubscribeAddressed?.call();
     _unsubscribeAddressed = null;
-    _unsubscribeReaderMentions?.call();
-    _unsubscribeReaderMentions = null;
+    _clearReaderMentions();
     for (final unsubscribe in _unsubscribeDms) {
       unsubscribe();
     }
@@ -646,15 +601,10 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
         isQuietAgentMessage(event.tags) || quiet(event);
     final generation = _subscriptionGeneration;
     // Where the relay reads the mentions of the reader's groups, they are
-    // read too, with its filter, in a request of their own: it must stand
-    // alone in a WebSocket fallback, and everything it returns is a mention,
-    // whatever its tags say. Main's sources stay as they are.
-    final readerFilter = _readerMentionsFilter(myPk);
+    // read too (see [_readReaderMentions]).
     final (fetched, readerRead) = await (
       _queryWithWebSocketFallback(session, filters, generation),
-      readerFilter == null
-          ? Future.value(_noReaderRead)
-          : _queryWithWebSocketFallback(session, [readerFilter], generation),
+      _readReaderMentions(session, myPk, generation, dropped),
     ).wait;
     final refill = await _refillPastQuiet(
       session,
@@ -666,14 +616,6 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
       for (final event in [...fetched.events, ...refill.events])
         if (!dropped(event)) event,
     ];
-
-    final readerMentions = [
-      for (final event in readerRead.events)
-        if (!dropped(event)) event,
-    ];
-    if (generation == _subscriptionGeneration) {
-      ref.read(readerMentionsProvider.notifier).add(readerMentions);
-    }
 
     bool isFromOther(NostrEvent e) =>
         e.pubkey.toLowerCase() != myPk.toLowerCase();
@@ -714,7 +656,7 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
       ),
       'mention',
     );
-    add(readerMentions.where(isFromOther), 'mention');
+    add(readerRead.events.where(isFromOther), 'mention');
     add(
       events.where(
         (event) =>
@@ -753,12 +695,10 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
           if (i.category == 'agent_activity') i,
       ],
       complete:
-          fetched.failed.isEmpty &&
-          refill.failed.isEmpty &&
-          readerRead.failed.isEmpty,
+          fetched.failed.isEmpty && refill.failed.isEmpty && !readerRead.failed,
     );
     _failedCategories[response] = {
-      if (readerRead.failed.isNotEmpty) 'mention': null,
+      if (readerRead.failed) 'mention': null,
       for (final index in fetched.failed) sourceCategories[index]: null,
       for (final MapEntry(key: index, value: cursor) in refill.failed.entries)
         sourceCategories[index]: cursor,
@@ -770,17 +710,6 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
     );
     return response;
   }
-
-  /// The relay's filter for the mentions of [myPk], its groups' included,
-  /// or null where the relay advertises none (or takes none of the kinds).
-  NostrFilter? _readerMentionsFilter(String myPk) {
-    final filter = ref
-        .read(readerGroupMentionsProvider)
-        ?.filter(myPk, kinds: _readerMentionKinds, limit: 50);
-    return filter == null || filter.kinds.isEmpty ? null : filter;
-  }
-
-  static const _noReaderRead = (events: <NostrEvent>[], failed: <int>{});
 
   /// Whether an event is quiet now, by the current classifier.
   bool Function(NostrEvent event) _quietTest() {
