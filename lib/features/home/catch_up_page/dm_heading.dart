@@ -26,11 +26,7 @@ class _DmHeading extends StatelessWidget {
       initial: [fallback],
       equals: listEquals,
       read: (ref) {
-        final peers = dmParticipantDisplayLabels(
-          channel,
-          currentPubkey: ref.watch(myPubkeyProvider),
-          names: ref.watch(identityNameSourcesProvider),
-        );
+        final peers = ref.watch(inboxDmLabelsProvider(channel));
         // A restored card may precede the live directory.
         return peers.isNotEmpty &&
                 formatDmParticipantDisplayName(peers.toSet().toList()) ==

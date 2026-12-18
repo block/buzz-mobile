@@ -87,6 +87,10 @@ class _ConnectingRelay extends RelaySessionNotifier {
 }
 
 class _Profiles extends UserCacheNotifier {
+  void rename(String key, String name) {
+    state = {...state, key: UserProfile(pubkey: key, displayName: name)};
+  }
+
   @override
   Map<String, UserProfile> build() => {
     author: const UserProfile(pubkey: author, displayName: 'Honey'),

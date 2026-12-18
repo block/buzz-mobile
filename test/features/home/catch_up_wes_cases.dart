@@ -253,6 +253,28 @@ void _wesRegressionTests() {
         isFalse,
       );
     }
+    if (count == 5) {
+      final container = ProviderScope.containerOf(
+        tester.element(card),
+        listen: false,
+      );
+      final profiles = container.read(userCacheProvider.notifier) as _Profiles;
+      final before = container.read(catchUpFeedProvider);
+      final labels = inboxDmLabelsProvider(
+        before.firstWhere((entry) => entry.id == 'source:DM').channel,
+      );
+      final originalLabels = container.read(labels);
+      profiles.rename('unrelated', 'Una');
+      await tester.pumpAndSettle();
+      expect(container.read(labels), same(originalLabels));
+      expect(container.read(catchUpFeedProvider), same(before));
+      profiles.rename(author, 'Hazel');
+      await tester.pumpAndSettle();
+      expect(
+        find.descendant(of: card, matching: find.textContaining('Hazel')),
+        findsWidgets,
+      );
+    }
     final cluster = find.byKey(const ValueKey('inbox-dm-avatars'));
     final peers = find.descendant(
       of: cluster,
