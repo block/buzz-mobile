@@ -2383,6 +2383,41 @@ void main() {
       });
     }
 
+    test('over the websocket fallback, mention reads that fail twice bring '
+        'back no deleted DM mention, though the first kept a channel mention '
+        'past main\'s count', () async {
+      final session = _RecordingSessionNotifier()
+        ..seed(message('channel-read', 100, channel: 'channel-1'));
+      final container = await start(session, dms: ['dm-a', 'dm-b']);
+      var feed = container.read(activityProvider).requireValue;
+      expect(feed.mentions.map((item) => item.id), ['channel-read']);
+
+      session
+        ..seed(message('dm-a-gone', 200, channel: 'dm-a'))
+        ..failNextQueryRelay = true
+        ..failNextMentionFetch = true;
+      feed = await refresh(container);
+      expect(feed.complete, isFalse);
+      expect(feed.mentions.map((item) => item.id), [
+        'dm-a-gone',
+        'channel-read',
+      ]);
+
+      // The deletion is missed, and the DM read returns only a newer
+      // mention in another DM.
+      session
+        ..unseed('dm-a-gone')
+        ..seed(message('dm-b-new', 300, channel: 'dm-b'))
+        ..failNextQueryRelay = true
+        ..failNextMentionFetch = true;
+      feed = await refresh(container);
+      expect(feed.complete, isFalse);
+      expect(feed.mentions.map((item) => item.id), [
+        'dm-b-new',
+        'channel-read',
+      ]);
+    });
+
     test('a mention read that fails keeps the mentions main keeps, though the '
         'DM read returned a DM the mention read cannot', () async {
       // The mention read matches `#p` exactly, so it never returns the DM
@@ -2831,6 +2866,39 @@ void main() {
         },
       );
     }
+
+    test('mention reads that keep failing keep main\'s count, so a DM that '
+        'main keeps stays though a deleted one left the list', () async {
+      final session = _RecordingSessionNotifier()
+        ..seed(message('dm-2-read', 300, channel: 'dm-2'))
+        ..seed(message('dm-old', 200, channel: 'dm-1'))
+        ..seed(message('dm-plain', 150, channel: 'dm-1', mention: false));
+      final container = await start(session, dms: ['dm-1', 'dm-2']);
+      var feed = container.read(activityProvider).requireValue;
+      expect(feed.mentions.map((item) => item.id), ['dm-2-read', 'dm-old']);
+
+      session
+        ..unseed('dm-old')
+        ..failNextQueryRelay = true
+        ..failNextMentionFetch = true;
+      feed = await refresh(container);
+      expect(feed.complete, isFalse);
+      expect(feed.mentions.map((item) => item.id), ['dm-2-read']);
+
+      // Thirty newer DMs, one a mention: the DM read returns no row it
+      // showed, so it can't show how far it read.
+      for (var i = 0; i < 30; i++) {
+        session.seed(
+          message('dm-new-$i', 400 + i, channel: 'dm-1', mention: i == 29),
+        );
+      }
+      session
+        ..failNextQueryRelay = true
+        ..failNextMentionFetch = true;
+      feed = await refresh(container);
+      expect(feed.complete, isFalse);
+      expect(feed.mentions.map((item) => item.id), ['dm-new-29', 'dm-2-read']);
+    });
 
     test('a DM read that fails keeps no more DM rows than its own limit, '
         'counting the DM mentions the mention read loads, and the rows that '

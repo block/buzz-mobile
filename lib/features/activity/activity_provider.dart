@@ -63,6 +63,9 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
   /// the list, so a websocket read can still show how far it read.
   final _fellOff = Expando<List<FeedItem>>();
 
+  /// For each partial feed, how many rows main would show in each category.
+  final _mainCounts = Expando<Map<String, int>>();
+
   /// The category main keeps when each source fails, by filter index.
   static const _sourceCategories = [
     'mention',
@@ -720,16 +723,14 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
   }
 
   /// [next], with the rows [shown] still has on screen that a source which
-  /// failed in [next] would still return; a row [next] loaded is kept as
-  /// loaded. Main's rule decides first: a failed source's category keeps the
-  /// rows shown past its failed page's cursor, up to as many as it showed or
-  /// loaded. Proof corrects it both ways: a main row is gone when a read
-  /// that returns it surely read past it ([_Reads.sure]); another is kept
-  /// when a failed source returns it and no read that returns it could have
-  /// read that far ([_Reads.far]). A page's rows past its limit are live
-  /// ([_Reads.pastLimit]). A failed source keeps no more rows than its limit,
-  /// counting [next]'s; a row seen deleted fills no place. A row that leaves
-  /// the list comes back with a read that loads it. It is incomplete.
+  /// failed in [next] would still return. Main's rule decides first: a failed
+  /// source's category keeps the rows shown past its failed page's cursor, up
+  /// to main's count ([_mainCounts]). Proof corrects it both ways, and rows
+  /// past a page's limit are live: a main row is gone when a read that
+  /// returns it surely read past it ([_Reads.sure]); another is kept when a
+  /// failed source returns it and no read that returns it could have read
+  /// that far ([_Reads.far]). A failed source keeps no more rows than its
+  /// limit, counting [next]'s; a deleted row fills no place. It is incomplete.
   HomeFeedResponse _keepFailed(HomeFeedResponse shown, HomeFeedResponse next) {
     final reads = _reads[next];
     if (next.complete || reads == null) return next;
@@ -742,20 +743,23 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
         !(cursor?.precedes(item.createdAt, item.id) ?? false) &&
         !(reads.pastLimit[source]?.contains(item.id) ?? false);
     final mainIds = <String>{};
+    final counts = <String, int>{};
     for (final (source, category) in _sourceCategories.indexed) {
+      bool ofCategory(FeedItem item) => item.category == category;
+      final loaded = counts[category] = next.all.where(ofCategory).length;
       if (!reads.failed.containsKey(source)) continue;
       final cursor = reads.failed[source];
-      bool ofCategory(FeedItem item) => item.category == category;
       final before = [...shown.all.where(ofCategory)]..sort(_feedOrder);
-      final room = before.length - next.all.where(ofCategory).length;
-      mainIds.addAll(
-        [
-          for (final item in before)
-            if (!loadedIds.contains(item.id) &&
-                (cursor?.precedes(item.createdAt, item.id) ?? true))
-              item.id,
-        ].take(room.clamp(0, before.length)),
-      );
+      final eligible = [
+        for (final item in before)
+          if (!loadedIds.contains(item.id) &&
+              (cursor?.precedes(item.createdAt, item.id) ?? true))
+            item.id,
+      ];
+      final had = _mainCounts[shown]?[category] ?? before.length;
+      final room = (had - loaded).clamp(0, eligible.length);
+      mainIds.addAll(eligible.take(room));
+      counts[category] = loaded + room;
     }
     bool failedSupplies(FeedItem item) =>
         reads.failed.keys.any((source) => supplies(source, item));
@@ -801,6 +805,7 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
       complete: false,
     );
     _reads[kept] = reads;
+    _mainCounts[kept] = counts;
     final gone = {
       for (final item in [...shown.all, ...?_fellOff[shown]])
         if (!kept.all.any((row) => row.id == item.id)) item.id: item,
@@ -861,13 +866,11 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
   }
 
   /// Quiet agent messages still count against each filter's relay limit, so a
-  /// window full of them can hide older items. For each filter, rebuilds its
-  /// own window from the batched result (the bridge concatenates every
-  /// filter's newest `limit` matches), then pages past a window that lost
-  /// items to the quiet filter, a few pages at most, refilling only up to the
-  /// original limit. A filter whose first read failed isn't paged. Returns
-  /// the non-quiet events found on those pages and, by source, what [_Reads]
-  /// records: failed pages, how far each read, and rows past the limit.
+  /// window full of them can hide older items. For each filter that loaded,
+  /// rebuilds its window from the batched result (the bridge concatenates
+  /// each filter's newest `limit` matches), then pages past quiet rows, a few
+  /// pages at most, up to the limit. Returns the non-quiet events found and,
+  /// by source, what [_Reads] records.
   Future<
     ({
       List<NostrEvent> events,
@@ -948,8 +951,7 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
       // A read went at least to the oldest row it surely returned, when its
       // earlier pages reached the row it started from, and no further than
       // its last row only when it surely returned a full page: a shorter one
-      // may end the history, or the relay may have counted rows in the limit
-      // and dropped them by its exact check (a `p` or `h` in another case).
+      // may end the history, or the relay dropped rows by its case check.
       void reached(List<NostrEvent> page, {_Cursor? from}) {
         final start = sure[index];
         final last = page.isEmpty
