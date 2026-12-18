@@ -70,6 +70,16 @@ Widget _aboveHiddenHistory(Widget? hiddenHistory, Widget child) =>
     ? child
     : Column(mainAxisSize: MainAxisSize.min, children: [hiddenHistory, child]);
 
+const _olderPageLoader = Padding(
+  padding: EdgeInsets.symmetric(vertical: Grid.xs),
+  child: Center(
+    child: BuzzLoadingIndicator(
+      size: 24,
+      semanticLabel: 'Loading older messages',
+    ),
+  ),
+);
+
 /// Resumes paging older history when automatic paging stopped.
 class _LoadEarlierButton extends StatelessWidget {
   const _LoadEarlierButton({required this.onPressed});
@@ -116,52 +126,44 @@ bool _newestRowVisible(Iterable<ItemPosition> positions, double bottom) =>
 /// containing only hidden rows can finish after the gesture ends.
 class _HistoryPaging {
   int pages = 0;
-  int? rowsBeforeSearch;
+  final paused = ObjectRef(false);
+  List<String>? _searchIds;
   bool scrollingOlder = false;
   bool olderDemand = false;
   bool manualFill = false;
 
-  void releasePlacement() {
-    rowsBeforeSearch = null;
-    manualFill = false;
-  }
-
-  void drag(ScrollDirection direction) {
-    pages = 0;
+  void drag(ScrollDirection direction, bool searchRoute) {
     scrollingOlder = direction == ScrollDirection.reverse;
     olderDemand = scrollingOlder;
+    if (searchRoute && !scrollingOlder) return;
+    pages = 0;
+    paused.value = false;
+    _searchIds = null;
   }
 
-  void beginPage(bool searchContext, int rows) {
-    pages++;
-    rowsBeforeSearch = searchContext ? rows : null;
-  }
-
-  void loadEarlier(
-    BuildContext context,
+  Future<bool> searchPage(
     ChannelMessagesNotifier notifier,
-    ValueNotifier<bool> loading,
-    ObjectRef<bool> paused,
-    ObjectRef<VoidCallback?> check,
-  ) {
+    Map<String, int> before,
+  ) async {
+    final ids = await notifier.fetchSearchPage();
+    if (ids == null) return false;
+    if (pages > 0 && !notifier.reachedOldest) {
+      _searchIds = ids.where((id) => !before.containsKey(id)).toList();
+    }
+    return true;
+  }
+
+  // Check only this page on the first rebuild following its completion.
+  // Live arrivals elsewhere in the list never count as older history.
+  bool takeHiddenPage(Map<String, int> displayed) {
+    final ids = _searchIds;
+    _searchIds = null;
+    return ids != null && !ids.any(displayed.containsKey);
+  }
+
+  void loadEarlier() {
     pages = 0;
     manualFill = true;
-    _fetchOlderPage(
-      context,
-      notifier,
-      loading,
-      paused,
-      onDone: () {
-        // On failure, replace the spinner before layout drops the retry row.
-        if (paused.value) {
-          check.value?.call();
-          return;
-        }
-        WidgetsBinding.instance.addPostFrameCallback((_) {
-          if (context.mounted) check.value?.call();
-        });
-      },
-    );
   }
 }
 
@@ -211,8 +213,6 @@ class _HistoryPaging {
       !notifier.isDetachedTarget(rows.first.first.message.id) &&
       positions.any((p) => p.index == searchAnchor);
   final stopped = paused || paging.pages >= _maxAutoOlderPages;
-  final hiddenPage =
-      searchAnchor != null && paging.rowsBeforeSearch == rows.length;
   return (
     fetch:
         nearEdge &&
@@ -222,7 +222,7 @@ class _HistoryPaging {
     searchContext: search && !fits && !scrolled,
     // A failed or capped fetch still offers the ordinary edge retry.
     offerLoadEarlier:
-        (stopped || hiddenPage) &&
+        stopped &&
         !busy &&
         !notifier.reachedOldest &&
         _historyFits(positions, rows, notifier),
@@ -236,21 +236,30 @@ void _fetchOlderPage(
   ChannelMessagesNotifier notifier,
   ValueNotifier<bool> isLoadingOlder,
   ObjectRef<bool> olderFetchPaused, {
-  bool searchContext = false,
+  Future<bool> Function()? searchPage,
+  ObjectRef<VoidCallback?>? continueFill,
   VoidCallback? onDone,
 }) {
   olderFetchPaused.value = false;
   isLoadingOlder.value = true;
-  notifier
-      .fetchOlder(searchContext: searchContext)
+  (searchPage?.call() ?? notifier.fetchOlder())
       .then(
         (loaded) => olderFetchPaused.value = !loaded && !notifier.reachedOldest,
         onError: (Object _) => olderFetchPaused.value = true,
       )
-      .whenComplete(() {
+      .whenComplete(() async {
+        // Keep the loader slot until the new positions are available. Dropping
+        // it between hidden pages can clamp the retry button under the header.
+        if (continueFill != null && !olderFetchPaused.value) {
+          await WidgetsBinding.instance.endOfFrame;
+        }
         if (!context.mounted) return;
         isLoadingOlder.value = false;
-        onDone?.call();
+        if (continueFill != null) {
+          continueFill.value?.call();
+        } else {
+          onDone?.call();
+        }
       });
 }
 

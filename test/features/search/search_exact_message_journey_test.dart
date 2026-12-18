@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:buzz/features/channels/channel.dart';
 import 'package:buzz/features/channels/channel_detail_page.dart';
+import 'package:buzz/features/channels/channel_messages_provider.dart';
 import 'package:buzz/features/channels/thread_detail_page.dart';
 import 'package:buzz/features/channels/timeline_message.dart';
 import 'package:buzz/shared/relay/channel_event_order.dart';
@@ -43,6 +44,9 @@ void main() {
     (120, 'oldest jump'),
     (120, 'oldest retry'),
     (120, 'oldest hidden'),
+    (370, 'oldest hidden capped'),
+    (120, 'oldest hidden live during'),
+    (120, 'oldest hidden live after'),
     (120, 'join'),
     (120, 'failure'),
   ]) {
@@ -75,12 +79,12 @@ void main() {
         hit,
         for (var i = 0; i < 41; i++) message('later $i', second + 2 + i),
       ]);
-      if (leave == 'oldest hidden') {
-        // Two pages of job events advance the relay cursor without adding rows.
+      if (leave.startsWith('oldest hidden')) {
+        // Pages of job events advance the relay cursor without adding rows.
         final ordered =
             relay.stored.where((e) => e.createdAt == second).toList()
               ..sort((a, b) => a.id.compareTo(b.id));
-        for (final event in ordered.skip(8).take(100)) {
+        for (final event in ordered.skip(8).take(burst - 20)) {
           relay.stored[relay.stored.indexOf(event)] = NostrEvent.fromJson({
             ...event.toJson(),
             'kind': EventKind.jobProgress,
@@ -183,7 +187,7 @@ void main() {
         expect(noticeReads(), 2);
         return;
       }
-      if (burst == 120) {
+      if (burst >= 120) {
         if (leave != 'stay') {
           final rows = relay.stored.where((e) => e.createdAt == second).toList()
             ..sort((a, b) => a.id.compareTo(b.id));
@@ -191,13 +195,59 @@ void main() {
           List<NostrEvent> displayed(int count) =>
               rows.take(count).toList()
                 ..sort(compareChannelTimelineEventsChronologically);
-          if (leave == 'oldest retry' || leave == 'oldest hidden') {
+          if (leave == 'oldest retry' || leave.startsWith('oldest hidden')) {
             final failure = leave == 'oldest retry';
             void failPage() => relay.failQuery((f) => f['top_level'] == true);
             if (failure) failPage();
-            await open(id: displayed(8).first.id, search: true);
+            final held = leave.endsWith('during') ? relay.holdQuery() : null;
+            await open(
+              id: displayed(8).first.id,
+              search: true,
+              settle: held == null,
+            );
+            for (var i = 0; i < 10 && reads() < 2; i++) {
+              await tester.pump();
+            }
             expect(reads(), 2);
             final button = find.text('Load earlier messages');
+            final container = ProviderScope.containerOf(
+              tester.element(find.byType(ChannelDetailPage)),
+            );
+            bool loaded(String id) => container
+                .read(channelMessagesProvider(_channelId))
+                .value!
+                .any((e) => e.id == id);
+            if (leave.contains('live')) {
+              if (held == null) expect(button, findsOneWidget);
+              final live = message(
+                'newer live post',
+                DateTime.now().millisecondsSinceEpoch ~/ 1000 + 60,
+              );
+              relay.deliver(live);
+              await tester.pump(const Duration(milliseconds: 20));
+              await tester.pump(const Duration(milliseconds: 20));
+              expect(loaded(live.id), isTrue);
+              held?.complete();
+              await tester.pumpAndSettle();
+              expect(reads(), 2);
+              expect(button, findsOneWidget);
+            }
+            final capped = leave.endsWith('capped');
+            if (capped) {
+              // One tap and five automatic continuations, all hidden.
+              await tester.tap(button);
+              await tester.pumpAndSettle();
+              expect(reads(), 8);
+            }
+            if (!leave.contains('live')) {
+              await tester.dragFrom(
+                const Offset(190, 230),
+                const Offset(0, -30),
+              );
+              await tester.pumpAndSettle();
+              expect(reads(), capped ? 8 : 2);
+              expect(button, findsOneWidget);
+            }
             if (failure) {
               failPage();
               await tester.tap(button);
@@ -206,7 +256,16 @@ void main() {
             }
             await tester.tap(button);
             await tester.pumpAndSettle();
-            expect(reads(), 4);
+            expect(reads(), capped ? 9 : 4);
+            if (!failure) {
+              expect(loaded(rows.last.id), isTrue);
+              expect(
+                rows
+                    .skip(burst - 12)
+                    .any((e) => find.text(e.content).evaluate().isNotEmpty),
+                isTrue,
+              );
+            }
             expect(button, findsNothing);
             return;
           }
@@ -218,6 +277,7 @@ void main() {
           }
           await tester.pump();
           expect(find.text(initial.content), findsOneWidget);
+          expect(find.text('Load earlier messages'), findsNothing);
           expect(reads(), 2);
           final boundary = rows[7].id;
           if (pending == null) await open(closed: true);

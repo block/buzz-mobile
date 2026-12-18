@@ -27159,7 +27159,7 @@ class _FakeMessagesNotifier extends ChannelMessagesNotifier {
   bool get reachedOldest => _olderPages.isEmpty && !failOlderFetch;
 
   @override
-  Future<bool> fetchOlder({bool searchContext = false}) async {
+  Future<bool> fetchOlder() async {
     fetchOlderCalls += 1;
     if (throwOlderFetch) throw StateError('offline');
     if (failOlderFetch || _olderPages.isEmpty) return false;
@@ -27197,7 +27197,7 @@ class _SilentOldestMessagesNotifier extends _FakeMessagesNotifier {
   bool get reachedOldest => _reachedOldest;
 
   @override
-  Future<bool> fetchOlder({bool searchContext = false}) async {
+  Future<bool> fetchOlder() async {
     fetchOlderCalls += 1;
     await Future<void>.delayed(fetchDelay);
     _reachedOldest = true;

@@ -218,7 +218,9 @@ extension _ChannelHistoryPagination on ChannelMessagesNotifier {
     ]..sort(compareChannelTimelineEventsChronologically);
   }
 
-  Future<bool> _requestOlder(bool searchContext) {
+  // Null means no progress. Even a page with no new rows can advance the
+  // cursor. Search checks which returned IDs actually appeared in the list.
+  Future<Iterable<String>?> _requestOlder(bool searchContext) {
     // Ordinary paging can join a Search preload. Release the deferred
     // notices once, at the new floor or the retained one on failure.
     if (!searchContext) _resumeAfterPage = true;
@@ -231,9 +233,9 @@ extension _ChannelHistoryPagination on ChannelMessagesNotifier {
     });
   }
 
-  Future<bool> _fetchOlder(bool searchContext) async {
-    if (_reachedOldest || _initInFlight || _accessDenial != null) return false;
-    if (searchContext && _searchFloor != null) return false;
+  Future<Iterable<String>?> _fetchOlder(bool searchContext) async {
+    if (_reachedOldest || _initInFlight || _accessDenial != null) return null;
+    if (searchContext && _searchFloor != null) return null;
     final initVersion = _initVersion;
 
     final session = _summarySession;
@@ -241,13 +243,13 @@ extension _ChannelHistoryPagination on ChannelMessagesNotifier {
       final cursor = channelWindowNextCursor(_windowStore);
       if (cursor == null) {
         _reachedOldest = true;
-        return false;
+        return null;
       }
       try {
         final pageVersion = ++_threadQuerySerial;
         final before = searchContext ? channelWindowFloor(_windowStore) : null;
         final page = await _fetchWindowPage(session, cursor);
-        if (!_isCurrentInit(initVersion)) return false;
+        if (!_isCurrentInit(initVersion)) return null;
         _updateWindowStore((store) => appendOlderChannelWindow(store, page));
         if (before != null &&
             channelWindowFloor(_windowStore)?.createdAt == before.createdAt) {
@@ -261,18 +263,19 @@ extension _ChannelHistoryPagination on ChannelMessagesNotifier {
         _historyState = AsyncData(flattened);
         _notifySummaryListeners();
         unawaited(_fillNotices());
-        return page.rows.isNotEmpty || page.aux.isNotEmpty;
+        if (page.rows.isEmpty && page.aux.isEmpty) return null;
+        return page.rows.map((row) => row.event.id);
       } catch (error) {
         debugPrint(
           '[ChannelMessagesNotifier] failed to fetch older channel window page for $channelId: $error',
         );
-        return false;
+        return null;
       }
     }
 
     // Retained notification targets are isolated rows, not a history page.
     final oldest = _legacyHistoryCursor;
-    if (oldest == null) return false;
+    if (oldest == null) return null;
     final older = await session.fetchHistory(
       NostrFilters.messages(
         channelId,
@@ -281,15 +284,15 @@ extension _ChannelHistoryPagination on ChannelMessagesNotifier {
         beforeId: oldest.eventId,
       ),
     );
-    if (!_isCurrentInit(initVersion)) return false;
+    if (!_isCurrentInit(initVersion)) return null;
     if (older.isEmpty) {
       _reachedOldest = true;
-      return false;
+      return null;
     }
     final preceding =
         older.where((event) => isOlderThanChannelCursor(event, oldest)).toList()
           ..sort(compareChannelTimelineEventsChronologically);
-    if (preceding.isEmpty) return false;
+    if (preceding.isEmpty) return null;
     _legacyHistoryCursor = _nextCursor(preceding, oldest, 'Channel history');
     if (searchContext && _legacyHistoryCursor?.createdAt == oldest.createdAt) {
       _searchFloor = oldest;
@@ -304,6 +307,6 @@ extension _ChannelHistoryPagination on ChannelMessagesNotifier {
       _lastKnownMessages = merged;
       return merged;
     });
-    return true;
+    return deduped.map((event) => event.id);
   }
 }

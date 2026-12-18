@@ -886,8 +886,8 @@ void main() {
       await relay.subscribed;
       await _pumpEventQueue();
       final notifier = container.read(provider.notifier);
-      expect(await notifier.fetchOlder(searchContext: true), isTrue);
-      expect(await notifier.fetchOlder(searchContext: true), isFalse);
+      expect(await notifier.fetchSearchPage(), hasLength(100));
+      expect(await notifier.fetchSearchPage(), isNull);
       final loaded = container.read(provider).value!;
       expect(loaded.length, 300);
       if (solo) {
@@ -2232,11 +2232,13 @@ void main() {
           channelMessagesProvider(_channelId).notifier,
         );
         addTearDown(notifier.registerVisibleTimeline());
-        expect(await notifier.fetchOlder(searchContext: search), isTrue);
         if (search) {
+          expect(await notifier.fetchSearchPage(), isNotEmpty);
           final queries = relaySession.queryFilters.length;
-          expect(await notifier.fetchOlder(searchContext: true), isFalse);
+          expect(await notifier.fetchSearchPage(), isNull);
           expect(relaySession.queryFilters, hasLength(queries));
+        } else {
+          expect(await notifier.fetchOlder(), isTrue);
         }
         await _pumpEventQueue();
         expect(relaySession.noticeFilters, hasLength(1));

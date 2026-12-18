@@ -222,7 +222,7 @@ void main() {
             final hide = notifier.registerVisibleTimeline();
             settle();
             if (preload) {
-              notifier.fetchOlder(searchContext: true);
+              notifier.fetchSearchPage();
             } else {
               notifier.resumeSearchNotices();
             }

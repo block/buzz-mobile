@@ -126,8 +126,13 @@ class _MessageList extends HookConsumerWidget {
       }, [useToday()]);
     final isLoadingOlder = useState(false);
     final navigatingOldest = useRef(false);
-    final olderFetchPaused = useRef(false);
-    final paging = useMemoized(_HistoryPaging.new, [channelId]);
+    final paging = useMemoized(_HistoryPaging.new, [
+      channelId,
+      messageTarget,
+      initialMessageId,
+    ]);
+    final olderFetchPaused = paging.paused;
+    if (paging.takeHiddenPage(slotIndexById)) olderFetchPaused.value = true;
     final checkOlderPages = useRef<VoidCallback?>(null);
     final boundaryFetchInFlight = useRef(false);
     final showLoadEarlier = useState(false);
@@ -449,7 +454,7 @@ class _MessageList extends HookConsumerWidget {
     }
 
     void releaseInitialMessage() {
-      paging.releasePlacement();
+      paging.manualFill = false;
       didJumpToInitialMessage.value = true;
       initialMessageAnchor.value = null;
       markTargetPlaced();
@@ -618,14 +623,17 @@ class _MessageList extends HookConsumerWidget {
             }
             return;
           }
-          paging.beginPage(searchContext, displayEntries.length);
+          paging.pages++;
           _fetchOlderPage(
             context,
             notifier,
             isLoadingOlder,
             olderFetchPaused,
-            searchContext: searchContext,
+            searchPage: searchContext
+                ? () => paging.searchPage(notifier, slotIndexById)
+                : null,
             // Re-check: a page of hidden notices adds no entry to re-run this.
+            continueFill: paging.manualFill ? checkOlderPages : null,
             onDone: checkAfterLayout,
           );
         },
@@ -633,6 +641,7 @@ class _MessageList extends HookConsumerWidget {
       [
         channelId,
         searchHit,
+        paging,
         displayEntries,
         itemPositionsListener,
         appBarTitleContentHeight,
@@ -935,8 +944,7 @@ class _MessageList extends HookConsumerWidget {
               navigatingOldest.value = false;
               releaseInitialMessage();
               oldestNavigationGeneration.value++;
-              olderFetchPaused.value = false;
-              paging.drag(notification.direction);
+              paging.drag(notification.direction, searchHit);
               hasUserScrolled.value = true;
               followsLatest.value = false;
               // A drag at a clamped older edge moves no positions.
@@ -1006,26 +1014,19 @@ class _MessageList extends HookConsumerWidget {
                       onPressed: () {
                         showLoadEarlier.value = false;
                         if (searchHit) releaseInitialMessage();
-                        paging.loadEarlier(
+                        paging.loadEarlier();
+                        _fetchOlderPage(
                           context,
                           notifier,
                           isLoadingOlder,
                           olderFetchPaused,
-                          checkOlderPages,
+                          continueFill: checkOlderPages,
                         );
                       },
                     );
                   }
                   if (index >= displayEntries.length) {
-                    return const Padding(
-                      padding: EdgeInsets.symmetric(vertical: Grid.xs),
-                      child: Center(
-                        child: BuzzLoadingIndicator(
-                          size: 24,
-                          semanticLabel: 'Loading older messages',
-                        ),
-                      ),
-                    );
+                    return _olderPageLoader;
                   }
 
                   // Reversed list: index 0 = newest (bottom of screen).

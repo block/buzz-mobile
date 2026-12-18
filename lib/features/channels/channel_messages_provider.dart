@@ -47,7 +47,7 @@ class ChannelMessagesNotifier extends Notifier<AsyncValue<List<NostrEvent>>>
   bool _hasLoadedHistory = false;
   bool _historyRefreshFailed = false;
   AsyncError<List<NostrEvent>>? _accessDenial;
-  Future<bool>? _olderInFlight;
+  Future<Iterable<String>?>? _olderInFlight;
   bool _usingChannelWindow = false;
   ChannelPageCursor? _legacyHistoryCursor;
   bool _initialWindowQueryInFlight = false;
@@ -1184,8 +1184,10 @@ class ChannelMessagesNotifier extends Notifier<AsyncValue<List<NostrEvent>>>
   set _historyState(AsyncValue<List<NostrEvent>> value) => state = value;
 
   /// Concurrent callers share one in-flight page; pages continue one cursor.
-  Future<bool> fetchOlder({bool searchContext = false}) =>
-      _requestOlder(searchContext);
+  Future<bool> fetchOlder() => _requestOlder(false).then((ids) => ids != null);
+
+  /// Row IDs for this Search page, or null when the cursor did not advance.
+  Future<Iterable<String>?> fetchSearchPage() => _requestOlder(true);
 }
 
 int _currentUnixSeconds() => DateTime.now().millisecondsSinceEpoch ~/ 1000;
