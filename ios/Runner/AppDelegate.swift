@@ -755,11 +755,12 @@ import os.log
     didReceive response: UNNotificationResponse,
     withCompletionHandler completionHandler: @escaping () -> Void
   ) {
-    // The scene that ran the engine may have disconnected since launch.
-    ensureEngine()
-    if notificationReplyBridge.handle(response, center: center, completion: completionHandler) {
+    if notificationReplyBridge.handle(
+      response, center: center, startEngine: { self.ensureEngine() }, completion: completionHandler
+    ) {
       return
     }
+    ensureEngine()
     BuzzPushNotificationResponseCoordinator.handle(
       actionIdentifier: response.actionIdentifier,
       userInfo: response.notification.request.content.userInfo,
