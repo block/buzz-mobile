@@ -14,6 +14,33 @@ void _limitEditRecords(int limit) {
   addTearDown(() => debugChannelEditEvidenceLimit = channelEditEvidenceLimit);
 }
 
+/// The events the channel publishes now.
+List<NostrEvent> _channelEvents(WidgetTester tester) =>
+    ProviderScope.containerOf(
+      tester.element(find.byType(ForumPostsView)),
+    ).read(channelMessagesProvider(_channelId)).value!;
+
+/// The ids of the events the channel publishes now.
+Set<String> _channelEventIds(WidgetTester tester) => {
+  for (final event in _channelEvents(tester)) event.id,
+};
+
+/// Reaction [n] to event [target]: an event that is not an edit.
+NostrEvent _reactionTo(String target, int n) =>
+    _signedEvent(EventKind.reaction, '+', createdAt: 400 + n, names: target);
+
+/// The app publishes [event] itself and takes it back, as when the relay
+/// rejects it, in one turn. The channel publishes twice, and the forum
+/// builds only after the second, which no longer holds [event].
+void _publishAndTakeBack(WidgetTester tester, NostrEvent event) {
+  ProviderScope.containerOf(
+      tester.element(find.byType(ForumPostsView)),
+    ).read(channelMessagesProvider(_channelId).notifier)
+    ..addLocalMessage(event)
+    ..removeLocalMessage(event.id);
+  expect(_channelEventIds(tester), isNot(contains(event.id)));
+}
+
 /// Opens a forum on [_lostPost], delivers its two edits, and fills the
 /// channel's record of deletions, lowered to two ids, with one id more
 /// than it holds.
@@ -283,6 +310,187 @@ void _forumEditRecordJourneys() {
       expect(_lostCardText(_unavailable), findsOneWidget);
       expect(_lostCardText('Later edit'), findsNothing);
       expect(relay.lookupRequests, isEmpty);
+      await _unmount(tester);
+    });
+
+    // Whether the channel holds the reactions in the list it published
+    // before the one that delivers their deletions, and in that one.
+    for (final (which, heldBefore, heldWith) in [
+      ('that the channel holds', true, true),
+      (
+        'that leave the channel\'s data in the publish that delivers their '
+            'deletions',
+        true,
+        false,
+      ),
+      ('that arrive in the publish that delivers their deletions', false, true),
+    ]) {
+      testWidgets('deletions of more reactions $which than the record of '
+          'deletions has room for take no room in it, and an edit by the '
+          'author that arrives afterwards shows', (tester) async {
+        _limitEditRecords(2);
+        final reactions = [
+          for (var n = 0; n < 3; n++) _reactionTo(_lostPost.id, n),
+        ];
+        final reactionIds = {for (final reaction in reactions) reaction.id};
+        final relay = _ForumRelay()
+          ..window = [_lostPost, if (heldBefore) ...reactions, _windowEnd()];
+        await tester.pumpWidget(_buildForumList(relay));
+        await _settle(tester);
+        if (!heldWith) {
+          // The channel reads a window without the reactions, and still
+          // publishes them until a live event makes it publish that
+          // window.
+          relay.window = [_lostPost, _windowEnd()];
+          relay.dropAndReturn();
+          await _settle(tester);
+        }
+        expect(
+          _channelEventIds(tester).intersection(reactionIds),
+          heldBefore ? reactionIds : isEmpty,
+        );
+
+        if (!heldBefore) reactions.forEach(relay.emit);
+        for (final reaction in reactions) {
+          relay.emit(_deletionOf(reaction, createdAt: 450));
+        }
+        await _elapse(tester, seconds: 1);
+        expect(deletionTargets(_channelEvents(tester)), reactionIds);
+        expect(
+          _channelEventIds(tester).intersection(reactionIds),
+          heldWith ? reactionIds : isEmpty,
+        );
+        expect(_editEvidence(tester).deletedIds, isEmpty);
+        expect(_editEvidence(tester).deletionsUncertain, isFalse);
+        expect(_editEvidence(tester).unrecordedDeletions, 0);
+
+        relay.emit(_laterEdit);
+        await _elapse(tester, seconds: 1);
+        expect(
+          _editEvidence(tester).heldEdits[_laterEdit.id],
+          ChannelEditStanding.established,
+        );
+        expect(_lostCardText('Later edit'), findsOneWidget);
+        expect(relay.lookupRequests, isEmpty);
+        await _unmount(tester);
+      });
+    }
+
+    testWidgets('a deletion that names a reaction the channel holds and an '
+        'id it holds no event of takes room for one id in the record of '
+        'deletions, a deletion of a post the channel holds takes none and '
+        'the post still leaves the forum, and the record then takes its '
+        'limit and no more', (tester) async {
+      _limitEditRecords(2);
+      final reaction = _reactionTo(_lostPost.id, 0);
+      final post = _desktopPost(2, 'Second post', createdAt: 200);
+      final relay = _ForumRelay()
+        ..window = [_lostPost, reaction, post, _windowEnd()];
+      await tester.pumpWidget(_buildForumList(relay));
+      await _settle(tester);
+      expect(_shownPosts(tester), ['Original text', 'Second post']);
+
+      relay.emit(
+        NostrEvent(
+          id: _id(60),
+          pubkey: 'alice',
+          createdAt: 450,
+          kind: EventKind.deletion,
+          tags: [
+            ['h', _channelId],
+            ['e', reaction.id],
+            ['e', _id(7000)],
+          ],
+          content: '',
+          sig: '',
+        ),
+      );
+      await _elapse(tester, seconds: 1);
+      expect(_editEvidence(tester).deletedIds, [_id(7000)]);
+
+      relay.emit(_deletion(61, names: 2, createdAt: 451));
+      await _elapse(tester, seconds: 1);
+      expect(_shownPosts(tester), ['Original text']);
+      expect(_editEvidence(tester).deletedIds, [_id(7000)]);
+
+      // The ids that took no room have left the record's bound where it
+      // was: one more id fits, and the next finds no room.
+      relay.emit(_deletionOfUnknown(1));
+      await _elapse(tester, seconds: 1);
+      expect(_editEvidence(tester).deletedIds, [_id(7000), _id(7001)]);
+      expect(_editEvidence(tester).deletionsUncertain, isFalse);
+      relay.emit(_deletionOfUnknown(2));
+      await _elapse(tester, seconds: 1);
+      expect(_editEvidence(tester).deletedIds, [_id(7000), _id(7001)]);
+      expect(_editEvidence(tester).deletionsUncertain, isTrue);
+      expect(_editEvidence(tester).unrecordedDeletions, 1);
+      expect(_shownPosts(tester), ['Original text']);
+      await _unmount(tester);
+    });
+
+    testWidgets('with the record of deletions full, deletions of reactions '
+        'the channel holds, one that stays and one that comes and goes '
+        'between two builds of the forum, leave a stored edit the channel '
+        'does not hold showing, and leave a lookup pending, whose answer '
+        'then shows', (tester) async {
+      final relay = await _fillDeletionRecord(tester);
+      await _rereadWindow(tester, relay, const []);
+      expect(_lostCardText('Later edit'), findsOneWidget);
+      final reactions = [for (var n = 0; n < 4; n++) _reactionTo(_id(9000), n)];
+      reactions.forEach(relay.emit);
+      await _elapse(tester, seconds: 1);
+      expect(
+        _channelEventIds(tester),
+        containsAll([for (final reaction in reactions) reaction.id]),
+      );
+
+      relay.emit(_deletionOf(reactions[0], createdAt: 520));
+      await _elapse(tester, seconds: 1);
+      expect(_lostCardText('Later edit'), findsOneWidget);
+      _publishAndTakeBack(tester, _deletionOf(reactions[1], createdAt: 521));
+      await _elapse(tester, seconds: 1);
+      expect(_lostCardText('Later edit'), findsOneWidget);
+      expect(_editEvidence(tester).unrecordedDeletions, 1);
+      expect(relay.lookupRequests, isEmpty);
+
+      relay.emit(_deletionOf(_laterEdit, createdAt: 330));
+      await _elapse(tester, seconds: 1);
+      expect(_lostCardText(_unavailable), findsOneWidget);
+      expect(relay.lookupRequests, hasLength(1));
+
+      relay.emit(_deletionOf(reactions[2], createdAt: 522));
+      await _elapse(tester, seconds: 1);
+      _publishAndTakeBack(tester, _deletionOf(reactions[3], createdAt: 523));
+      await _elapse(tester, seconds: 1);
+      relay.lookupReads.single.complete(
+        _lookupBody(_effectiveEdit(_earlierEdit)),
+      );
+      await _settle(tester);
+      expect(_lostCardText('Earlier edit'), findsOneWidget);
+      expect(relay.lookupRequests, hasLength(1));
+      await _unmount(tester);
+    });
+
+    testWidgets('with the record of deletions full, a deletion of an id the '
+        'channel holds no event of that comes and goes between two builds '
+        'of the forum during a lookup gives the lookup up, and its answer '
+        'is not used', (tester) async {
+      final relay = await _fillDeletionRecord(tester);
+      await _rereadWindow(tester, relay, const []);
+      relay.emit(_deletionOf(_laterEdit, createdAt: 330));
+      await _elapse(tester, seconds: 1);
+      expect(_lostCardText(_unavailable), findsOneWidget);
+      expect(relay.lookupRequests, hasLength(1));
+
+      _publishAndTakeBack(tester, _deletionOfUnknown(9));
+      await _elapse(tester, seconds: 1);
+      relay.lookupReads.single.complete(
+        _lookupBody(_effectiveEdit(_earlierEdit)),
+      );
+      await _settle(tester);
+      expect(_lostCardText(_unavailable), findsOneWidget);
+      expect(_lostCardText('Earlier edit'), findsNothing);
+      expect(relay.lookupRequests, hasLength(1));
       await _unmount(tester);
     });
 
