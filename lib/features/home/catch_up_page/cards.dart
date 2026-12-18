@@ -437,6 +437,8 @@ class _ChannelRecap extends StatelessWidget {
       color: ink,
     );
 
+    final title = senderTitle ?? source;
+    final twoLineMention = senderTitle != null && source != null;
     final titleStyle = typography.copyWith(fontWeight: FontWeight.w600);
     final avatarSize = _cardMessageAvatarSize(context);
 
@@ -495,24 +497,47 @@ class _ChannelRecap extends StatelessWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        if (source != null || senderTitle != null) ...[
-          Semantics(
-            headingLevel: 3,
-            container: true,
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(senderTitle ?? source!, style: titleStyle),
-                if (source != null && senderTitle != null)
-                  Text(source!, style: titleStyle),
-              ],
-            ),
+        if (sender != null || title != null) ...[
+          Row(
+            children: [
+              ?sender,
+              if (sender != null && title != null)
+                SizedBox(
+                  width: showSenderAvatars
+                      ? Grid.xxs + messageBubbleHorizontalInset
+                      : Grid.twelve,
+                ),
+              if (title != null)
+                Flexible(
+                  child: Semantics(
+                    headingLevel: 3,
+                    container: true,
+                    child: sender == null
+                        ? Text(title, style: titleStyle)
+                        : Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                title,
+                                style: titleStyle,
+                                maxLines: twoLineMention ? 1 : 2,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                              if (twoLineMention)
+                                Text(
+                                  source!,
+                                  style: titleStyle,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                            ],
+                          ),
+                  ),
+                ),
+            ],
           ),
-          const SizedBox(height: Grid.xs),
+          SizedBox(height: (sender == null ? Grid.xs : Grid.twelve) + Grid.xxs),
         ],
-        if (sender != null) ...[sender!, const SizedBox(height: Grid.twelve)],
-        if (source != null || sender != null || senderTitle != null)
-          const SizedBox(height: Grid.xxs),
         if (openEarlier != null)
           Padding(
             padding: EdgeInsets.only(

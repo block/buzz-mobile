@@ -139,19 +139,17 @@ void _wesRegressionTests() {
       findsOneWidget,
     );
   });
-  testWidgets('group DM shows the participant cluster and each sender byline', (
-    tester,
-  ) async {
+  Future<void> checkGroupDm(WidgetTester tester, int count) async {
     tester.view.devicePixelRatio = 1;
     tester.view.physicalSize = const Size(320, 960);
     addTearDown(tester.view.reset);
-    tester.platformDispatcher.textScaleFactorTestValue = 2;
+    tester.platformDispatcher.textScaleFactorTestValue = count.isEven ? 2 : 1;
     addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
     final reactions = _Reactions();
     await _openHome(
       tester,
       includeDm: true,
-      groupDm: true,
+      dmPeers: count,
       completeWindow: false,
       reactions: reactions,
       viewer: root,
@@ -190,8 +188,15 @@ void _wesRegressionTests() {
       of: cluster,
       matching: find.byType(AvatarImage),
     );
-    expect(peers, findsNWidgets(2));
-    expect(tester.getSize(peers.first).width, 37);
+    expect(peers, findsNWidgets(count));
+    for (var i = 0; i < count; i++) {
+      final face = tester.getRect(peers.at(i));
+      final next = tester.getRect(peers.at((i + 1) % count));
+      expect(
+        face.width - (face.center - next.center).distance,
+        closeTo(2, 0.01),
+      );
+    }
     expect(
       tester.getBottomLeft(find.text('See all messages')).dy,
       lessThan(tester.getTopLeft(find.text('Earlier note 2')).dy),
@@ -201,10 +206,12 @@ void _wesRegressionTests() {
     final messageRow = find
         .ancestor(of: find.text('Earlier note 2'), matching: find.byType(Row))
         .first;
-    expect(
-      find.descendant(of: messageRow, matching: find.byType(AvatarImage)),
-      findsOneWidget,
+    final sender = find.descendant(
+      of: messageRow,
+      matching: find.byType(AvatarImage),
     );
+    expect(tester.getSize(cluster), tester.getSize(sender));
+    expect(tester.getTopLeft(cluster).dx, tester.getTopLeft(sender).dx);
     expect(
       find.descendant(of: messageRow, matching: find.byType(MessageAuthorMeta)),
       findsOneWidget,
@@ -234,7 +241,14 @@ void _wesRegressionTests() {
     await tester.pumpAndSettle();
     expect(state.read(readStateProvider).contexts['msg:older-0'], 80);
     expect(card, findsNothing);
-  });
+  }
+
+  for (final count in [2, 3, 4, 5]) {
+    testWidgets(
+      'group DM shows $count participants and each sender byline',
+      (tester) => checkGroupDm(tester, count),
+    );
+  }
   testWidgets(
     'a large thread previews the newest three replies and opens the full thread',
     (tester) async {

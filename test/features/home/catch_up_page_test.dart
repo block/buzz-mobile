@@ -135,7 +135,7 @@ Future<void> _openHome(
   bool extraChannel = false,
   bool forum = false,
   bool includeDm = false,
-  bool groupDm = false,
+  int dmPeers = 1,
   Future<HomeFeedResponse> Function()? activityLoad,
   bool useLiveRows = false,
   List<InboxItem>? observedRows,
@@ -312,7 +312,7 @@ Future<void> _openHome(
               extraChannel: extraChannel,
               forum: forum,
               includeDm: includeDm,
-              groupDm: groupDm,
+              dmPeers: dmPeers,
               completeWindow: completeWindow,
             ),
           ),
@@ -1026,10 +1026,13 @@ void main() {
         find.descendant(of: top, matching: find.byType(Card)),
         findsOneWidget,
       );
+      expect(tester.getCenter(heading).dy, tester.getCenter(avatar).dy);
       expect(
-        tester.getBottomLeft(heading).dy,
-        lessThan(tester.getTopLeft(avatar).dy),
+        tester.getTopLeft(heading).dx,
+        greaterThan(tester.getTopRight(avatar).dx),
       );
+      expect(tester.widget<Text>(heading).maxLines, 2);
+      expect(tester.widget<Text>(heading).overflow, TextOverflow.ellipsis);
       expect(tester.widget<Text>(heading).style?.fontSize, 16);
       final earlier = find.descendant(
         of: top,
@@ -1387,6 +1390,8 @@ void main() {
       matching: find.text('Honey mentioned you in'),
     );
     final channel = find.descendant(of: card, matching: find.text('#mobile'));
+    expect(tester.widget<Text>(title).maxLines, 1);
+    expect(tester.widget<Text>(channel).maxLines, 1);
     expect(tester.widget<Text>(title).style?.fontSize, 16);
     expect(tester.widget<Text>(title).style?.fontWeight, FontWeight.w600);
     expect(
@@ -2745,6 +2750,9 @@ void main() {
     addTearDown(tester.view.reset);
     await _openHome(
       tester,
+      // Keep enough cards to scroll 150 points in both orientations.
+      viewer: root,
+      includeDm: true,
       timeline: const [],
       page: Builder(
         builder: (context) {
