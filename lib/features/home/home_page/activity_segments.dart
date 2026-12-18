@@ -378,7 +378,7 @@ class _InboxSlide extends StatelessWidget {
       return inboxGestureSlop(
         context,
         GestureDetector(
-          behavior: HitTestBehavior.translucent,
+          behavior: HitTestBehavior.deferToChild,
           dragStartBehavior: DragStartBehavior.down,
           excludeFromSemantics: true,
           onHorizontalDragStart: enabled
@@ -428,25 +428,34 @@ class _InboxSlide extends StatelessWidget {
                 // over the full background when Activity goes offstage.
                 final paintsBackground =
                     blendCanvas && (index == 1 || progress.value == 0);
-                return ColoredBox(
-                  key: ValueKey('inbox-canvas-$index'),
-                  color: paintsBackground
-                      ? Color.lerp(
-                          updatesColor,
-                          theme.colorScheme.surface,
-                          progress.value,
-                        )!
-                      : Colors.transparent,
-                  child: ClipRect(
-                    clipper: viewport,
-                    child: Transform.translate(
-                      offset: Offset(
-                        sign * (index - progress.value) * distance,
-                        0,
+                return Stack(
+                  fit: StackFit.expand,
+                  children: [
+                    // Keep the stationary canvas out of the hit test so the
+                    // exposed rows on the other page can receive pointer down.
+                    IgnorePointer(
+                      child: ColoredBox(
+                        key: ValueKey('inbox-canvas-$index'),
+                        color: paintsBackground
+                            ? Color.lerp(
+                                updatesColor,
+                                theme.colorScheme.surface,
+                                progress.value,
+                              )!
+                            : Colors.transparent,
                       ),
-                      child: ClipRect(clipper: viewport, child: child),
                     ),
-                  ),
+                    ClipRect(
+                      clipper: viewport,
+                      child: Transform.translate(
+                        offset: Offset(
+                          sign * (index - progress.value) * distance,
+                          0,
+                        ),
+                        child: ClipRect(clipper: viewport, child: child),
+                      ),
+                    ),
+                  ],
                 );
               },
             ),

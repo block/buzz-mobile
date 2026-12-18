@@ -97,6 +97,12 @@ void main() {
   }
 
   setUp(() {
+    final toolbarChannels = <MethodChannel>{};
+    addTearDown(() {
+      for (final channel in toolbarChannels) {
+        binding.defaultBinaryMessenger.setMockMethodCallHandler(channel, null);
+      }
+    });
     homeTabs = null;
     homeTabsParams = null;
     binding.defaultBinaryMessenger.setMockMethodCallHandler(
@@ -111,6 +117,7 @@ void main() {
           final channel = MethodChannel(
             "${call.arguments['viewType']}/${call.arguments['id']}",
           );
+          toolbarChannels.add(channel);
           binding.defaultBinaryMessenger.setMockMethodCallHandler(
             channel,
             (_) async => null,
@@ -119,6 +126,7 @@ void main() {
         if (call.method == 'create' &&
             call.arguments['viewType'] == 'buzz/home_tabs') {
           homeTabs = MethodChannel("buzz/home_tabs/${call.arguments['id']}");
+          toolbarChannels.add(homeTabs!);
           final params = call.arguments['params'] as Uint8List;
           homeTabsParams =
               const StandardMessageCodec().decodeMessage(
@@ -5426,7 +5434,10 @@ void main() {
             index == 1 ? expected : Colors.transparent,
           );
           final scaffold = find
-              .descendant(of: canvas, matching: find.byType(Scaffold))
+              .descendant(
+                of: find.byType(index == 0 ? CatchUpPage : ActivityPage),
+                matching: find.byType(Scaffold),
+              )
               .first;
           expect(
             tester.widget<Scaffold>(scaffold).backgroundColor,
@@ -5468,6 +5479,14 @@ void main() {
         closeTo((width - rail) * Curves.easeOut.transform(.5), 1),
       );
       if (wide) expect(tester.getRect(detail), chat);
+      // Start a real row gesture on the exposed part of Activity while
+      // Updates is still mounted above it.
+      final rowDrag = await tester.startGesture(tester.getCenter(row));
+      await rowDrag.moveBy(const Offset(-30, 0));
+      await rowDrag.moveBy(const Offset(-120, 0));
+      await tester.pump();
+      expect(find.text('Mark read'), findsOneWidget);
+      await rowDrag.cancel();
       await tester.pump(const Duration(milliseconds: 110));
       expect(tester.getRect(inboxTabs), tabs);
       expect(find.byType(CatchUpPage), findsNothing);
