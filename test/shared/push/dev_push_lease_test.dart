@@ -131,6 +131,8 @@ void main() {
   for (final reason in [
     'invalid: unsupported version',
     'invalid: unknown field',
+    'invalid: unknown field: skip_aware',
+    'invalid: unknown field: other',
     'forbidden',
   ]) {
     test('eligible lease handles $reason without broad retries', () async {
@@ -141,6 +143,16 @@ void main() {
       information['supported_extensions'] = [
         ...extensions,
         'buzz-push-lease-v2',
+      ];
+      expect(
+        BuzzPushLeaseDescriptor.fromRelayInformation(
+          information,
+        ).supportsEligibility,
+        isFalse,
+      );
+      information['supported_extensions'] = [
+        ...extensions,
+        'buzz-v1-push-eligible',
       ];
       expect(
         BuzzPushLeaseDescriptor.fromRelayInformation(
@@ -206,7 +218,7 @@ void main() {
                 },
           );
       await publish(false);
-      if (reason == 'forbidden') {
+      if (reason == 'forbidden' || reason.endsWith(': other')) {
         await expectLater(
           publish(true),
           throwsA(isA<RelayEventRejectedException>()),

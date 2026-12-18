@@ -95,6 +95,8 @@ void main() {
       allowed = [newer.id, newer.id];
       expect(await wake(), isEmpty);
       allowed = [newer.id];
+      status = 404;
+      expect(await wake(), isEmpty);
       status = 503;
       expect(await wake(), isEmpty);
       status = 200;

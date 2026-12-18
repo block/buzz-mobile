@@ -435,7 +435,8 @@ Future<BuzzPushLeasePublication> publishBuzzDevPushLease({
       '',
     );
     if (detail != 'invalid: unsupported version' &&
-        detail != 'invalid: unknown field') {
+        detail != 'invalid: unknown field' &&
+        detail != 'invalid: unknown field: skip_aware') {
       rethrow;
     }
     BuzzPushLeaseDescriptor._rejected[descriptor] = true;

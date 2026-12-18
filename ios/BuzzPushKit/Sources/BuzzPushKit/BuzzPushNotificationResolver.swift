@@ -74,6 +74,9 @@ public final class BuzzPushNotificationResolver: BuzzPushNotificationResolving {
   private let retryLock = NSRecursiveLock()
   private var isCancelled = false
   private var retrySessions: [URLSession] = []
+  private var eligibilityTasks: [UUID: URLSessionDataTask] = [:]
+  private var eligibilityDeadline: DispatchTime?
+  var eligibilityBudget: TimeInterval = 4
   private let loadCommunitiesData: () -> Data?
   private let loadPrivateKey: (String) -> String?
   private let assertionLock = NSLock()
@@ -130,7 +133,12 @@ public final class BuzzPushNotificationResolver: BuzzPushNotificationResolving {
       let newestFirst = candidates.sorted {
         $0.0.createdAt == $1.0.createdAt ? $0.0.id < $1.0.id : $0.0.createdAt > $1.0.createdAt
       }
-      guard let newest = self.firstUnpresented(newestFirst, communities: communities) else {
+      // Serialize claiming with cancellation. A late community must not
+      // consume another community's preview after the extension handed off.
+      self.retryLock.lock()
+      let selected = self.isCancelled ? nil : self.firstUnpresented(newestFirst, communities: communities)
+      self.retryLock.unlock()
+      guard let newest = selected else {
         completion(nil)
         return
       }
@@ -306,7 +314,10 @@ public final class BuzzPushNotificationResolver: BuzzPushNotificationResolving {
     isCancelled = true
     let sessions = retrySessions
     retrySessions = []
+    let transfers = Array(eligibilityTasks.values)
+    eligibilityTasks.removeAll()
     retryLock.unlock()
+    transfers.forEach { $0.cancel() }
     sessions.forEach { $0.invalidateAndCancel() }
   }
 
@@ -347,8 +358,24 @@ public final class BuzzPushNotificationResolver: BuzzPushNotificationResolving {
       request.setValue("application/json", forHTTPHeaderField: "Content-Type")
       request.setValue(auth, forHTTPHeaderField: "Authorization")
       request.setValue(assertion?.header, forHTTPHeaderField: "Nostr-Federated-Identity")
-      BuzzNotificationDownload.start(request: request, configuration: self.session.configuration,
+      // A request timeout alone restarts on every chunk. Share one monotonic
+      // deadline across all communities and all batches for this wake.
+      self.retryLock.lock()
+      let deadline = self.eligibilityDeadline ?? (.now() + self.eligibilityBudget)
+      self.eligibilityDeadline = deadline
+      guard !self.isCancelled, DispatchTime.now() < deadline else {
+        self.retryLock.unlock()
+        completion([], assertion)
+        return
+      }
+      let id = UUID()
+      let task = BuzzNotificationDownload.start(request: request, configuration: self.session.configuration,
         maximumBytes: 8192, requiredStatus: 200) { result in
+        self.retryLock.lock()
+        self.eligibilityTasks.removeValue(forKey: id)
+        let current = !self.isCancelled && DispatchTime.now() < deadline
+        self.retryLock.unlock()
+        guard current else { completion([], assertion); return }
         struct Verdict: Decodable { let eligible_event_ids: [String] }
         guard case .success(let data) = result,
           let verdict = try? JSONDecoder().decode(Verdict.self, from: data)
@@ -361,6 +388,9 @@ public final class BuzzPushNotificationResolver: BuzzPushNotificationResolving {
         }
         batch(start + events.count, allowed + selected)
       }
+      self.eligibilityTasks[id] = task
+      self.retryLock.unlock()
+      DispatchQueue.global().asyncAfter(deadline: deadline) { [weak task] in task?.cancel() }
     }
     batch(0, [])
   }

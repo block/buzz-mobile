@@ -21,15 +21,18 @@ final class BuzzNotificationDownload: NSObject, URLSessionDataDelegate, @uncheck
     self.completion = completion
   }
 
+  @discardableResult
   static func start(
     request: URLRequest, configuration: URLSessionConfiguration,
     maximumBytes: Int, requiredStatus: Int? = nil, completion: @escaping (Result<Data, Error>) -> Void
-  ) {
+  ) -> URLSessionDataTask {
     let transfer = BuzzNotificationDownload(maximumBytes: maximumBytes, completion: completion)
     transfer.requiredStatus = requiredStatus
     let session = URLSession(configuration: configuration, delegate: transfer, delegateQueue: nil)
     transfer.session = session
-    session.dataTask(with: request).resume()
+    let task = session.dataTask(with: request)
+    task.resume()
+    return task
   }
 
   func urlSession(
