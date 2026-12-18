@@ -43,6 +43,26 @@ final pushUnavailableReason = ValueNotifier<String?>(null);
 final pushEndpointGrants = ValueNotifier<List<BuzzPushEndpointGrant>>([]);
 final pushEndpointGrantError = ValueNotifier<String?>(null);
 
+/// The notification session the extension saved for each exported
+/// community, by local community ID, from the last successful community
+/// sync. Empty off iOS and with a Runner that returns none, so nothing is
+/// tied to a sign-in the extension has not confirmed.
+final buzzPushNotificationSessions = ValueNotifier<Map<String, String>>(
+  const {},
+);
+
+Map<String, String> _notificationSessions(Object? result) {
+  if (result is! Map) return const {};
+  return {
+    for (final MapEntry(:key, :value) in result.entries)
+      if (key is String &&
+          key.isNotEmpty &&
+          value is String &&
+          value.isNotEmpty)
+        key: value,
+  };
+}
+
 /// The most recent notification response waiting for app navigation.
 ///
 /// Native iOS buffers cold-start responses until Dart asks for them. This
@@ -590,10 +610,32 @@ Future<void> registerBuzzPushCommunitySnapshot(
         // Native storage is fail-closed; malformed keys are never exported.
       }
     }
-    await _channel.invokeMethod<void>('syncPushSnapshot', {
+    final sessions = await _channel.invokeMethod<Object?>('syncPushSnapshot', {
       'section': 'communities',
       'communities': [for (final snapshot in snapshots) snapshot.toJson()],
       'signingKeys': signingKeys,
+    });
+    final next = _notificationSessions(sessions);
+    // Maps compare by identity, so an unchanged sync would notify listeners.
+    if (!mapEquals(buzzPushNotificationSessions.value, next)) {
+      buzzPushNotificationSessions.value = next;
+    }
+  } on MissingPluginException {
+    // Flutter tests and non-Runner embeddings do not install the native bridge.
+  }
+}
+
+/// Shares names the relay confirmed for one community with the iOS
+/// notification extension, as the `verifiedNames` snapshot section. [frame]
+/// is the section as UTF-8 JSON, built off the UI isolate, so the platform
+/// channel only copies its bytes. Failures propagate to the verified-names
+/// exporter, which sends again on the next change.
+Future<void> shareVerifiedNamesWithNotifications(Uint8List frame) async {
+  if (defaultTargetPlatform != TargetPlatform.iOS) return;
+  try {
+    await _channel.invokeMethod<void>('syncPushSnapshot', {
+      'section': 'verifiedNames',
+      'frame': frame,
     });
   } on MissingPluginException {
     // Flutter tests and non-Runner embeddings do not install the native bridge.

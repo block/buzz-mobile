@@ -51,9 +51,15 @@ final class NotificationService: UNNotificationServiceExtension {
       },
       notificationCache: notificationCache,
       avatarLoader: notificationAvatarLoader,
-      assertionIssuer: Self.assertionIssuer
+      assertionIssuer: Self.assertionIssuer,
+      verifiedNames: verifiedNameReader
     )
   }
+
+  /// Names the app has already verified, offered to each notification without a lookup.
+  private lazy var verifiedNameReader: (any BuzzVerifiedNameReading)? = appGroupIdentifier
+    .flatMap { FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: $0) }
+    .map { BuzzVerifiedNameStore(containerURL: $0) }
 
   /// Process-wide, so consecutive notifications reuse an assertion until it nears expiry.
   private static let assertionIssuer: BuzzRelayAssertionIssuer = {
