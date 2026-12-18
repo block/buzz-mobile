@@ -2833,7 +2833,8 @@ void main() {
     }
 
     test('a DM read that fails keeps no more DM rows than its own limit, '
-        'counting the DM mentions the mention read loads', () async {
+        'counting the DM mentions the mention read loads, and the rows that '
+        'fell off return only with the DM read', () async {
       String plain(int i) => 'dm-plain-${i.toString().padLeft(2, '0')}';
       final session = _RecordingSessionNotifier();
       for (var i = 0; i < 30; i++) {
@@ -2862,13 +2863,16 @@ void main() {
         expect(feed.activity.last.id, plain(5), reason: 'round $round');
       }
 
-      // With the mentions deleted, the plain DMs that fell off come back once
-      // the DM read loads.
+      // With the mentions deleted, the plain DMs that fell off stay off
+      // while the DM read fails, and come back once it loads.
       for (var i = 0; i < 5; i++) {
         session.unseed('dm-mention-$i');
       }
+      var feed = await refresh(container);
+      expect(feed.complete, isFalse);
+      expect(feed.activity, hasLength(25));
       session.failDmHistory = false;
-      final feed = await refresh(container);
+      feed = await refresh(container);
       expect(feed.complete, isTrue);
       expect(feed.mentions, isEmpty);
       expect(feed.activity, hasLength(30));
@@ -2935,6 +2939,7 @@ void main() {
         ..failNextMentionFetch = true;
       var feed = await refresh(container);
       expect(feed.complete, isFalse);
+      expect(feed.all.map((item) => item.id), isNot(contains('dm-d')));
 
       // D fell off the list. A and one plain B are deleted unseen. The DM
       // read now reaches D, which it returns past where A was.

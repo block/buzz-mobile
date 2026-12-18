@@ -891,7 +891,7 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
     final far = <int, _Cursor?>{};
     final pastLimit = <int, Set<String>>{};
     // Over the websocket fallback, live events mix with each read's own:
-    // only rows shown before this read began show how far it read.
+    // only rows shown, or let fall off, before it began show how far it read.
     List<NostrEvent> proof(List<NostrEvent> read) => _relayOrder([
       for (final event in read)
         if (known.contains(event.id)) event,
