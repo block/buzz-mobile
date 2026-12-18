@@ -677,6 +677,7 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
     _reads[response] = (
       failed: {...fetched.failed, ...refill.failed},
       reach: refill.reach,
+      jointReach: refill.jointReach,
       pastLimit: refill.pastLimit,
       filters: filters,
     );
@@ -699,31 +700,41 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
   /// [next], with [shown]'s rows that a source which failed to load in
   /// [next] would still have returned. A row [next] loaded is kept as loaded.
   /// A row it didn't load is gone when a source that would return it read
-  /// that far: one that loaded read to its end, or returned a row at or
-  /// past its place in relay order, and none of its own pages returned it
-  /// past the limit
-  /// ([_Reads.pastLimit]): another read's overflow says nothing of it. So
-  /// a DM that mentions the reader and is missing from a DM read that
+  /// that far: one that loaded read to its end, or returned a row at or past
+  /// its place in relay order, and none of its own pages returned it past
+  /// the limit ([_Reads.pastLimit]): another read's overflow says nothing of
+  /// it. So a DM that mentions the reader and is missing from a DM read that
   /// returned older rows is gone, though the mention read failed, and the
-  /// reverse. Otherwise each failed source keeps the rows it would return
-  /// ([_supplies]) that lie past what its own query read: older than its
-  /// last page that loaded, or any when even its first page failed. Each keeps no more rows than its
-  /// own limit allows, counting what [next] loaded that it would return
-  /// too, so failing again and again never grows the feed. A row the channel
-  /// list saw deleted fills no place, since the Inbox hides it. The result
-  /// reports the read incomplete.
+  /// reverse. A row that every source of a [_Reads.jointReach] entry would
+  /// return is gone too when it lies before that entry's row, since one of
+  /// them returned that row. Otherwise each failed source keeps the rows it
+  /// would return ([_supplies]) that lie past what its own query read: older
+  /// than its last page that loaded, or any when even its first page failed.
+  /// Each keeps no more rows than its own limit allows, counting what [next]
+  /// loaded that it would return too, so failing again and again never grows
+  /// the feed. A row the channel list saw deleted fills no place, since the
+  /// Inbox hides it. The result reports the read incomplete.
   HomeFeedResponse _keepFailed(HomeFeedResponse shown, HomeFeedResponse next) {
     final reads = _reads[next];
     if (next.complete || reads == null) return next;
     final loadedIds = {for (final item in next.all) item.id};
     bool supplies(int source, FeedItem item) =>
         _supplies(reads.filters[source], item);
-    bool reached(FeedItem item) => reads.reach.entries.any(
-      (read) =>
-          supplies(read.key, item) &&
-          !(read.value?.precedes(item) ?? false) &&
-          !(reads.pastLimit[read.key]?.contains(item.id) ?? false),
-    );
+    bool overflowed(int source, FeedItem item) =>
+        reads.pastLimit[source]?.contains(item.id) ?? false;
+    bool reached(FeedItem item) =>
+        reads.reach.entries.any(
+          (read) =>
+              supplies(read.key, item) &&
+              !(read.value?.precedes(item) ?? false) &&
+              !overflowed(read.key, item),
+        ) ||
+        reads.jointReach.any(
+          (joint) =>
+              joint.sources.every((source) => supplies(source, item)) &&
+              !joint.cursor.precedes(item) &&
+              !joint.sources.any((source) => overflowed(source, item)),
+        );
     final missed = [
       for (final item in shown.all)
         if (!loadedIds.contains(item.id) && !reached(item)) item,
@@ -820,13 +831,15 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
   /// original limit. A filter whose first read failed isn't paged. Returns
   /// the non-quiet events found on those pages, the sources (by index) a
   /// page read failed for, how far each source whose pages that loaded
-  /// returned anything read ([_Reads.reach]), and the events a page
+  /// returned anything read ([_Reads.reach]), the first-page rows only one of
+  /// several sources returned ([_Reads.jointReach]), and the events a page
   /// returned past its limit, by source ([_Reads.pastLimit]).
   Future<
     ({
       List<NostrEvent> events,
       Set<int> failed,
       Map<int, _Cursor?> reach,
+      List<_JointReach> jointReach,
       Map<int, Set<String>> pastLimit,
     })
   >
@@ -840,7 +853,13 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
     final found = <NostrEvent>[];
     final failed = <int>{};
     final reach = <int, _Cursor?>{};
+    final jointReach = <_JointReach>[];
     final pastLimit = <int, Set<String>>{};
+    // The batch keeps one copy of a row for each filter that returned it.
+    final copies = <String, int>{};
+    for (final event in fetched.events) {
+      copies.update(event.id, (count) => count + 1, ifAbsent: () => 1);
+    }
     // The rows each filter that loaded could have returned on the first
     // page, which comes in one batch with every filter's rows.
     final firstPages = [
@@ -876,21 +895,31 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
       // drops those whose `h` differs, so even a short page proves nothing
       // past its last row. A short mention read reads to the end, as main
       // has it. The first page comes in one batch with the other filters'
-      // rows, so its cursor rests on a row no other filter that loaded could
-      // have returned within its own limit: such a row may lie past this
-      // filter's own page.
+      // rows, so its cursor rests on a row with as many copies as filters
+      // that loaded could have returned it within their own limits. A row
+      // with fewer copies may lie past this filter's own page, but one of
+      // those filters returned it: the oldest such row is their joint reach.
       void cover(Iterable<NostrEvent> batch, {bool batched = false}) {
         final exact = _relayPage(filter, batch);
         if (exact.length < filter.limit && !filter.tags.containsKey('#h')) {
           reach[index] = null;
           return;
         }
-        bool shared(NostrEvent event) => firstPages.indexed.any(
-          (other) => other.$1 != index && other.$2.contains(event.id),
-        );
+        var joint = false;
         for (final event in exact.reversed) {
-          if (batched && shared(event)) continue;
-          reach[index] = (createdAt: event.createdAt, id: event.id);
+          final cursor = (createdAt: event.createdAt, id: event.id);
+          if (batched) {
+            final sources = {
+              for (final (other, ids) in firstPages.indexed)
+                if (ids.contains(event.id)) other,
+            };
+            if (sources.length > (copies[event.id] ?? 0)) {
+              if (!joint) jointReach.add((sources: sources, cursor: cursor));
+              joint = true;
+              continue;
+            }
+          }
+          reach[index] = cursor;
           return;
         }
       }
@@ -927,7 +956,13 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
         visible += kept.length;
       }
     }
-    return (events: found, failed: failed, reach: reach, pastLimit: pastLimit);
+    return (
+      events: found,
+      failed: failed,
+      reach: reach,
+      jointReach: jointReach,
+      pastLimit: pastLimit,
+    );
   }
 
   /// Newest first, ties by ascending id: the relay's history order.
@@ -1073,15 +1108,23 @@ typedef _Cursor = ({int createdAt, String id});
 /// How a feed's sources read, by index in [ActivityNotifier._fetch]'s
 /// filters: those that failed, on their first page or a later one; how far
 /// each read: null when it read to the end, else the last row its pages
-/// that loaded returned for it, absent when they returned none; the events each source's pages returned past
-/// its limit, which are live though not shown, as far as that read knows;
-/// and the filters themselves.
+/// that loaded returned for it, absent when they returned none; the
+/// first-page rows that one of several sources returned, when the batch
+/// can't say which ([_JointReach]); the events each source's pages returned
+/// past its limit, which are live though not shown, as far as that read
+/// knows; and the filters themselves.
 typedef _Reads = ({
   Set<int> failed,
   Map<int, _Cursor?> reach,
+  List<_JointReach> jointReach,
   Map<int, Set<String>> pastLimit,
   List<NostrFilter> filters,
 });
+
+/// A first-page row that [sources] could each have returned, of which the
+/// batch holds fewer copies than sources: at least one of them read to
+/// [cursor].
+typedef _JointReach = ({Set<int> sources, _Cursor cursor});
 
 extension on _Cursor {
   /// Whether this cursor comes before [item] in relay order (newest first,

@@ -1672,6 +1672,107 @@ void main() {
       },
     );
 
+    for (final mention in [true, false]) {
+      final row = mention ? 'DM mention' : 'plain DM';
+      test('a DM page that fails brings back no deleted $row newer than the '
+          'DM mention both first pages end on', () async {
+        final session = _RecordingSessionNotifier()
+          ..seed(message('dm-gone', 250, channel: 'dm-1', mention: mention))
+          ..seed(message('dm-keep', 200, channel: 'dm-1'));
+        for (var i = 0; i < 49; i++) {
+          session.seed(message('channel-$i', 300 + i, channel: 'channel-1'));
+        }
+        final container = await start(session, dms: ['dm-1', 'dm-2']);
+        var feed = container.read(activityProvider).requireValue;
+        expect(feed.all.map((item) => item.id), contains('dm-gone'));
+
+        // DM B's 29 newer rows fill the DM page up to dm-keep, which also
+        // ends the full mention page: the batch holds a copy from each, so
+        // both reads read past the deleted row. DM B's quiet row sends the
+        // DM read to a page that fails.
+        session.unseed('dm-gone');
+        for (var i = 0; i < 29; i++) {
+          session.seed(
+            message(
+              'dm-b-$i',
+              300 + i,
+              channel: 'dm-2',
+              mention: false,
+              quiet: i == 0,
+            ),
+          );
+        }
+        session.failPages = true;
+        feed = await refresh(container);
+        expect(feed.complete, isFalse);
+        expect(feed.mentions.map((item) => item.id), contains('dm-keep'));
+        expect(feed.all.map((item) => item.id), isNot(contains('dm-gone')));
+      });
+    }
+
+    test('a mention page that fails brings back no deleted DM mention newer '
+        'than the DM mention both first pages end on', () async {
+      final session = _RecordingSessionNotifier()
+        ..seed(message('dm-gone', 200, channel: 'dm-1'));
+      final container = await start(session);
+      var feed = container.read(activityProvider).requireValue;
+      expect(feed.mentions.map((item) => item.id), ['dm-gone']);
+
+      // The DM read returns only dm-last, which also ends the full mention
+      // page: the batch holds a copy from each. The mention read's quiet row
+      // sends it to a page that fails.
+      for (var i = 0; i < 49; i++) {
+        session.seed(
+          message('channel-$i', 300 + i, channel: 'channel-1', quiet: i == 0),
+        );
+      }
+      session
+        ..seed(message('dm-last', 100, channel: 'dm-1'))
+        ..unseed('dm-gone')
+        ..failPages = true;
+      feed = await refresh(container);
+      expect(feed.complete, isFalse);
+      expect(feed.mentions.map((item) => item.id), contains('dm-last'));
+      expect(feed.mentions.map((item) => item.id), isNot(contains('dm-gone')));
+    });
+
+    test('a DM page that fails brings back no deleted DM mention newer than '
+        'a DM mention only one of the two first pages returned', () async {
+      final session = _RecordingSessionNotifier()
+        ..seed(message('dm-gone', 200, channel: 'dm-1'));
+      final container = await start(session);
+      var feed = container.read(activityProvider).requireValue;
+      expect(feed.mentions.map((item) => item.id), ['dm-gone']);
+
+      // The DM read selects 30 newer rows by channel UUID and drops the one
+      // whose `h` differs in case, so only the full mention page returns
+      // dm-shared, and the batch holds one copy. Either read that returned
+      // it read past the deleted mention, which both would return. The DM
+      // read's quiet row sends it to a page that fails.
+      for (var i = 0; i < 49; i++) {
+        session.seed(message('channel-$i', 300 + i, channel: 'channel-1'));
+      }
+      for (var i = 0; i < 30; i++) {
+        session.seed(
+          message(
+            'dm-new-$i',
+            300 + i,
+            channel: i == 1 ? 'DM-1' : 'dm-1',
+            mention: false,
+            quiet: i == 0,
+          ),
+        );
+      }
+      session
+        ..seed(message('dm-shared', 100, channel: 'dm-1'))
+        ..unseed('dm-gone')
+        ..failPages = true;
+      feed = await refresh(container);
+      expect(feed.complete, isFalse);
+      expect(feed.mentions.map((item) => item.id), contains('dm-shared'));
+      expect(feed.mentions.map((item) => item.id), isNot(contains('dm-gone')));
+    });
+
     test('a mention read that fails keeps a live DM mention past the last row '
         'a short DM page returned', () async {
       // The relay selects the DM page's 30 rows by channel UUID, then drops
