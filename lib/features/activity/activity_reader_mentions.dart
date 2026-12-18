@@ -261,3 +261,26 @@ extension _ActivityReaderMentions on ActivityNotifier {
     _readerMentionsCheck = null;
   }
 }
+
+/// Notes that a source of [category] failed, having read up to [cursor]
+/// (null: its first page failed). Where another source of the category
+/// failed too, the category keeps more: none read past null, and otherwise
+/// the cursor that reached less far.
+void _noteFailed(
+  Map<String, _Cursor?> failed,
+  String category,
+  _Cursor? cursor,
+) {
+  if (!failed.containsKey(category)) {
+    failed[category] = cursor;
+    return;
+  }
+  final kept = failed[category];
+  if (kept == null || cursor == null) {
+    failed[category] = null;
+  } else if (cursor.createdAt > kept.createdAt ||
+      (cursor.createdAt == kept.createdAt &&
+          cursor.id.compareTo(kept.id) < 0)) {
+    failed[category] = cursor;
+  }
+}

@@ -2345,6 +2345,85 @@ void main() {
     expect(app.sees('Could not load groups.'), isFalse);
     await app.quit();
   });
+
+  // When the relay's mentions read fails outright and the `#p` source's page
+  // past quiet posts fails too, Activity keeps every mention row it showed:
+  // the failed mentions read says nothing of them, whatever the `#p` page
+  // reached.
+  testWidgets('a failed mentions read keeps a shown group mention, though the '
+      '`#p` refill fails too', (tester) async {
+    final relayKeys = nostr.Keys.generate();
+    final avery = nostr.Keys.generate();
+    const launch = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd';
+    final clock = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+    final app = await AppJourney.start(
+      tester,
+      channels: {_general: 'general'},
+      overrides: [
+        relayDocumentOverride(
+          () => Future.value(
+            RelayInformation(
+              self: relayKeys.public,
+              extensions: const {
+                'buzz-mentionable-groups',
+                'buzz-live-mentions',
+              },
+              readerGroupMentions: readerGroupMentions,
+            ),
+          ),
+        ),
+      ],
+      beforeLaunch: (app) {
+        app.relay.readerGroups.add(_eng);
+        app.relay.seed([
+          // A full page of `#p` mentions, its newest quiet, so the feed
+          // pages past it; all older than the group mention.
+          for (var i = 0; i < 50; i++)
+            app.relay.sign(
+              kind: EventKind.streamMessage,
+              content: 'ping $i',
+              createdAt: clock - 3000 + i,
+              author: avery,
+              tags: [
+                ['h', launch],
+                ['p', app.relay.pubkey],
+                if (i == 49) ['audience', 'agents'],
+              ],
+            ),
+          _groupMention(app.relay, launch, 'still here', avery, clock - 1000),
+        ]);
+      },
+    );
+    final container = ProviderScope.containerOf(
+      tester.element(find.byType(App)),
+      listen: false,
+    );
+    await app.openTab('Activity');
+    await app.settle();
+    Set<String> mentions() => {
+      for (final row in container.read(inboxItemsProvider))
+        for (final item in row.groupItems)
+          if (item.category == 'mention') item.content,
+    };
+    expect(mentions(), contains('@eng still here'));
+
+    // The next read: the mentions read fails over HTTP and WebSocket, and so
+    // does the `#p` source's page past the quiet post.
+    bool marked(Map<String, dynamic> f) =>
+        (f['#t'] as List?)?.contains('buzz:mentions') == true;
+    bool refillPage(Map<String, dynamic> f) =>
+        f['before_id'] != null && f['#p'] != null && f['#t'] == null;
+    app.relay
+      ..failQuery(marked)
+      ..refuseReq(marked, 'restricted: not now')
+      ..failQuery(refillPage)
+      ..refuseReq(refillPage, 'restricted: not now');
+    await container.read(activityProvider.notifier).refresh();
+    await app.settle();
+    expect(container.read(activityProvider).value?.complete, isFalse);
+    expect(mentions(), contains('@eng still here'));
+    await app.quit();
+  });
 }
 
 /// A message from [author] in [channel] that names only eng.

@@ -709,12 +709,16 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
       complete:
           fetched.failed.isEmpty && refill.failed.isEmpty && !readerRead.failed,
     );
-    _failedCategories[response] = {
-      if (readerRead.failed) 'mention': null,
-      for (final index in fetched.failed) sourceCategories[index]: null,
-      for (final MapEntry(key: index, value: cursor) in refill.failed.entries)
-        sourceCategories[index]: cursor,
-    };
+    // Two sources of one category can fail; it keeps what either would.
+    final failed = <String, _Cursor?>{};
+    if (readerRead.failed) _noteFailed(failed, 'mention', null);
+    for (final index in fetched.failed) {
+      _noteFailed(failed, sourceCategories[index], null);
+    }
+    for (final MapEntry(key: index, value: cursor) in refill.failed.entries) {
+      _noteFailed(failed, sourceCategories[index], cursor);
+    }
+    _failedCategories[response] = failed;
     _requestUnknownSenders(
       response,
       ref.read(quietAgentMessagesProvider),
