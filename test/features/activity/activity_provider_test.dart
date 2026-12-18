@@ -19,6 +19,7 @@ import 'package:buzz/features/channels/channels_provider.dart';
 import 'package:buzz/features/channels/thread_follows/thread_follows_provider.dart';
 import 'package:buzz/shared/extensions/quiet_agent_scopes.dart';
 import 'package:buzz/shared/mentions/agent_identity_provider.dart';
+import 'package:buzz/shared/mentions/mention_tags.dart';
 import 'package:buzz/shared/profile/user_cache_provider.dart';
 import 'package:buzz/shared/profile/user_profile.dart';
 import 'package:buzz/shared/read_state/read_state_provider.dart';
@@ -270,6 +271,13 @@ class _RecordingSessionNotifier extends RelaySessionNotifier {
       final tagName = entry.key.startsWith('#')
           ? entry.key.substring(1)
           : entry.key;
+      // As on the relay, a workflow's owner attribution addresses no one.
+      if (tagName == 'p') {
+        if (!entry.value.any((key) => tagsAddress(event.tags, key))) {
+          return false;
+        }
+        continue;
+      }
       final matchesTag = event.tags.any(
         (tag) =>
             tag.length > 1 && tag[0] == tagName && entry.value.contains(tag[1]),
@@ -1543,6 +1551,68 @@ void main() {
         expect(feed.mentions, hasLength(51));
         expect(feed.mentions.last.id, 'dm');
       }
+    });
+
+    test('a workflow message that only names the reader as owner does not '
+        'fill the mention window', () async {
+      // The relay returns no owner attribution for `#p`, so the mention read
+      // returns 49 rows and reads to the end. Counting the DM's workflow
+      // message as a mention would make that window look full and stop
+      // short of the deleted DM mention, which the failed DM read then
+      // brought back.
+      final session = _RecordingSessionNotifier()
+        ..seed(message('dm', 50, channel: 'dm-1'));
+      for (var i = 0; i < 49; i++) {
+        session.seed(message('channel-$i', 200 + i, channel: 'channel-1'));
+      }
+      for (var i = 0; i < 28; i++) {
+        session.seed(
+          message('dm-plain-$i', 100 + i, channel: 'dm-1', mention: false),
+        );
+      }
+      session
+        ..seed(
+          message(
+            'dm-quiet',
+            130,
+            channel: 'dm-1',
+            mention: false,
+            quiet: true,
+          ),
+        )
+        ..seed(
+          NostrEvent(
+            id: 'dm-workflow',
+            pubkey: 'agent_pk',
+            createdAt: 1_700_000_131,
+            kind: 9,
+            tags: const [
+              ['p', 'me_pk', '', 'owner'],
+              ['buzz:workflow', 'true'],
+              ['h', 'dm-1'],
+            ],
+            content: 'hi',
+            sig: '',
+          ),
+        );
+      final container = await start(session);
+      var feed = container.read(activityProvider).requireValue;
+      expect(feed.mentions, hasLength(50));
+      expect(feed.mentions.last.id, 'dm');
+
+      // The DM mention is deleted, and the DM read's refill page fails.
+      session
+        ..unseed('dm')
+        ..failPages = true;
+      feed = await refresh(container);
+      expect(feed.complete, isFalse);
+      expect(feed.mentions, hasLength(49));
+      expect(feed.mentions.map((item) => item.id), isNot(contains('dm')));
+      expect(
+        feed.activity.map((item) => item.id),
+        contains('dm-workflow'),
+        reason: 'the workflow message is DM traffic, not a mention',
+      );
     });
 
     test('a DM read that fails keeps its mentions past what the mention read '

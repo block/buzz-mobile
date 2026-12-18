@@ -900,10 +900,18 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
         return time != 0 ? time : a.id.compareTo(b.id);
       });
 
+  /// Whether the relay would return [event] for [filter]. As on the relay, a
+  /// workflow message's owner attribution matches no `#p` ([tagsAddress]).
   static bool _matchesFilter(NostrFilter filter, NostrEvent event) {
     if (!filter.kinds.contains(event.kind)) return false;
     for (final MapEntry(:key, :value) in filter.tags.entries) {
       final name = key.startsWith('#') ? key.substring(1) : key;
+      if (name == 'p') {
+        if (!value.any((pubkey) => tagsAddress(event.tags, pubkey))) {
+          return false;
+        }
+        continue;
+      }
       if (!event.tags.any(
         (tag) => tag.length > 1 && tag[0] == name && value.contains(tag[1]),
       )) {
