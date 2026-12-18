@@ -191,6 +191,8 @@ void main() {
     'expired restore',
     'expired restore with media',
     'expired restore with media retry',
+    'expired restore with media failures',
+    'exchange with media failures',
     'expired restore with newer denial',
     'expired restore with newer denial then restore',
     'switch',
@@ -233,7 +235,8 @@ void main() {
         await release.future;
       }
 
-      var failMedia = stage == 'expired restore with media retry';
+      var elapsed = Duration.zero;
+      final mediaErrors = <int>[];
       final issued = <String>[];
       final second = Completer<void>();
       final client = BuilderlabAccountClient(
@@ -266,9 +269,8 @@ void main() {
             );
           }
           if (path.endsWith('/nostr-identities/current')) {
-            if (failMedia) {
-              failMedia = false;
-              return http.Response('{}', 503);
+            if (mediaErrors.isNotEmpty) {
+              return http.Response('{}', mediaErrors.removeAt(0));
             }
             if (exchanging || stage == 'switch') await pause(stage);
             if (request.headers['X-BB-Session-Credential'] == 'other') {
@@ -302,6 +304,7 @@ void main() {
       final auth = HostedRelayAuth(
         client,
         enabled: true,
+        elapsed: () => elapsed,
         discover: (_) async {
           discoveries++;
           if (!queued &&
@@ -324,6 +327,32 @@ void main() {
           hostedRelayAuthProvider.overrideWithValue(auth),
         ],
       );
+      Future<void> readMedia() async {
+        final config = container.read(relayConfigProvider);
+        final media = Uri.parse('${config.baseUrl}/media');
+        elapsed = const Duration(minutes: 3);
+        if (stage.endsWith('failures')) {
+          mediaErrors.addAll([403, 503]);
+        } else if (stage.endsWith('retry')) {
+          mediaErrors.add(503);
+        }
+        for (final code in mediaErrors.toList()) {
+          final error = code == 403
+              ? AccountFailure.denied
+              : AccountFailure.unavailable;
+          await expectLater(auth.headersForUrl(config, media), throwsA(error));
+          expect(auth.failure, error);
+        }
+        final headers = await auth.headersForUrl(config, media);
+        expect(
+          headers['Nostr-Federated-Identity'],
+          'Bearer ${testAssertion("renewed")}',
+        );
+        expect(fake.sockets.single.isOpen, !expired);
+        expect(discoveries, 1);
+        expect(auth.failure, expired ? AccountFailure.unavailable : null);
+      }
+
       try {
         if (!expired) await client.restore();
         await container.read(authProvider.future);
@@ -447,6 +476,7 @@ void main() {
           );
           expect(discoveries, explicit || racing ? 2 : 1);
           expect(issued, [if (late) 'secret', 'renewed']);
+          if (stage == 'exchange with media failures') await readMedia();
           expect(
             fake.sockets.last.headers['Nostr-Federated-Identity'],
             'Bearer ${testAssertion("renewed")}',
@@ -470,21 +500,7 @@ void main() {
             );
             expect(auth.failedPubkey, keys.public);
             if (stage.startsWith('expired restore with media')) {
-              final config = container.read(relayConfigProvider);
-              final media = Uri.parse('${config.baseUrl}/media');
-              if (failMedia) {
-                await expectLater(
-                  auth.headersForUrl(config, media),
-                  throwsA(AccountFailure.unavailable),
-                );
-              }
-              final headers = await auth.headersForUrl(config, media);
-              expect(
-                headers['Nostr-Federated-Identity'],
-                'Bearer ${testAssertion("renewed")}',
-              );
-              expect(fake.sockets.single.isOpen, isFalse);
-              expect(auth.failure, AccountFailure.unavailable);
+              await readMedia();
             }
             if (expired) {
               unawaited(fake.session.reconnect());

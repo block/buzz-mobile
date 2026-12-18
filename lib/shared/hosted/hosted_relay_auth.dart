@@ -339,9 +339,6 @@ class HostedRelayAuth extends ChangeNotifier {
                 _failureLogin != client.relayLogin) {
               _record(config, key, AccountFailure.unavailable, account: client);
             }
-            if (_matchesFailure(config, key)) {
-              _needsConnection = true;
-            }
           }
           throw AccountFailure.denied;
         }
@@ -554,7 +551,9 @@ class HostedRelayAuth extends ChangeNotifier {
         notifyListeners();
       }
       // A media request can obtain an assertion while the socket is offline.
-      if (!_needsConnection) connected(config);
+      if (!_needsConnection && failure != AccountFailure.denied) {
+        connected(config);
+      }
       if (identical(account, organization)) {
         unawaited(organizationBackup?.afterAssertion(config.nsec!, pubkey));
       }
@@ -618,6 +617,16 @@ class HostedRelayAuth extends ChangeNotifier {
     return (token: token, expiry: expiry);
   }
 
+  /// A stopped socket has no scheduled retry. HTTP authentication cannot
+  /// dismiss its recovery prompt, even if a later request changes the error.
+  void connectionStopped(RelayConfig config) {
+    if (!_disposed &&
+        identical(_accountFor(config), account) &&
+        _matchesFailure(config, pubkeyFromNsec(config.nsec))) {
+      _needsConnection = true;
+    }
+  }
+
   /// Clear a scoped failure only after this community actually reconnects.
   void connected(RelayConfig config) {
     if (_disposed ||
@@ -672,13 +681,7 @@ class HostedRelayAuth extends ChangeNotifier {
             pubkeyFromNsec(active.nsec) != pubkey)) {
       return;
     }
-    // A failed media request can replace the error, but a later successful
-    // one still cannot establish that this socket recovered.
-    _needsConnection =
-        error == AccountFailure.denied ||
-        (_needsConnection &&
-            !organizationProtects(config) &&
-            _matchesFailure(config, pubkey));
+    if (!_matchesFailure(config, pubkey)) _needsConnection = false;
     failedRelay = (active ?? config).baseUrl;
     failedPubkey = pubkey;
     failure = error;

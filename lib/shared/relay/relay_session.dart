@@ -725,6 +725,9 @@ class RelaySessionNotifier extends Notifier<SessionState> {
     if (error is RelayAuthRejectedException ||
         (error is AccountFailure && error != AccountFailure.unavailable)) {
       _reconnectTimer?.cancel();
+      ref
+          .read(hostedRelayAuthProvider)
+          .connectionStopped(ref.read(relayConfigProvider));
       state = const SessionState(status: SessionStatus.disconnected);
       return;
     }
