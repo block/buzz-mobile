@@ -921,10 +921,9 @@ void _forumRecordedDeletionJourneys() {
         expect(relay.lookupRequests, isEmpty);
 
         if (!inWindow) {
-          // No lookup answered: the record alone took the card. No relay
-          // serves a deleted post again. A window that holds a stale copy
-          // of it, without its deletion, does not show it while the record
-          // names it.
+          // The deletion check hasn't answered, so the recorded ID alone
+          // removed the card. Simulate stale history to verify the card
+          // stays hidden.
           expect(
             relay.deletionReads.where((read) => read.isCompleted),
             isEmpty,

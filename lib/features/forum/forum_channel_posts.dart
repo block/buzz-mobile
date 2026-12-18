@@ -73,17 +73,17 @@ typedef ForumChannelPosts = ({
 /// [ForumChannelPostsNotifier._lookUp]. Reconnecting or exceeding a
 /// record's limit does not trigger an edit lookup.
 ///
-/// A post goes when a deletion is known to name it, when newer posts fill
-/// the list, when the relay refuses access to the channel, and when the
-/// account or the community changes. What is retained for a post goes with
-/// it. A deletion is known to name a post when a deletion event in the
-/// channel's data names it, when the channel's record of deletions holds
-/// its id ([ChannelEditEvidence.deletedIds]), or when the lookup below
-/// found one. The record holds the id of a post only when the channel
-/// could not tell what the deletion named, and only while it has room, so
-/// an id absent from it removes nothing: a post the channel held when its
-/// deletion arrived, or one deleted after the record filled, stays if the
-/// forum builds from none of the channel's data that held the deletion.
+/// The forum drops a post and its saved edit when newer posts fill the list,
+/// the relay denies channel access, or the account or community changes. It
+/// also drops the post if any of these identifies it as deleted.
+///
+/// - A deletion event in the current channel history names the post.
+/// - [ChannelEditEvidence.deletedIds] contains the post ID.
+/// - The check after the subscription resumes finds a deletion for the post.
+///
+/// The channel can skip recording an ID when it recognizes the post or the
+/// record is full. A missing ID tells us nothing about whether the post was
+/// deleted.
 ///
 /// When an interrupted channel subscription resumes, the forum sends one
 /// WebSocket request for deletions naming its retained post IDs, if it has
@@ -603,12 +603,10 @@ class _Deletions {
   /// its limit.
   late final bool complete;
 
-  /// Whether a deletion is known to name [id], the id of an edit or of a
-  /// post: a deletion event at this publish names it, or the channel's
-  /// record holds it. The record holds only ids that deletion events named,
-  /// so an id in it that is a post's names that post, whatever the channel
-  /// took it for. An id absent from the record may still have been named:
-  /// see [ChannelEditEvidence.deletedIds].
+  /// Returns true if a current deletion event names [id], the channel
+  /// recorded [id] as a deletion target, or the channel marks the edit as
+  /// deleted. An exact ID match identifies the post even if the channel
+  /// couldn't tell what kind of event was deleted.
   bool names(String id) =>
       named.contains(id) ||
       _evidence.deletedIds.contains(id) ||

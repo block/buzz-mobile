@@ -170,10 +170,11 @@ class _ForumPostList extends Notifier<List<ForumPost>> {
 /// successful empty agent response clears the saved replies. A change of
 /// account or community also clears them.
 ///
-/// A load fails with a refusal of access to the channel when any of its
-/// requests is refused. That load is not retried automatically
-/// ([_forumThreadRetry]), and the thread page does not poll while the
-/// refusal is the state. Invalidate to read again, as the page's Retry does.
+/// If the thread load reports a channel access denial, automatic retries and
+/// polling stop. The Retry button invalidates [forumThreadProvider] to load
+/// the thread again. If its reads fail in different ways, the load waits for
+/// every read and reports the failure that came first, so a denial that
+/// follows an ordinary failure is handled as that ordinary failure.
 final forumThreadProvider =
     FutureProvider.family<
       ForumThreadResponse,
@@ -215,8 +216,8 @@ final forumThreadProvider =
     }, retry: _forumThreadRetry);
 
 /// The retry policy of [forumThreadProvider]: the app's
-/// ([relayProviderRetry]), except that a load refused access to the channel
-/// is not retried.
+/// ([relayProviderRetry]), except that a load that reports a refusal of
+/// access to the channel is not retried.
 ///
 /// The refusal is of the whole channel, so the same requests would be
 /// refused again. A provider's own policy replaces the policy of its
@@ -245,8 +246,9 @@ class _LastAgentReplies {
 /// an ordinary way.
 ///
 /// A refusal of access to the channel and a relay deadline are rethrown and
-/// fail the thread: the thread page stops polling after either, and a
-/// refusal is not something to show replies beside.
+/// fail the thread load: the thread page stops polling when the load reports
+/// either (see [forumThreadProvider]), and a refusal is not something to show
+/// replies beside.
 Future<List<NostrEvent>?> _fetchAgentReplies(
   RelaySessionNotifier session,
   String rootId,
