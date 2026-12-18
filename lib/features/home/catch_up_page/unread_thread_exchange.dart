@@ -503,38 +503,40 @@ class _UnreadReplyCount extends HookWidget {
 class _PreviewAuthors extends StatelessWidget {
   const _PreviewAuthors({
     required this.authors,
+    required this.cardColor,
     required this.size,
     required this.avatar,
   });
   final List<String> authors;
   final double size;
+  final Color cardColor;
   final Widget Function(String author, {required double size}) avatar;
   @override
   Widget build(BuildContext context) {
     final count = authors.length;
-    final diameter =
-        size *
-        switch (count) {
-          2 => 37 / 64,
-          3 => 32 / 64,
-          4 => 31 / 64,
-          5 => 22 / 64,
-          _ => 1.0,
-        };
-    final edge = size - diameter;
-    final positions = switch (count) {
-      2 => [Offset.zero, Offset(edge, edge)],
-      3 => [Offset(edge / 2, 0), Offset(0, edge), Offset(edge, edge)],
-      4 => [Offset.zero, Offset(edge, 0), Offset(0, edge), Offset(edge, edge)],
-      5 => [
-        for (var i = 0; i < 5; i++)
-          Offset(
-            edge / 2 * (1 + math.sin(2 * math.pi * i / 5)),
-            edge / 2 * (1 - math.cos(2 * math.pi * i / 5)),
-          ),
-      ],
-      _ => [Offset.zero],
-    };
+    // Fit a regular polygon into the existing square, with equal overlaps.
+    const overlap = Grid.quarter;
+    final start = count.isEven ? -3 * math.pi / 4 : -math.pi / 2;
+    final points = [
+      for (var i = 0; i < count; i++)
+        Offset.fromDirection(start + 2 * math.pi * i / count),
+    ];
+    final bounds = Rect.fromLTRB(
+      points.map((p) => p.dx).reduce(math.min),
+      points.map((p) => p.dy).reduce(math.min),
+      points.map((p) => p.dx).reduce(math.max),
+      points.map((p) => p.dy).reduce(math.max),
+    );
+    // Neighboring centers are one chord apart. Add the overlap to that
+    // chord to get the face diameter, fitting the longest axis exactly.
+    final radius =
+        (size - overlap) / (bounds.longestSide + 2 * math.sin(math.pi / count));
+    final diameter = size - radius * bounds.longestSide;
+    final positions = [
+      for (final point in points)
+        (point - bounds.center) * radius +
+            Offset((size - diameter) / 2, (size - diameter) / 2),
+    ];
     return ExcludeSemantics(
       child: SizedBox.square(
         key: const ValueKey('inbox-dm-avatars'),
@@ -544,7 +546,18 @@ class _PreviewAuthors extends StatelessWidget {
             for (final (i, author) in authors.indexed)
               Positioned.fromRect(
                 rect: positions[i] & Size.square(diameter),
-                child: avatar(author, size: diameter),
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    shape: BoxShape.circle,
+                    color: cardColor,
+                    border: Border.all(
+                      color: cardColor,
+                      width: Grid.quarter,
+                      strokeAlign: BorderSide.strokeAlignOutside,
+                    ),
+                  ),
+                  child: avatar(author, size: diameter),
+                ),
               ),
           ],
         ),

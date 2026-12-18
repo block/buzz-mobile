@@ -445,7 +445,20 @@ class _ChannelRecap extends StatelessWidget {
       color: ink,
     );
 
-    final titleStyle = typography.copyWith(fontWeight: FontWeight.w600);
+    final title = senderTitle ?? source;
+    final twoLineMention = senderTitle != null && source != null;
+    final titleStyle = typography.copyWith(fontWeight: FontWeight.w500);
+    // At larger text sizes the prefix alone can fill the available lines,
+    // hiding the DM name or the fact that this was a mention.
+    final titleSize = titleStyle.fontSize!;
+    final enlarged =
+        MediaQuery.textScalerOf(context).scale(titleSize) > titleSize;
+    Widget heading(String text, int lines) => Text(
+      text,
+      style: titleStyle,
+      maxLines: enlarged ? null : lines,
+      overflow: enlarged ? TextOverflow.visible : TextOverflow.ellipsis,
+    );
     final avatarSize = _cardMessageAvatarSize(context);
 
     final multipleAuthors = messages.map((e) => e.pubkey).toSet().length > 1;
@@ -505,24 +518,42 @@ class _ChannelRecap extends StatelessWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        if (source != null || senderTitle != null) ...[
-          Semantics(
-            headingLevel: 3,
-            container: true,
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(senderTitle ?? source!, style: titleStyle),
-                if (source != null && senderTitle != null)
-                  Text(source!, style: titleStyle),
-              ],
-            ),
+        if (sender != null || title != null) ...[
+          Row(
+            children: [
+              ?sender,
+              if (sender != null && title != null)
+                SizedBox(
+                  width: showSenderAvatars
+                      ? Grid.xxs + messageBubbleHorizontalInset
+                      : Grid.twelve,
+                ),
+              if (title != null)
+                Flexible(
+                  child: Semantics(
+                    headingLevel: 3,
+                    container: true,
+                    child: sender == null
+                        ? Text(title, style: titleStyle)
+                        : item.section == 'DMs'
+                        ? _DmHeading(
+                            item: item,
+                            style: titleStyle.copyWith(height: 1.2),
+                            enlarged: enlarged,
+                          )
+                        : Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              heading(title, twoLineMention ? 1 : 2),
+                              if (twoLineMention) heading(source!, 1),
+                            ],
+                          ),
+                  ),
+                ),
+            ],
           ),
-          const SizedBox(height: Grid.xs),
+          SizedBox(height: (sender == null ? Grid.xs : Grid.twelve) + Grid.xxs),
         ],
-        if (sender != null) ...[sender!, const SizedBox(height: Grid.twelve)],
-        if (source != null || sender != null || senderTitle != null)
-          const SizedBox(height: Grid.xxs),
         if (openEarlier != null)
           Padding(
             padding: EdgeInsets.only(
