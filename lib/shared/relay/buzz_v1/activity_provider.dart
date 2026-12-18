@@ -561,7 +561,12 @@ class _ActivityBinding {
     }
     final started = _store?.readsStarted;
     _jitter = Timer(Duration(milliseconds: random.nextInt(10001)), () {
-      if (_store?.readsStarted == started) unawaited(sync());
+      final store = _store;
+      if (store == null || store.readsStarted == started) {
+        unawaited(sync());
+      } else {
+        store.retryWrites();
+      }
     });
   }
 

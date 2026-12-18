@@ -631,7 +631,10 @@ class ReadStateManager {
           unawaited(_requestSync());
         },
         // The session dropped it, so the next reconnect opens a new one.
-        onClosed: (_) => _unsubscribeLive = null,
+        onClosed: (_) {
+          _unsubscribeLive = null;
+          liveInterrupted();
+        },
         // A peer's mark can carry an older created_at (its clock, or a
         // publish that waited), and a since bound would drop it live.
         resumeSince: false,

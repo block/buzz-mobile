@@ -732,6 +732,12 @@ class ActivityStore extends ChangeNotifier {
     _pump();
   }
 
+  /// A reconnect still releases refused writes when another read already
+  /// covered the reconnect's refresh.
+  void retryWrites() {
+    if (!_closed && !_paused) _queue.trigger();
+  }
+
   /// Reads `since` (or page one with no marker), as a start, resume,
   /// reconnect or join asks. Concurrent calls share one read, plus one more
   /// after it when asked meanwhile. Triggers share any pending retry.

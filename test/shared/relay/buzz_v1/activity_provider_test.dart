@@ -247,6 +247,38 @@ void main() {
     expect(discovered, hasLength(1));
   });
 
+  test(
+    'reconnect wakes a refused write even when a retry covered the read',
+    () {
+      fakeAsync((async) {
+        final container = start();
+        settled.set(true);
+        async.flushMicrotasks();
+        final reader = container.read(buzzV1ActivityProvider.notifier);
+        relay.queued.add(http.Response('', 503));
+        reader.syncActivity();
+        async.flushMicrotasks();
+        relay.queuedWrites.add(http.Response('', 403));
+        reader.sendReadState([ReadIntent.markThrough('general', hex('1'))]);
+        async.flushMicrotasks();
+        expect(relay.requests.map((r) => r.method), ['GET', 'GET', 'POST']);
+        settled.set(false);
+        session.set(SessionStatus.reconnecting);
+        session.set(SessionStatus.connected);
+        async.elapse(const Duration(seconds: 11));
+        expect(relay.requests.map((r) => r.method), [
+          'GET',
+          'GET',
+          'POST',
+          'GET',
+        ]);
+        settled.set(true);
+        async.elapse(Duration.zero);
+        expect(relay.intents, hasLength(1));
+      });
+    },
+  );
+
   test('a request retried during reconnect covers the jittered read', () {
     fakeAsync((async) {
       relay.queued.add(http.Response('', 503));

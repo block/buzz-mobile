@@ -443,6 +443,48 @@ void main() {
     });
   }
 
+  test(
+    'a failed flush retires the cached verdict during the next flush',
+    () async {
+      final notifier = await pumpNotifier();
+      notifier.markContextRead(channelId, now);
+      expect(container.read(nipRsSettledProvider), isTrue);
+      final first = Completer<List<NostrEvent>>();
+      final second = Completer<List<NostrEvent>>();
+      session.pending.addAll([first, second]);
+      final work = notifier.flush();
+      await flushMicrotasks();
+      expect(session.pending, hasLength(1));
+      final again = notifier.flush();
+      first.completeError(TimeoutException('offline'));
+      await flushMicrotasks();
+      expect(session.pending, isEmpty);
+      final settled = container.read(nipRsSettledProvider);
+      second.complete([]);
+      await Future.wait([work, again]);
+      expect(settled, isFalse);
+      expect(container.read(nipRsSettledProvider), isTrue);
+    },
+  );
+
+  test(
+    'terminal live closure requires a new subscription and snapshot',
+    () async {
+      await pumpNotifier();
+      expect(container.read(nipRsSettledProvider), isTrue);
+      session.closeLive!('closed');
+      expect(container.read(nipRsSettledProvider), isFalse);
+      session.setStatus(SessionStatus.disconnected);
+      session.setStatus(SessionStatus.connected);
+      await flushMicrotasks();
+      expect(session.subscribeCount, 2);
+      expect(container.read(nipRsSettledProvider), isFalse);
+      session.setStatus(SessionStatus.connected);
+      await flushMicrotasks();
+      expect(container.read(nipRsSettledProvider), isTrue);
+    },
+  );
+
   test('a snapshot that fails after a good one unsettles NIP-RS until it '
       'reads again', () async {
     final notifier = await pumpNotifier();
@@ -712,6 +754,8 @@ class _SessionRebuild extends Notifier<int> {
 Future<void>? _subscribeGate;
 
 class _FakeRelaySession extends RelaySessionNotifier {
+  final pending = <Completer<List<NostrEvent>>>[];
+  void Function(String)? closeLive;
   int fetchCount = 0;
   int subscribeCount = 0;
   int liveSubscriptions = 0;
@@ -745,6 +789,7 @@ class _FakeRelaySession extends RelaySessionNotifier {
     Duration timeout = const Duration(seconds: 8),
   }) async {
     fetchCount++;
+    if (pending.isNotEmpty) return pending.removeAt(0).future;
     if (failSnapshots) throw TimeoutException('offline');
     if (snapshotError case final error?) throw error;
     return retained.values.toList();
@@ -795,6 +840,11 @@ class _FakeRelaySession extends RelaySessionNotifier {
   }) async {
     final unsubscribe = await subscribe(filter, onEvent, onClosed: onClosed);
     _open.add(onStatusChanged);
+    closeLive = (reason) {
+      _open.remove(onStatusChanged);
+      unsubscribe();
+      onClosed?.call(reason);
+    };
     return () {
       _open.remove(onStatusChanged);
       unsubscribe();
