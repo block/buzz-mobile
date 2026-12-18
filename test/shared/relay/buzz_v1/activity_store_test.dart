@@ -134,6 +134,119 @@ void main() {
     },
   );
 
+  for (final clear in [false, true]) {
+    for (final resume in [false, true]) {
+      test(
+        'late reset after ${clear ? "clear" : "dispose"} stops before auth (resume: $resume)',
+        () async {
+          final started = Completer<void>();
+          final response = Completer<ActivityPage>();
+          var calls = 0;
+          if (!resume) storage.saved = SavedActivity(rows: [], marker: '1.0');
+          relay
+            ..pageSize = 1
+            ..put(channelRow('one', at: 1))
+            ..put(channelRow('two', at: 2));
+          late ActivityStore store;
+          store = open(
+            read: ({since, before}) {
+              calls++;
+              if (since == null) {
+                if (before == null) store.pause();
+                return client().activity(before: before);
+              }
+              if (!started.isCompleted) started.complete();
+              return response.future;
+            },
+          );
+          if (resume) {
+            await store.sync();
+            store.unpause();
+          }
+          final work = store.sync();
+          await started.future;
+          final prior = calls;
+          if (clear) {
+            store.clear();
+          } else {
+            store.dispose();
+          }
+          response.complete(
+            const ActivityPage(rows: [], removed: [], reset: true),
+          );
+          await work;
+          expect(calls, prior);
+        },
+      );
+    }
+  }
+
+  test('page one needs both marker and totals before publication', () async {
+    final store = open();
+    for (final body in [
+      '{"rows":[],"totals":{"channel":0,"dm":0,"solo":0,"thread":0,"mention":0}}',
+      '{"rows":[],"marker":"2.0"}',
+    ]) {
+      relay.queued.add(http.Response(body, 200));
+      await store.sync();
+      expect(store.state.status, ActivityStatus.failed);
+      expect(storage.saved, isNull);
+    }
+  });
+
+  test(
+    'a rejected saved marker refills once and keeps good rows until a complete page',
+    () async {
+      storage.saved = SavedActivity(
+        rows: [parseActivityRow(channelRow('cached', at: 1))!],
+        marker: '3.0',
+      );
+      final store = open();
+      relay.queued.addAll([
+        http.Response('{"error":{"code":"invalid_request"}}', 400),
+        http.Response('{"rows":[],"marker":"2.0"}', 200),
+      ]);
+      await store.sync();
+      expect(store.state.status, ActivityStatus.stale);
+      expect(store.state.rows.keys, {'channel:cached'});
+      expect(storage.saved!.marker, isEmpty);
+      expect(relay.requests.map((r) => r.url.queryParameters['since']), [
+        '3.0',
+        null,
+      ]);
+      relay.put(channelRow('fresh', at: 2));
+      await store.sync();
+      expect(store.state.status, ActivityStatus.ready);
+      expect(store.state.rows.keys, {'channel:fresh'});
+      expect(storage.saved!.marker, relay.marker);
+    },
+  );
+
+  test(
+    'unusable marker on disk skips since and bounds recovery to one refill',
+    () async {
+      storage.saved = SavedActivity(rows: [], marker: '.');
+      final store = open();
+      await store.sync();
+      expect(relay.requests.single.url.query, 'limit=500');
+      for (final code in [400, 401, 403]) {
+        relay.queued.add(http.Response('', code));
+        await store.sync();
+      }
+      for (var i = 0; i < 2; i++) {
+        relay.queued.add(
+          http.Response('{"error":{"code":"invalid_request"}}', 400),
+        );
+        await store.sync();
+      }
+      expect(
+        relay.requests.where((r) => r.url.query == 'limit=500'),
+        hasLength(2),
+      );
+      expect(store.state.status, ActivityStatus.stale);
+    },
+  );
+
   test('a refusal or malformed page keeps the last good rows, stale, and '
       'waits for the next trigger', () {
     fakeAsync((async) {
@@ -488,10 +601,10 @@ void main() {
       );
 
       relay.put(channelRow('general', at: 1));
-      open()
-        ..sync()
-        ..dispose();
+      final initial = open();
+      initial.sync();
       async.flushMicrotasks();
+      initial.dispose();
       storage.closed = false;
 
       // A restart: the first read of the run saves its marker.

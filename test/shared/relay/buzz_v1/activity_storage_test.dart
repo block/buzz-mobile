@@ -62,6 +62,37 @@ void main() {
   /// Every save, load and clear asked before it has run.
   Future<void> settle(SqliteActivityStorage storage) => storage.load();
 
+  test(
+    'a failed refill leaves stale rows but retires the rejected marker across restart',
+    () async {
+      final storage = open();
+      storage.save(SavedActivity(rows: [_row('cached', at: 1)], marker: '3.0'));
+      await settle(storage);
+      final requests = <String?>[];
+      ActivityStore reader(ActivityStorage db) => ActivityStore(
+        storage: db,
+        read: ({since, before}) async {
+          requests.add(since);
+          throw BuzzV1Exception(
+            since == null ? 404 : 400,
+            code: 'invalid_request',
+          );
+        },
+      );
+      final first = reader(storage);
+      await first.sync();
+      await settle(storage);
+      first.dispose();
+      final second = reader(open());
+      addTearDown(second.dispose);
+      await second.loaded;
+      expect(second.state.status, ActivityStatus.stale);
+      expect(second.state.rows.keys, {'channel:cached'});
+      await second.sync();
+      expect(requests, ['3.0', null, null]);
+    },
+  );
+
   test('a saved list loads again, with no message text', () async {
     final storage = open();
     storage.save(
