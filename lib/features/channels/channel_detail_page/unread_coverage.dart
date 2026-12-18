@@ -56,6 +56,7 @@ extension on _MessageList {
     bottom: bottom,
     flat: flat,
     onCatchUp: onCatchUp,
-    mentions: ref.read(readerMentionsProvider),
+    readerMentioned: (id) =>
+        ref.read(channelsProvider.notifier).readerMentioned(channelId, id),
   );
 }

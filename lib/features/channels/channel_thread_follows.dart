@@ -72,10 +72,11 @@ extension _ChannelThreadFollows on ChannelsNotifier {
     Set<String> followed,
     Set<String> unfollowed, {
     required bool isDm,
+    required bool relayMention,
   }) => shouldNotifyForEvent(
     event,
     myPk,
-    returnedAsMention: _readerMentioned(event.id),
+    returnedAsMention: relayMention,
     participatedRootIds: _participatedRootIds,
     followedRootIds: followed,
     authoredRootIds: _authoredRootIds,
@@ -197,6 +198,8 @@ extension _ChannelThreadFollows on ChannelsNotifier {
             rules.followed,
             rules.unfollowed,
             isDm: isDm,
+            // The verdict kept with the event, not the bounded set.
+            relayMention: observed.relayMention,
           );
     }
 
@@ -297,8 +300,17 @@ extension UnreadAdmission on ChannelsNotifier {
       follows.followedRootIds,
       follows.unfollowedRootIds,
       isDm: isDm ?? channelById(channelId)?.isDm ?? false,
+      relayMention: readerMentioned(channelId, event.id),
     );
   }
+
+  /// Whether the relay returned [eventId] in [channelId] as a mention of the
+  /// reader: the verdict kept with the channel's unread evidence, or, for an
+  /// event the list has not kept, the set the relay's reads fill.
+  bool readerMentioned(String channelId, String eventId) =>
+      (_observedUnreadEventsByChannel[channelId]?[eventId]?.relayMention ??
+          false) ||
+      _readerMentioned(eventId);
 }
 
 typedef _UnreadAdmissionRules = ({

@@ -11,7 +11,6 @@ import '../../shared/read_state/read_state_provider.dart';
 import '../activity/inbox_local_state_provider.dart';
 import 'timeline_message.dart';
 import 'unread_badge/is_high_priority_event.dart';
-import '../../shared/mentions/reader_mentions.dart' show ReaderMentions;
 
 /// How long a row must stay readable ([isReadableRow]) before it counts as
 /// read. This is the same dwell the web and desktop app (`buzz-app`) uses.
@@ -45,8 +44,9 @@ const readingDwell = Duration(milliseconds: 300);
 /// thread, and [isRootThread] when its head is the thread root rather than a
 /// nested reply. Set [flat] for a channel timeline that shows replies inline,
 /// as a Solo chat does, so its newest reply is the bottom. [now] is the current Unix time in seconds; it defaults to
-/// the clock. [mentions] are the messages the relay returned as mentions of
-/// the reader, which its own tags may not say (a group mention). The result
+/// the clock. [readerMentioned] says whether the relay returned a message as
+/// a mention of the reader, which its own tags may not say (a group
+/// mention). The result
 /// maps each read-state context to its new time.
 Map<String, int> readingMarks({
   required ReadStateState readState,
@@ -61,7 +61,7 @@ Map<String, int> readingMarks({
   bool flat = false,
   int? now,
   void Function(String scope)? onCatchUp,
-  ReaderMentions mentions = ReaderMentions.empty,
+  bool Function(String messageId)? readerMentioned,
 }) {
   final marks = <String, int>{};
   int? markerOf(String contextId) =>
@@ -81,7 +81,7 @@ Map<String, int> readingMarks({
           isHighPriorityEvent(
             message.tags,
             self,
-            returnedAsMention: mentions.contains(message.id),
+            returnedAsMention: readerMentioned?.call(message.id) ?? false,
           ),
     );
     final readAt = maxReadAt([

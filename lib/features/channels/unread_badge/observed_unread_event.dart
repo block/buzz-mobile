@@ -10,6 +10,11 @@ class ObservedUnreadEvent {
   final bool highPriority;
   final bool countsTowardBadge;
 
+  /// The relay returned this event through its mentions filter: it mentions
+  /// the reader though its tags may not say so (a group mention). Kept with
+  /// the event, so the verdict outlives the bounded set it came from.
+  final bool relayMention;
+
   /// `activity:<channel>` reads this event (see `readByChannelCatchUp`).
   final bool channelCatchUp;
 
@@ -31,6 +36,7 @@ class ObservedUnreadEvent {
     required this.rootId,
     required this.highPriority,
     required this.countsTowardBadge,
+    this.relayMention = false,
     this.channelCatchUp = false,
     this.activityEvent,
     this.recapEvent,
@@ -129,6 +135,7 @@ ObservedUnreadEvent makeObservedUnreadEvent({
   required String? channelType,
   required bool isThreadedReply,
   bool isBroadcast = false,
+  bool relayMention = false,
   NostrEvent? activityEvent,
   NostrEvent? recapEvent,
 }) {
@@ -139,6 +146,7 @@ ObservedUnreadEvent makeObservedUnreadEvent({
     rootId: rootId,
     highPriority: highPriority,
     countsTowardBadge: isDm || isThreadedReply || highPriority,
+    relayMention: relayMention,
     channelCatchUp: readByChannelCatchUp(
       isDm: isDm,
       // A broadcast is read only by its own mark, like any reply, even when
@@ -162,8 +170,13 @@ bool recordObservedUnreadEvent(
   final kept = eventsById[event.id];
   if (kept != null) {
     // An event already kept is never dropped. With [replace] it is kept as
-    // judged again, when that changes whether it earns attention.
-    if (!replace || kept.highPriority == event.highPriority) return false;
+    // judged again, when that changes whether it earns attention or is a
+    // mention.
+    if (!replace ||
+        (kept.highPriority == event.highPriority &&
+            kept.relayMention == event.relayMention)) {
+      return false;
+    }
     eventsById[event.id] = event;
     return true;
   }

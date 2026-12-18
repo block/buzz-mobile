@@ -544,13 +544,18 @@ extension _ObservedUnreadRecording on ChannelsNotifier {
         !countQuiet && thread.parentId != null && !isBroadcast;
     // A reply also sent to the channel earns attention only in one of the
     // viewer's threads; elsewhere it is ordinary unread, like a top-level post.
+    // Once the relay returned it as a mention, it stays one.
+    final relayMention =
+        _readerMentioned(event.id) ||
+        (_observedUnreadEventsByChannel[channel.id]?[event.id]?.relayMention ??
+            false);
     final isHighPriority =
         channel.isDm ||
         (!countQuiet &&
             (isHighPriorityEvent(
                   event.tags,
                   myPk,
-                  returnedAsMention: _readerMentioned(event.id),
+                  returnedAsMention: relayMention,
                 ) ||
                 (isBroadcast &&
                     isInViewerThread(
@@ -571,6 +576,7 @@ extension _ObservedUnreadRecording on ChannelsNotifier {
         channelType: channel.channelType,
         isThreadedReply: isThreadedReply,
         isBroadcast: isBroadcast,
+        relayMention: !countQuiet && relayMention,
         // Activity lists DM messages, mentions and the thread replies that
         // earn attention, including replies also sent to the channel, which
         // earn it only here. Ordinary channel traffic and quiet backlog
