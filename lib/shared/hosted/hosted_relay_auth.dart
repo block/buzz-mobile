@@ -186,6 +186,8 @@ class HostedRelayAuth extends ChangeNotifier {
   int? _clockHint;
   BuilderlabAccountClient? _hintAccount;
   BuilderlabAccount? _hintSession;
+  int? _failureLogin;
+  bool _needsConnection = false;
 
   /// Issuance attempts per acquisition before a token that arrives with no
   /// local lifetime left is reported instead of retried.
@@ -333,8 +335,12 @@ class HostedRelayAuth extends ChangeNotifier {
             final key = pubkeyFromNsec(config.nsec);
             // Keep a more specific failure already reported by the new session.
             if (!_matchesFailure(config, key) ||
-                !identical(_hintSession, client.account)) {
-              _record(config, key, AccountFailure.unavailable);
+                !identical(_hintAccount, client) ||
+                _failureLogin != client.relayLogin) {
+              _record(config, key, AccountFailure.unavailable, account: client);
+            }
+            if (_matchesFailure(config, key)) {
+              _needsConnection = true;
             }
           }
           throw AccountFailure.denied;
@@ -547,8 +553,8 @@ class HostedRelayAuth extends ChangeNotifier {
         _clockHint = null;
         notifyListeners();
       }
-      // Issuance alone cannot prove admission after a relay refusal.
-      if (failure != AccountFailure.denied) connected(config);
+      // A media request can obtain an assertion while the socket is offline.
+      if (!_needsConnection) connected(config);
       if (identical(account, organization)) {
         unawaited(organizationBackup?.afterAssertion(config.nsec!, pubkey));
       }
@@ -625,6 +631,8 @@ class HostedRelayAuth extends ChangeNotifier {
   void _clearFailure() {
     _hintAccount = null;
     _hintSession = null;
+    _failureLogin = null;
+    _needsConnection = false;
     failure = null;
     failedRelay = null;
     failedPubkey = null;
@@ -664,12 +672,20 @@ class HostedRelayAuth extends ChangeNotifier {
             pubkeyFromNsec(active.nsec) != pubkey)) {
       return;
     }
+    // A failed media request can replace the error, but a later successful
+    // one still cannot establish that this socket recovered.
+    _needsConnection =
+        error == AccountFailure.denied ||
+        (_needsConnection &&
+            !organizationProtects(config) &&
+            _matchesFailure(config, pubkey));
     failedRelay = (active ?? config).baseUrl;
     failedPubkey = pubkey;
     failure = error;
     _clockHint = clockHint;
     _hintAccount = account;
     _hintSession = account?.account;
+    _failureLogin = account?.relayLogin;
     notifyListeners();
   }
 
