@@ -14,6 +14,7 @@ typedef _MentionRows = ({
   List<MentionCandidate> rows,
   Set<String> unavailable,
   bool searchFailed,
+  bool groupsFailed,
   bool reserveHeight,
   bool searching,
 });
@@ -38,6 +39,13 @@ _MentionRows _useMentionRows(
         ];
   final searchFailed =
       args != null && ref.watch(mentionSearchFailedProvider(args));
+  // The read of the community's groups failed: said beside the rows, with
+  // the same Retry, as a failed people search is.
+  final groupsFailed =
+      args != null &&
+      offerGroups &&
+      ref.watch(channelByIdProvider(channelId))?.isDm == false &&
+      ref.watch(mentionableGroupsFailedProvider);
   final pending = args != null && ref.watch(mentionSearchPendingProvider(args));
   final shown = useStableMentionRows(
     ranked,
@@ -50,6 +58,7 @@ _MentionRows _useMentionRows(
       rows: const [],
       unavailable: const {},
       searchFailed: false,
+      groupsFailed: false,
       reserveHeight: false,
       searching: false,
     );
@@ -57,7 +66,8 @@ _MentionRows _useMentionRows(
   return (
     rows: shown.rows,
     unavailable: shown.unavailable,
-    searchFailed: searchFailed,
+    searchFailed: searchFailed || groupsFailed,
+    groupsFailed: groupsFailed && !searchFailed,
     reserveHeight: shown.reserveHeight,
     searching: pending,
   );
@@ -95,6 +105,7 @@ const _noMentionRows = (
   rows: <MentionCandidate>[],
   unavailable: <String>{},
   searchFailed: false,
+  groupsFailed: false,
   reserveHeight: false,
   searching: false,
 );
@@ -262,4 +273,11 @@ _MentionChooser _useMentionChooser(
     close: () => query.value = null,
     track: track,
   );
+}
+
+/// The chooser's Retry: the people search for [query] and, when it failed,
+/// the read of the community's groups.
+void _retryMentionSearch(WidgetRef ref, String? query) {
+  if (query != null) ref.invalidate(mentionUserSearchProvider(query));
+  if (ref.read(mentionableGroupsFailedProvider)) retryMentionableGroups(ref);
 }

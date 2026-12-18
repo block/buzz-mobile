@@ -15,6 +15,9 @@ class _MentionSuggestions extends StatelessWidget {
   /// The directory search failed: show its error and a retry below the rows.
   final bool searchFailed;
 
+  /// Only the read of the community's groups failed, not the people search.
+  final bool groupsFailed;
+
   /// Hold the full height, rows at the top, so rows that join late fill
   /// empty space instead of pushing the shown rows up.
   final bool reserveHeight;
@@ -31,6 +34,7 @@ class _MentionSuggestions extends StatelessWidget {
     required this.suggestions,
     this.unavailable = const {},
     this.searchFailed = false,
+    this.groupsFailed = false,
     this.reserveHeight = false,
     this.searching = false,
     this.onRetry,
@@ -90,7 +94,9 @@ class _MentionSuggestions extends StatelessWidget {
               dense: true,
               visualDensity: VisualDensity.compact,
               title: Text(
-                'Could not search community people.',
+                groupsFailed
+                    ? 'Could not load groups.'
+                    : 'Could not search community people.',
                 style: messageCaptionTextStyle.copyWith(
                   color: context.colors.error,
                 ),

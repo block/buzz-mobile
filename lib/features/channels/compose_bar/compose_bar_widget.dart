@@ -966,13 +966,11 @@ class ComposeBar extends HookConsumerWidget {
             mentionSuggestions: chooserOpen ? suggestions : const [],
             unavailableMentions: mentionRows.unavailable,
             mentionSearchFailed: chooserOpen && mentionRows.searchFailed,
+            mentionGroupsFailed: mentionRows.groupsFailed,
             reserveMentionHeight: mentionRows.reserveHeight,
             mentionSearching: mentionRows.searching,
-            onMentionSearchRetry: () {
-              if (mentionChooser.query case final query?) {
-                ref.invalidate(mentionUserSearchProvider(query));
-              }
-            },
+            onMentionSearchRetry: () =>
+                _retryMentionSearch(ref, mentionChooser.query),
             userCache: userCache,
             currentPubkey: currentPubkey,
             onChannelSelect: insertChannel,

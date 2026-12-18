@@ -350,6 +350,17 @@ final mentionableGroupsProvider =
       ),
     );
 
+/// Whether the last read of the community's mentionable groups failed, while
+/// it is retried too: the picker says so and offers [retryMentionableGroups]
+/// rather than showing the groups it has, or none, as all there are.
+final mentionableGroupsFailedProvider = Provider<bool>(
+  (ref) => ref.watch(_communityGroupsProvider).hasError,
+);
+
+/// Reads the community's mentionable groups again, after a failed read.
+void retryMentionableGroups(WidgetRef ref) =>
+    ref.invalidate(_communityGroupsProvider);
+
 /// Whether the full read of the community's mentionable groups has answered
 /// (not still being read, nor failed, whatever lookups of single groups have
 /// put in the cache since): only then is a group missing from
