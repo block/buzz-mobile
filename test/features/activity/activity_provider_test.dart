@@ -1633,6 +1633,45 @@ void main() {
       },
     );
 
+    test(
+      'a mention read that fails brings back no deleted DM mention its first '
+      'page read past, though its last row is a DM mention the DM page left '
+      'out',
+      () async {
+        final session = _RecordingSessionNotifier()
+          ..seed(message('dm-gone', 200, channel: 'dm-1'));
+        final container = await start(session);
+        var feed = container.read(activityProvider).requireValue;
+        expect(feed.mentions.map((item) => item.id), ['dm-gone']);
+
+        // The mention read's first page ends on an older DM mention that the
+        // DM read's 30 newer rows leave out, so only the mention read reached
+        // past the deleted mention. Its quiet row sends it to a page that
+        // fails.
+        for (var i = 0; i < 49; i++) {
+          session.seed(
+            message('channel-$i', 300 + i, channel: 'channel-1', quiet: i == 0),
+          );
+        }
+        session.seed(message('dm-last', 100, channel: 'dm-1'));
+        for (var i = 0; i < 30; i++) {
+          session.seed(
+            message('dm-new-$i', 400 + i, channel: 'dm-1', mention: false),
+          );
+        }
+        session
+          ..unseed('dm-gone')
+          ..failPages = true;
+        feed = await refresh(container);
+        expect(feed.complete, isFalse);
+        expect(feed.mentions.map((item) => item.id), contains('dm-last'));
+        expect(
+          feed.mentions.map((item) => item.id),
+          isNot(contains('dm-gone')),
+        );
+      },
+    );
+
     test('a mention read that fails keeps a live DM mention past the last row '
         'a short DM page returned', () async {
       // The relay selects the DM page's 30 rows by channel UUID, then drops

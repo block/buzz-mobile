@@ -841,6 +841,17 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
     final failed = <int>{};
     final reach = <int, _Cursor?>{};
     final pastLimit = <int, Set<String>>{};
+    // The rows each filter that loaded could have returned on the first
+    // page, which comes in one batch with every filter's rows.
+    final firstPages = [
+      for (final (index, filter) in filters.indexed)
+        fetched.failed.contains(index)
+            ? const <String>{}
+            : {
+                for (final event in _relayPage(filter, fetched.events))
+                  event.id,
+              },
+    ];
     for (final (index, filter) in filters.indexed) {
       if (fetched.failed.contains(index)) continue;
       final seen = <String>{};
@@ -865,25 +876,17 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
       // drops those whose `h` differs, so even a short page proves nothing
       // past its last row. A short mention read reads to the end, as main
       // has it. The first page comes in one batch with the other filters'
-      // rows, so its cursor rests on a row no other filter that loaded
-      // returns: such a row may lie past this filter's own page.
+      // rows, so its cursor rests on a row no other filter that loaded could
+      // have returned within its own limit: such a row may lie past this
+      // filter's own page.
       void cover(Iterable<NostrEvent> batch, {bool batched = false}) {
-        final ids = <String>{};
-        final exact = _relayOrder([
-          for (final event in batch)
-            if (_relayReturns(filter, event.kind, event.tags) &&
-                ids.add(event.id))
-              event,
-        ]).take(filter.limit).toList();
+        final exact = _relayPage(filter, batch);
         if (exact.length < filter.limit && !filter.tags.containsKey('#h')) {
           reach[index] = null;
           return;
         }
-        bool shared(NostrEvent event) => filters.indexed.any(
-          (other) =>
-              other.$1 != index &&
-              !fetched.failed.contains(other.$1) &&
-              _relayReturns(other.$2, event.kind, event.tags),
+        bool shared(NostrEvent event) => firstPages.indexed.any(
+          (other) => other.$1 != index && other.$2.contains(event.id),
         );
         for (final event in exact.reversed) {
           if (batched && shared(event)) continue;
@@ -933,6 +936,20 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
         final time = b.createdAt.compareTo(a.createdAt);
         return time != 0 ? time : a.id.compareTo(b.id);
       });
+
+  /// The rows of [batch] the relay returns for [filter] by its exact check,
+  /// deduplicated, in relay order and within the filter's limit.
+  static List<NostrEvent> _relayPage(
+    NostrFilter filter,
+    Iterable<NostrEvent> batch,
+  ) {
+    final ids = <String>{};
+    return _relayOrder([
+      for (final event in batch)
+        if (_relayReturns(filter, event.kind, event.tags) && ids.add(event.id))
+          event,
+    ]).take(filter.limit).toList();
+  }
 
   /// Whether the pager counts [event] in [filter]'s window: its kinds and
   /// exact tag values. This only rebuilds the window to page from; what a
