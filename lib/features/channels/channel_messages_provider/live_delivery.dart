@@ -21,13 +21,13 @@ mixin _LiveResumes {
   /// subscription for it: one object per account, community and relay.
   Object? _liveOwner;
 
-  /// Whether an interruption is open that a lost connection did not cause:
-  /// since the relay last answered the live subscription, or since the
-  /// first one was made, the channel has closed the subscription, or the
-  /// relay has closed it for a reason that may pass. It stays set while one
-  /// subscription replaces another, until the relay answers. A rebuild that
-  /// Riverpod deferred clears `_liveDetached` before the next subscription,
-  /// and leaves this as it is.
+  /// Tracks an idle detach or a retryable relay closure across subscription
+  /// replacements. Before removing the old subscription, the channel checks
+  /// whether the session is still waiting to send a retry or receive its
+  /// answer. Replacing a healthy subscription leaves this flag clear.
+  /// [_liveConnectionUnchanged] detects connection loss separately. A
+  /// rebuild that Riverpod deferred clears `_liveDetached` before the next
+  /// subscription, and leaves this as it is.
   bool _liveClosedSinceAnswered = false;
 
   /// Answers false once the session has left the connection on which the
