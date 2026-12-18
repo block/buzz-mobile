@@ -1773,6 +1773,163 @@ void main() {
       expect(feed.mentions.map((item) => item.id), isNot(contains('dm-gone')));
     });
 
+    NostrEvent approval(int at) => NostrEvent(
+      id: 'approval',
+      pubkey: 'other_pk',
+      createdAt: 1_700_000_000 + at,
+      kind: 46010,
+      tags: const [
+        ['p', 'me_pk'],
+      ],
+      content: 'approval',
+      sig: '',
+    );
+
+    test('a mention page that fails after a short mention page keeps the '
+        'oldest live mention', () async {
+      final session = _RecordingSessionNotifier();
+      for (var i = 0; i < 49; i++) {
+        session.seed(message('channel-$i', 100 + i, channel: 'channel-1'));
+      }
+      final container = await start(session);
+      var feed = container.read(activityProvider).requireValue;
+      expect(feed.mentions, hasLength(49));
+
+      // The mention index counts a post whose `p` differs in case, then
+      // drops it: the mention page comes back short. A workflow DM that
+      // only names the reader as owner fills the pager's window, and the
+      // quiet mention sends it to a page that fails.
+      session
+        ..seed(message('quiet', 300, channel: 'channel-1', quiet: true))
+        ..seed(
+          NostrEvent(
+            id: 'upper',
+            pubkey: 'agent_pk',
+            createdAt: 1_700_000_301,
+            kind: 9,
+            tags: const [
+              ['p', 'ME_PK'],
+              ['h', 'channel-1'],
+            ],
+            content: 'hi',
+            sig: '',
+          ),
+        )
+        ..seed(
+          NostrEvent(
+            id: 'dm-workflow',
+            pubkey: 'agent_pk',
+            createdAt: 1_700_000_302,
+            kind: 9,
+            tags: const [
+              ['p', 'me_pk', '', 'owner'],
+              ['buzz:workflow', 'true'],
+              ['h', 'dm-1'],
+            ],
+            content: 'hi',
+            sig: '',
+          ),
+        )
+        ..failPages = true;
+      feed = await refresh(container);
+      expect(feed.complete, isFalse);
+      expect(feed.mentions.map((item) => item.id), contains('channel-0'));
+    });
+
+    test(
+      'a mention page that fails brings back no deleted channel mention '
+      'older than a DM mention the batch places in the mention read',
+      () async {
+        final session = _RecordingSessionNotifier()
+          ..seed(message('channel-gone', 200, channel: 'channel-1'));
+        final container = await start(session);
+        var feed = container.read(activityProvider).requireValue;
+        expect(feed.mentions.map((item) => item.id), ['channel-gone']);
+
+        // The DM read counts a DM whose `h` differs in case, so it never
+        // reaches the DM mention; its one copy comes before the approval's,
+        // so the mention read returned it. The quiet mention sends the
+        // mention read to a page that fails.
+        session.unseed('channel-gone');
+        for (var i = 0; i < 49; i++) {
+          session.seed(
+            message('channel-$i', 300 + i, channel: 'channel-1', quiet: i == 0),
+          );
+        }
+        for (var i = 0; i < 30; i++) {
+          session.seed(
+            message(
+              'dm-new-$i',
+              400 + i,
+              channel: i == 1 ? 'DM-1' : 'dm-1',
+              mention: false,
+            ),
+          );
+        }
+        session
+          ..seed(message('dm-mention', 100, channel: 'dm-1'))
+          ..seed(approval(150))
+          ..failPages = true;
+        feed = await refresh(container);
+        expect(feed.complete, isFalse);
+        expect(feed.mentions.map((item) => item.id), contains('dm-mention'));
+        expect(
+          feed.all.map((item) => item.id),
+          isNot(contains('channel-gone')),
+        );
+      },
+    );
+
+    test('a DM page that fails brings back no deleted plain DM older than a '
+        'DM mention the batch places in the DM read', () async {
+      final session = _RecordingSessionNotifier()
+        ..seed(message('dm-gone', 200, channel: 'dm-1', mention: false));
+      final container = await start(session);
+      var feed = container.read(activityProvider).requireValue;
+      expect(feed.activity.map((item) => item.id), ['dm-gone']);
+
+      // The mention read counts a post whose `p` differs in case, so it
+      // never reaches the DM mention; its one copy comes after the
+      // approval's, so the DM read returned it. The quiet DM sends the DM
+      // read to a page that fails.
+      session.unseed('dm-gone');
+      for (var i = 0; i < 50; i++) {
+        session.seed(
+          NostrEvent(
+            id: 'channel-$i',
+            pubkey: 'agent_pk',
+            createdAt: 1_700_000_300 + i,
+            kind: 9,
+            tags: [
+              ['p', i == 1 ? 'ME_PK' : 'me_pk'],
+              ['h', 'channel-1'],
+            ],
+            content: 'hi',
+            sig: '',
+          ),
+        );
+      }
+      for (var i = 0; i < 29; i++) {
+        session.seed(
+          message(
+            'dm-new-$i',
+            400 + i,
+            channel: 'dm-1',
+            mention: false,
+            quiet: i == 0,
+          ),
+        );
+      }
+      session
+        ..seed(message('dm-mention', 100, channel: 'dm-1'))
+        ..seed(approval(150))
+        ..failPages = true;
+      feed = await refresh(container);
+      expect(feed.complete, isFalse);
+      expect(feed.mentions.map((item) => item.id), contains('dm-mention'));
+      expect(feed.all.map((item) => item.id), isNot(contains('dm-gone')));
+    });
+
     test('a mention read that fails keeps a live DM mention past the last row '
         'a short DM page returned', () async {
       // The relay selects the DM page's 30 rows by channel UUID, then drops

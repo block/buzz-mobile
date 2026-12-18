@@ -855,11 +855,6 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
     final reach = <int, _Cursor?>{};
     final jointReach = <_JointReach>[];
     final pastLimit = <int, Set<String>>{};
-    // The batch keeps one copy of a row for each filter that returned it.
-    final copies = <String, int>{};
-    for (final event in fetched.events) {
-      copies.update(event.id, (count) => count + 1, ifAbsent: () => 1);
-    }
     // The rows each filter that loaded could have returned on the first
     // page, which comes in one batch with every filter's rows.
     final firstPages = [
@@ -871,6 +866,7 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
                   event.id,
               },
     ];
+    final owners = _batchOwners(fetched.events, firstPages);
     for (final (index, filter) in filters.indexed) {
       if (fetched.failed.contains(index)) continue;
       final seen = <String>{};
@@ -894,34 +890,32 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
       // anything. A DM read selects rows by channel UUID and only then
       // drops those whose `h` differs, so even a short page proves nothing
       // past its last row. A short mention read reads to the end, as main
-      // has it. The first page comes in one batch with the other filters'
-      // rows, so its cursor rests on a row with as many copies as filters
-      // that loaded could have returned it within their own limits. A row
-      // with fewer copies may lie past this filter's own page, but one of
-      // those filters returned it: the oldest such row is their joint reach.
+      // has it, unless a later page fails: then it read to the last row a
+      // page proved. The first page comes in one batch with the other
+      // filters' rows, so its cursor rests on a row whose copy only this
+      // filter could have returned ([_batchOwners]). A row whose copy one of
+      // several returned may lie past this filter's own page, but one of
+      // them returned it: the oldest such row is their joint reach.
+      _Cursor? proven;
+      var toEnd = false;
       void cover(Iterable<NostrEvent> batch, {bool batched = false}) {
         final exact = _relayPage(filter, batch);
-        if (exact.length < filter.limit && !filter.tags.containsKey('#h')) {
-          reach[index] = null;
-          return;
-        }
         var joint = false;
         for (final event in exact.reversed) {
           final cursor = (createdAt: event.createdAt, id: event.id);
           if (batched) {
-            final sources = {
-              for (final (other, ids) in firstPages.indexed)
-                if (ids.contains(event.id)) other,
-            };
-            if (sources.length > (copies[event.id] ?? 0)) {
-              if (!joint) jointReach.add((sources: sources, cursor: cursor));
+            final mine = owners[event.id]!.where((s) => s.contains(index));
+            if (mine.isEmpty) continue;
+            if (mine.every((sources) => sources.length > 1)) {
+              if (!joint) jointReach.add((sources: mine.first, cursor: cursor));
               joint = true;
               continue;
             }
           }
-          reach[index] = cursor;
-          return;
+          proven = cursor;
+          break;
         }
+        toEnd = exact.length < filter.limit && !filter.tags.containsKey('#h');
       }
 
       var page = window(fetched.events);
@@ -955,6 +949,8 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
         found.addAll(kept);
         visible += kept.length;
       }
+      final read = toEnd && !failed.contains(index);
+      if (read || proven != null) reach[index] = read ? null : proven;
     }
     return (
       events: found,
@@ -963,6 +959,50 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
       jointReach: jointReach,
       pastLimit: pastLimit,
     );
+  }
+
+  /// For each row of [batch], the filters that could have returned each of
+  /// its copies, given the rows each could have returned ([firstPages]). The
+  /// batch holds each filter's rows in filter order, a copy per filter that
+  /// returned a row, so a row with a copy for each filter that could have
+  /// returned it gives each its copy in order. Another copy came from one of
+  /// those whose rows may lie there: after every copy given to an earlier
+  /// filter and before every copy given to a later one.
+  static Map<String, List<Set<int>>> _batchOwners(
+    List<NostrEvent> batch,
+    List<Set<String>> firstPages,
+  ) {
+    final places = <String, List<int>>{};
+    for (final (place, event) in batch.indexed) {
+      (places[event.id] ??= []).add(place);
+    }
+    List<int> claim(String id) => [
+      for (final (index, ids) in firstPages.indexed)
+        if (ids.contains(id)) index,
+    ];
+    final given = <int, int>{
+      for (final MapEntry(key: id, value: at) in places.entries)
+        if (claim(id) case final claim when claim.length == at.length)
+          for (final (i, place) in at.indexed) place: claim[i],
+    };
+    bool fits(int index, int place) => given.entries.every(
+      (copy) => copy.value < index
+          ? copy.key < place
+          : copy.value == index || copy.key > place,
+    );
+    return {
+      for (final MapEntry(key: id, value: at) in places.entries)
+        id: [
+          for (final place in at)
+            {
+              if (given[place] case final index?)
+                index
+              else
+                for (final index in claim(id))
+                  if (fits(index, place)) index,
+            },
+        ],
+    };
   }
 
   /// Newest first, ties by ascending id: the relay's history order.
