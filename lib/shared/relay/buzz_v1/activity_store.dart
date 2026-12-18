@@ -97,24 +97,34 @@ class _ActivityList {
       rows[row.key] = row;
     }
     _dropThreads(page, removed);
-    // Match the saved list's order and amortize eviction across deltas.
-    if (rows.length > maxActivitySavedRows + maxActivitySavedRows ~/ 4) {
-      final ordered = rows.values.toList()
-        ..sort((a, b) {
-          final time = b.at.compareTo(a.at);
-          return time != 0 ? time : a.key.compareTo(b.key);
-        });
-      for (final row in ordered.skip(maxActivitySavedRows)) {
-        rows.remove(row.key);
-        removed.add(row.key);
-      }
-    }
     if (!keepMeta) {
       totals = page.totals ?? totals;
       marker = page.marker ?? marker;
     }
     return removed;
   }
+
+  /// Rank existing keys off the UI isolate without copying message previews.
+  /// Only an unpublished list is mutated across the await.
+  Future<void> trim(Set<String> removed) async {
+    if (rows.length <= maxActivitySavedRows + maxActivitySavedRows ~/ 4) return;
+    final evicted = await _oldestKeys([
+      for (final entry in rows.entries) (entry.key, entry.value.at),
+    ]);
+    for (final key in evicted) {
+      rows.remove(key);
+      removed.add(key);
+    }
+  }
+
+  static Future<List<String>> _oldestKeys(List<(String, int)> ranks) =>
+      runBuzzV1OffIsolate(() {
+        ranks.sort((a, b) {
+          final time = b.$2.compareTo(a.$2);
+          return time != 0 ? time : a.$1.compareTo(b.$1);
+        });
+        return ranks.skip(maxActivitySavedRows).map((r) => r.$1).toList();
+      });
 
   /// Drops the threads of the conversations [page] removes, adding their
   /// keys to [removed]: every one, for a conversation the page doesn't list
@@ -154,9 +164,9 @@ class _ActivityList {
   /// row or total did. A since read repeats rows changed in the 30 seconds
   /// before the marker, so the page is compared with the held rows first:
   /// one that changes nothing shares them, and a change copies them once.
-  ({_ActivityList list, ActivityChanges changes, bool changed}) after(
+  Future<({_ActivityList list, ActivityChanges changes, bool changed})> after(
     ActivityPage page,
-  ) {
+  ) async {
     final totals = page.totals ?? this.totals;
     final marker = page.marker ?? this.marker;
     final totalsChanged = !mapEquals(totals?.toWire(), this.totals?.toWire());
@@ -170,6 +180,7 @@ class _ActivityList {
     if (!mayChange) return same();
     final next = _ActivityList.of(Map.of(rows), totals: totals, marker: marker);
     final removed = next.apply(page, keepMeta: true);
+    await next.trim(removed);
     final upserts = [
       for (final row in page.rows)
         if (identical(next.rows[row.key], row) && rows[row.key] != row) row,
@@ -424,9 +435,11 @@ class ActivityStore extends ChangeNotifier {
     _list = _ActivityList.of(
       saved.byKey,
       totals: saved.totals,
-      marker: saved.marker,
+      marker: validActivityMarker(saved.marker) ? saved.marker : null,
     );
-    _status = ActivityStatus.ready;
+    _status = _list.marker == null
+        ? ActivityStatus.stale
+        : ActivityStatus.ready;
     _emit();
   }
 
@@ -467,6 +480,48 @@ class ActivityStore extends ChangeNotifier {
     return since.isNegative || since >= _markerSaveInterval;
   }
 
+  bool _recoveredMarker = false;
+
+  Future<ActivityPage> _readPage(String? since, String? before) async {
+    if (since == null) return _read(before: before);
+    final epoch = _epoch;
+    final ActivityPage page;
+    try {
+      page = await _read(since: since);
+    } on BuzzV1Exception catch (error) {
+      // Only one invalid_request recovery until a delta succeeds.
+      if (_closed ||
+          epoch != _epoch ||
+          _recoveredMarker ||
+          error.status != 400 ||
+          error.code != 'invalid_request') {
+        rethrow;
+      }
+      _recoveredMarker = true;
+      _retireMarker(since);
+      return const ActivityPage(rows: [], removed: [], reset: true);
+    }
+    if (!_closed && epoch == _epoch) {
+      if (page.reset) {
+        _retireMarker(since);
+      } else {
+        _recoveredMarker = false;
+      }
+    }
+    return page;
+  }
+
+  void _retireMarker(String since) {
+    if (_list.marker != since) return;
+    // Keep stale rows across a failed refill and a restart. Empty is
+    // never a wire marker and fits the existing non-null SQLite column.
+    _list.marker = null;
+    _storage.save(
+      SavedActivity.keyed(_list.rows, marker: '', totals: _list.totals),
+      changes: ActivityChanges.none,
+    );
+  }
+
   /// One request, unless paused: a read stops before its next request, and
   /// a fill keeps its place for the next resume.
   /// A hosted request still waiting for its sign-in headers when the store
@@ -481,7 +536,7 @@ class ActivityStore extends ChangeNotifier {
     if (before == null) _covers = _wanted;
     try {
       if (before == null) _readsStarted++;
-      return await _read(since: since, before: before);
+      return await _readPage(since, before);
     } on HostedRequestExpired {
       throw _paused ? const _Paused() : const _Held();
     }
@@ -495,6 +550,7 @@ class ActivityStore extends ChangeNotifier {
   /// A resumed fill covers only the refreshes its page one did: one asked
   /// since, as a mark applied meanwhile, is owed a `since` read after it.
   Future<_ActivityList> _fill(bool Function() dropped) async {
+    if (dropped()) throw const _Paused();
     final stopped = _resume;
     _resume = null;
     final now = clock.now();
@@ -513,6 +569,9 @@ class ActivityStore extends ChangeNotifier {
       _covers = resume.covers;
     } else {
       final page = await _request();
+      if (page.reset || page.totals == null || page.marker == null) {
+        throw const ActivityFormatException();
+      }
       list = _ActivityList(page);
       next = page.next;
       pages = 1;
@@ -550,6 +609,7 @@ class ActivityStore extends ChangeNotifier {
       if (delta.reset) return _fill(dropped);
       list.apply(delta);
     }
+    await list.trim(<String>{});
     return list;
   }
 
