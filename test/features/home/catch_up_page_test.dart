@@ -3256,7 +3256,7 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    expect(find.text('Select a conversation'), findsOneWidget);
+    expect(find.text('Selected conversation.'), findsOneWidget);
     final card = find.byKey(
       const ValueKey(('card-body', 'source:Walkthrough prep')),
     );

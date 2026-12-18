@@ -2992,7 +2992,8 @@ void main() {
       'Duo tabs share an empty state without dismissing the Messages chat',
       (tester) async {
         await openDuo(tester);
-        final hint = find.text('Read and reply to messages here.');
+        final prompt = find.text('Selected conversation.');
+        expect(find.text('Read and reply to messages here.'), findsNothing);
         final badge = find.ancestor(
           of: find.byIcon(BuzzIcons.messageCircle),
           matching: find.byType(CircleAvatar),
@@ -3000,7 +3001,7 @@ void main() {
         expect(tester.getSize(badge), const Size.square(64));
         // Between the divider and the rail, excluding both.
         expect(tester.getCenter(badge).dx, (376 + 875) / 2);
-        expect(hint, findsOneWidget);
+        expect(prompt, findsOneWidget);
         late Route<Object?> route;
         ConversationPaneScope.maybeOf(
           tester.element(find.text('Personal workspace')),
@@ -3013,7 +3014,7 @@ void main() {
           find.byType(Navigator, skipOffstage: false).first,
         );
         expect(isOpenChannelShown(route, top()), isTrue);
-        expect(hint, findsNothing);
+        expect(prompt, findsNothing);
         final divider = find.byKey(const ValueKey('duo-divider'));
         route.navigator!.push(
           ConversationPageRoute<void>(
@@ -3025,8 +3026,7 @@ void main() {
         selectTab(tester, MobileTab.home);
         await tester.pumpAndSettle();
         expect(isOpenChannelShown(route, top()), isFalse);
-        expect(find.text('Select a conversation'), findsOneWidget);
-        expect(hint, findsOneWidget);
+        expect(prompt, findsOneWidget);
         expect(find.text('Conversation'), findsNothing);
         expect(divider, findsOneWidget);
         expect(find.bySemanticsLabel('List width'), findsOneWidget);
@@ -3040,17 +3040,17 @@ void main() {
         selectTab(tester, MobileTab.activity);
         await tester.pumpAndSettle();
         expect(isOpenChannelShown(route, top()), isFalse);
-        expect(hint, findsOneWidget);
+        expect(prompt, findsOneWidget);
         selectTab(tester, MobileTab.search);
         await tester.pumpAndSettle();
-        expect(hint, findsOneWidget);
+        expect(prompt, findsOneWidget);
         selectTab(tester, MobileTab.home);
         await tester.pumpAndSettle();
-        expect(find.text('Select a conversation'), findsOneWidget);
+        expect(prompt, findsOneWidget);
         tester.view.physicalSize = const Size(466, 678);
         await tester.pumpAndSettle();
         expect(isOpenChannelShown(route, top()), isFalse);
-        expect(hint, findsNothing);
+        expect(prompt, findsNothing);
       },
       variant: TargetPlatformVariant.only(TargetPlatform.iOS),
     );
@@ -3281,7 +3281,7 @@ void main() {
     expect(composerFocus.hasFocus, isFalse);
     expect(composerFocus.canRequestFocus, isFalse);
     expect(find.text('Conversation content'), findsNothing);
-    expect(find.text('Select a conversation'), findsOneWidget);
+    expect(find.text('Selected conversation.'), findsOneWidget);
     expect(
       ConversationPaneScope.isActiveOf(
         tester.element(find.text('Conversation content', skipOffstage: false)),
@@ -5356,7 +5356,7 @@ void main() {
       final summaryElement = tester.element(find.byType(CatchUpPage));
       if (wide) {
         expect(detail, findsNothing);
-        expect(find.text('Select a conversation'), findsOneWidget);
+        expect(find.text('Selected conversation.'), findsOneWidget);
       }
       await tester.tap(find.text('All Activity'));
       await tester.pump();
@@ -5392,7 +5392,7 @@ void main() {
         await tester.tap(find.text('Updates'));
         await tester.pumpAndSettle();
         expect(tester.element(find.byType(CatchUpPage)), same(summaryElement));
-        expect(find.text('Select a conversation'), findsOneWidget);
+        expect(find.text('Selected conversation.'), findsOneWidget);
       }
     }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
   }
