@@ -68,6 +68,12 @@ class FakeRelay {
   Completer<void>? _okHold;
   Completer<void>? _echoHold;
   Completer<void>? _reqHold;
+  final _reqCaps =
+      <({bool Function(Map<String, dynamic>) match, int max, String name})>[];
+
+  /// The channel of each event a deletion with no `h` tag deleted, by the
+  /// deletion's id.
+  final _deletionChannels = <String, String>{};
   Completer<void>? _authHold;
   Completer<void>? _queryHold;
   final DateTime Function()? _now;
@@ -151,6 +157,31 @@ class FakeRelay {
   }) => _queryFailures.add((match: match, body: body));
 
   void seed(Iterable<NostrEvent> events) => stored.addAll(events);
+
+  /// Deletes [target] as the relay does when it accepts [deletion], without
+  /// telling any live subscription: reads leave [target] out from now on
+  /// and send no deletion event in its place, and [deletion] is stored.
+  ///
+  /// The relay files a deletion under the channel of what it deletes. So a
+  /// filter that names that channel in `#h` finds [deletion] whether it
+  /// carries an `h` tag or not.
+  void deleteUnseen(NostrEvent target, NostrEvent deletion) {
+    stored
+      ..remove(target)
+      ..add(deletion);
+    if (deletion.channelId == null) {
+      _deletionChannels[deletion.id] = target.channelId!;
+    }
+  }
+
+  /// Leaves unanswered every REQ past the first [max] with a filter [match]
+  /// accepts, and fails the test at teardown. A request loop then waits on
+  /// its own timeout instead of running until the test times out.
+  void capReqs(
+    bool Function(Map<String, dynamic> filter) match, {
+    required int max,
+    required String name,
+  }) => _reqCaps.add((match: match, max: max, name: name));
 
   /// Another client published [event]: store it and fan it out.
   void deliver(NostrEvent event) {
@@ -252,6 +283,15 @@ class FakeRelay {
         }
         reqs.add(message);
         final filters = message.skip(2).cast<Map<String, dynamic>>().toList();
+        for (final cap in _reqCaps) {
+          if (!filters.any(cap.match)) continue;
+          final sent = reqs.where(
+            (req) => req.skip(2).cast<Map<String, dynamic>>().any(cap.match),
+          );
+          if (sent.length <= cap.max) continue;
+          unanswerable.add('more than ${cap.max} ${cap.name} REQs');
+          return;
+        }
         void admit() {
           final refusal = _refusals.indexWhere((r) => filters.any(r.match));
           final standing = _standingRefusals
@@ -397,6 +437,9 @@ class FakeRelay {
       if (!key.startsWith('#')) continue;
       final name = key.substring(1);
       final wanted = (value as List).cast<String>();
+      if (name == 'h' && wanted.contains(_deletionChannels[event.id])) {
+        continue;
+      }
       if (!event.tags.any(
         (tag) => tag.length > 1 && tag[0] == name && wanted.contains(tag[1]),
       )) {

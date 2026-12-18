@@ -83,9 +83,9 @@ import '../../shared/widgets/message_author_meta.dart';
 import '../../shared/widgets/skeleton.dart';
 import '../../shared/profile/user_cache_provider.dart';
 import '../../shared/profile/user_profile.dart';
+import '../forum/forum_list_status.dart';
 import '../forum/forum_posts_view.dart';
 import '../forum/forum_thread_page.dart';
-import '../forum/forum_provider.dart';
 import 'channel.dart';
 import 'channel_actions_sheet.dart';
 import 'channel_identity_names_provider.dart';
@@ -562,6 +562,13 @@ class _ResolvedChannelDetailPage extends HookConsumerWidget {
       });
       return timer.cancel;
     }, [shouldDebounceConnectionSkeleton]);
+    // A forum's posts come from two sources. The skeleton and the app bar's
+    // indicator follow both: the skeleton stands in for a forum that is
+    // still loading with no post to show, and the indicator marks every
+    // other forum, which shows its posts or its own state.
+    final forumAwaitsPosts =
+        resolvedChannel.isForum &&
+        ref.watch(forumAwaitsPostsProvider(channel.id));
     final showInitialConnectionSkeleton =
         !resolvedChannel.isForum &&
         isConnectionInProgress &&
@@ -772,8 +779,7 @@ class _ResolvedChannelDetailPage extends HookConsumerWidget {
       dmHeader: dmHeader,
       appBarTitleContentHeight: appBarTitleContentHeight,
       refreshing: resolvedChannel.isForum
-          ? isConnectionInProgress &&
-                ref.watch(forumPostsProvider(channel.id)).value != null
+          ? isConnectionInProgress && !forumAwaitsPosts
           : (isConnectionInProgress &&
                     (messagesNotifier.hasLoadedMessages ||
                         timeline.isShowingPreview)) ||
@@ -842,9 +848,7 @@ class _ResolvedChannelDetailPage extends HookConsumerWidget {
                             channel: resolvedChannel,
                             currentPubkey: currentPubkey,
                           ),
-                          if (showConnectionSkeleton.value &&
-                              ref.watch(forumPostsProvider(channel.id)).value ==
-                                  null)
+                          if (showConnectionSkeleton.value && forumAwaitsPosts)
                             Positioned(
                               top:
                                   _conversationHeaderHeight(

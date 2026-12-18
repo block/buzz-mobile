@@ -62,7 +62,135 @@ Map<String, dynamic> _summaryJson({
   'participants': participants,
 };
 
+/// A valid event id, so a reply's `e` tag naming it is read as its parent.
+String _id(int n) => n.toRadixString(16).padLeft(64, '0');
+
+ForumPost _post(
+  int n, {
+  int kind = 45001,
+  int createdAt = 1000,
+  String content = 'Hello world',
+  int? replyTo,
+}) => ForumPost(
+  eventId: _id(n),
+  pubkey: 'alice',
+  content: content,
+  kind: kind,
+  createdAt: createdAt,
+  channelId: 'ch1',
+  tags: [
+    ['h', 'ch1'],
+    if (replyTo != null) ['e', _id(replyTo), '', 'reply'],
+  ],
+);
+
+List<String> _ids(List<ForumPost> posts) => [
+  for (final post in posts) post.eventId,
+];
+
 void main() {
+  group('ForumPostsResponse.newest', () {
+    test('keeps the newest posts of every source, with posts of one second '
+        'in id order', () {
+      final merged = ForumPostsResponse.newest([
+        // Forty forum and forty desktop posts, alternating in time.
+        for (var i = 0; i < 40; i++) ...[
+          _post(100 + i, createdAt: 1000 + 2 * i),
+          _post(200 + i, kind: 9, createdAt: 1001 + 2 * i),
+        ],
+        // Three newer posts created in the same second.
+        _post(303, kind: 40002, createdAt: 9000),
+        _post(301, createdAt: 9000),
+        _post(302, kind: 9, createdAt: 9000),
+      ], limit: 50);
+
+      final expected = [
+        _id(301),
+        _id(302),
+        _id(303),
+        // The newest forty-seven of the alternating posts.
+        for (var i = 39; i >= 17; i--) ...[_id(200 + i), _id(100 + i)],
+        _id(200 + 16),
+      ];
+      expect(expected, hasLength(50));
+      expect(_ids(merged.posts), expected);
+    });
+
+    test('shows a post once when two sources have it, and no reply', () {
+      final merged = ForumPostsResponse.newest([
+        _post(1, createdAt: 100),
+        _post(2, kind: 9, createdAt: 200),
+        _post(1, createdAt: 100),
+        _post(3, kind: 9, createdAt: 300, replyTo: 1),
+        _post(4, kind: 40002, createdAt: 400, replyTo: 2),
+      ], limit: 50);
+
+      expect(_ids(merged.posts), [_id(2), _id(1)]);
+    });
+  });
+
+  group('ForumPost.keepUnchanged', () {
+    test('is the earlier list when new objects show the same posts', () {
+      final earlier = [_post(2, createdAt: 200), _post(1, createdAt: 100)];
+
+      final kept = ForumPost.keepUnchanged(earlier, [
+        _post(2, createdAt: 200),
+        _post(1, createdAt: 100),
+      ]);
+
+      expect(kept, same(earlier));
+    });
+
+    test('keeps the object of each post that shows the same beside a post '
+        'that changed and a post that is new', () {
+      final earlier = [_post(2, createdAt: 200), _post(1, createdAt: 100)];
+      final edited = _post(2, createdAt: 200, content: 'Edited');
+      final added = _post(3, createdAt: 300);
+
+      final kept = ForumPost.keepUnchanged(earlier, [
+        added,
+        edited,
+        _post(1, createdAt: 100),
+      ]);
+
+      expect(kept, [same(added), same(edited), same(earlier[1])]);
+    });
+
+    test('is a new list of the same objects when the order changed', () {
+      final earlier = [_post(2, createdAt: 200), _post(1, createdAt: 100)];
+
+      final kept = ForumPost.keepUnchanged(earlier, [
+        _post(1, createdAt: 100),
+        _post(2, createdAt: 200),
+      ]);
+
+      expect(kept, isNot(same(earlier)));
+      expect(kept, [same(earlier[1]), same(earlier[0])]);
+    });
+
+    test('takes the new object when the reply summary changed', () {
+      ForumPost withReplies(int count) => ForumPost(
+        eventId: _id(1),
+        pubkey: 'alice',
+        content: 'Hello world',
+        kind: 45001,
+        createdAt: 100,
+        channelId: 'ch1',
+        tags: const [],
+        threadSummary: ForumThreadSummary(
+          replyCount: count,
+          descendantCount: count,
+          participants: const ['bob'],
+        ),
+      );
+      final earlier = [withReplies(1)];
+
+      expect(ForumPost.keepUnchanged(earlier, [withReplies(1)]), same(earlier));
+      final next = withReplies(2);
+      expect(ForumPost.keepUnchanged(earlier, [next]), [same(next)]);
+    });
+  });
+
   group('ForumPost.fromJson', () {
     test('parses complete post with thread summary', () {
       final json = _postJson(

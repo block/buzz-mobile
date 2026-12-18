@@ -5,6 +5,7 @@ import 'package:buzz/features/channels/channel_detail_page.dart';
 import 'package:buzz/features/channels/channel_messages_provider.dart';
 import 'package:buzz/features/channels/channels_provider.dart';
 import 'package:buzz/features/channels/deep_link_dispatcher.dart';
+import 'package:buzz/main.dart' show channelHistoryBinding;
 import 'package:buzz/features/channels/thread_detail_page.dart';
 import 'package:buzz/features/forum/forum_thread_page.dart';
 import 'package:buzz/features/channels/thread_replies_provider.dart';
@@ -1580,6 +1581,7 @@ Future<(void Function(String), NavigatorState)> _pumpChannelLinks(
   await tester.pumpWidget(
     WidgetHelpers.testable(
       overrides: [
+        ...channelHistoryBinding,
         savedPrefsProvider.overrideWithValue(prefs),
         if (relay != null) relaySessionProvider.overrideWith(() => relay),
         channelsProvider.overrideWith(

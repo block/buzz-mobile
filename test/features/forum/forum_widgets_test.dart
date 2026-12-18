@@ -1,6 +1,9 @@
 import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:nostr/nostr.dart' as nostr;
 import 'package:buzz/shared/drafts/compose_drafts_provider.dart';
 import 'package:buzz/shared/drafts/draft_attachments.dart';
@@ -9,242 +12,42 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:hooks_riverpod/misc.dart' show Override;
 import 'package:buzz/features/channels/channel.dart';
+import 'package:buzz/features/channels/channel_history_adapter.dart';
+import 'package:buzz/features/channels/channel_messages_provider.dart';
+import 'package:buzz/features/forum/forum_channel_posts.dart';
 import 'package:buzz/features/forum/forum_models.dart';
 import 'package:buzz/features/forum/forum_post_card.dart';
 import 'package:buzz/features/forum/forum_posts_view.dart';
 import 'package:buzz/features/forum/forum_provider.dart';
 import 'package:buzz/features/forum/forum_thread_page.dart';
+import 'package:buzz/main.dart' show channelHistoryBinding;
 import 'package:buzz/features/profile/profile_provider.dart';
 import 'package:buzz/shared/mentions/agent_identity_provider.dart';
 import 'package:buzz/shared/profile/user_cache_provider.dart';
 import 'package:buzz/shared/profile/user_profile.dart';
+import 'package:buzz/shared/channels/channel_history_source.dart';
+import 'package:buzz/shared/channels/message_edit_rules.dart';
+import 'package:buzz/shared/channels/saved_message_store.dart';
+import 'package:buzz/shared/crypto/event_signing.dart';
 import 'package:buzz/shared/relay/relay.dart';
+import 'package:buzz/shared/relay/relay_author_provider.dart';
+import 'package:buzz/shared/relay/relay_query_response.dart';
 import 'package:buzz/shared/theme/theme.dart';
 import 'package:buzz/shared/widgets/avatar_image.dart';
+import 'package:buzz/shared/widgets/buzz_loading_indicator.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+part 'forum_channel_retry_journeys.dart';
+part 'forum_deleted_edit_journeys.dart';
+part 'forum_edit_record_journeys.dart';
+part 'forum_list_journeys.dart';
+part 'forum_list_status_room_journeys.dart';
+part 'forum_missed_deletion_journeys.dart';
 part 'forum_reply_draft.dart';
-
-const _channelId = 'forum-channel';
-
-final _forumChannel = Channel(
-  id: _channelId,
-  name: 'design-forum',
-  channelType: 'forum',
-  visibility: 'open',
-  description: '',
-  createdBy: 'abc123',
-  createdAt: DateTime(2025),
-  memberCount: 5,
-  isMember: true,
-);
-
-ForumPost _makePost({
-  String eventId = 'post1',
-  String pubkey = 'alice',
-  String content = 'Hello forum',
-  int createdAt = 1000,
-  List<List<String>> tags = const [
-    ['h', 'forum-channel'],
-  ],
-  ForumThreadSummary? threadSummary,
-}) => ForumPost(
-  eventId: eventId,
-  pubkey: pubkey,
-  content: content,
-  kind: 45001,
-  createdAt: createdAt,
-  channelId: _channelId,
-  tags: tags,
-  threadSummary: threadSummary,
-);
-
-const _aliceProfile = UserProfile(pubkey: 'alice', displayName: 'Alice');
-
-void _setSurfaceSize(WidgetTester tester, Size size) {
-  tester.view.devicePixelRatio = 1.0;
-  tester.view.physicalSize = size;
-}
-
-Widget _buildPostCard({
-  required ForumPost post,
-  String? currentPubkey = 'self',
-  Map<String, UserProfile> users = const {},
-  VoidCallback? onTap,
-  void Function(String)? onDelete,
-  TextScaler textScaler = TextScaler.noScaling,
-  Set<String> knownAgentPubkeys = const {},
-  UserCacheNotifier Function()? cache,
-}) {
-  return ProviderScope(
-    overrides: [
-      userCacheProvider.overrideWith(
-        cache ?? () => _FakeUserCacheNotifier(users),
-      ),
-      knownAgentPubkeysProvider.overrideWithValue(knownAgentPubkeys),
-    ],
-    child: MaterialApp(
-      theme: AppTheme.light(),
-      home: Builder(
-        builder: (context) => MediaQuery(
-          data: MediaQuery.of(context).copyWith(textScaler: textScaler),
-          child: Scaffold(
-            body: ForumPostCard(
-              post: post,
-              currentPubkey: currentPubkey,
-              onTap: onTap ?? () {},
-              onDelete: onDelete,
-            ),
-          ),
-        ),
-      ),
-    ),
-  );
-}
-
-Widget _buildPostsView({
-  required ForumPostsResponse postsResponse,
-  Channel? channel,
-  double? headerHeight,
-  _ReplySession? session,
-  Map<String, UserProfile> users = const {},
-}) {
-  final ch = channel ?? _forumChannel;
-  return ProviderScope(
-    overrides: [
-      userCacheProvider.overrideWith(() => _FakeUserCacheNotifier(users)),
-      profileProvider.overrideWith(() => _FakeProfileNotifier()),
-      savedPrefsProvider.overrideWithValue(_testPrefs),
-      if (session != null) ...session.overrides,
-      forumPostsProvider(ch.id).overrideWith((ref) async => postsResponse),
-      relayClientProvider.overrideWithValue(
-        RelayClient(baseUrl: 'http://localhost:3000'),
-      ),
-    ],
-    child: MaterialApp(
-      theme: AppTheme.light(),
-      home: Scaffold(
-        body: ForumPostsView(
-          channel: ch,
-          currentPubkey: 'self',
-          headerHeight: headerHeight,
-        ),
-      ),
-    ),
-  );
-}
-
-/// Shared mock prefs for the compose bar's draft store. Initialized in
-/// [main].
-late SharedPreferences _testPrefs;
-
-Widget _buildThreadPage({
-  required ForumThreadResponse threadResponse,
-  _ReplySession? session,
-  String postEventId = 'post1',
-  String? currentPubkey = 'self',
-  bool isMember = true,
-  bool isArchived = false,
-  Map<String, UserProfile> users = const {},
-  Set<String> knownAgentPubkeys = const {},
-  Set<String> channelBotPubkeys = const {},
-  TextScaler textScaler = TextScaler.noScaling,
-  UserCacheNotifier Function()? cache,
-}) {
-  return ProviderScope(
-    overrides: [
-      userCacheProvider.overrideWith(
-        cache ?? () => _FakeUserCacheNotifier(users),
-      ),
-      knownAgentPubkeysProvider.overrideWithValue(knownAgentPubkeys),
-      channelBotPubkeysProvider(
-        _channelId,
-      ).overrideWith((ref) async => channelBotPubkeys),
-      profileProvider.overrideWith(() => _FakeProfileNotifier()),
-      if (session != null) ...session.overrides,
-      forumThreadProvider((
-        channelId: _channelId,
-        eventId: postEventId,
-      )).overrideWith((ref) async => threadResponse),
-      savedPrefsProvider.overrideWithValue(_testPrefs),
-      relayClientProvider.overrideWithValue(
-        RelayClient(baseUrl: 'http://localhost:3000'),
-      ),
-    ],
-    child: MaterialApp(
-      theme: AppTheme.light(),
-      home: Builder(
-        builder: (context) => MediaQuery(
-          data: MediaQuery.of(context).copyWith(textScaler: textScaler),
-          child: ForumThreadPage(
-            channelId: _channelId,
-            postEventId: postEventId,
-            currentPubkey: currentPubkey,
-            isMember: isMember,
-            isArchived: isArchived,
-          ),
-        ),
-      ),
-    ),
-  );
-}
-
-class _CountingForumSession extends RelaySessionNotifier {
-  _CountingForumSession(this.error);
-
-  Object? error;
-  int fetchCount = 0;
-  Completer<void>? park;
-
-  /// Forum-surface attempts only: the posts list (45001) or thread replies
-  /// (`#e`), excluding shared sub-providers such as profiles and emoji.
-  int forumAttempts = 0;
-
-  final List<NostrFilter> profileFilters = [];
-
-  int profileRequestsFor(String pubkey) => profileFilters
-      .where((filter) => filter.authors?.contains(pubkey) ?? false)
-      .length;
-
-  @override
-  SessionState build() => const SessionState(status: SessionStatus.connected);
-
-  @override
-  Future<List<NostrEvent>> fetchHistory(
-    NostrFilter filter, {
-    Duration timeout = const Duration(seconds: 8),
-  }) async {
-    fetchCount++;
-    if (filter.kinds.contains(0)) profileFilters.add(filter);
-    if (filter.ids == null &&
-        (filter.kinds.contains(45001) || filter.tags.containsKey('#e'))) {
-      forumAttempts++;
-      if (park case final park?) await park.future;
-    }
-    if (error case final error?) throw error;
-    return const [];
-  }
-}
-
-Widget _buildLiveForum(_CountingForumSession session, Widget child) =>
-    ProviderScope(
-      // Isolate the timers from Riverpod's own error retry.
-      retry: (_, _) => null,
-      overrides: [
-        relaySessionProvider.overrideWith(() => session),
-        userCacheProvider.overrideWith(() => _FakeUserCacheNotifier(const {})),
-        knownAgentPubkeysProvider.overrideWithValue(const {}),
-        profileProvider.overrideWith(() => _FakeProfileNotifier()),
-        savedPrefsProvider.overrideWithValue(_testPrefs),
-        relayClientProvider.overrideWithValue(
-          RelayClient(baseUrl: 'http://localhost:3000'),
-        ),
-      ],
-      child: MaterialApp(
-        theme: AppTheme.light(),
-        home: Scaffold(body: child),
-      ),
-    );
+part 'forum_stored_edit_journeys.dart';
+part 'forum_test_support.dart';
+part 'forum_thread_journeys.dart';
+part 'forum_unavailable_text_journeys.dart';
 
 void main() {
   setUp(() async {
@@ -294,6 +97,28 @@ void main() {
         const Duration(seconds: 10),
       ),
     };
+    final retry = find.byKey(const ValueKey('load-error-retry'));
+
+    /// Expects a failed load to show Retry after two pumps. With
+    /// [retriesFirst], waits up to 90 seconds instead: the thread has a retry
+    /// policy of its own, which the scope's "no retry" does not replace, so
+    /// it retries an ordinary error as the app does before it shows Retry.
+    Future<void> showRetry(
+      WidgetTester tester, {
+      required bool retriesFirst,
+    }) async {
+      await tester.pump();
+      await tester.pump();
+      for (
+        var second = 0;
+        retriesFirst && second < 90 && retry.evaluate().isEmpty;
+        second++
+      ) {
+        await tester.pump(const Duration(seconds: 1));
+      }
+      expect(retry, findsOneWidget);
+    }
+
     for (final MapEntry(key: name, value: (surface, interval))
         in surfaces.entries) {
       testWidgets('$name pauses on a deadline', (tester) async {
@@ -326,13 +151,13 @@ void main() {
         ('deadline', deadline as Object),
         ('ordinary error', Exception('reset') as Object),
       ]) {
+        // Only the thread retries an ordinary error before it shows Retry.
+        final retriesFirst =
+            surface is ForumThreadPage && error is! RelayException;
         testWidgets('$name Retry after a $kind loads once', (tester) async {
           final session = _CountingForumSession(error);
           await tester.pumpWidget(_buildLiveForum(session, surface));
-          await tester.pump();
-          await tester.pump();
-          final retry = find.byKey(const ValueKey('load-error-retry'));
-          expect(retry, findsOneWidget);
+          await showRetry(tester, retriesFirst: retriesFirst);
           final before = session.forumAttempts;
           session.error = null;
           await tester.tap(retry);
@@ -350,10 +175,7 @@ void main() {
         ) async {
           final session = _CountingForumSession(error);
           await tester.pumpWidget(_buildLiveForum(session, surface));
-          await tester.pump();
-          await tester.pump();
-          final retry = find.byKey(const ValueKey('load-error-retry'));
-          expect(retry, findsOneWidget);
+          await showRetry(tester, retriesFirst: retriesFirst);
           final before = session.forumAttempts;
           final park = session.park = Completer<void>();
           await tester.tap(retry);
@@ -403,6 +225,16 @@ void main() {
       });
     }
   });
+
+  _forumChannelRetryJourneys();
+  _forumListJourneys();
+  _forumMissedDeletionJourneys();
+  _forumStoredEditJourneys();
+  _forumDeletedEditJourneys();
+  _forumEditRecordJourneys();
+  _forumRecordedDeletionJourneys();
+  _forumUnavailableTextJourneys();
+  _forumThreadJourneys();
 
   group('ForumPostCard', () {
     testWidgets('renders author name and content', (tester) async {
@@ -1284,37 +1116,8 @@ void main() {
       expect(find.byTooltip('Post actions'), findsNothing);
     });
   });
-}
 
-class _FakeUserCacheNotifier extends UserCacheNotifier {
-  final Map<String, UserProfile> _users;
-  _FakeUserCacheNotifier(this._users);
-
-  @override
-  Map<String, UserProfile> build() => _users;
-
-  @override
-  UserProfile? get(String pubkey) => _users[pubkey.toLowerCase()];
-}
-
-/// A cache whose [untracked] names only a background read stored, so
-/// whoever shows one tracks its verified name ([seen]).
-class _SeenUsers extends _FakeUserCacheNotifier {
-  _SeenUsers(super.users, this.untracked);
-
-  final Set<String> untracked;
-  final seen = <String>{};
-
-  @override
-  bool needsSeenTracking(String pubkey) =>
-      untracked.contains(pubkey) && !seen.contains(pubkey);
-
-  @override
-  void trackSeen(Iterable<String> pubkeys) => seen.addAll(pubkeys);
-}
-
-class _FakeProfileNotifier extends ProfileNotifier {
-  @override
-  Future<UserProfile?> build() async =>
-      const UserProfile(pubkey: 'self', displayName: 'Self');
+  // Last: its large-text journey loads the app's font, which stays loaded
+  // for the tests that run after it.
+  _forumListStatusRoomJourneys();
 }
