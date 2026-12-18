@@ -73,7 +73,7 @@ class BuzzSheetHeader extends StatelessWidget {
                 alignment: Alignment.bottomRight,
                 child:
                     trailing ??
-                    _SheetCloseButton(
+                    BuzzSheetCloseButton(
                       onClose: onClose,
                       controlSize: closeControlSize,
                     ),
@@ -95,8 +95,8 @@ class BuzzSheetHeader extends StatelessWidget {
   }
 }
 
-class _SheetCloseButton extends StatelessWidget {
-  const _SheetCloseButton({this.onClose, required this.controlSize});
+class BuzzSheetCloseButton extends StatelessWidget {
+  const BuzzSheetCloseButton({super.key, this.onClose, this.controlSize = 40});
   final double controlSize;
   final VoidCallback? onClose;
 

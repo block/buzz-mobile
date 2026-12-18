@@ -21,7 +21,7 @@ class _DuoConversationPrompt extends StatelessWidget {
           ),
           const SizedBox(height: Grid.xs),
           Text(
-            'Selected conversation.',
+            _conversationPrompt,
             textAlign: TextAlign.center,
             style: context.textTheme.titleMedium,
           ),

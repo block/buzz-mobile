@@ -166,7 +166,7 @@ Future<T?> showInboxSheet<T>({
       },
     );
     // Start the title roll only once the sheet is out of the way.
-    await route?.completed;
+    if (release != null || confirmation != null) await route?.completed;
     return result;
   } finally {
     release?.call();

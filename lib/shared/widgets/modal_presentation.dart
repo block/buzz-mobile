@@ -176,6 +176,8 @@ Future<T?> showBuzzModalBottomSheet<T>({
                     right: (fullWidth || localProfile) && padHorizontal,
                     child: _SheetContent(
                       title: title,
+                      hasConfirmation:
+                          confirmation != null && !(isIos && fullWidth),
                       confirm: isIos && fullWidth ? null : confirm,
                       showCloseButton: showCloseButton,
                       showDragHandle: showDragHandle == true,
@@ -465,6 +467,7 @@ class _SheetContent extends StatelessWidget {
   const _SheetContent({
     required this.child,
     required this.title,
+    required this.hasConfirmation,
     required this.confirm,
     required this.showCloseButton,
     required this.showDragHandle,
@@ -473,6 +476,7 @@ class _SheetContent extends StatelessWidget {
 
   final Widget child;
   final String? title;
+  final bool hasConfirmation;
   final IosNavigationAction? confirm;
   final bool showCloseButton;
   final bool showDragHandle;
@@ -498,9 +502,16 @@ class _SheetContent extends StatelessWidget {
 
     return BuzzTitledSheetLayout(
       title: title!,
-      leading: confirm == null
+      leading: hasConfirmation ? const BuzzSheetCloseButton() : null,
+      trailing: !hasConfirmation
           ? null
-          : IconButton(
+          : confirm == null
+          ? const SizedBox.shrink()
+          : IconButton.filled(
+              style: IconButton.styleFrom(
+                backgroundColor: context.colors.primary,
+                foregroundColor: context.colors.onPrimary,
+              ),
               tooltip: confirm!.label,
               onPressed: confirm!.onPressed,
               icon: const Icon(BuzzIcons.check),

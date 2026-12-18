@@ -32,6 +32,9 @@ class _ActivitySegments extends HookConsumerWidget {
       useValueListenable(sender),
     );
     final reduced = reduceMotionOf(context);
+    final activityStrip =
+        context.dependOnInheritedWidgetOfExactType<InboxPageOffset>()?.index ==
+        1;
     final roll = useAnimationController(
       duration: const Duration(milliseconds: 320),
       initialValue: 1,
@@ -45,7 +48,10 @@ class _ActivitySegments extends HookConsumerWidget {
       if (covered) return null;
       final before = visible.value;
       visible.value = choice;
-      if (!reduced && selected == MobileTab.activity && before != choice) {
+      if (activityStrip &&
+          !reduced &&
+          selected == MobileTab.activity &&
+          before != choice) {
         from.value = before;
         // Paint the changed feed before starting the roll. Its first layout
         // can otherwise consume the most visible frames of the transition.
@@ -59,7 +65,7 @@ class _ActivitySegments extends HookConsumerWidget {
         roll.value = 1;
       }
       return null;
-    }, [choice, covered, reduced, selected]);
+    }, [choice, covered, reduced, selected, activityStrip]);
     final title = visible.value;
     final labels = ['Updates', title.text];
     final suffix = count != null && count > 0 ? '· $count' : null;
@@ -408,35 +414,41 @@ class _InboxSlide extends StatelessWidget {
               : null,
           child: MediaQueryOverride(
             transform: (media) => media.copyWith(gestureSettings: gestures),
-            child: ClipRect(
-              clipper: viewport,
-              child: AnimatedBuilder(
-                animation: progress,
-                child: InboxPageOffset(
-                  progress: progress,
-                  index: index,
-                  distance: distance,
-                  paintsCanvas: blendCanvas,
-                  child: child,
-                ),
-                builder: (context, child) => Transform.translate(
-                  offset: Offset(sign * (index - progress.value) * distance, 0),
+            child: AnimatedBuilder(
+              animation: progress,
+              child: InboxPageOffset(
+                progress: progress,
+                index: index,
+                distance: distance,
+                paintsCanvas: blendCanvas,
+                child: child,
+              ),
+              builder: (context, child) {
+                // Activity is the back page during the slide. Updates takes
+                // over the full background when Activity goes offstage.
+                final paintsBackground =
+                    blendCanvas && (index == 1 || progress.value == 0);
+                return ColoredBox(
+                  key: ValueKey('inbox-canvas-$index'),
+                  color: paintsBackground
+                      ? Color.lerp(
+                          updatesColor,
+                          theme.colorScheme.surface,
+                          progress.value,
+                        )!
+                      : Colors.transparent,
                   child: ClipRect(
                     clipper: viewport,
-                    child: ColoredBox(
-                      key: ValueKey('inbox-canvas-$index'),
-                      color: blendCanvas
-                          ? Color.lerp(
-                              updatesColor,
-                              theme.colorScheme.surface,
-                              progress.value,
-                            )!
-                          : Colors.transparent,
-                      child: child,
+                    child: Transform.translate(
+                      offset: Offset(
+                        sign * (index - progress.value) * distance,
+                        0,
+                      ),
+                      child: ClipRect(clipper: viewport, child: child),
                     ),
                   ),
-                ),
-              ),
+                );
+              },
             ),
           ),
         ),
