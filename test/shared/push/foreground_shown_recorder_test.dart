@@ -4,6 +4,7 @@ import 'package:buzz/shared/community/community.dart';
 import 'package:buzz/shared/community/community_provider.dart';
 import 'package:buzz/shared/diagnostics/diagnostic_reporter.dart';
 import 'package:buzz/shared/push/foreground_shown_recorder.dart';
+import 'package:buzz/shared/push/push_subscription.dart';
 import 'package:buzz/shared/push/shown_message_store.dart';
 import 'package:buzz/shared/relay/app_lifecycle_provider.dart';
 import 'package:buzz/shared/relay/nostr_models.dart';
@@ -44,6 +45,9 @@ void main() {
     communityId: relay.communityId,
     myPubkey: relay.me.pubkey,
     subscriptions: relay.community.pushSubscriptionState.authoritative,
+    groups: buzzPushRecoversGroupMentions(
+      relay.community.pushSubscriptionState,
+    ),
     isForeground: isForeground ?? () => true,
     openStore: openStore ?? () async => fixture.openStore(),
     reporter: reporter,
@@ -98,6 +102,31 @@ void main() {
     for (final event in skipped) {
       expect(await claimedByApp(event), isFalse, reason: event.content);
     }
+  });
+
+  test('records a group mention once the lease opted into group push, as a '
+      'wake would show it', () async {
+    final muted = relay.dmChannel();
+    relay.mute(muted);
+    final group = relay.groupMention(room, friend, 'the team');
+    final mutedGroup = relay.groupMention(muted, friend, 'muted team');
+
+    // A lease that did not opt in never wakes for it. (Checking claims it, so
+    // this uses its own message.)
+    final before = relay.groupMention(room, friend, 'before opting in');
+    final plain = recorder();
+    plain.observe(before);
+    await plain.idle;
+    expect(await claimedByApp(before), isFalse);
+
+    relay.groupsOptIn = true;
+    final grouped = recorder();
+    for (final event in [group, mutedGroup]) {
+      grouped.observe(event);
+    }
+    await grouped.idle;
+    expect(await claimedByApp(group), isTrue);
+    expect(await claimedByApp(mutedGroup), isFalse);
   });
 
   test('claims an event once however often it is delivered', () async {

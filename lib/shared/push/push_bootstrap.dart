@@ -137,6 +137,8 @@ String buzzPushPublicationAttemptKey({
   // picks it up from the community refresh instead.
   if (defaultTargetPlatform == TargetPlatform.android)
     descriptor.relayMetadataPubkey ?? '',
+  // A relay that starts or stops advertising group push gets a new lease.
+  if (buzzPushLeaseAdvertisesGroups(descriptor)) 'groups',
   descriptor.hGrammar,
   buzzPushSubscriptionsFingerprint(subscriptions),
 ].join('|');
@@ -644,22 +646,37 @@ class _BuzzPushLifecycle extends HookConsumerWidget {
     // machines. Subscription changes advance only the kind-30350 generation;
     // the opaque grant remains reusable until its own authority changes.
     final notifier = ref.read(communityListProvider.notifier);
+    // Where the relay advertises group push and preview eligibility, every
+    // subscription opts into groups; the lease is otherwise main's. The
+    // accepted lease records them and its address, which a wake checks the
+    // group mentions it reads under.
+    final groups = buzzPushLeaseWantsGroups(descriptor);
+    final leased = groups
+        ? [for (final subscription in desired) subscription.withGroups()]
+        : desired;
+    BuzzPushLeasePublication? published;
     await publishBuzzPushLeaseRecoverably(
       reserveGeneration: () =>
           notifier.reservePushLeaseGeneration(community.id),
-      publish: (leaseGeneration) => publishBuzzDevPushLeaseThroughRelay(
-        grant: grant,
-        leaseInstallationId: community.pushLeaseInstallationId,
-        leaseGeneration: leaseGeneration,
-        descriptor: descriptor,
-        nsec: config.nsec!,
-        memberPubkey: memberPubkey,
-        subscriptions: desired,
-        relay: relay,
-      ),
+      publish: (leaseGeneration) async =>
+          published = await publishBuzzDevPushLeaseThroughRelay(
+            grant: grant,
+            leaseInstallationId: community.pushLeaseInstallationId,
+            leaseGeneration: leaseGeneration,
+            descriptor: descriptor,
+            nsec: config.nsec!,
+            memberPubkey: memberPubkey,
+            subscriptions: leased,
+            relay: relay,
+          ),
       markAccepted: (leaseGeneration) => notifier.markPushLeaseAccepted(
         community.id,
         subscriptions: desired,
+        // A relay that refused `groups` took the plain lease instead.
+        leased: published?.groups ?? false ? leased : null,
+        groupsInstallationId: published?.groups ?? false
+            ? community.pushLeaseInstallationId ?? grant.installationId
+            : null,
         generation: leaseGeneration,
       ),
     );

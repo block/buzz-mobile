@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:math';
 
 import 'package:buzz/shared/crypto/event_signing.dart';
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:http/http.dart' as http;
 import 'package:buzz/shared/http/app_http_client.dart';
 import 'package:nostr/nostr.dart' as nostr;
@@ -16,6 +17,10 @@ import 'push_subscription.dart';
 
 const buzzPushLeaseKind = 30350;
 const buzzPushTransport = 'apns';
+
+/// The NIP-11 extension of a relay that accepts `"groups": true` on lease
+/// subscriptions, so members of a group an event mentions are woken.
+const buzzPushGroupsExtension = 'buzz-push-groups';
 const _maxSafeJsonInteger = 9007199254740991;
 const _maxLeaseLifetimeSeconds = 2592000;
 const _lowercaseHex64Pattern = r'^[0-9a-f]{64}$';
@@ -40,6 +45,12 @@ class BuzzPushLeaseDescriptor {
   /// [executorPubkey], which only signs push, this is the key a client
   /// trusts for what the relay says.
   final String? relayMetadataPubkey;
+
+  /// Whether the relay serves preview eligibility (`buzz-v1-push-eligible`).
+  final bool pushEligible;
+
+  /// Whether the relay advertises [buzzPushGroupsExtension].
+  final bool pushGroups;
   final String transport;
   final int maxLeaseTtlSeconds;
   final int maxContentLength;
@@ -54,6 +65,8 @@ class BuzzPushLeaseDescriptor {
     required this.executorKeyId,
     required this.executorPubkey,
     this.relayMetadataPubkey,
+    this.pushEligible = false,
+    this.pushGroups = false,
     required this.transport,
     required this.maxLeaseTtlSeconds,
     required this.maxContentLength,
@@ -217,6 +230,8 @@ class BuzzPushLeaseDescriptor {
       executorKeyId: currentKey['id'] as String,
       executorPubkey: currentKey['pubkey'] as String,
       relayMetadataPubkey: _relaySelf(information['self']),
+      pushEligible: extensions.contains('buzz-v1-push-eligible'),
+      pushGroups: extensions.contains(buzzPushGroupsExtension),
       transport: transport,
       maxLeaseTtlSeconds: maxLeaseTtl,
       maxContentLength: limitation['max_content_len'] as int,
@@ -314,7 +329,36 @@ class BuzzPushLeasePublication {
     required this.expiration,
     required this.plaintext,
   });
+
+  /// Whether the lease the relay took carries `groups`.
+  bool get groups =>
+      ((jsonDecode(plaintext) as Map<String, dynamic>)['subscriptions'] as List)
+          .any((s) => s is Map && s['groups'] == true);
 }
+
+/// Whether a lease for [descriptor]'s relay opts into group push. The phone
+/// checks a group wake's candidates with preview eligibility, so it opts in
+/// only where the relay advertises both. The lease is otherwise main's: it
+/// never turns on `skip_aware` for this.
+bool buzzPushLeaseWantsGroups(BuzzPushLeaseDescriptor descriptor) =>
+    buzzPushLeaseAdvertisesGroups(descriptor) &&
+    !_groupsRefused.contains(_groupsRelay(descriptor));
+
+/// Whether [descriptor]'s relay advertises what group push needs, whether or
+/// not it has refused a `groups` lease.
+bool buzzPushLeaseAdvertisesGroups(BuzzPushLeaseDescriptor descriptor) =>
+    descriptor.pushGroups && descriptor.pushEligible;
+
+/// Relays (by origin and push key) that refused a `groups` lease in this
+/// process. Each descriptor is fetched afresh, so this outlives them; a new
+/// push key or a restart asks again.
+final _groupsRefused = <String>{};
+
+String _groupsRelay(BuzzPushLeaseDescriptor descriptor) =>
+    '${descriptor.origin}|${descriptor.executorKeyId}|${descriptor.executorPubkey}';
+
+@visibleForTesting
+void resetBuzzPushGroupsRefusals() => _groupsRefused.clear();
 
 typedef BuzzPushLeaseSubmit =
     Future<NostrEvent> Function({
@@ -375,7 +419,10 @@ Future<BuzzPushLeasePublication> publishBuzzDevPushLease({
     throw const FormatException('Endpoint grant is already expired');
   }
 
-  Future<BuzzPushLeasePublication> publish(bool aware) async {
+  Future<BuzzPushLeasePublication> publish(
+    bool aware,
+    List<BuzzPushSubscription> subscriptions,
+  ) async {
     final plaintextMap = <String, dynamic>{
       'v': aware ? 2 : 1,
       if (aware) 'skip_aware': true,
@@ -424,23 +471,42 @@ Future<BuzzPushLeasePublication> publishBuzzDevPushLease({
     );
   }
 
-  if (!eligibilityReady || !descriptor.supportsEligibility) {
-    return publish(false);
-  }
-  try {
-    return await publish(true);
-  } on RelayEventRejectedException catch (error) {
-    final detail = error.message.replaceFirst(
-      RegExp(r'^Relay rejected event: '),
-      '',
-    );
-    if (detail != 'invalid: unsupported version' &&
-        detail != 'invalid: unknown field' &&
-        detail != 'invalid: unknown field: skip_aware') {
-      rethrow;
+  Future<BuzzPushLeasePublication> versioned(
+    List<BuzzPushSubscription> subscriptions,
+  ) async {
+    if (!eligibilityReady || !descriptor.supportsEligibility) {
+      return publish(false, subscriptions);
     }
-    BuzzPushLeaseDescriptor._rejected[descriptor] = true;
-    return publish(false);
+    try {
+      return await publish(true, subscriptions);
+    } on RelayEventRejectedException catch (error) {
+      final detail = error.message.replaceFirst(
+        RegExp(r'^Relay rejected event: '),
+        '',
+      );
+      if (detail != 'invalid: unsupported version' &&
+          detail != 'invalid: unknown field' &&
+          detail != 'invalid: unknown field: skip_aware') {
+        rethrow;
+      }
+      BuzzPushLeaseDescriptor._rejected[descriptor] = true;
+      return publish(false, subscriptions);
+    }
+  }
+
+  if (!subscriptions.any((s) => s.groups)) return versioned(subscriptions);
+  try {
+    return await versioned(subscriptions);
+  } on RelayEventRejectedException {
+    // A relay that advertises group push may still refuse `groups` (one
+    // without its eligibility support, say: "invalid: groups requires
+    // buzz-push-groups"). Whatever it names, the same lease without them is
+    // what main sends, and this relay isn't asked for groups again this run.
+    _groupsRefused.add(_groupsRelay(descriptor));
+    return versioned([
+      for (final subscription in subscriptions)
+        BuzzPushSubscription.fromJson(subscription.toJson()..remove('groups')),
+    ]);
   }
 }
 
@@ -453,6 +519,7 @@ Future<BuzzPushLeasePublication> publishBuzzDevPushLeaseThroughRelay({
   required String memberPubkey,
   required List<BuzzPushSubscription> subscriptions,
   required SignedEventRelay relay,
+  bool eligibilityReady = false,
   DateTime Function() now = DateTime.now,
 }) => publishBuzzDevPushLease(
   grant: grant,
@@ -463,6 +530,7 @@ Future<BuzzPushLeasePublication> publishBuzzDevPushLeaseThroughRelay({
   memberPubkey: memberPubkey,
   subscriptions: subscriptions,
   submit: relay.submit,
+  eligibilityReady: eligibilityReady,
   now: now,
 );
 
