@@ -110,7 +110,12 @@ extension _ChannelsNotifierLiveSubscriptions on ChannelsNotifier {
     }
 
     fence.ensureCurrent();
-    _unreadCatchUp = _catchUpUnreadEvents(channels, fence, subscriptionVersion);
+    // Setup completes independently, but its history still owns the list.
+    _ordinaryListReads++;
+    _unreadCatchUp = _catchUpUnreadEvents(channels, fence, subscriptionVersion)
+        .whenComplete(() {
+          _ordinaryListReads--;
+        });
     _notifyUnreadReadinessChanged();
     unawaited(_unreadCatchUp);
   }
@@ -602,4 +607,114 @@ class _Backoff {
     _stableTimer = null;
     _attempts = 0;
   }
+}
+
+class _LatestWindowUnavailable implements Exception {
+  const _LatestWindowUnavailable();
+}
+
+extension BackgroundChannelRead on ChannelsNotifier {
+  /// The foreground owns the generation. A grant only borrows its current
+  /// value, so a later foreground read always wins, even during expiry.
+  Future<bool> refreshForBackgroundRun(
+    RefreshStop stopped, {
+    Future<bool> Function(
+      Future<List<NostrEvent>> Function(List<NostrFilter>),
+      bool Function(),
+    )?
+    refreshActivity,
+  }) async {
+    // Ordinary reads can publish after a grant borrowing their generation.
+    if (stopped() || _ordinaryListReads != 0 || _backgroundRefreshInFlight) {
+      return false;
+    }
+    final coordinator = _refreshCoordinator;
+    final fence = _ChannelRefreshFence(
+      coordinator,
+      coordinator.currentScope(),
+      coordinator.generation,
+      stopped.call,
+    );
+    coordinator.watchGrant(fence, stopped);
+    try {
+      final channels = await _fetchChannels(
+        background: fence,
+        fetchLastMessage: _needsSnapshotRevalidation,
+      );
+      fence.ensureCurrent();
+      _hasLoaded = true;
+      _listState = AsyncData(channels);
+      // The new DM list is available. Share the four HTTP slots, and save
+      // channel progress even if the Activity read is slow or fails.
+      Future<bool> history() async {
+        await _catchUpUnreadEvents(channels, fence, _subscriptionVersion);
+        fence.ensureCurrent();
+        return _saveGrantSnapshot(fence);
+      }
+
+      final results = await Future.wait([
+        if (refreshActivity != null)
+          refreshActivity(
+            (filters) => fence.query(
+              _lifecycleRef.read(relaySessionProvider.notifier),
+              filters,
+            ),
+            () => fence.isCurrent,
+          ),
+        history(),
+      ]);
+      if (results.contains(false)) return false;
+      fence.ensureCurrent();
+      return _channelListChangesRead >= _channelListChanges &&
+          !_needsSnapshotRevalidation &&
+          fence.historyComplete;
+    } on _LatestWindowUnavailable {
+      return false;
+    } on StaleChannelRefresh {
+      return false;
+    } finally {
+      coordinator.endGrant(fence);
+    }
+  }
+}
+
+Future<List<NostrEvent>?> _fetchChannelHistoryFallback(
+  RelaySessionNotifier session,
+  List<NostrFilter> filters,
+  Set<String>? failedChannelIds,
+  void Function()? ensureCurrent,
+) async {
+  final events = <NostrEvent>[];
+  var deadline = false;
+  for (
+    var start = 0;
+    start < filters.length;
+    start += _historyRequestConcurrency
+  ) {
+    // Stop sending once a filter hit the deadline; partial events are not
+    // a result.
+    if (deadline) return null;
+    ensureCurrent?.call();
+    final end = min(start + _historyRequestConcurrency, filters.length);
+    final results = await Future.wait(
+      filters.sublist(start, end).map((filter) async {
+        try {
+          return await session.fetchHistory(filter);
+        } catch (error) {
+          // A timed-out filter makes the batch unavailable, not empty.
+          if (isRelayDeadlineError(error)) {
+            deadline = true;
+          } else {
+            failedChannelIds?.addAll(filter.tags['#h'] ?? const []);
+          }
+          return const <NostrEvent>[];
+        }
+      }),
+    );
+    for (final result in results) {
+      events.addAll(result);
+    }
+  }
+  if (deadline) return null;
+  return events;
 }

@@ -69,7 +69,8 @@ extension ChannelsNotifierJoins on ChannelsNotifier {
     Future<List<NostrEvent>> read(bool strong) async => _latestChannelEvents(
       await _fenced(
         fence,
-        _fetchChannelMemberships(session, pubkey, strong: strong),
+        // Checked per page, so a retired read stops paging.
+        _fetchChannelMemberships(session, pubkey, strong: strong, fence: fence),
       ),
       kind: 39002,
     ).values.toList();

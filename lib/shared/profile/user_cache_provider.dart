@@ -363,32 +363,45 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
   ///
   /// Unlike [preload], failures propagate to callers whose result requires
   /// profile hydration. Set [refreshCached] for a full revalidation; otherwise
-  /// cached profiles remain reusable within this scope.
+  /// cached profiles remain reusable within this scope. [ensureCurrent] runs
+  /// before each batch and throws to stop a read its caller has given up on.
   Future<Map<String, UserProfile>> resolve(
     List<String> pubkeys, {
     bool refreshCached = false,
+    void Function()? ensureCurrent,
+    Future<List<NostrEvent>> Function(RelaySessionNotifier, NostrFilter)? read,
   }) async {
     final requested = pubkeys.map((pubkey) => pubkey.toLowerCase()).toSet();
-    _trackVerified(requested);
+    // Tracking starts live verification. Only foreground lookups need it.
+    if (read == null) _trackVerified(requested);
     final toFetch = requested
         .where((pubkey) => refreshCached || !_isCached(pubkey))
         .toList();
     final generation = _generation;
     final session = ref.read(relaySessionProvider.notifier);
     for (final batch in _profileQueryBatches(toFetch)) {
+      ensureCurrent?.call();
       if (!_isCurrent(generation)) {
         throw StateError('Profile request belongs to a retired cache');
       }
-      final events = await session.fetchHistory(
-        NostrFilters.profilesBatch(batch),
-      );
-      if (!await _verifyAndMerge(events, generation)) {
+      final filter = NostrFilters.profilesBatch(batch);
+      final events = await (read == null
+          ? session.fetchHistory(filter)
+          : read(session, filter));
+      ensureCurrent?.call();
+      if (!await _verifyAndMerge(
+        events,
+        generation,
+        background: read != null,
+        ensureCurrent: ensureCurrent,
+      )) {
         throw StateError('Profile request belongs to a retired cache');
       }
     }
     if (!_isCurrent(generation)) {
       throw StateError('Profile request belongs to a retired cache');
     }
+    ensureCurrent?.call();
     _unrevalidated.removeAll(toFetch);
     return {for (final pubkey in requested) pubkey: ?state[pubkey]};
   }
@@ -708,6 +721,7 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
     List<NostrEvent> events,
     int generation, {
     bool background = false,
+    void Function()? ensureCurrent,
     Set<String>? malformed,
   }) {
     // Both refresh and preload share one worker slot. Keep this queue across
@@ -719,6 +733,7 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
         ? _backgroundVerificationQueue
         : _verificationQueue;
     final result = queue.then((_) async {
+      ensureCurrent?.call();
       if (!_isCurrent(generation)) return false;
       // Match live-cache admission before parsing. In particular, a malformed
       // stale profile must not fail a refresh that previously ignored it.
@@ -739,7 +754,7 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
       try {
         profiles = await parse(pending);
       } catch (_) {
-        if (!background) rethrow;
+        if (!background || ensureCurrent != null) rethrow;
         // A lookup nobody waits on keeps the peers of a malformed profile:
         // the batch is parsed again in one call that leaves out what fails.
         if (!_isCurrent(generation)) return false;
@@ -752,6 +767,7 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
         );
       }
       if (!_isCurrent(generation)) return false;
+      ensureCurrent?.call();
       _mergeParsedProfiles(profiles);
       return true;
     });

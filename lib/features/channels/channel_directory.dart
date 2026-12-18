@@ -87,7 +87,7 @@ final channelDirectoryLoadStatusProvider =
 Future<List<NostrEvent>> _fetchChannelMemberships(
   RelaySessionNotifier session,
   String pubkey, {
-  void Function()? ensureCurrent,
+  _ChannelRefreshFence? fence,
   bool strong = false,
 }) => _fetchPaginatedChannelEvents(
   session,
@@ -96,7 +96,7 @@ Future<List<NostrEvent>> _fetchChannelMemberships(
     '#p': [pubkey],
   },
   operation: 'Channel memberships',
-  ensureCurrent: ensureCurrent,
+  fence: fence,
   strong: strong,
 );
 
@@ -167,10 +167,83 @@ class _ChannelRefreshFence implements _DirectoryLoadFence {
   final _ChannelRefreshCoordinator _coordinator;
   final int _generation;
 
-  _ChannelRefreshFence(this._coordinator, this.scope, this._generation);
+  _ChannelRefreshFence(
+    this._coordinator,
+    this.scope,
+    this._generation, [
+    this.stopped,
+  ]);
+  final bool Function()? stopped;
+  ({
+    List<Channel> channels,
+    Set<String> hidden,
+    Set<String> huddles,
+    Future<bool> result,
+  })?
+  lastSave;
+  bool historyComplete = false;
+  bool historyFailed = false;
+  final _abort = Completer<void>();
+  void abort() {
+    if (!_abort.isCompleted) _abort.complete();
+  }
+
+  bool get _aborted => _abort.isCompleted;
+  bool get forBackgroundRun => stopped != null;
+
+  // History groups may each fan out into several original-post requests.
+  // Share the grant budget across them, including outstanding history reads.
+  int _available = _historyRequestConcurrency;
+  final _waiting = Queue<Completer<void>>();
+
+  Future<List<NostrEvent>> query(
+    RelaySessionNotifier session,
+    List<NostrFilter> filters,
+  ) async {
+    ensureCurrent();
+    if (!forBackgroundRun) return session.queryRelay(filters);
+    if (_available > 0) {
+      _available--;
+    } else {
+      final slot = Completer<void>();
+      _waiting.add(slot);
+      await slot.future;
+    }
+    try {
+      ensureCurrent();
+      return await session.queryInBackground(
+        filters,
+        () => isCurrent,
+        cancel: _abort.future,
+      );
+    } on RelayResponseTooLarge {
+      // Even an optional lookup must not turn a truncated reply into a
+      // successful grant. Stop siblings before they issue another request.
+      abort();
+      throw const StaleChannelRefresh();
+    } on RelayQueryException catch (error) {
+      if (error.statusCode == 429) abort();
+      rethrow;
+    } finally {
+      if (_waiting.isEmpty) {
+        _available++;
+      } else {
+        _waiting.removeFirst().complete();
+      }
+    }
+  }
+
+  Future<List<NostrEvent>> history(
+    RelaySessionNotifier session,
+    NostrFilter filter,
+  ) => forBackgroundRun
+      ? query(session, [filter])
+      : session.fetchHistory(filter);
 
   /// Whether the refresh still owns the active scope and generation.
   bool get isCurrent =>
+      !_aborted &&
+      !(stopped?.call() ?? false) &&
       _coordinator.isMounted() &&
       _generation == _coordinator.generation &&
       scope == _coordinator.currentScope();
@@ -178,7 +251,10 @@ class _ChannelRefreshFence implements _DirectoryLoadFence {
   /// [isCurrent] without the scope, which is read from providers: whether no
   /// newer refresh has started. Enough to stop work early, not to write.
   bool get isNewest =>
-      _coordinator.isMounted() && _generation == _coordinator.generation;
+      !_aborted &&
+      !(stopped?.call() ?? false) &&
+      _coordinator.isMounted() &&
+      _generation == _coordinator.generation;
 
   /// Throws [StaleChannelRefresh] once this refresh has been retired.
   ///
@@ -206,7 +282,10 @@ extension _CatchUpFencing on ChannelsNotifier {
   bool _isCatchUpRetired(
     _ChannelRefreshFence fence,
     int subscriptionGeneration,
-  ) => !fence.isCurrent || subscriptionGeneration != _subscriptionVersion;
+  ) =>
+      !fence.isCurrent ||
+      (!fence.forBackgroundRun &&
+          subscriptionGeneration != _subscriptionVersion);
 }
 
 /// Awaits [future], then rejects the result if the refresh was retired.
@@ -308,18 +387,33 @@ class _ChannelRefreshCoordinator {
         authorities: () => ref.read(membershipAuthorityStoreProvider),
       );
 
+  _ChannelRefreshFence? _grant;
+  void watchGrant(_ChannelRefreshFence grant, RefreshStop stop) {
+    _grant?.abort();
+    _grant = grant;
+    unawaited(stop.whenStopped.then((_) => grant.abort()));
+  }
+
+  void endGrant(_ChannelRefreshFence grant) {
+    grant.abort();
+    if (identical(_grant, grant)) _grant = null;
+  }
+
   /// Retires any in-flight request without starting a new one.
   ///
   /// Called when the relay or identity changes so a response already on the
   /// wire cannot be written into the new scope.
-  void retireInFlight() => _generation++;
+  void retireInFlight() {
+    _grant?.abort();
+    _generation++;
+  }
 
   /// Retires every in-flight request, directory-only loads included, for a
   /// relay or identity change. A directory-only load survives ordinary list
   /// refreshes, but not a scope change: its loading status must not look
   /// owned when the user returns to the old scope.
   void retireScope() {
-    _generation++;
+    retireInFlight();
     _directoryGeneration++;
     _directoryOnlyGeneration = null;
   }
@@ -333,7 +427,8 @@ class _ChannelRefreshCoordinator {
     required bool fetchesDirectory,
   }) async {
     final scope = currentScope();
-    final generation = ++_generation;
+    retireInFlight();
+    final generation = _generation;
     final fence = _ChannelRefreshFence(this, scope, generation);
     // Acquire ownership synchronously, but let the provider finish building
     // before changing another provider's directory status.
@@ -439,7 +534,7 @@ Future<List<NostrEvent>> _fetchPaginatedChannelEvents(
   required int kind,
   required String operation,
   Map<String, List<String>> tags = const {},
-  void Function()? ensureCurrent,
+  _ChannelRefreshFence? fence,
   bool strong = false,
   int? since,
 }) async {
@@ -447,13 +542,16 @@ Future<List<NostrEvent>> _fetchPaginatedChannelEvents(
   final seenEventIds = <String>{};
   int? until;
   String? beforeId;
-  for (var pageIndex = 0; pageIndex < _maxChannelDirectoryPages; pageIndex++) {
-    ensureCurrent?.call();
-    final page = await session.queryRelay([
+  final size = fence?.forBackgroundRun == true ? 64 : _channelDirectoryPageSize;
+  const capacity = _maxChannelDirectoryPages * _channelDirectoryPageSize;
+  final pages = (capacity / size).ceil();
+  for (var pageIndex = 0; pageIndex < pages; pageIndex++) {
+    fence?.ensureCurrent();
+    final filters = [
       NostrFilter(
         kinds: [kind],
         tags: tags,
-        limit: _channelDirectoryPageSize,
+        limit: size,
         since: since,
         until: until,
         extensions: {
@@ -463,8 +561,11 @@ Future<List<NostrEvent>> _fetchPaginatedChannelEvents(
           if (strong) 'consistency': 'strong',
         },
       ),
-    ]);
-    ensureCurrent?.call();
+    ];
+    final page = await (fence == null
+        ? session.queryRelay(filters)
+        : fence.query(session, filters));
+    fence?.ensureCurrent();
     if (page.isEmpty) break;
     var madeProgress = false;
     for (final event in page) {
@@ -478,8 +579,8 @@ Future<List<NostrEvent>> _fetchPaginatedChannelEvents(
     final last = page.last;
     until = last.createdAt;
     beforeId = last.id;
-    if (pageIndex == _maxChannelDirectoryPages - 1) {
-      throw StateError('$operation exceeded $_maxChannelDirectoryPages pages');
+    if (pageIndex == pages - 1) {
+      throw StateError('$operation exceeded $pages pages');
     }
   }
   return events;
@@ -521,6 +622,7 @@ extension _ObservedUnreadRecording on ChannelsNotifier {
     NostrEvent event,
     String myPk, {
     bool countQuiet = false,
+    bool loadSender = true,
     QuietAgentMessages? quiet,
   }) {
     if (_unscopedUnreadDeletedIds.contains(event.id) ||
@@ -533,7 +635,11 @@ extension _ObservedUnreadRecording on ChannelsNotifier {
       if (_isQuiet(event, channel, classifier)) {
         return (recorded: false, inserted: false);
       }
-      _loadUnknownSender(event, channel, classifier);
+      if (loadSender) {
+        _loadUnknownSender(event, channel, classifier);
+      } else {
+        _deferSender(event, channel.id, channel.channelType, classifier);
+      }
     }
     // A counted quiet event is only a backlog marker: it never earns attention
     // through its mentions or thread.
@@ -577,6 +683,7 @@ extension _ObservedUnreadRecording on ChannelsNotifier {
             : null,
       ),
       _unreadCatchUpLimit,
+      onEvicted: _deferredSenders[channel.id]?.remove,
     );
 
     // Refresh and reconnect replay history the registry already holds. Only
@@ -835,7 +942,7 @@ extension _ChannelsNotifierDirectory on ChannelsNotifier {
     _sortChannels(channels);
     _invalidateChangedDetails(channels, previous);
     _listState = AsyncData(channels);
-    _saveSnapshot?.call(channels, _hiddenDmIds);
+    unawaited(_saveSnapshot?.call(channels, _hiddenDmIds));
   }
 
   /// Checks a held directory for changes in the background now, or on the

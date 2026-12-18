@@ -17,6 +17,9 @@ import 'dm_resurface.dart';
 import '../../shared/activity/feed_item.dart';
 import 'inbox_item.dart';
 
+typedef BackgroundActivityQuery =
+    Future<List<NostrEvent>> Function(List<NostrFilter>);
+
 typedef DmResurfaceAction = Future<String> Function(List<String> pubkeys);
 
 final dmResurfaceActionProvider = Provider<DmResurfaceAction>(
@@ -68,6 +71,7 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
   Future<void>? _refreshInFlight;
   int? _refreshGeneration;
   bool _refreshQueued = false;
+  bool _pendingFeed = false;
   int _subscriptionGeneration = 0;
   // Per-hidden-channel resurface coalescing. Presence of a key means an attempt
   // is in flight; the entry records the owning subscription generation and
@@ -86,6 +90,15 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
     // pending account reload into a refresh of the previous account.
     void refreshFeed() => ref.invalidateSelf(asReload: state.asData == null);
 
+    // A suspended refresh can change membership. Defer ordinary reads
+    // (which share foreground send limits) until the app is back.
+    _pendingFeed = false;
+    var rebuildOnResume = false;
+    void refreshWhenForeground() {
+      rebuildOnResume = !ref.read(appForegroundProvider);
+      if (!rebuildOnResume) refreshFeed();
+    }
+
     // Read again once per new connection, for what it missed and for live
     // subscriptions. The socket states on the way there (disconnected,
     // reconnecting) would each download the whole feed again.
@@ -94,14 +107,17 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
         (session) => session.status == SessionStatus.connected,
       ),
       (_, connected) {
-        if (connected) refreshFeed();
+        if (connected) refreshWhenForeground();
       },
     );
     final sessionState = ref.read(relaySessionProvider);
     // React to the DM channel set (loading → data, membership changes) so a
     // cold start where channels resolve after the first fetch still surfaces
     // DMs without a manual refresh.
-    ref.listen(channelsProvider.select(_dmChannelKey), (_, _) => refreshFeed());
+    ref.listen(
+      channelsProvider.select(_dmChannelKey),
+      (_, _) => refreshWhenForeground(),
+    );
 
     final generation = ++_subscriptionGeneration;
     final currentScope =
@@ -127,6 +143,26 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
 
     ref.listen(quietAgentMessagesProvider, (_, _) => requiet());
     ref.listen(channelsProvider.select(_channelTypesKey), (_, _) => requiet());
+
+    ref.listen(appForegroundProvider, (_, foreground) {
+      if (!foreground) return;
+      // The session handles resume after this notification. A reconnect
+      // rebuilds the feed itself, including its sender checks.
+      scheduleMicrotask(() {
+        if (!ref.mounted ||
+            generation != _subscriptionGeneration ||
+            !ref.read(appForegroundProvider) ||
+            ref.read(relaySessionProvider).status != SessionStatus.connected) {
+          return;
+        }
+        if (rebuildOnResume) return refreshFeed();
+        requiet();
+        if (!_pendingFeed) return;
+        _pendingFeed = false;
+        _liveRefreshTimer?.cancel();
+        unawaited(_queueRefresh(generation));
+      });
+    });
 
     // The read can page, so live delivery replays from the start of the
     // read: nothing that arrives while it runs is missed.
@@ -435,6 +471,10 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
 
   Future<void> _queueRefresh(int generation) {
     if (generation != _subscriptionGeneration) return Future.value();
+    if (!ref.read(appForegroundProvider)) {
+      _pendingFeed = true;
+      return Future.value();
+    }
     _refreshQueued = true;
     final inFlight = _refreshInFlight;
     if (_refreshGeneration == generation && inFlight != null) {
@@ -451,6 +491,10 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
     try {
       do {
         _refreshQueued = false;
+        if (!ref.read(appForegroundProvider)) {
+          _pendingFeed = true;
+          return;
+        }
         try {
           final next = await _fetch();
           if (generation != _subscriptionGeneration) return;
@@ -514,7 +558,41 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
     return ids.join(',');
   }
 
-  Future<HomeFeedResponse> _fetch() async {
+  /// Use the grant's HTTP budget and cancellation for every page. A later
+  /// foreground read still checks for arrivals since this one.
+  Future<bool> refreshInBackground(
+    BackgroundActivityQuery query,
+    bool Function() current,
+  ) async {
+    if (ref.read(appForegroundProvider)) return false;
+    _pendingFeed = true;
+    if (state.isLoading || _refreshInFlight != null) return false;
+    final generation = _subscriptionGeneration;
+    bool active() =>
+        ref.mounted &&
+        generation == _subscriptionGeneration &&
+        current() &&
+        !ref.read(appForegroundProvider);
+    try {
+      final next = await _fetch(
+        grant: (filters) {
+          if (!active()) throw const StaleChannelRefresh();
+          return query(filters);
+        },
+      );
+      if (!active()) return false;
+      state = AsyncData(next);
+      return next.complete;
+    } catch (error) {
+      // The grant never falls back to ordinary reads. Keep the shown feed.
+      if (active()) {
+        debugPrint('[ActivityNotifier] background read failed: $error');
+      }
+      return false;
+    }
+  }
+
+  Future<HomeFeedResponse> _fetch({BackgroundActivityQuery? grant}) async {
     final myPk = ref.read(myPubkeyProvider);
     if (myPk == null) {
       return HomeFeedResponse(
@@ -592,12 +670,14 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
       session,
       filters,
       generation,
+      grant,
     );
     final refill = await _refillPastQuiet(
       session,
       filters,
       fetched,
       generation,
+      grant,
     );
     final events = [
       for (final event in [...fetched.events, ...refill.events])
@@ -687,6 +767,7 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
       for (final MapEntry(key: index, value: cursor) in refill.failed.entries)
         sourceCategories[index]: cursor,
     };
+    if (grant != null) return response;
     _requestUnknownSenders(
       response,
       ref.read(quietAgentMessagesProvider),
@@ -767,7 +848,12 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
     QuietAgentMessages quiet,
     int generation,
   ) {
-    if (feed == null || generation != _subscriptionGeneration) return;
+    // unknownSenders claims each key once, before the lookup is queued.
+    if (feed == null ||
+        generation != _subscriptionGeneration ||
+        !ref.read(appForegroundProvider)) {
+      return;
+    }
     final channelTypes = _channelTypes(ref.read(channelsProvider));
     final senders = <String>{
       for (final item in feed.all)
@@ -800,6 +886,7 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
     List<NostrFilter> filters,
     ({List<NostrEvent> events, Set<int> failed}) fetched,
     int generation,
+    BackgroundActivityQuery? grant,
   ) async {
     const maxPages = 3;
     final found = <NostrEvent>[];
@@ -829,15 +916,20 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
         // The relay's composite cursor, so events sharing the boundary
         // second are not skipped.
         final last = page.last;
-        final next = await _queryWithWebSocketFallback(session, [
-          NostrFilter(
-            kinds: filter.kinds,
-            tags: filter.tags,
-            limit: filter.limit,
-            until: last.createdAt,
-            extensions: {'before_id': last.id},
-          ),
-        ], generation);
+        final next = await _queryWithWebSocketFallback(
+          session,
+          [
+            NostrFilter(
+              kinds: filter.kinds,
+              tags: filter.tags,
+              limit: filter.limit,
+              until: last.createdAt,
+              extensions: {'before_id': last.id},
+            ),
+          ],
+          generation,
+          grant,
+        );
         if (next.failed.isNotEmpty) {
           failed[index] = (createdAt: last.createdAt, id: last.id);
           break;
@@ -881,7 +973,9 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
     RelaySessionNotifier session,
     List<NostrFilter> filters,
     int generation,
+    BackgroundActivityQuery? grant,
   ) async {
+    if (grant != null) return (events: await grant(filters), failed: <int>{});
     // The session notifier survives community changes. A refill or fallback
     // must never submit the old member and DM filters to its new relay.
     final retired = (

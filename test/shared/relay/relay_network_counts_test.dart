@@ -461,5 +461,7 @@ class _ProtectedAuth extends HostedRelayAuth {
     bool Function()? isCurrentSocket,
     bool background = false,
     bool fresh = false,
+    bool Function()? canSend,
+    bool refreshOnly = false,
   }) async => {'Nostr-Federated-Identity': 'assertion'};
 }

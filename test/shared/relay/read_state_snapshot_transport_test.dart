@@ -598,6 +598,8 @@ class _SnapshotAuth extends HostedRelayAuth {
     bool Function()? isCurrentSocket,
     bool background = false,
     bool fresh = false,
+    bool Function()? canSend,
+    bool refreshOnly = false,
   }) async {
     await beforeHeaders?.call();
     return {'Nostr-Federated-Identity': 'assertion'};

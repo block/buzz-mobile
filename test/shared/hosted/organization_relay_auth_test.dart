@@ -49,12 +49,18 @@ void main() {
     late String Function(String relayUrl) tokenFor;
 
     BuilderlabAccountClient organizationClient({
+      Future<void> Function()? onIdentity,
+      bool rejectIdentity = false,
       Future<void> Function(String?)? onSessionChanged,
     }) => BuilderlabAccountClient(
       accountOrigin: organization,
       onSessionChanged: onSessionChanged,
       httpClient: MockClient((request) async {
         requests.add(request);
+        if (request.url.path.endsWith('/current')) {
+          await onIdentity?.call();
+          if (rejectIdentity) return http.Response('{}', 401);
+        }
         expect(request.url.origin, organization.origin);
         expect(request.headers['X-BB-Session-Credential'], 'org-secret');
         return switch (request.url.path) {
@@ -339,6 +345,73 @@ void main() {
       },
     );
 
+    test(
+      'a late identity rejection cannot start another session check',
+      () async {
+        await saveSession();
+        var active = true;
+        final auth = relayAuth(
+          organizationClient(
+            onIdentity: () async {
+              active = false;
+            },
+            rejectIdentity: true,
+          ),
+        );
+        await expectLater(
+          auth.headers(relay, canSend: () => active),
+          throwsStateError,
+        );
+        expect(requests.where((r) => r.url.path.endsWith('/me')), hasLength(1));
+      },
+    );
+
+    for (final shared in [false, true]) {
+      test(
+        'expiry during identity lookup preserves only active callers (shared $shared)',
+        () async {
+          await saveSession();
+          final entered = Completer<void>();
+          final release = Completer<void>();
+          final auth = relayAuth(
+            organizationClient(
+              onIdentity: () {
+                if (!entered.isCompleted) entered.complete();
+                return release.future;
+              },
+            ),
+          );
+          var active = true;
+          final client = HostedRelayHttpClient(
+            auth,
+            relay,
+            canSend: () => active,
+            inner: MockClient(
+              (_) async => fail('expired request reached relay'),
+            ),
+          );
+          final expired = expectLater(
+            client.get(Uri.parse(relay.baseUrl)),
+            throwsStateError,
+          );
+          await entered.future;
+          final foreground = shared ? auth.headers(relay) : null;
+          active = false;
+          release.complete();
+          await expired;
+          if (foreground != null) expect(await foreground, isNotEmpty);
+          expect(
+            requests.where((r) => r.url.path.endsWith('/assertions')),
+            hasLength(shared ? 1 : 0),
+          );
+          expect(
+            requests.where((r) => r.url.path.endsWith('/current')),
+            hasLength(1),
+          );
+        },
+      );
+    }
+
     test('the issuer chooses the lifetime of an unexpired assertion', () async {
       await saveSession();
       for (final (lifetime, accepted) in [
@@ -368,6 +441,21 @@ void main() {
       final auth = relayAuth(organizationClient());
       expect(await auth.headers(relay), contains('Nostr-Federated-Identity'));
     });
+
+    test(
+      'ordinary authentication picks up a grant’s deferred key backup once',
+      () async {
+        await saveSession();
+        final account = organizationClient();
+        final backup = _RecordingKeyBackup(account);
+        final auth = relayAuth(account, backup: backup);
+        final grant = await auth.headers(relay, refreshOnly: true);
+        expect(backup.backedUp, isEmpty);
+        expect(await auth.headers(relay), grant);
+        expect(await auth.headers(relay), grant);
+        expect(backup.backedUp, [keys.public]);
+      },
+    );
 
     test('an issued assertion serves cached reads for the relay', () async {
       await saveSession();

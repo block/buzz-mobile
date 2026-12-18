@@ -685,6 +685,8 @@ class _AssertingRelayAuth extends HostedRelayAuth {
     bool Function()? isCurrentSocket,
     bool background = false,
     bool fresh = false,
+    bool Function()? canSend,
+    bool refreshOnly = false,
   }) async {
     configs.add(config);
     backgrounds.add(background);
