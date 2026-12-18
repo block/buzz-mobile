@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 
 import '../theme/theme.dart';
 import '../theme/buzz_icons.dart';
+import 'buzz_sheet_close_button.dart';
 import 'buzz_sheet_header.dart';
 import 'native_profile_sheet.dart';
 import 'profile_workspace.dart';
