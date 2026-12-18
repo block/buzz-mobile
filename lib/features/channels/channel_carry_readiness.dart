@@ -79,6 +79,13 @@ class CarryHistoryReader {
       }
       final since = (state.effectiveTimestamp(id) ?? -1) + 1;
       if (since > through) continue;
+      // Home can prove a positive unread even when the page filled.
+      final seen = recoveredHighlights(
+        channel,
+        state,
+        home.observedUnreadEventsByChannel[id],
+      );
+      if (seen.rowUnread || seen.attention) continue;
       missing[id] = channel;
       for (final kinds in [
         EventKind.channelMessageEventKinds,
@@ -262,8 +269,9 @@ class CarryHistoryReader {
     for (final event in events) {
       final id = event.channelId;
       final filter = byId[id];
-      if (id == null || filter == null || !filter.kinds.contains(event.kind))
+      if (id == null || filter == null || !filter.kinds.contains(event.kind)) {
         continue;
+      }
       final until = filter.until;
       if (until != null &&
           (event.createdAt > until ||

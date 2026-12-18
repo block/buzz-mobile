@@ -1,4 +1,7 @@
 import 'dart:async';
+
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:buzz/shared/relay/buzz_v1/activity_mute_edits.dart';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math' as math;
@@ -101,6 +104,7 @@ void main() {
 
   late FakeBuzzV1Relay relay;
   late MemoryActivityFlagStorage flags;
+  late SharedPreferences prefs;
 
   /// The saved record, as each start finds it.
   var storage = MemoryActivityStorage();
@@ -108,6 +112,8 @@ void main() {
       jsonDecode(File(_vectorsPath).readAsStringSync()) as Map<String, dynamic>;
 
   setUp(() async {
+    SharedPreferences.setMockInitialValues({});
+    prefs = await SharedPreferences.getInstance();
     storage = MemoryActivityStorage();
     flags = MemoryActivityFlagStorage();
     relay = FakeBuzzV1Relay(pubkey: _keys.public);
@@ -129,6 +135,7 @@ void main() {
       // Each start reads what the last one saved.
       storage: storage = MemoryActivityStorage(storage.saved),
       flags: flags,
+      muteEdits: ActivityMuteEdits(prefs, 'scope'),
       gates: [gate],
       random: _Fixed(0),
     );
@@ -576,7 +583,7 @@ void main() {
       wait(async, oneTimeBackoff(0, _Fixed(0.5)));
       expect(flags.flags!.carried, isTrue);
       expect(flags.flags!.mutesMoved, isTrue);
-      expect(flags.flags!.journal['plan'], isEmpty);
+      expect(flags.flags!.journal, isEmpty);
       expect(run.store.carried, isTrue);
       expect(marked, [IntentOutcome.applied]);
       expect(posts(), [
@@ -609,7 +616,7 @@ void main() {
       ]);
       expect(flags.flags!.carried, isTrue);
       expect(flags.flags!.mutesMoved, isTrue);
-      expect(flags.flags!.journal['plan'], isEmpty);
+      expect(flags.flags!.journal, isEmpty);
       expect(run.store.carried, isTrue);
     });
   });
@@ -668,6 +675,27 @@ void main() {
       [carry('general')],
     ]);
     expect(next.store.carried, isTrue);
+  });
+
+  test('completed migration stays final without legacy mute data', () async {
+    relay.put(channelRow('general', at: 1));
+    final first = start(_Source(mutes: {'general'}));
+    await trigger(first);
+    expect(first.store.carried, isTrue);
+    first.carryover.dispose();
+    first.store.dispose();
+
+    final next = start(_Source(mutes: null));
+    await trigger(next);
+    expect(next.store.carried, isTrue);
+    expect(
+      await next.store.send([ReadIntent.markThrough('general', hex('1'))]),
+      [IntentOutcome.applied],
+    );
+    expect(posts(), [
+      [mute('general')],
+      [markThrough('general')],
+    ]);
   });
 
   test('a carryover saved in an earlier start lets marks go at once', () async {
@@ -809,6 +837,7 @@ void main() {
         ReadIntent.markThrough('general', hex('1')),
       ]);
       source.mutes = {};
+      run.store.muteEdits!.record('general', false);
       hold.complete();
       await pass;
       await marked;
@@ -834,6 +863,7 @@ void main() {
       final pass = run.carryover.run();
       await pumpEventQueue();
       source.mutes = {};
+      run.store.muteEdits!.record('general', false);
       run.carryover.dispose();
       run.store.dispose();
       hold.complete();
@@ -860,8 +890,10 @@ void main() {
       await pumpEventQueue();
       expect(flags.flags!.journal['plan'], isEmpty);
       source.mutes = {};
+      run.store.muteEdits!.record('general', false);
       unawaited(run.carryover.run());
       source.mutes = {'general'};
+      run.store.muteEdits!.record('general', true);
       unawaited(run.carryover.run());
       hold.complete();
       await work;
@@ -874,6 +906,67 @@ void main() {
       ]);
     },
   );
+
+  test(
+    'a mute arriving during a plan save is durable before dispatch',
+    () async {
+      flags.flags = const ActivityFlags(mutesMoved: true);
+      final source = _Source();
+      final run = start(source);
+      await run.store.sync();
+      final save = Completer<void>();
+      final post = Completer<void>();
+      flags.saving = save.future;
+      relay.hold = post;
+      final work = run.carryover.run();
+      await pumpEventQueue();
+      source.mutes = {'general'};
+      run.store.muteEdits!.record('general', true);
+      unawaited(run.carryover.run());
+      save.complete();
+      await pumpEventQueue();
+      final persisted = await ActivityMuteEdits(prefs, 'scope').firstSaved();
+      final dispatched = posts();
+      post.complete();
+      await work;
+      expect(dispatched, [
+        [mute('general')],
+      ]);
+      expect(persisted?.key, 'general');
+      expect(persisted?.value, isTrue);
+    },
+  );
+
+  test('opposite edits survive a switch during the final save', () async {
+    relay.put(channelRow('general', at: 1));
+    final source = _Source(mutes: {'general'});
+    final first = start(source);
+    final hold = Completer<void>();
+    flags.completing = hold.future;
+    final work = trigger(first);
+    await pumpEventQueue();
+    final edits = first.store.muteEdits!;
+    edits.record('general', false);
+    edits.record('general', true);
+    await pumpEventQueue();
+    first.carryover.dispose();
+    first.store.dispose();
+    hold.complete();
+    await work;
+    final next = start(_Source(mutes: null));
+    await trigger(next);
+    expect(next.store.carried, isTrue);
+    expect(sent(), [
+      mute('general'),
+      mute('general', muted: false),
+      mute('general'),
+    ]);
+    next.carryover.dispose();
+    next.store.dispose();
+    relay.put(channelRow('general', at: 2)..['state'] = 'muted');
+    await trigger(start(_Source(mutes: {})));
+    expect(sent(), hasLength(3));
+  });
 
   test('restart during backoff skips an acknowledged carry', () async {
     relay

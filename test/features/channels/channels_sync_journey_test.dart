@@ -1,4 +1,8 @@
+import 'dart:async';
 import 'dart:convert';
+
+import 'package:buzz/shared/hosted/builderlab_account.dart';
+import 'package:buzz/shared/hosted/hosted_relay_auth.dart';
 
 import 'package:buzz/features/channels/channel_mutes/channel_mutes_provider.dart';
 import 'package:buzz/features/channels/channel_mutes/channel_mutes_storage.dart';
@@ -6,7 +10,10 @@ import 'package:buzz/features/channels/channels_provider.dart';
 import 'package:buzz/features/channels/channel_unread.dart';
 import 'package:buzz/shared/read_state/read_state_provider.dart';
 import 'package:buzz/shared/relay/buzz_v1/activity_provider.dart'
-    show buzzV1CarrySourceProvider;
+    show BuzzV1ActivitySwitch, buzzV1CarrySourceProvider;
+import 'package:buzz/shared/relay/buzz_v1/activity_mute_edits.dart';
+import 'package:buzz/shared/relay/buzz_v1/activity_storage.dart'
+    show activityStorageKey;
 import 'package:buzz/shared/relay/relay.dart';
 import 'package:buzz/shared/theme/theme_provider.dart';
 import 'package:fake_async/fake_async.dart';
@@ -26,11 +33,46 @@ const _dm = '44444444-4444-4444-8444-444444444444';
 void main() {
   final binding = TestWidgetsFlutterBinding.ensureInitialized();
 
+  test('mute controls save opposite edits in order after the cutoff', () async {
+    SharedPreferences.setMockInitialValues({});
+    final prefs = await SharedPreferences.getInstance();
+    BuzzV1ActivitySwitch.debugEnabledOverride = true;
+    addTearDown(() => BuzzV1ActivitySwitch.debugEnabledOverride = null);
+    final relay = FakeRelay();
+    final container = ProviderContainer(
+      overrides: [
+        ...relay.overrides,
+        savedPrefsProvider.overrideWithValue(prefs),
+      ],
+    );
+    addTearDown(container.dispose);
+    final key = activityStorageKey(relay.pubkey, 'https://relay.test');
+    final edits = container.read(activityMuteEditsProvider(key));
+    container.listen(channelMutesProvider, (_, _) {});
+    await Future<void>.delayed(Duration.zero);
+    final controls = container.read(channelMutesProvider.notifier);
+    controls.muteChannel(_added);
+    expect(edits.hasWork, isFalse);
+    edits.active = true;
+    controls.muteChannel(_channel);
+    controls.unmuteChannel(_channel);
+    expect(edits.hasWork, isTrue);
+    await edits.firstSaved();
+    final reopened = ActivityMuteEdits(prefs, key);
+    final first = (await reopened.firstSaved())!;
+    expect((first.key, first.value), (_channel, true));
+    expect(await reopened.acknowledge(first), isTrue);
+    final second = (await reopened.firstSaved())!;
+    expect((second.key, second.value), (_channel, false));
+  });
+
   for (final mode in [
     'empty',
     'post',
     'live',
     'retry',
+    'home',
+    'remute',
     'quiet',
     'self',
     'deletions',
@@ -63,7 +105,7 @@ void main() {
               ],
             ),
           ],
-          if (['quiet', 'self', 'deletions'].contains(mode))
+          if (['home', 'quiet', 'self', 'deletions'].contains(mode))
             for (var i = 0; i < 1000; i++)
               relay.sign(
                 kind: mode == 'deletions' ? 5 : 9,
@@ -85,9 +127,13 @@ void main() {
               ],
             ),
         ]);
+        final auth = _HeldHeaders();
+        addTearDown(auth.dispose);
         final container = ProviderContainer(
           overrides: [
             ...relay.overrides,
+            if (mode == 'remute')
+              hostedRelayAuthProvider.overrideWithValue(auth),
             channelMutesProvider.overrideWith(_Mutes.new),
             savedPrefsProvider.overrideWithValue(prefs),
           ],
@@ -125,6 +171,39 @@ void main() {
         }
         if (mode == 'retry') {
           relay.failQuery((f) => f['kinds']?.contains(9) == true);
+        }
+        if (mode == 'remute') {
+          final count = relay.queries.length;
+          auth.hold = Completer<void>();
+          mutes.unmuteChannel(_channel);
+          expect(carry.evidenceReady, isFalse);
+          async.flushMicrotasks();
+          expect(auth.waiting, isTrue);
+          mutes.muteChannel(_channel);
+          auth.hold!.complete();
+          async.flushMicrotasks();
+          expect(relay.queries, hasLength(count));
+          expect(carry.evidenceReady, isTrue);
+          return;
+        }
+        if (mode == 'home') {
+          mutes.unmuteChannel(_channel);
+          relay.drop();
+          async.elapse(const Duration(seconds: 3));
+          expect(list.observedUnreadEventsByChannel[_channel], hasLength(1000));
+          final count = relay.queries.length;
+          expect(carry.evidenceReady, isTrue);
+          expect(
+            carry
+                .inputs()
+                .channels
+                .firstWhere((c) => c.id == _channel)
+                .rowUnread,
+            isTrue,
+          );
+          async.elapse(const Duration(milliseconds: 100));
+          expect(relay.queries, hasLength(count));
+          return;
         }
         final before = relay.queries.length;
         final hold = relay.holdQuery();
@@ -1055,4 +1134,24 @@ class _Mutes extends ChannelMutesNotifier {
   );
   @override
   void unmuteChannel(String channelId) => muteChannel(_third);
+}
+
+class _HeldHeaders extends HostedRelayAuth {
+  _HeldHeaders() : super(BuilderlabAccountClient());
+  Completer<void>? hold;
+  bool waiting = false;
+
+  @override
+  bool protects(RelayConfig config) => hold != null;
+
+  @override
+  Future<Map<String, String>> headers(
+    RelayConfig config, {
+    bool background = false,
+    bool fresh = false,
+  }) async {
+    waiting = true;
+    await hold?.future;
+    return const {};
+  }
 }

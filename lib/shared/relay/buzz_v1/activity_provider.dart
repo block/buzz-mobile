@@ -28,22 +28,11 @@ import 'activity_api.dart';
 import 'activity_carryover.dart';
 import 'activity_client.dart';
 import 'activity_flags.dart';
+import 'activity_mute_edits.dart';
+import 'activity_switch.dart';
 import 'activity_store.dart';
 
-/// Relay unreads are built in only with `--dart-define=BUZZ_V1_ACTIVITY=true`.
-///
-/// Off by default because the relay starts a person's unread tracking at
-/// their first list read and counts nothing older as unread: a background
-/// read before any screen shows relay unreads would hide what is unread on
-/// NIP-RS today when a later build switches over.
-class BuzzV1ActivitySwitch {
-  static const _built = bool.fromEnvironment('BUZZ_V1_ACTIVITY');
-
-  @visibleForTesting
-  static bool? debugEnabledOverride;
-
-  static bool get enabled => debugEnabledOverride ?? _built;
-}
+export 'activity_switch.dart';
 
 /// Whether the relay at [origin] advertises `buzz_v1` version 2 in its
 /// NIP-11 document. Throws when the document can't be read: a
@@ -175,7 +164,9 @@ class BuzzV1ActivityNotifier extends Notifier<ActivityState?> {
           ),
         );
         final key = activityStorageKey(pubkey, config.baseUrl);
+        final edits = ref.read(activityMuteEditsProvider(key));
         store = ActivityStore(
+          muteEdits: edits,
           read: client.activity,
           write: client.readState,
           gates: [settled],

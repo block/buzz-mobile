@@ -17,6 +17,7 @@ import '../../shared/home/home_feed_snapshot_storage.dart';
 import '../../shared/theme/theme_provider.dart';
 import '../../shared/utils/string_utils.dart';
 import 'channel.dart';
+import 'channel_unread.dart' show recoveredHighlights;
 import 'channel_messages_provider.dart' show channelMessagesProvider;
 import 'channel_typing_provider.dart' show channelTypingProvider;
 import 'huddle_lifecycle_provider.dart' show huddleLifecycleProvider;

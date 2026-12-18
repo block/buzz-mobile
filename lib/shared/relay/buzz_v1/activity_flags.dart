@@ -20,8 +20,8 @@ class ActivityFlags {
   /// The one-time carryover from NIP-RS has settled on this installation.
   final bool carried;
 
-  /// Before completion, the migration plan and outstanding edits. After
-  /// completion only the mute baseline and an empty plan survive a restart.
+  /// Outstanding migration work. Completion retires this journal. Local mute
+  /// edits have their own queue and can outlive the migration.
   final String? progress;
   Map<String, dynamic> get journal =>
       progress == null ? {} : jsonDecode(progress!) as Map<String, dynamic>;

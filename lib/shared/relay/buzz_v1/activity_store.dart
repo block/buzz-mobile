@@ -10,6 +10,7 @@ import 'activity_api.dart';
 import 'activity_backoff.dart';
 import 'activity_client.dart';
 import 'activity_flags.dart';
+import 'activity_mute_edits.dart';
 import 'activity_intent_queue.dart';
 import 'activity_storage.dart';
 
@@ -240,6 +241,7 @@ class ActivityStore extends ChangeNotifier {
     required ActivityWrite write,
     required ActivityStorage storage,
     required ActivityFlagStorage flags,
+    this.muteEdits,
     Iterable<ValueListenable<bool>> gates = const [],
     VoidCallback? onRefused,
     math.Random? random,
@@ -253,10 +255,8 @@ class ActivityStore extends ChangeNotifier {
     final saved = flags.load();
     _flagsKnown = saved != null;
     _flags = saved ?? const ActivityFlags();
-    // A completed plan retains its mute baseline across the final write.
-    // Check for local edits made during that write before releasing marks.
-    if (_flags.carried && _flags.progress != null) {
-      _flags = ActivityFlags(mutesMoved: true, progress: _flags.progress);
+    if (_flags.carried || _flags.journal.containsKey('plan')) {
+      muteEdits?.active = true;
     }
     loaded = _load();
     _queue = ActivityIntentQueue(
@@ -268,7 +268,9 @@ class ActivityStore extends ChangeNotifier {
           !_paused &&
           _answered &&
           _gates.every((gate) => gate.value) &&
-          (carry || _flags.carried || !awaitCarryover),
+          (carry ||
+              (_flags.carried && muteEdits?.hasWork != true) ||
+              !awaitCarryover),
       onRows: _applyEchoed,
       onApplied: _wantRefresh,
       onRefused: () => _onRefused?.call(),
@@ -414,24 +416,14 @@ class ActivityStore extends ChangeNotifier {
   /// [carried], which later starts read, and once it is saved opens
   /// [send]'s marks, held until now. False when the save failed, so the
   /// carryover saves again rather than carrying again on the next start.
-  Future<bool> settleCarryover({
-    String? handoff,
-    bool Function()? current,
-  }) async {
-    if (_closed || !_flagsKnown) return false;
-    final next = ActivityFlags(
-      mutesMoved: _flags.mutesMoved,
-      carried: true,
-      progress: handoff,
-    );
-    if (!await _flagStorage.save(next) || _closed) return false;
-    // A changed source needs only the edits after the snapshot. The saved
-    // handoff already describes that work even if the process exits here.
-    if (current != null && !current()) return false;
-    _flags = next;
+  Future<bool> settleCarryover() async {
+    if (!await _saveFlags(const ActivityFlags(carried: true))) return false;
     _queue.gateOpened();
     return true;
   }
+
+  final ActivityMuteEdits? muteEdits;
+  void editsDrained() => _queue.gateOpened();
 
   /// Every mute the carryover sent has a known outcome: saves [mutesMoved].
   /// False when the save failed.
