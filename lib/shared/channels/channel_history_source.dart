@@ -39,16 +39,18 @@ typedef ChannelHistory = ({
 
 /// How the channel classifies an edit that it holds, from what it has
 /// observed of that edit for the current history owner.
+///
+/// These states describe presence and deletion evidence. Callers still
+/// check whether the signer may edit the post.
 enum ChannelEditStanding {
   /// The channel has held the edit at every publish since the edit first
   /// arrived, and no deletion delivered to the channel names it.
   established,
 
-  /// No deletion delivered to the channel names the edit, but its presence
-  /// is not known to be continuous. Either it left the channel's data and
-  /// came back, or it arrived after [ChannelEditEvidence.departuresUncertain]
-  /// was set, when a first arrival cannot be told from a return.
-  returned,
+  /// The channel can rule out an observed deletion for this edit. The edit
+  /// either left and came back, or its earlier presence is unknown because
+  /// the departure record exceeded its limit.
+  continuityUnverified,
 
   /// The edit arrived after [ChannelEditEvidence.deletionsUncertain] was
   /// set, so the channel cannot tell whether a deletion that names it was
@@ -66,18 +68,18 @@ enum ChannelEditStanding {
 /// The channel observes each of its publishes as it is made, so nothing
 /// here depends on how often a reader looks.
 ///
-/// The record of deletions, [deletedIds], is for the ids that may be an
-/// edit's. Each id a delivered deletion names is judged by itself, when the
+/// The record of deletions, [deletedIds], is for the deletion target IDs
+/// that may be an edit's. Each target ID is judged by itself, when its
 /// deletion is first delivered:
-/// - It takes no room when the channel holds an event of that id that is
-///   not an edit, such as a reaction or a post, in `events` or in the
-///   events it published just before. Such an id is in no record here,
-///   sets no flag and is not counted.
-/// - Every other id takes room: the id of an edit the channel holds, and
-///   an id the channel holds no event of in those two lists, which may be
-///   an edit's. The channel remembers no kind of event beyond those two
-///   lists, so the id of a reaction or a post whose deletion arrives later
-///   than that takes room.
+/// - A target the channel can identify as a non-edit event, such as a
+///   reaction or a post, from `events` or from the snapshot it published
+///   just before, takes no room. It is not added to [deletedIds] or
+///   [unrecordedIds], sets no flag and is not counted.
+/// - Every other target takes room: an edit the channel holds, and a
+///   target of unknown kind, which may be an edit. The channel remembers
+///   the kind of no event beyond those two snapshots, so the target of a
+///   reaction or a post whose deletion arrives later than that is of
+///   unknown kind and takes room.
 class ChannelEditEvidence {
   const ChannelEditEvidence({
     this.deletedIds = const {},
@@ -88,46 +90,51 @@ class ChannelEditEvidence {
     this.heldEdits = const {},
   });
 
-  /// The ids that the deletion events delivered to the channel name, as
+  /// The target IDs of the deletion events delivered to the channel, as
   /// their `e` tags spell them, in the order they were first delivered,
-  /// without the ids the channel knew for an event that is not an edit:
-  /// see [ChannelEditEvidence]. An id is recorded when its deletion is
-  /// delivered, whether the channel holds an edit of that id or no event
-  /// of it, and it stays for the life of the history owner. An id already
-  /// recorded takes no room.
+  /// without the targets the channel identified as non-edit events: see
+  /// [ChannelEditEvidence]. A target is recorded when its deletion is
+  /// delivered, whether it is an edit the channel holds or of unknown
+  /// kind, and it stays for the life of the history owner. A target
+  /// already recorded takes no room.
   ///
-  /// Bound: [channelEditEvidenceLimit] distinct ids. The record takes
-  /// exactly that many. It never drops one to make room.
+  /// Bound: [channelEditEvidenceLimit] distinct deletion target IDs per
+  /// history owner. The record takes exactly that many. It never drops one
+  /// to make room.
   final Set<String> deletedIds;
 
-  /// Whether a deletion named an id that takes room in [deletedIds] when
-  /// it had none left. Once set, it stays set for the life of the history
-  /// owner. From then on an id absent from [deletedIds] may still have
-  /// been named by a deletion, unless [heldEdits] says otherwise for an
-  /// edit the channel holds.
+  /// Whether a deletion named a target that takes room in [deletedIds]
+  /// when it had none left. Once set, it stays set for the life of the
+  /// history owner. From then on an id absent from [deletedIds] may still
+  /// have been named by a deletion, unless [heldEdits] says otherwise for
+  /// an edit the channel holds.
   final bool deletionsUncertain;
 
-  /// How many times a deletion event has newly named an id that takes
-  /// room in [deletedIds] when it had none left. Such an id is in no
-  /// record: it is visible only in [unrecordedIds], for as long as the
-  /// channel holds a deletion event that names it. A reader that compares
-  /// this count with the ids it saw arrive there can tell whether one came
-  /// and went between two of its reads.
+  /// Counts each newly observed deletion target ID that takes room in
+  /// [deletedIds] and did not fit in it. An ID can count again if it
+  /// leaves the snapshot and later appears as a deletion target again.
+  /// Compare the change in this count with the new IDs in [unrecordedIds]
+  /// to check whether a deletion may have come and gone between reads.
+  /// [heldEdits] can still report a currently held edit as deleted.
   final int unrecordedDeletions;
 
-  /// The ids counted in [unrecordedDeletions] that a deletion event in
-  /// `events` names. An id that took no room because the channel knew it
-  /// for an event that is not an edit is not among them.
+  /// The IDs counted in [unrecordedDeletions] that a deletion event in
+  /// `events` names. A target the channel identified as a non-edit event
+  /// took no room and is not among them.
   ///
-  /// Bound: the ids the deletion events in `events` name. An id goes when
+  /// Bound: the IDs the deletion events in `events` name. An ID goes when
   /// the channel holds no deletion event that names it.
   final Set<String> unrecordedIds;
 
   /// Whether an edit left the channel's data when the channel's record of
-  /// departed edits had no room for its id. That record has the same bound
-  /// as [deletedIds], and an id already in it takes no room. Once set, this
-  /// stays set for the life of the history owner. From then on an edit
-  /// that arrives is [ChannelEditStanding.returned]. An edit that was
+  /// departed edits had no room for its id. That record holds at most
+  /// [channelEditEvidenceLimit] distinct IDs of edits that left the
+  /// channel snapshot, per history owner, and an id already in it takes no
+  /// room. Once set, this stays set for the life of the history owner.
+  /// From then on it applies to newly held edits whose deletion status is
+  /// known: an edit that arrives, that no deletion names, while
+  /// [deletionsUncertain] is unset, is
+  /// [ChannelEditStanding.continuityUnverified]. An edit that was
   /// [ChannelEditStanding.established] before stays so while the channel
   /// holds it.
   final bool departuresUncertain;
@@ -139,9 +146,9 @@ class ChannelEditEvidence {
   final Map<String, ChannelEditStanding> heldEdits;
 }
 
-/// The most distinct ids a channel keeps in each of its two records for
-/// one history owner: the ids deletions name that may be an edit's, and
-/// the ids of the edits that left its data.
+/// The most a channel keeps in each of its two records, per history owner:
+/// distinct deletion target IDs that may be an edit's, and distinct IDs of
+/// edits that left the channel snapshot.
 const channelEditEvidenceLimit = 256;
 
 /// Watches the [ChannelHistory] of [channelId] through [ref], so the

@@ -16,27 +16,28 @@ int debugChannelEditEvidenceLimit = channelEditEvidenceLimit;
 /// comes back is seen to have left, however rarely a reader looks.
 ///
 /// What is kept for one history owner, and its bound:
-/// - the ids deletions have named that may be an edit's:
-///   [debugChannelEditEvidenceLimit] ids;
-/// - the ids of the edits that left the channel's data: as many again;
+/// - deletion target IDs that may be an edit's:
+///   [debugChannelEditEvidenceLimit] distinct deletion target IDs;
+/// - the ids of the edits that left the channel's data: as many again,
+///   distinct IDs of edits that left the channel snapshot;
 /// - the standing of each edit the channel holds, and the ids the deletion
 ///   events it holds name: one entry for each, which go with them.
 ///
-/// Which of the ids a deletion names take room in the first record, each
-/// judged by itself when the deletion is first delivered:
-/// - An id takes no room when the channel holds an event of that id that
-///   is not an edit, such as a reaction or a post, in the list it
-///   publishes with the deletion or in the list it published just before.
-///   Such an id is in no record, sets no flag and is not counted.
-/// - Every other id takes room: the id of an edit the channel holds, and
-///   an id the channel holds no event of in those two lists, which may be
-///   an edit's.
+/// Which deletion targets take room in the first record, each judged by
+/// itself when its deletion is first delivered:
+/// - A target the channel can identify as a non-edit event, such as a
+///   reaction or a post, from the snapshot it publishes with the deletion
+///   or from the snapshot it published just before, takes no room. It is
+///   not recorded, sets no flag and is not counted.
+/// - Every other target takes room: an edit the channel holds, and a
+///   target of unknown kind, which may be an edit.
 ///
-/// The list published just before is all that is remembered of what the
-/// channel held. It is the one list observed last, so it is bounded by the
-/// size of one snapshot, and it is let go as the next list is observed. No
-/// kind of any event is kept beyond it. So the id of a reaction or a post
-/// whose deletion arrives later than that takes room.
+/// The snapshot published just before is all that is remembered of what
+/// the channel held. It is the one list observed last, so it is bounded by
+/// the size of one snapshot, and it is let go as the next list is
+/// observed. No kind of any event is kept beyond it. So the target of a
+/// reaction or a post whose deletion arrives later than that is of unknown
+/// kind and takes room.
 ///
 /// When a record is full, the next id it has no room for sets that record's
 /// flag, and the record stays as it is. See [ChannelEditEvidence] for what
@@ -148,7 +149,7 @@ mixin _EditEvidence {
       } else if (before.deletionsUncertain) {
         held[id] = ChannelEditStanding.uncertain;
       } else if (before.departuresUncertain || _departedEdits.contains(id)) {
-        held[id] = ChannelEditStanding.returned;
+        held[id] = ChannelEditStanding.continuityUnverified;
       } else {
         held[id] = ChannelEditStanding.established;
       }

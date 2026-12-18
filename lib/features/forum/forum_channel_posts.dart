@@ -60,72 +60,18 @@ typedef ForumChannelPosts = ({
 /// publish, so it stops showing once the evidence its authority rests on
 /// no longer supports it.
 ///
-/// Bodies kept here: at most 50 posts, each with its original event and at
-/// most one edit of it. The text of no other edit is kept.
-///
-/// Which edit may show comes from the channel's record of its edits,
-/// [ChannelEditEvidence], which the channel keeps for one channel history:
-/// - The channel observes every list of events it publishes, as it
-///   publishes it, so it misses nothing that changes between two builds of
-///   this provider.
-/// - Deletions. The channel records the id a deletion names when the
-///   deletion is delivered, whether or not it holds the edit, and whoever
-///   signed the edit. Bound: [channelEditEvidenceLimit] distinct ids for
-///   one channel history.
-/// - Continuous presence. An edit is established while the channel has
-///   held it at every publish since it first arrived and no deletion names
-///   it. It may arrive at any rank. The channel records the id of an edit
-///   that leaves its data, so one that comes back is not established.
-///   Bound: [channelEditEvidenceLimit] distinct ids of departed edits for
-///   one channel history, and one standing for each edit the channel
-///   holds. An interruption of the channel's live subscription ends nothing
-///   by itself.
-/// - When the record of deletions is full, the next id sets a flag that
-///   stays for that channel history. An edit that arrives afterwards is
-///   uncertain: its deletion may have been delivered and not recorded. An
-///   edit established before stays so while the channel holds it, since a
-///   deletion that names an edit the channel holds is still recorded on
-///   that edit.
-/// - When the record of departed edits is full, the next id sets a flag
-///   that stays for that channel history. An edit that arrives afterwards
-///   is not established: it may have left before. An edit established
-///   before stays so while the channel holds it.
-/// - Neither flag sends a request, and neither does a reconnect.
-///
-/// The forum then shows, for each post, the highest-ranked edit that the
-/// edit rules accept among the stored edit and the edits the channel
-/// holds, under these rules:
-/// - An edit that a deletion is known to name is never judged, and an
-///   answer that names one is not used. Evidence of authority that arrives
-///   later changes nothing: the id stays recorded.
-/// - The stored edit shows, and so does an established edit. So when a
-///   deletion names the edit a card shows, the highest established edit
-///   left shows at once, with no request, and the same again when a
-///   deletion names that one.
-/// - An edit that left the channel's data and came back shows only while
-///   the post's text is known and no deletion has just named the edit the
-///   card shows. It never stands in for a deleted edit.
-/// - An uncertain edit never shows.
-/// - When the highest-ranked edit may not show, no edit below it shows in
-///   its place. The card shows "Text unavailable"
-///   ([ForumPost.textUnavailable]).
-/// - When a deletion names the edit a card shows and no established edit
-///   takes its place, the card shows "Text unavailable" and the relay is
-///   asked once which edit is in effect: see
-///   [ForumChannelPostsNotifier._lookUp]. Nothing else sends that request.
-///   A deletion of an edit the card never showed sends none.
-/// - Only a verified answer establishes an earlier edit, or, when it says
-///   no edit is in effect, the post's own text. From then on the forum
-///   retains one cutoff for the post: the place, in the order
-///   [winningEdits] chooses by, of the deleted edit the answer was asked
-///   for. An edit from the channel at or below it is judged only if it is
-///   established, since the answer has already said which of the others is
-///   in effect.
-/// - After the record of deletions is full, a deletion of a stored edit
-///   that the channel does not hold is known only from the channel's
-///   deletion events. If one may have come and gone between two builds of
-///   this provider, that stored edit no longer shows, any pending lookup
-///   is given up, and the card shows "Text unavailable" with no request.
+/// The forum keeps up to 50 posts, each with its original event and up to
+/// one edit. It uses [ChannelEditEvidence] to exclude edits whose deletions
+/// the channel observed. It ranks the remaining candidates after checking
+/// each signer's authority. When a deletion removes the displayed edit, a
+/// winning edit that the channel has held continuously can replace it
+/// immediately. If the winning edit cannot be shown, or the forum cannot
+/// establish replacement text, the card shows "Text unavailable"
+/// ([ForumPost.textUnavailable]). The forum asks the relay once, with one
+/// edit lookup, only when it observed the displayed edit's deletion and
+/// cannot establish replacement text: see
+/// [ForumChannelPostsNotifier._lookUp]. Reconnecting or exceeding a
+/// record's limit does not trigger an edit lookup.
 ///
 /// A post goes when a deletion event names it, when newer posts fill the
 /// list, when the relay refuses access to the channel, and when the account
@@ -403,7 +349,8 @@ class ForumChannelPostsNotifier extends Notifier<ForumChannelPosts> {
           : switch (deletions.standingOf(winner.id)) {
               ChannelEditStanding.established => true,
               // It may not stand in for a deleted edit.
-              ChannelEditStanding.returned => !textWasUnknown && !shownDeleted,
+              ChannelEditStanding.continuityUnverified =>
+                !textWasUnknown && !shownDeleted,
               _ => false,
             };
       // An edit that shows establishes the text, with no request. An
@@ -651,7 +598,7 @@ class _Deletions {
   bool vouchesFor(String id) =>
       complete ||
       standingOf(id) == ChannelEditStanding.established ||
-      standingOf(id) == ChannelEditStanding.returned;
+      standingOf(id) == ChannelEditStanding.continuityUnverified;
 }
 
 /// A post the forum keeps, with at most one edit of it.

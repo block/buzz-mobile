@@ -523,7 +523,7 @@ void _forumEditRecordJourneys() {
       await _elapse(tester, seconds: 1);
       expect(
         _editEvidence(tester).heldEdits[passing(0).id],
-        ChannelEditStanding.returned,
+        ChannelEditStanding.continuityUnverified,
       );
       await _rereadWindow(tester, relay, held);
       expect(_editEvidence(tester).departuresUncertain, isFalse);
@@ -546,7 +546,7 @@ void _forumEditRecordJourneys() {
       expect(_lostCardText('Newest edit'), findsOneWidget);
       expect(
         _editEvidence(tester).heldEdits[lowest.id],
-        ChannelEditStanding.returned,
+        ChannelEditStanding.continuityUnverified,
       );
 
       // The two edits held from before stand in, one after the other.
@@ -602,7 +602,7 @@ void _forumEditRecordJourneys() {
           .addLocalMessage(_earlierEdit);
       expect(
         _editEvidence(tester).heldEdits[_earlierEdit.id],
-        ChannelEditStanding.returned,
+        ChannelEditStanding.continuityUnverified,
       );
       await _elapse(tester, seconds: 1);
       expect(_lostCardText('Later edit'), findsOneWidget);
