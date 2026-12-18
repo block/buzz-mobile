@@ -49,6 +49,15 @@ class _RecordingSessionNotifier extends RelaySessionNotifier {
   /// fails that read.
   void Function(NostrFilter filter)? onPage;
 
+  /// What a first [fetchHistory] read (no `until`) delivers, given the
+  /// stored rows it matched: live events can arrive among them before EOSE.
+  List<NostrEvent> Function(NostrFilter filter, List<NostrEvent> stored)?
+  deliverHistory;
+
+  /// Runs before a [queryRelay] batch selects each filter's rows, as the
+  /// bridge reads them one after another.
+  void Function(NostrFilter filter)? beforeWindow;
+
   /// Every filter [fetchHistory] was asked for, in order.
   final List<NostrFilter> histories = [];
 
@@ -121,7 +130,11 @@ class _RecordingSessionNotifier extends RelaySessionNotifier {
         activeMentionFetches -= 1;
       }
     }
-    return _window(filter);
+    final stored = _window(filter);
+    final deliver = deliverHistory;
+    return deliver == null || filter.until != null
+        ? stored
+        : deliver(filter, stored);
   }
 
   @override
@@ -179,7 +192,12 @@ class _RecordingSessionNotifier extends RelaySessionNotifier {
       }
     }
     // Like the production bridge: each filter's results, concatenated.
-    return [for (final filter in filters) ..._window(filter)];
+    final events = <NostrEvent>[];
+    for (final filter in filters) {
+      beforeWindow?.call(filter);
+      events.addAll(_window(filter));
+    }
+    return events;
   }
 
   @override
@@ -1571,8 +1589,8 @@ void main() {
       expect(feed.activity, hasLength(29));
     });
 
-    test('a DM read that fails keeps a live DM past its own first page, '
-        'though the mention read returned an older DM mention', () async {
+    test('a DM page that fails keeps no plain DM a short first DM page may '
+        'have read past, as main does', () async {
       final session = _RecordingSessionNotifier()
         ..seed(message('dm-plain', 200, channel: 'dm-1', mention: false))
         ..seed(message('dm-mention', 100, channel: 'dm-1'));
@@ -1581,10 +1599,11 @@ void main() {
       expect(feed.activity.map((item) => item.id), ['dm-plain']);
 
       // The DM read's first page selects 30 newer rows by channel UUID and
-      // drops the one whose `h` differs in case. The mention read, in the
-      // same batch, returns the older DM mention, which says nothing of how
-      // far the DM read reached. The DM read pages past its quiet row, and
-      // that page fails.
+      // drops the one whose `h` differs in case: 29 rows, which may end its
+      // history, so they don't show whether dm-plain is live or deleted. The
+      // mention read, in the same batch, returns the older DM mention, which
+      // says nothing of how far the DM read reached. The DM read pages past
+      // its quiet row, and that page fails.
       for (var i = 0; i < 30; i++) {
         session.seed(
           message(
@@ -1600,7 +1619,7 @@ void main() {
       feed = await refresh(container);
       expect(feed.complete, isFalse);
       expect(feed.mentions.map((item) => item.id), ['dm-mention']);
-      expect(feed.activity.map((item) => item.id), contains('dm-plain'));
+      expect(feed.activity.map((item) => item.id), isNot(contains('dm-plain')));
     });
 
     test(
@@ -1837,51 +1856,59 @@ void main() {
     });
 
     for (final approved in [true, false]) {
-      final place = approved ? "before the approval's" : 'before newer DM rows';
-      test('a mention page that fails brings back no deleted channel mention '
-          'older than a DM mention whose copy comes $place', () async {
-        final session = _RecordingSessionNotifier()
-          ..seed(message('channel-gone', 200, channel: 'channel-1'));
-        final container = await start(session);
-        var feed = container.read(activityProvider).requireValue;
-        expect(feed.mentions.map((item) => item.id), ['channel-gone']);
+      final rows = approved ? 'with an approval' : 'with no other rows';
+      test(
+        'a mention page that fails brings back no deleted channel mention '
+        'newer than a DM mention only the mention read returned, $rows',
+        () async {
+          final session = _RecordingSessionNotifier()
+            ..seed(message('channel-gone', 200, channel: 'channel-1'));
+          final container = await start(session);
+          var feed = container.read(activityProvider).requireValue;
+          expect(feed.mentions.map((item) => item.id), ['channel-gone']);
 
-        // The DM read counts a DM whose `h` differs in case, so it never
-        // reaches the DM mention. Its one copy comes before the approval's,
-        // or before DM rows newer than it, which a page returns first: the
-        // mention read returned it. The quiet mention sends the mention read
-        // to a page that fails.
-        session.unseed('channel-gone');
-        for (var i = 0; i < 49; i++) {
-          session.seed(
-            message('channel-$i', 300 + i, channel: 'channel-1', quiet: i == 0),
+          // The DM read counts a DM whose `h` differs in case, so it never
+          // reaches the DM mention, and its 29 rows prove nothing past their
+          // last. The mention read's 49 channel mentions don't fill its limit
+          // either, so it may have read past the deleted mention. The quiet
+          // mention sends the mention read to a page that fails.
+          session.unseed('channel-gone');
+          for (var i = 0; i < 49; i++) {
+            session.seed(
+              message(
+                'channel-$i',
+                300 + i,
+                channel: 'channel-1',
+                quiet: i == 0,
+              ),
+            );
+          }
+          for (var i = 0; i < 30; i++) {
+            session.seed(
+              message(
+                'dm-new-$i',
+                400 + i,
+                channel: i == 1 ? 'DM-1' : 'dm-1',
+                mention: false,
+              ),
+            );
+          }
+          session.seed(message('dm-mention', 100, channel: 'dm-1'));
+          if (approved) session.seed(approval(150));
+          session.failPages = true;
+          feed = await refresh(container);
+          expect(feed.complete, isFalse);
+          expect(feed.mentions.map((item) => item.id), contains('dm-mention'));
+          expect(
+            feed.all.map((item) => item.id),
+            isNot(contains('channel-gone')),
           );
-        }
-        for (var i = 0; i < 30; i++) {
-          session.seed(
-            message(
-              'dm-new-$i',
-              400 + i,
-              channel: i == 1 ? 'DM-1' : 'dm-1',
-              mention: false,
-            ),
-          );
-        }
-        session.seed(message('dm-mention', 100, channel: 'dm-1'));
-        if (approved) session.seed(approval(150));
-        session.failPages = true;
-        feed = await refresh(container);
-        expect(feed.complete, isFalse);
-        expect(feed.mentions.map((item) => item.id), contains('dm-mention'));
-        expect(
-          feed.all.map((item) => item.id),
-          isNot(contains('channel-gone')),
-        );
-      });
+        },
+      );
     }
 
     test('a DM page that fails brings back no deleted plain DM older than a '
-        'DM mention the batch places in the DM read', () async {
+        'DM mention only the DM read returned', () async {
       final session = _RecordingSessionNotifier()
         ..seed(message('dm-gone', 200, channel: 'dm-1', mention: false));
       final container = await start(session);
@@ -1889,9 +1916,9 @@ void main() {
       expect(feed.activity.map((item) => item.id), ['dm-gone']);
 
       // The mention read counts a post whose `p` differs in case, so it
-      // never reaches the DM mention; its one copy comes after the
-      // approval's, so the DM read returned it. The quiet DM sends the DM
-      // read to a page that fails.
+      // never reaches the DM mention, and its 49 rows prove nothing past
+      // their last. The DM read may have read past the deleted plain DM.
+      // The quiet DM sends the DM read to a page that fails.
       session.unseed('dm-gone');
       for (var i = 0; i < 50; i++) {
         session.seed(
@@ -1930,6 +1957,196 @@ void main() {
       expect(feed.all.map((item) => item.id), isNot(contains('dm-gone')));
     });
 
+    /// 50 channel mentions from [from] on, of which the mention read, which
+    /// selects them case-insensitively and then drops a `p` that differs in
+    /// case, returns 49.
+    void channelMentionsOneDropped(
+      _RecordingSessionNotifier session,
+      int from,
+    ) {
+      for (var i = 0; i < 50; i++) {
+        session.seed(
+          NostrEvent(
+            id: 'channel-$i',
+            pubkey: 'agent_pk',
+            createdAt: 1_700_000_000 + from + i,
+            kind: 9,
+            tags: [
+              ['p', i == 1 ? 'ME_PK' : 'me_pk'],
+              ['h', 'channel-1'],
+            ],
+            content: 'hi',
+            sig: '',
+          ),
+        );
+      }
+    }
+
+    test('a DM page that fails brings back no deleted DM mention in another DM '
+        'that a short mention page may have read past', () async {
+      final session = _RecordingSessionNotifier()
+        ..seed(message('dm-gone', 50, channel: 'dm-2'));
+      final container = await start(session, dms: ['dm-1', 'dm-2']);
+      var feed = container.read(activityProvider).requireValue;
+      expect(feed.mentions.map((item) => item.id), ['dm-gone']);
+
+      // The mention read's page holds 49 rows, so nothing shows where it
+      // stopped. Only the DM read returned the DM mention at 100. The quiet
+      // DM sends the DM read to a page that fails.
+      session.unseed('dm-gone');
+      channelMentionsOneDropped(session, 300);
+      for (var i = 0; i < 29; i++) {
+        session.seed(
+          message(
+            'dm-new-$i',
+            400 + i,
+            channel: 'dm-1',
+            mention: false,
+            quiet: i == 0,
+          ),
+        );
+      }
+      session
+        ..seed(message('dm-mention', 100, channel: 'dm-1'))
+        ..seed(approval(150))
+        ..failPages = true;
+      feed = await refresh(container);
+      expect(feed.complete, isFalse);
+      expect(feed.mentions.map((item) => item.id), contains('dm-mention'));
+      expect(feed.all.map((item) => item.id), isNot(contains('dm-gone')));
+    });
+
+    test('a DM page that fails brings back no deleted DM mention a full '
+        'mention page read past, though a DM mention arrived between the '
+        'reads', () async {
+      final session = _RecordingSessionNotifier()
+        ..seed(message('dm-gone', 200, channel: 'dm-1'));
+      final container = await start(session);
+      var feed = container.read(activityProvider).requireValue;
+      expect(feed.mentions.map((item) => item.id), ['dm-gone']);
+
+      // The mention read returns 49 channel mentions and a 50th at 100. A DM
+      // mention arrives before the DM read, which returns it and 29 plain
+      // DMs; the quiet one sends the DM read to a page that fails. The full
+      // mention page read past the deleted DM mention.
+      session.unseed('dm-gone');
+      for (var i = 0; i < 49; i++) {
+        session.seed(message('channel-$i', 300 + i, channel: 'channel-1'));
+      }
+      session
+        ..seed(message('channel-last', 100, channel: 'channel-1'))
+        ..seed(approval(150));
+      for (var i = 0; i < 29; i++) {
+        session.seed(
+          message(
+            'dm-new-$i',
+            400 + i,
+            channel: 'dm-1',
+            mention: false,
+            quiet: i == 0,
+          ),
+        );
+      }
+      var arrived = false;
+      session
+        ..beforeWindow = (filter) {
+          if (arrived || !filter.tags.containsKey('#h')) return;
+          arrived = true;
+          session.seed(message('dm-arrived', 500, channel: 'dm-1'));
+        }
+        ..failPages = true;
+      feed = await refresh(container);
+      expect(feed.complete, isFalse);
+      expect(feed.mentions.map((item) => item.id), contains('dm-arrived'));
+      expect(feed.all.map((item) => item.id), isNot(contains('dm-gone')));
+    });
+
+    test('over the websocket fallback, a DM page that fails brings back no '
+        'deleted plain DM, though a newer DM arrived live', () async {
+      final session = _RecordingSessionNotifier()
+        ..seed(message('dm-gone', 200, channel: 'dm-1', mention: false));
+      final container = await start(session);
+      var feed = container.read(activityProvider).requireValue;
+      expect(feed.activity.map((item) => item.id), ['dm-gone']);
+
+      // The DM read returns 28 plain DMs, one quiet, then the DM mention at
+      // 100, and a newer DM arrives live before EOSE. The quiet DM sends
+      // the DM read to a page that fails.
+      session.unseed('dm-gone');
+      channelMentionsOneDropped(session, 300);
+      for (var i = 0; i < 28; i++) {
+        session.seed(
+          message(
+            'dm-new-$i',
+            400 + i,
+            channel: 'dm-1',
+            mention: false,
+            quiet: i == 0,
+          ),
+        );
+      }
+      session
+        ..seed(message('dm-mention', 100, channel: 'dm-1'))
+        ..seed(approval(150))
+        ..deliverHistory = ((filter, stored) => [
+          ...stored,
+          if (filter.tags.containsKey('#h'))
+            message('dm-live', 500, channel: 'dm-1', mention: false),
+        ])
+        ..failNextQueryRelay = true
+        ..failPages = true;
+      feed = await refresh(container);
+      expect(feed.complete, isFalse);
+      expect(feed.mentions.map((item) => item.id), contains('dm-mention'));
+      expect(feed.activity.map((item) => item.id), contains('dm-live'));
+      expect(feed.all.map((item) => item.id), isNot(contains('dm-gone')));
+    });
+
+    test('over the websocket fallback, a mention page that fails brings back '
+        'no deleted channel mention, though the DM read returned a DM mention '
+        'the mention read did not', () async {
+      final session = _RecordingSessionNotifier()
+        ..seed(message('channel-gone', 200, channel: 'channel-1'));
+      final container = await start(session);
+      var feed = container.read(activityProvider).requireValue;
+      expect(feed.mentions.map((item) => item.id), ['channel-gone']);
+
+      // The mention read waits while the DM read returns a DM mention at
+      // 150. Then 150 is deleted, a DM mention at 100 arrives, and the
+      // mention read returns 48 channel mentions, one quiet, and 100. The
+      // quiet one sends it to a page that fails.
+      session
+        ..unseed('channel-gone')
+        ..seed(message('dm-150', 150, channel: 'dm-1'));
+      final mentionGate = Completer<void>();
+      final dmRead = Completer<void>();
+      session
+        ..mentionFetchGate = mentionGate
+        ..deliverHistory = (filter, stored) {
+          if (filter.tags.containsKey('#h') && !dmRead.isCompleted) {
+            dmRead.complete();
+          }
+          return stored;
+        }
+        ..failNextQueryRelay = true
+        ..failPages = true;
+      final refreshing = refresh(container);
+      await dmRead.future;
+      session
+        ..unseed('dm-150')
+        ..seed(message('dm-100', 100, channel: 'dm-1'));
+      for (var i = 0; i < 48; i++) {
+        session.seed(
+          message('channel-$i', 300 + i, channel: 'channel-1', quiet: i == 0),
+        );
+      }
+      mentionGate.complete();
+      feed = await refreshing;
+      expect(feed.complete, isFalse);
+      expect(feed.mentions.map((item) => item.id), contains('dm-100'));
+      expect(feed.all.map((item) => item.id), isNot(contains('channel-gone')));
+    });
+
     test('a mention read that fails keeps a live DM mention past the last row '
         'a short DM page returned', () async {
       // The relay selects the DM page's 30 rows by channel UUID, then drops
@@ -1957,6 +2174,40 @@ void main() {
       feed = await refresh(container);
       expect(feed.complete, isFalse);
       expect(feed.activity, hasLength(29));
+      expect(feed.mentions.map((item) => item.id), ['dm-a']);
+    });
+
+    test('over the websocket fallback, a mention read that fails keeps a '
+        'live DM mention, though an older DM arrived live before the DM '
+        'rows', () async {
+      final session = _RecordingSessionNotifier()
+        ..seed(message('dm-a', 100, channel: 'dm-a'));
+      for (var i = 0; i < 30; i++) {
+        session.seed(
+          message(
+            'dm-b-$i',
+            200 + i,
+            channel: i == 0 ? 'DM-B' : 'dm-b',
+            mention: false,
+          ),
+        );
+      }
+      final container = await start(session, dms: ['dm-a', 'dm-b']);
+      var feed = container.read(activityProvider).requireValue;
+      expect(feed.mentions.map((item) => item.id), ['dm-a']);
+
+      // A delayed DM older than the mention arrives live before the DM
+      // read's stored rows.
+      session
+        ..deliverHistory = ((filter, stored) => [
+          if (filter.tags.containsKey('#h'))
+            message('dm-b-late', 50, channel: 'dm-b', mention: false),
+          ...stored,
+        ])
+        ..failNextQueryRelay = true
+        ..failNextMentionFetch = true;
+      feed = await refresh(container);
+      expect(feed.complete, isFalse);
       expect(feed.mentions.map((item) => item.id), ['dm-a']);
     });
 
@@ -2260,46 +2511,58 @@ void main() {
       expect(feed.activity.map((item) => item.id), ['dm-workflow']);
     });
 
-    test('a DM read that fails keeps its mentions past what the mention read '
-        'loaded', () async {
-      // 50 newer channel mentions fill the mention window, so the DM that
-      // mentions me, shown as a mention, comes only through the DM read.
-      final session = _RecordingSessionNotifier()
-        ..seed(message('dm', 100, channel: 'dm-1'))
-        ..seed(message('dm-plain', 90, channel: 'dm-1', mention: false));
-      for (var i = 0; i < 50; i++) {
-        session.seed(
-          message(
-            'channel-${i.toString().padLeft(2, '0')}',
-            200 + i,
-            channel: 'channel-1',
-          ),
-        );
-      }
-      final container = await start(session);
-      var feed = container.read(activityProvider).requireValue;
-      expect(feed.mentions, hasLength(51));
-      expect(feed.mentions.last.id, 'dm');
-      expect(feed.activity.map((item) => item.id), ['dm-plain']);
+    for (final arrives in [false, true]) {
+      test(
+        arrives
+            ? 'a DM read that fails keeps none of its mentions past a mention '
+                  'page holding a mention that arrived, as main does'
+            : 'a DM read that fails keeps its mentions past what the mention '
+                  'read loaded',
+        () async {
+          // 50 newer channel mentions fill the mention window, so the DM that
+          // mentions me, shown as a mention, comes only through the DM read.
+          final session = _RecordingSessionNotifier()
+            ..seed(message('dm', 100, channel: 'dm-1'))
+            ..seed(message('dm-plain', 90, channel: 'dm-1', mention: false));
+          for (var i = 0; i < 50; i++) {
+            session.seed(
+              message(
+                'channel-${i.toString().padLeft(2, '0')}',
+                200 + i,
+                channel: 'channel-1',
+              ),
+            );
+          }
+          final container = await start(session);
+          var feed = container.read(activityProvider).requireValue;
+          expect(feed.mentions, hasLength(51));
+          expect(feed.mentions.last.id, 'dm');
+          expect(feed.activity.map((item) => item.id), ['dm-plain']);
 
-      // Only the DM read fails, on both transports, and a newer mention
-      // arrives: the mention read's rows replace its own, and the DM's stays.
-      session
-        ..failDmHistory = true
-        ..seed(message('newer', 300, channel: 'channel-1'));
-      await container.read(activityProvider.notifier).refresh();
-      await pumpEventQueue();
-      feed = container.read(activityProvider).requireValue;
-      expect(feed.complete, isFalse);
-      expect(feed.mentions, hasLength(51));
-      expect(feed.mentions.first.id, 'newer');
-      expect(
-        feed.mentions.map((item) => item.id),
-        isNot(contains('channel-00')),
+          // Only the DM read fails, on both transports. Its mention stays
+          // when the mention read returns a full page the feed already
+          // showed. A mention that arrived may have come live, past the
+          // stored rows, so that page no longer shows where the read
+          // stopped.
+          session.failDmHistory = true;
+          if (arrives) {
+            session.seed(message('newer', 300, channel: 'channel-1'));
+          }
+          feed = await refresh(container);
+          expect(feed.complete, isFalse);
+          expect(feed.mentions.first.id, arrives ? 'newer' : 'channel-49');
+          expect(
+            feed.mentions.map((item) => item.id),
+            arrives ? isNot(contains('channel-00')) : contains('channel-00'),
+          );
+          expect(
+            feed.mentions.map((item) => item.id),
+            arrives ? isNot(contains('dm')) : contains('dm'),
+          );
+          expect(feed.activity.map((item) => item.id), ['dm-plain']);
+        },
       );
-      expect(feed.mentions.last.id, 'dm');
-      expect(feed.activity.map((item) => item.id), ['dm-plain']);
-    });
+    }
 
     test('a mention read that fails keeps every live mention, though the DM '
         'read brings a new one', () async {
