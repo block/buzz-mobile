@@ -71,7 +71,7 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
   final List<NostrEvent> _pendingReaderMentions = [];
   final Map<String, NostrEvent> _liveReaderMentions = {};
   Timer? _readerMentionsCheck;
-  int _readerMentionsCheckedAt = 0;
+  final Map<String, int> _liveReaderMentionMisses = {};
   bool _readerMentionsFlushScheduled = false;
   final List<void Function()> _unsubscribeDms = [];
   final List<void Function()> _unsubscribeHiddenDms = [];
@@ -124,6 +124,7 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
       _dmResurfaceScope = currentScope;
       _pendingDmResurfaceRetry.clear();
       _liveReaderMentions.clear();
+      _liveReaderMentionMisses.clear();
     }
     _clearLiveSubscriptions();
     ref.onDispose(() {

@@ -1981,27 +1981,56 @@ void main() {
 
         // A live mention, then a history read from a replica that has not
         // seen it: Activity keeps the live one.
+        final container = ProviderScope.containerOf(
+          tester.element(find.byType(App)),
+          listen: false,
+        );
+        List<String> shownMentions() => [
+          for (final row in container.read(inboxItemsProvider))
+            for (final item in row.groupItems)
+              if (item.category == 'mention') item.content,
+        ];
         app.relay.lagReplica();
         app.relay.deliver(
           _groupMention(app.relay, launch, 'during lag', avery, tick()),
         );
+        // One more, deleted before the replica catches up: no history read
+        // will ever return it.
+        final deleted = _groupMention(
+          app.relay,
+          launch,
+          'deleted later',
+          avery,
+          tick(),
+        );
+        app.relay.deliver(deleted);
         await app.settle();
-        expect([
-          for (final row in ProviderScope.containerOf(
-            tester.element(find.byType(App)),
-            listen: false,
-          ).read(inboxItemsProvider))
-            for (final item in row.groupItems)
-              if (item.category == 'mention') item.content,
-        ], contains('@eng during lag'));
+        expect(
+          shownMentions(),
+          containsAll(['@eng during lag', '@eng deleted later']),
+        );
+        app.relay.stored.remove(deleted);
         app.relay.catchUpReplica();
+        // A few complete reads that cover its time and leave it out, and
+        // Activity lets it go; the one they return stays.
+        for (var i = 0; i < 3; i++) {
+          await container.read(activityProvider.notifier).refresh();
+          await app.settle();
+        }
+        expect(shownMentions(), contains('@eng during lag'));
+        expect(shownMentions(), isNot(contains('@eng deleted later')));
 
-        // The relay drops one from live delivery without a word: the
-        // foreground check of the mentions' history finds it.
+        // The relay drops one from live delivery without a word, and the
+        // first foreground check of the mentions' history reads a replica
+        // that has not seen it: the next check finds it.
+        app.relay.lagReplica();
         app.relay.seed([
           _groupMention(app.relay, launch, 'dropped live', avery, tick()),
         ]);
         await app.settle(const Duration(minutes: 2, seconds: 10));
+        expect(shownMentions(), isNot(contains('@eng dropped live')));
+        app.relay.catchUpReplica();
+        await app.settle(const Duration(minutes: 2));
       }
 
       // Left: the relay no longer returns the group's mentions.

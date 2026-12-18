@@ -19,6 +19,11 @@ const _readerMentionsCheckEvery = Duration(minutes: 2);
 /// Most live mentions Activity keeps until a history read returns them.
 const _maxLiveReaderMentions = 50;
 
+/// Complete history reads that cover a live mention's time and leave it out
+/// before Activity lets it go (it was deleted, or never stored): more than
+/// one, as a replica can lag.
+const _liveReaderMentionMaxMisses = 3;
+
 /// The mentions of the reader, its groups' included, where the relay
 /// advertises `live_mentions.reader_groups`: one history read beside the
 /// feed's own sources and one live subscription. Without the descriptor
@@ -58,19 +63,45 @@ extension _ActivityReaderMentions on ActivityNotifier {
     ];
     if (generation == _subscriptionGeneration) {
       ref.read(readerMentionsProvider.notifier).add(events);
-      // What this read returned it owns from now on (a later deletion
-      // drops it); a live mention it missed, read from a lagging replica,
-      // stays.
-      if (read.failed.isEmpty) {
-        for (final event in read.events) {
-          _liveReaderMentions.remove(event.id);
-        }
+      if (read.failed.isEmpty && refill.failed.isEmpty) {
+        _settleLiveReaderMentions(filter, [...read.events, ...refill.events]);
       }
     }
     return (
       events: events,
       failed: read.failed.isNotEmpty || refill.failed.isNotEmpty,
     );
+  }
+
+  /// Settles the live mentions Activity keeps against a complete history
+  /// read that returned [pages] for [filter]. What it returned, on its first
+  /// page or a refill page, it owns from now on, so a later deletion drops
+  /// it. One it left out though it covers its time (a read from a lagging
+  /// replica, or a deleted mention) stays until [_liveReaderMentionMaxMisses]
+  /// such reads have left it out.
+  void _settleLiveReaderMentions(NostrFilter filter, List<NostrEvent> pages) {
+    for (final event in pages) {
+      _liveReaderMentions.remove(event.id);
+      _liveReaderMentionMisses.remove(event.id);
+    }
+    // A read that came back short covered its whole window; a full one only
+    // as far back as the oldest event it returned.
+    final floor = pages.length < filter.limit
+        ? (filter.since ?? 0)
+        : pages.map((event) => event.createdAt).reduce(min);
+    final missed = [
+      for (final event in _liveReaderMentions.values)
+        if (event.createdAt >= floor) event.id,
+    ];
+    for (final id in missed) {
+      final misses = (_liveReaderMentionMisses[id] ?? 0) + 1;
+      if (misses >= _liveReaderMentionMaxMisses) {
+        _liveReaderMentions.remove(id);
+        _liveReaderMentionMisses.remove(id);
+      } else {
+        _liveReaderMentionMisses[id] = misses;
+      }
+    }
   }
 
   /// Follows the mentions of [myPk] live ([_subscribeReaderMentions]), and
@@ -88,7 +119,6 @@ extension _ActivityReaderMentions on ActivityNotifier {
         generation != _subscriptionGeneration) {
       return;
     }
-    _readerMentionsCheckedAt = since;
     void arm() {
       _readerMentionsCheck?.cancel();
       _readerMentionsCheck = Timer.periodic(
@@ -110,8 +140,11 @@ extension _ActivityReaderMentions on ActivityNotifier {
     await _subscribeReaderMentions(session, generation, myPk, since);
   }
 
-  /// One read of the mentions filter since the last check (a minute of
-  /// overlap), at most 50 events. Those not yet known are taken as if live.
+  /// One read of the mentions filter over the last
+  /// [relayCrossDeviceSkewSeconds], at most 50 events: a window as wide as
+  /// writers' clocks may differ, which also outlasts a lagging replica, so a
+  /// read that missed a mention is made good by the next. Those not yet known
+  /// are taken as if live.
   Future<void> _checkReaderMentions(
     RelaySessionNotifier session,
     int generation,
@@ -129,13 +162,12 @@ extension _ActivityReaderMentions on ActivityNotifier {
       myPk,
       kinds: _readerMentionKinds,
       limit: 50,
-      since: _readerMentionsCheckedAt - 60,
+      since: startedAt - relayCrossDeviceSkewSeconds,
     );
     if (filter.kinds.isEmpty) return;
     try {
       final events = await session.queryRelay([filter]);
       if (generation != _subscriptionGeneration) return;
-      _readerMentionsCheckedAt = startedAt;
       final known = ref.read(readerMentionsProvider);
       for (final event in events) {
         if (!known.contains(event.id)) _handleReaderMention(event, generation);
@@ -244,7 +276,9 @@ extension _ActivityReaderMentions on ActivityNotifier {
         _liveReaderMentions[event.id] = event;
       }
       while (_liveReaderMentions.length > _maxLiveReaderMentions) {
-        _liveReaderMentions.remove(_liveReaderMentions.keys.first);
+        _liveReaderMentionMisses.remove(
+          _liveReaderMentions.remove(_liveReaderMentions.keys.first)?.id,
+        );
       }
       _scheduleLiveRefresh(generation);
     });
