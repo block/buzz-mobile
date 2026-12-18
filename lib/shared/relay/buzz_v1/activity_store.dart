@@ -337,7 +337,13 @@ class ActivityStore extends ChangeNotifier {
   bool _recoveredMarker = false;
 
   Future<ActivityPage> _readPage(String? since, String? before) async {
-    if (since == null) return _read(before: before);
+    if (since == null) {
+      final page = await _read(before: before);
+      if (page.reset || page.rows.length > activityPageLimit) {
+        throw const ActivityFormatException();
+      }
+      return page;
+    }
     final epoch = _epoch;
     final ActivityPage page;
     try {
@@ -415,7 +421,7 @@ class ActivityStore extends ChangeNotifier {
       pages = resume.pages;
     } else {
       final page = await _request();
-      if (page.reset || page.totals == null || page.marker == null) {
+      if (page.totals == null || page.marker == null) {
         throw const ActivityFormatException();
       }
       list = _ActivityList(page);
