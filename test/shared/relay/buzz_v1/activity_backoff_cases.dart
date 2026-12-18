@@ -514,6 +514,99 @@ void _backoffCases() {
     });
   });
 
+  test(
+    'carries precede held marks across calls and keep outcome positions',
+    () {
+      fakeAsync((async) {
+        final store = open(random: _TopRandom());
+        relay.queuedWrites.addAll([
+          answer(['unknown']),
+          answer(['blocked']),
+          answer(['applied']),
+          answer(['invalid']),
+          answer(['applied']),
+        ]);
+        List<IntentOutcome>? mixed;
+        store.send([mark(1)]);
+        store
+            .send([
+              ReadIntent.markUnread('general', messageId: hex('2')),
+              const ReadIntent.carryUnread('random'),
+            ])
+            .then((o) => mixed = o);
+        store.send([const ReadIntent.carryUnread('general')]);
+        store.sync();
+        async.elapse(const Duration(minutes: 2));
+        expect(
+          [
+            for (final r in relay.requests)
+              if (r.method == 'POST')
+                [
+                  for (final intent
+                      in (jsonDecode(r.body) as Map)['intents'] as List)
+                    (intent as Map)['type'],
+                ],
+          ],
+          [
+            ['carry_unread'],
+            ['carry_unread'],
+            ['carry_unread'],
+            ['mark_through'],
+            ['mark_unread'],
+          ],
+        );
+        expect(mixed, [IntentOutcome.applied, IntentOutcome.blocked]);
+        expect(store.marksPending, isFalse);
+      });
+    },
+  );
+
+  test('a carry queued during sign-in stops the unsent mark', () {
+    fakeAsync((async) {
+      final headers = Completer<void>();
+      final sent = <ReadIntentType>[];
+      late final ActivityStore store;
+      store = open(
+        write: (intents) async {
+          await headers.future;
+          if (!store.canPost) throw HostedRequestExpired();
+          sent.add(intents.single.type);
+          return client().readState(intents);
+        },
+      );
+      store.sync();
+      async.flushMicrotasks();
+      store.send([mark(1)]);
+      async.flushMicrotasks();
+      expect(store.canPost, isTrue);
+      store.send([const ReadIntent.carryUnread('random')]);
+      expect(store.canPost, isFalse);
+      headers.complete();
+      async.flushMicrotasks();
+      expect(sent, [ReadIntentType.carryUnread, ReadIntentType.markThrough]);
+      expect(store.marksPending, isFalse);
+    });
+  });
+
+  test('a carry beyond the first request limit goes before every mark', () {
+    fakeAsync((async) {
+      final store = open();
+      store.send([
+        for (var i = 0; i < activityMaxIntents; i++) mark(1),
+        const ReadIntent.carryUnread('general'),
+      ]);
+      store.sync();
+      async.flushMicrotasks();
+      final batches = [
+        for (final r in relay.requests)
+          if (r.method == 'POST') jsonDecode(r.body)['intents'] as List,
+      ];
+      expect(batches.first.single['type'], 'carry_unread');
+      expect(batches.last, hasLength(activityMaxIntents));
+      expect(store.marksPending, isFalse);
+    });
+  });
+
   test('an unsettled carry holds a later mark of another conversation '
       'through every unknown answer: carryover closes for the account at '
       'the first applied mark', () {

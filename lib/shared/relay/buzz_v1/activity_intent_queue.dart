@@ -22,7 +22,9 @@ typedef ActivityWrite =
 const _maxResends = 3;
 
 /// Read-state intents from `send`, held until the relay may take them, then
-/// sent one request at a time in the order asked.
+/// sent one request at a time. Pending carries go first across all calls.
+/// Ordinary marks retain their order. Callers must gate marks until all
+/// carries are queued, since a dispatched mark cannot be recalled.
 ///
 /// The relay starts a person's unread tracking at their first list read, so
 /// nothing goes out while [isOpen] is false, checked before every request:
@@ -59,8 +61,13 @@ class ActivityIntentQueue {
   /// What is left of a wait the relay asked for, of a read or a write.
   final Duration Function() _relayWait;
 
-  /// The job being sent is first, until it is done.
-  final _jobs = Queue<_Job>();
+  // A mixed call appears in both queues and shares one result.
+  final _carries = Queue<_Job>();
+  final _marks = Queue<_Job>();
+  bool _sendingMarks = false;
+
+  /// Rechecked after sign-in, before a waiting POST leaves the device.
+  bool get canPost => !_sendingMarks || _carries.isEmpty;
   bool _running = false;
   bool _closed = false;
 
@@ -80,7 +87,7 @@ class ActivityIntentQueue {
   bool _owesRead = false;
 
   /// An intent is held, in flight, or owed a resend.
-  bool get pending => _jobs.isNotEmpty;
+  bool get pending => _carries.isNotEmpty || _marks.isNotEmpty;
 
   /// Sends [intents], at most [activityMaxIntents] to a request, and returns
   /// each one's outcome in order, once all are known. An outcome that stays
@@ -90,7 +97,8 @@ class ActivityIntentQueue {
   Future<List<IntentOutcome>> send(List<ReadIntent> intents) {
     if (_closed || intents.isEmpty) return Future.value(_unknown(intents));
     final job = _Job(List.of(intents));
-    _jobs.add(job);
+    if (job.carries.isNotEmpty) _carries.add(job);
+    if (job.marks.isNotEmpty) _marks.add(job);
     unawaited(_pump());
     return job.done.future;
   }
@@ -115,8 +123,9 @@ class ActivityIntentQueue {
     _epoch++;
     _paused = false;
     _owesRead = false;
-    final jobs = _jobs.toList();
-    _jobs.clear();
+    final jobs = {..._carries, ..._marks};
+    _carries.clear();
+    _marks.clear();
     _wake();
     for (final job in jobs) {
       job.finish();
@@ -153,14 +162,16 @@ class ActivityIntentQueue {
     if (_running) return;
     _running = true;
     try {
-      while (!_closed && !_paused && _jobs.isNotEmpty && _isOpen()) {
-        final job = _jobs.first;
-        final step = await _run(job, _epoch);
-        // Paused: the loop's condition decides, as a gate may have opened
-        // again meanwhile.
-        if (step == _Step.done) {
-          _jobs.removeFirst();
-          job.finish();
+      while (!_closed && !_paused && pending && _isOpen()) {
+        final carrying = _carries.isNotEmpty;
+        final queue = carrying ? _carries : _marks;
+        final job = queue.first;
+        final remaining = carrying ? job.carries : job.marks;
+        final epoch = _epoch;
+        await _run(job, remaining, epoch);
+        if (!_stale(epoch) && remaining.isEmpty) {
+          queue.removeFirst();
+          if (job.marks.isEmpty && job.carries.isEmpty) job.finish();
         }
       }
       // Nothing more can go out now: one read for every mark applied.
@@ -175,25 +186,27 @@ class ActivityIntentQueue {
   /// part way through starts at none. Progress (a response that settles any)
   /// starts the resend and backoff counts again, so a batch the relay
   /// commits a prefix of per request keeps going.
-  Future<_Step> _run(_Job job, int epoch) async {
+  Future<void> _run(_Job job, Set<int> remaining, int epoch) async {
     var failures = 0;
     final resends = job.resends;
-    while (true) {
-      if (_stale(epoch)) return _Step.dropped;
-      final owed = job.sendable();
-      if (owed.isEmpty) return _Step.done;
-      if (!_isOpen()) return _Step.paused;
+    final marks = identical(remaining, job.marks);
+    while (remaining.isNotEmpty && !_stale(epoch) && _isOpen()) {
+      if (marks && _carries.isNotEmpty) return;
       final asked = _relayWait();
       if (asked > Duration.zero) {
         await _sleep(asked, asked: true);
         continue;
       }
+      final owed = job.sendable(remaining);
+      _sendingMarks = marks;
       final attempt = await _attempt([for (final at in owed) job.intents[at]]);
-      if (_stale(epoch)) return _Step.dropped;
+      _sendingMarks = false;
+      if (_stale(epoch)) return;
       final failure = attempt.failure;
       // Dropped unsent at a pause: nothing went out, so nothing counts.
-      if (failure is HostedRequestExpired) return _Step.paused;
-      if (attempt.answer case final answer? when _settle(job, owed, answer)) {
+      if (failure is HostedRequestExpired) return;
+      if (attempt.answer case final answer?
+          when _settle(job, remaining, owed, answer)) {
         failures = 0;
         resends.clear();
       } else if (failure != null && _refusal(failure)) {
@@ -203,16 +216,16 @@ class ActivityIntentQueue {
             (failure.status == 404 || failure.status == 410)) {
           _guard(_onRefused);
         }
-        return _Step.paused;
+        return;
       }
       final left = [
         for (final at in owed)
-          if (!job.finished.contains(at)) at,
+          if (remaining.contains(at)) at,
       ];
       if (left.isEmpty) continue;
       failures++;
       final clears = failure != null && isTransientActivityFailure(failure);
-      if (!clears && _giveUp(job, left, resends)) {
+      if (!clears && marks && _giveUp(remaining, left, resends)) {
         // The next intent to go out starts its own backoff.
         failures = 0;
         continue;
@@ -227,13 +240,16 @@ class ActivityIntentQueue {
   /// Counts a resend for each of [left], the intents just sent and still
   /// unsettled, and gives up on those past the limit, except a carry.
   /// Returns whether it gave up on all of them.
-  static bool _giveUp(_Job job, List<int> left, Map<int, int> resends) {
+  static bool _giveUp(
+    Set<int> remaining,
+    List<int> left,
+    Map<int, int> resends,
+  ) {
     for (final at in left) {
-      if (job.intents[at].type == ReadIntentType.carryUnread) continue;
       final count = resends[at] = (resends[at] ?? 0) + 1;
-      if (count > _maxResends) job.finished.add(at);
+      if (count > _maxResends) remaining.remove(at);
     }
-    return left.every(job.finished.contains);
+    return !left.any(remaining.contains);
   }
 
   /// A refusal that resending won't change: the relay's, or an account
@@ -255,7 +271,12 @@ class ActivityIntentQueue {
 
   /// Records the known outcomes of [owed] and applies the echoed rows.
   /// Returns whether any outcome became known.
-  bool _settle(_Job job, List<int> owed, IntentResponse answer) {
+  bool _settle(
+    _Job job,
+    Set<int> remaining,
+    List<int> owed,
+    IntentResponse answer,
+  ) {
     _guard(() => _onRows(answer.rows));
     var applied = false;
     var settled = false;
@@ -263,7 +284,7 @@ class ActivityIntentQueue {
       final outcome = answer.outcomes[i];
       if (outcome == IntentOutcome.unknown) continue;
       job.outcomes[owed[i]] = outcome;
-      job.finished.add(owed[i]);
+      remaining.remove(owed[i]);
       settled = true;
       applied |= outcome == IntentOutcome.applied;
     }
@@ -292,19 +313,24 @@ class ActivityIntentQueue {
   }
 }
 
-enum _Step { done, paused, dropped }
-
 class _Job {
   _Job(this.intents)
-    : outcomes = [for (final _ in intents) IntentOutcome.unknown];
+    : outcomes = [for (final _ in intents) IntentOutcome.unknown] {
+    for (var i = 0; i < intents.length; i++) {
+      final carry = intents[i].type == ReadIntentType.carryUnread;
+      (carry ? carries : marks).add(i);
+    }
+  }
 
   final List<ReadIntent> intents;
   final List<IntentOutcome> outcomes;
   final done = Completer<List<IntentOutcome>>();
 
-  /// Positions settled or given up on: not sent again.
+  // Insertion order keeps results indexed by the original call. Remove
+  // settled positions so later batches never scan a completed prefix.
+  final carries = <int>{};
+  final marks = <int>{};
   final resends = <int, int>{};
-  final finished = <int>{};
 
   /// The positions to send next, at most [activityMaxIntents] and in
   /// order: each unsettled intent that no earlier unsettled one it doesn't
@@ -313,18 +339,14 @@ class _Job {
   /// and a thread intent with its conversation's and its own thread's. Only
   /// reads commute: a read position moves forward only, and reading a
   /// message twice reads it once, so a resent read can't undo a later read;
-  /// it can undo an unread, a carryover or a mute. The relay closes
-  /// carryover for the whole account at the first applied mark, so an
-  /// unsettled carry holds every later intent that isn't one.
-  List<int> sendable() {
+  /// it can undo an unread, a carryover or a mute.
+  List<int> sendable(Set<int> remaining) {
     final scopes = _HeldScopes();
     final next = <int>[];
-    for (var at = 0; at < intents.length; at++) {
-      if (finished.contains(at)) continue;
+    for (final at in remaining.take(activityMaxIntents)) {
       final intent = intents[at];
       if (!scopes.holds(intent)) {
         next.add(at);
-        if (next.length == activityMaxIntents) break;
       }
       scopes.add(intent);
     }
@@ -339,7 +361,6 @@ class _Job {
 /// The scopes earlier unsettled intents touch, each as touched by any
 /// intent and by one that isn't a read.
 class _HeldScopes {
-  bool _carry = false;
   final _channels = (any: <String>{}, other: <String>{});
   final _wholeChannels = (any: <String>{}, other: <String>{});
   final _threads = (any: <(String, String)>{}, other: <(String, String)>{});
@@ -351,8 +372,6 @@ class _HeldScopes {
   /// Whether an earlier intent [intent] doesn't commute with shares its
   /// scope.
   bool holds(ReadIntent intent) {
-    final carry = intent.type == ReadIntentType.carryUnread;
-    if (_carry && !carry) return true;
     final read = _read(intent);
     final channel = intent.channelId;
     final channels = read ? _channels.other : _channels.any;
@@ -364,7 +383,6 @@ class _HeldScopes {
   }
 
   void add(ReadIntent intent) {
-    _carry |= intent.type == ReadIntentType.carryUnread;
     final other = !_read(intent);
     final channel = intent.channelId;
     _channels.any.add(channel);

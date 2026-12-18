@@ -356,7 +356,10 @@ class ActivityStore extends ChangeNotifier {
   /// headers are ready, so a request that waited on them while a wait
   /// arrived is dropped unsent, as a paused one is.
   bool get canPost =>
-      sending && _answered && _gates.every((gate) => gate.value);
+      sending &&
+      _answered &&
+      _queue.canPost &&
+      _gates.every((gate) => gate.value);
 
   bool get sending => !_closed && !_paused && _relayWait() == Duration.zero;
 
