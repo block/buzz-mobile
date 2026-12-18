@@ -241,12 +241,29 @@ class IosNavigationBar extends HookConsumerWidget {
     ).portraitHeaderFor(ProfileWorkspace.windowSizeOf(context));
     final inlinePortrait =
         (portraitHeader != null || coverPortrait) && titleAvatars.isNotEmpty;
+    // A slot reported for an earlier cover rail side or mode is stale.
     final portraitLayout = useMemoized(() => ++layoutCounter.value, [
       inlinePortrait,
       portraitHeader,
+      coverPortrait,
+      if (coverPortrait) titleInsets,
     ]);
     final slot = reportedSlot.value;
-    final portraitSlot = slot?.layout == portraitLayout ? slot?.rect : null;
+    final portraitSlot = inlinePortrait && slot?.layout == portraitLayout
+        ? slot?.rect
+        : null;
+    // While its inline slot is pending, the portrait keeps the avatars it was
+    // last placed with, hidden, so its players keep their clips and no clip
+    // starts for a portrait that isn't showing. A header that has never been
+    // placed mounts at its slot.
+    final portraitPending = inlinePortrait && portraitSlot == null;
+    final placedAvatars = useRef<List<IosNavigationAction>?>(null);
+    if (titleAvatars.isEmpty) {
+      placedAvatars.value = null;
+    } else if (!portraitPending) {
+      placedAvatars.value = titleAvatars;
+    }
+    final portraitAvatars = placedAvatars.value;
     final latest = useRef(this)..value = this;
     final offset = IosNavigationScrollScope.maybeOf(context);
     final collapseRange = IosNavigationMetrics.of(context).largeTitleHeight;
@@ -675,33 +692,36 @@ class IosNavigationBar extends HookConsumerWidget {
       fit: StackFit.expand,
       children: [
         nativeBar,
-        if (titleAvatars.isNotEmpty &&
-            (!inlinePortrait || portraitSlot != null))
+        if (portraitAvatars != null)
           Positioned(
-            top: inlinePortrait
-                ? portraitSlot!.top
-                : MediaQuery.viewPaddingOf(context).top +
-                      portraitTopPadding -
-                      (payload['titleHasAnimatedPortrait'] == true ? 4 : 0),
-            left: inlinePortrait ? portraitSlot!.left : titleInsets.left,
-            right: inlinePortrait ? null : titleInsets.right,
-            width: inlinePortrait ? portraitSlot!.width : null,
-            height: inlinePortrait ? portraitSlot!.height : 64,
-            child: FittedBox(
-              fit: BoxFit.scaleDown,
-              child: ExcludeSemantics(
-                child: GestureDetector(
-                  key: const ValueKey('navigation-header-avatar-settings'),
-                  behavior: HitTestBehavior.opaque,
-                  onTap: onTitlePressed,
-                  child: DmHeaderCluster(
-                    count: titleAvatars.length,
-                    builder: (i, size) => DmHeaderPortrait(
-                      imageUrl: titleAvatars[i].imageUrl,
-                      isAgent: titleAvatars[i].avatarIsAgent,
-                      initial: titleAvatars[i].avatarInitial ?? '?',
-                      size: size,
-                      standalone: titleAvatars.length == 1 && !inlinePortrait,
+            top:
+                portraitSlot?.top ??
+                MediaQuery.viewPaddingOf(context).top +
+                    portraitTopPadding -
+                    (payload['titleHasAnimatedPortrait'] == true ? 4 : 0),
+            left: portraitSlot?.left ?? titleInsets.left,
+            right: portraitSlot == null ? titleInsets.right : null,
+            width: portraitSlot?.width,
+            height: portraitSlot?.height ?? 64,
+            child: Offstage(
+              offstage: portraitPending,
+              child: FittedBox(
+                fit: BoxFit.scaleDown,
+                child: ExcludeSemantics(
+                  child: GestureDetector(
+                    key: const ValueKey('navigation-header-avatar-settings'),
+                    behavior: HitTestBehavior.opaque,
+                    onTap: onTitlePressed,
+                    child: DmHeaderCluster(
+                      count: portraitAvatars.length,
+                      builder: (i, size) => DmHeaderPortrait(
+                        imageUrl: portraitAvatars[i].imageUrl,
+                        isAgent: portraitAvatars[i].avatarIsAgent,
+                        initial: portraitAvatars[i].avatarInitial ?? '?',
+                        size: size,
+                        standalone:
+                            portraitAvatars.length == 1 && !inlinePortrait,
+                      ),
                     ),
                   ),
                 ),
