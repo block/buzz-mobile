@@ -3013,6 +3013,55 @@ void main() {
       expect(rounds.last, ['dm-new-29', 'dm-2-read']);
     });
 
+    // Star Lord's r4984596849: the mention and DM reads together can supply
+    // more mentions than either read's limit.
+    test('mention reads that keep failing keep a DM mention that ranks past '
+        'the mention read\'s limit among all mentions', () async {
+      final session = _RecordingSessionNotifier()
+        ..seed(message('dm1-300', 300, channel: 'dm-1'))
+        ..seed(message('dm2-100', 100, channel: 'dm-2'));
+      for (var i = 0; i < 49; i++) {
+        session.seed(message('channel-$i', 400 + i, channel: 'channel-1'));
+      }
+      for (var i = 0; i < 28; i++) {
+        session.seed(
+          message('dm1-plain-$i', 150 + i, channel: 'dm-1', mention: false),
+        );
+      }
+      final container = await start(session, dms: ['dm-1', 'dm-2']);
+      final rounds = <List<String>>[
+        [
+          for (final item
+              in container.read(activityProvider).requireValue.mentions)
+            item.id,
+        ],
+      ];
+
+      session.unseed('dm1-300');
+      for (var round = 0; round < 2; round++) {
+        session
+          ..failNextQueryRelay = true
+          ..failNextMentionFetch = true;
+        final feed = await refresh(container);
+        rounds.add([for (final item in feed.mentions) item.id]);
+        // Two newer plain DM 1 messages arrive between the attempts.
+        for (var i = 0; i < 2; i++) {
+          session.seed(
+            message(
+              'dm1-new-$round-$i',
+              178 + 2 * round + i,
+              channel: 'dm-1',
+              mention: false,
+            ),
+          );
+        }
+      }
+      printOnFailure('rounds: $rounds');
+      expect(rounds.first, contains('dm2-100'));
+      expect(rounds.last, contains('dm2-100'));
+      expect(rounds.last, isNot(contains('dm1-300')));
+    });
+
     test('a DM read that fails keeps no more DM rows than its own limit, '
         'counting the DM mentions the mention read loads, and the rows that '
         'fell off return only with the DM read', () async {

@@ -65,9 +65,8 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
   final _fellOff = Expando<List<FeedItem>>();
 
   /// For each partial feed, the rows main would show in each category, as
-  /// main orders them, up to its source's limit (main can show more where a
-  /// second source adds to a category). Only their ids and times are kept:
-  /// a row shows only while it is still on screen.
+  /// main orders them, up to the limits of the reads that supply it. Only
+  /// their ids and times are kept: a row shows only while still on screen.
   final _mainRows = Expando<Map<String, List<_Cursor>>>();
 
   /// The category main keeps when each source fails, by filter index.
@@ -756,10 +755,11 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
             (createdAt: item.createdAt, id: item.id),
       ]..sort(_cursorOrder);
       final loaded = rowsOf(next);
-      // A feed without DM channels reads no DMs.
-      final limit = source < reads.filters.length
-          ? reads.filters[source].limit
-          : loaded.length;
+      // A feed without DM channels reads no DMs; the DM read adds mentions.
+      final dms = source == 0 && reads.filters.length > 3;
+      final limit = source >= reads.filters.length
+          ? loaded.length
+          : reads.filters[source].limit + (dms ? reads.filters[3].limit : 0);
       if (!reads.failed.containsKey(source)) {
         mainRows[category] = loaded.take(limit).toList();
         continue;
