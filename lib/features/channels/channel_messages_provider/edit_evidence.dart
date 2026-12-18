@@ -16,23 +16,44 @@ int debugChannelEditEvidenceLimit = channelEditEvidenceLimit;
 /// comes back is seen to have left, however rarely a reader looks.
 ///
 /// What is kept for one history owner, and its bound:
-/// - the ids deletions have named: [debugChannelEditEvidenceLimit] ids;
+/// - the ids deletions have named that may be an edit's:
+///   [debugChannelEditEvidenceLimit] ids;
 /// - the ids of the edits that left the channel's data: as many again;
 /// - the standing of each edit the channel holds, and the ids the deletion
 ///   events it holds name: one entry for each, which go with them.
+///
+/// Which of the ids a deletion names take room in the first record, each
+/// judged by itself when the deletion is first delivered:
+/// - An id takes no room when the channel holds an event of that id that
+///   is not an edit, such as a reaction or a post, in the list it
+///   publishes with the deletion or in the list it published just before.
+///   Such an id is in no record, sets no flag and is not counted.
+/// - Every other id takes room: the id of an edit the channel holds, and
+///   an id the channel holds no event of in those two lists, which may be
+///   an edit's.
+///
+/// The list published just before is all that is remembered of what the
+/// channel held. It is the one list observed last, so it is bounded by the
+/// size of one snapshot, and it is let go as the next list is observed. No
+/// kind of any event is kept beyond it. So the id of a reaction or a post
+/// whose deletion arrives later than that takes room.
 ///
 /// When a record is full, the next id it has no room for sets that record's
 /// flag, and the record stays as it is. See [ChannelEditEvidence] for what
 /// each flag leaves uncertain.
 ///
 /// Work per publish: one pass over the events published, and one over the
-/// edits among them. A list that was observed last is not read again.
+/// edits among them. A publish in which a deletion newly names an id adds
+/// one pass over those events and one over the list observed last. A list
+/// that was observed last is not read again.
 mixin _EditEvidence {
   /// What the records below belong to: one object per account, community
   /// and relay. They start over when it changes.
   Object? _evidenceOwner;
 
-  /// The list observed last.
+  /// The list observed last. While the next one is observed, it is the
+  /// list published just before, in which an event a deletion names is
+  /// looked for.
   List<NostrEvent>? _evidenceEvents;
 
   /// The ids the deletion events in [_evidenceEvents] name.
@@ -60,7 +81,8 @@ mixin _EditEvidence {
       _departedEdits.clear();
       _editEvidence = const ChannelEditEvidence();
     }
-    if (identical(events, _evidenceEvents)) return;
+    final preceding = _evidenceEvents;
+    if (identical(events, preceding)) return;
     _evidenceEvents = events;
 
     final edits = <String>[];
@@ -79,22 +101,35 @@ mixin _EditEvidence {
     final limit = debugChannelEditEvidenceLimit;
 
     // A deletion is recorded when it is first delivered, whether or not the
-    // channel holds what it names.
+    // channel holds what it names, unless what it names is known not to be
+    // an edit.
     var deletedIds = before.deletedIds;
     var deletionsUncertain = before.deletionsUncertain;
     var unrecordedDeletions = before.unrecordedDeletions;
+    final newlyNamed = {
+      for (final id in named)
+        if (!_evidenceNamed.contains(id) && !deletedIds.contains(id)) id,
+    };
     List<String>? recorded;
-    for (final id in named) {
-      if (_evidenceNamed.contains(id) || deletedIds.contains(id)) continue;
+    List<String>? unrecorded;
+    for (final id in _possibleEditIds(newlyNamed, events, preceding)) {
       if (deletedIds.length + (recorded?.length ?? 0) < limit) {
         (recorded ??= []).add(id);
       } else {
         deletionsUncertain = true;
         unrecordedDeletions++;
+        (unrecorded ??= []).add(id);
       }
     }
     if (recorded != null) {
       deletedIds = Set.unmodifiable({...deletedIds, ...recorded});
+    }
+    var unrecordedIds = before.unrecordedIds;
+    if (unrecorded != null || !named.containsAll(unrecordedIds)) {
+      unrecordedIds = Set.unmodifiable({
+        ...unrecordedIds.where(named.contains),
+        ...?unrecorded,
+      });
     }
     _evidenceNamed = named;
 
@@ -133,6 +168,7 @@ mixin _EditEvidence {
         identical(deletedIds, before.deletedIds) &&
         deletionsUncertain == before.deletionsUncertain &&
         unrecordedDeletions == before.unrecordedDeletions &&
+        identical(unrecordedIds, before.unrecordedIds) &&
         departuresUncertain == before.departuresUncertain) {
       return;
     }
@@ -140,8 +176,29 @@ mixin _EditEvidence {
       deletedIds: deletedIds,
       deletionsUncertain: deletionsUncertain,
       unrecordedDeletions: unrecordedDeletions,
+      unrecordedIds: unrecordedIds,
       departuresUncertain: departuresUncertain,
       heldEdits: heldChanged ? Map.unmodifiable(held) : before.heldEdits,
     );
   }
+}
+
+/// Those of [ids] that may be the id of an edit: every one that neither
+/// [events] nor [preceding], the list published just before it, holds as an
+/// event that is not an edit. They keep their order.
+Iterable<String> _possibleEditIds(
+  Set<String> ids,
+  List<NostrEvent> events,
+  List<NostrEvent>? preceding,
+) {
+  if (ids.isEmpty) return ids;
+  final notEdits = <String>{};
+  for (final held in [events, ?preceding]) {
+    for (final event in held) {
+      if (event.kind != EventKind.streamMessageEdit && ids.contains(event.id)) {
+        notEdits.add(event.id);
+      }
+    }
+  }
+  return ids.where((id) => !notEdits.contains(id));
 }

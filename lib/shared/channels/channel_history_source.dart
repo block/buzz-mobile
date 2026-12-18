@@ -65,39 +65,63 @@ enum ChannelEditStanding {
 ///
 /// The channel observes each of its publishes as it is made, so nothing
 /// here depends on how often a reader looks.
+///
+/// The record of deletions, [deletedIds], is for the ids that may be an
+/// edit's. Each id a delivered deletion names is judged by itself, when the
+/// deletion is first delivered:
+/// - It takes no room when the channel holds an event of that id that is
+///   not an edit, such as a reaction or a post, in `events` or in the
+///   events it published just before. Such an id is in no record here,
+///   sets no flag and is not counted.
+/// - Every other id takes room: the id of an edit the channel holds, and
+///   an id the channel holds no event of in those two lists, which may be
+///   an edit's. The channel remembers no kind of event beyond those two
+///   lists, so the id of a reaction or a post whose deletion arrives later
+///   than that takes room.
 class ChannelEditEvidence {
   const ChannelEditEvidence({
     this.deletedIds = const {},
     this.deletionsUncertain = false,
     this.unrecordedDeletions = 0,
+    this.unrecordedIds = const {},
     this.departuresUncertain = false,
     this.heldEdits = const {},
   });
 
   /// The ids that the deletion events delivered to the channel name, as
-  /// their `e` tags spell them, in the order they were first delivered. An
-  /// id is recorded when its deletion is delivered, whether or not the
-  /// channel holds the event it names, and it stays for the life of the
-  /// history owner. An id already recorded takes no room.
+  /// their `e` tags spell them, in the order they were first delivered,
+  /// without the ids the channel knew for an event that is not an edit:
+  /// see [ChannelEditEvidence]. An id is recorded when its deletion is
+  /// delivered, whether the channel holds an edit of that id or no event
+  /// of it, and it stays for the life of the history owner. An id already
+  /// recorded takes no room.
   ///
   /// Bound: [channelEditEvidenceLimit] distinct ids. The record takes
   /// exactly that many. It never drops one to make room.
   final Set<String> deletedIds;
 
-  /// Whether a deletion named an id that [deletedIds] had no room for.
-  /// Once set, it stays set for the life of the history owner. From then
-  /// on an id absent from [deletedIds] may still have been named by a
-  /// deletion, unless [heldEdits] says otherwise for an edit the channel
-  /// holds.
+  /// Whether a deletion named an id that takes room in [deletedIds] when
+  /// it had none left. Once set, it stays set for the life of the history
+  /// owner. From then on an id absent from [deletedIds] may still have
+  /// been named by a deletion, unless [heldEdits] says otherwise for an
+  /// edit the channel holds.
   final bool deletionsUncertain;
 
-  /// How many times a deletion event has newly named an id that
-  /// [deletedIds] had no room for. Such an id is in no record: it is
-  /// visible only in the deletion events of `events`, for as long as the
-  /// channel holds them. A reader that compares this count with the ids it
-  /// saw arrive can tell whether one came and went between two of its
-  /// reads.
+  /// How many times a deletion event has newly named an id that takes
+  /// room in [deletedIds] when it had none left. Such an id is in no
+  /// record: it is visible only in [unrecordedIds], for as long as the
+  /// channel holds a deletion event that names it. A reader that compares
+  /// this count with the ids it saw arrive there can tell whether one came
+  /// and went between two of its reads.
   final int unrecordedDeletions;
+
+  /// The ids counted in [unrecordedDeletions] that a deletion event in
+  /// `events` names. An id that took no room because the channel knew it
+  /// for an event that is not an edit is not among them.
+  ///
+  /// Bound: the ids the deletion events in `events` name. An id goes when
+  /// the channel holds no deletion event that names it.
+  final Set<String> unrecordedIds;
 
   /// Whether an edit left the channel's data when the channel's record of
   /// departed edits had no room for its id. That record has the same bound
@@ -116,8 +140,8 @@ class ChannelEditEvidence {
 }
 
 /// The most distinct ids a channel keeps in each of its two records for
-/// one history owner: the ids deletions name, and the ids of the edits
-/// that left its data.
+/// one history owner: the ids deletions name that may be an edit's, and
+/// the ids of the edits that left its data.
 const channelEditEvidenceLimit = 256;
 
 /// Watches the [ChannelHistory] of [channelId] through [ref], so the

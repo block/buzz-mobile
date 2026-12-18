@@ -606,15 +606,18 @@ class _Deletions {
         ...named.difference(since?.named ?? const {}),
         ..._evidence.deletedIds.skip(since?._evidence.deletedIds.length ?? 0),
       } {
-    // The channel counts each id that its record had no room for. If every
-    // one counted since the publish before is among the ids that the
-    // channel's deletion events newly name, none came and went unseen.
+    // The channel counts each id that its record had no room for, and
+    // lists those its deletion events still name. If every one counted
+    // since the publish before is newly among them, none came and went
+    // unseen. An id the channel knew for an event that is not an edit, such
+    // as a reaction, is neither counted nor listed: its deletion, seen or
+    // not, says nothing of an edit.
     final unrecorded =
         _evidence.unrecordedDeletions -
         (since?._evidence.unrecordedDeletions ?? 0);
-    final seen = named
-        .where((id) => !_evidence.deletedIds.contains(id))
-        .where((id) => !(since?.named.contains(id) ?? false));
+    final seen = _evidence.unrecordedIds.where(
+      (id) => !(since?.named.contains(id) ?? false),
+    );
     complete = unrecorded == seen.length;
   }
 
