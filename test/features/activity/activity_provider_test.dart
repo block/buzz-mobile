@@ -2860,6 +2860,20 @@ void main() {
             'person',
           ]);
           expect(feed.activity.map((item) => item.id), ['dm-plain']);
+
+          // Every read fails next: nothing proves it gone again, and it
+          // still doesn't come back.
+          session
+            ..failHistory = true
+            ..failNextQueryRelay = true
+            ..failNextMentionFetch = true;
+          final again = await refresh(container);
+          expect(again.complete, isFalse);
+          expect(
+            again.mentions.map((item) => item.id),
+            isNot(contains('dm-old')),
+          );
+          expect(again.activity.map((item) => item.id), ['dm-plain']);
         },
       );
     }

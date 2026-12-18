@@ -807,7 +807,8 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
     _reads[kept] = reads;
     _mainKept[kept] = [
       ...next.all,
-      ...base.where((item) => mainIds.contains(item.id)),
+      for (final item in missed)
+        if (mainIds.contains(item.id) && !deleted(item)) item,
     ];
     return kept;
   }
