@@ -232,7 +232,9 @@ class VerifiedProfilesNotifier extends Notifier<Map<String, VerifiedProfile>> {
   }
 
   void _ensureDiscovery() {
-    if (!_discoveryFresh) unawaited(_refreshDiscovery(_generation));
+    // Reopening Chats must not bring a scheduled discovery retry forward.
+    if (_discoveryFresh || _refreshTimer?.isActive == true) return;
+    unawaited(_refreshDiscovery(_generation));
   }
 
   Future<void> _onConnected(int generation) async {
