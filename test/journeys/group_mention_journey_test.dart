@@ -3,6 +3,8 @@ import 'dart:convert';
 import 'dart:math' show max;
 
 import 'package:buzz/app.dart';
+import 'package:buzz/features/activity/activity_provider.dart';
+import 'package:clock/clock.dart' as fake;
 import 'package:buzz/features/channels/mentions/mentionable_groups_provider.dart';
 import 'package:buzz/shared/relay/relay.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
@@ -107,6 +109,10 @@ void main() {
     final opsPerson = nostr.Keys.generate();
     var clock = DateTime.now().millisecondsSinceEpoch ~/ 1000;
     final launchedAt = clock;
+    // Newer than the last, and no older than the test's clock, which the
+    // phone's live reads start from.
+    int tick() =>
+        clock = max(clock + 1, fake.clock.now().millisecondsSinceEpoch ~/ 1000);
     // When the relay's NIP-11 document arrives; the last step holds it back.
     var relayInfo = Completer<void>()..complete();
     final app = await AppJourney.start(
@@ -122,13 +128,17 @@ void main() {
         profileEventBatchParserProvider.overrideWithValue(
           (events) async => events.map(parseProfileEvent).toList(),
         ),
-        // The relay's NIP-11 document: it signs as `relayKeys` and routes
-        // group mentions.
+        // The relay's NIP-11 document: it signs as `relayKeys`, routes group
+        // mentions, and reads the mentions of the reader's groups.
         relayDocumentOverride(
           () => relayInfo.future.then(
             (_) => RelayInformation(
               self: relayKeys.public,
-              extensions: const {'buzz-mentionable-groups'},
+              extensions: const {
+                'buzz-mentionable-groups',
+                'buzz-live-mentions',
+              },
+              readerGroupMentions: readerGroupMentions,
             ),
           ),
         ),
@@ -148,6 +158,8 @@ void main() {
                 if (mentionable) ['mentionable'],
               ],
             );
+        // The relay knows the phone is in eng and staff.
+        app.relay.readerGroups.addAll({_eng, _staff});
         app.relay.seed([
           group(_eng, 'eng'),
           group(_staff, 'staff'),
@@ -239,7 +251,7 @@ void main() {
       app.relay.sign(
         kind: EventKind.streamMessage,
         content: '@eng please review the launch plan',
-        createdAt: ++clock,
+        createdAt: tick(),
         author: avery,
         tags: [
           ['h', _general],
@@ -255,7 +267,7 @@ void main() {
       app.relay.sign(
         kind: EventKind.streamMessage,
         content: '@design have a look',
-        createdAt: ++clock,
+        createdAt: tick(),
         author: avery,
         tags: [
           ['h', _random],
@@ -368,8 +380,7 @@ void main() {
     );
 
     // An admin turns the group off while its chip sits in the composer: the
-    // channel list reads the group again, and the
-    // send keeps `@eng` as text, no `g`. The relay stamps metadata when it
+    // send reads the group again, and keeps `@eng` as text, no `g`. The relay stamps metadata when it
     // changes: now, and newer than the last.
     var metadataClock = launchedAt;
     NostrEvent engMetadata({required bool mentionable}) => app.relay.sign(
@@ -389,20 +400,10 @@ void main() {
       ],
     );
     // An admin edit: the relay stores fresh metadata. The phone is not told;
-    // it reads the groups again with its next channel list read, here on a
-    // resume.
+    // it reads the community's groups again on its next connection.
     Future<void> adminEditsEng({required bool mentionable}) async {
       _replaceMetadata(app.relay, engMetadata(mentionable: mentionable));
-      for (final state in [
-        AppLifecycleState.inactive,
-        AppLifecycleState.hidden,
-        AppLifecycleState.paused,
-        AppLifecycleState.hidden,
-        AppLifecycleState.inactive,
-        AppLifecycleState.resumed,
-      ]) {
-        tester.binding.handleAppLifecycleStateChanged(state);
-      }
+      app.relay.drop();
       await app.settle(_listReads);
     }
 
@@ -429,7 +430,7 @@ void main() {
     final textOnly = app.sent(EventKind.streamMessage).last;
     expect(textOnly.content, '@eng never mind');
     expect(textOnly.tags.where((tag) => tag[0] == 'g'), isEmpty);
-    // Turned back on: offered again without a reconnect.
+    // Turned back on: offered again once the community's groups are read.
     await adminEditsEng(mentionable: true);
     await openComposer();
     await tester.enterText(find.byType(TextField), '@en');
@@ -548,7 +549,7 @@ void main() {
     final root = app.relay.sign(
       kind: EventKind.streamMessage,
       content: 'release checklist',
-      createdAt: ++clock,
+      createdAt: tick(),
       author: avery,
       tags: [
         ['h', _random],
@@ -559,7 +560,7 @@ void main() {
       app.relay.sign(
         kind: EventKind.streamMessage,
         content: '@eng can someone sign off?',
-        createdAt: ++clock,
+        createdAt: tick(),
         author: avery,
         tags: [
           ['h', _random],
@@ -576,24 +577,27 @@ void main() {
       reason: app.screen.join(' | ').replaceAll('\n', ' '),
     );
 
-    // Removed from the group: its next mentions no longer mention the phone.
-    _setRoster(app.relay, relayKeys, _eng, [avery.public], at: ++clock);
+    // Removed from the group: the relay no longer returns its mentions, so
+    // the next one is ordinary unread, and Activity does not list it.
+    _setRoster(app.relay, relayKeys, _eng, [avery.public], at: tick());
+    app.relay.readerGroups.remove(_eng);
     app.relay.deliver(
       app.relay.sign(
-        kind: EventKind.memberRemovedNotification,
-        createdAt: ++clock,
-        author: relayKeys,
+        kind: EventKind.streamMessage,
+        content: '@eng anyone left?',
+        createdAt: tick(),
+        author: avery,
         tags: [
-          ['p', app.relay.pubkey],
-          ['h', _eng],
-          ['t', 'group'],
+          ['h', _projects],
+          ['g', _eng],
         ],
       ),
     );
-    await app.settle(_listReads);
-    // The message is kept, and judged again: without the group it mentions
-    // nobody, so what it leaves is ordinary unread.
-    expect(app.badges['random'], 'Unread');
+    await app.settle();
+    expect(app.badges['projects'], 'Unread');
+    await app.openTab('Activity');
+    expect(app.sees('anyone left?'), isFalse);
+    expect(app.sees('can someone sign off?'), isTrue);
 
     // A message may mention at most 32 groups. 33 chips are refused before
     // any group's members are read or anyone is asked about.
@@ -784,20 +788,8 @@ void main() {
     _setRoster(app.relay, relayKeys, _eng, [
       app.relay.pubkey,
       avery.public,
-    ], at: ++clock);
-    app.relay.deliver(
-      app.relay.sign(
-        kind: EventKind.memberAddedNotification,
-        createdAt: ++clock,
-        author: relayKeys,
-        tags: [
-          ['p', app.relay.pubkey],
-          ['h', _eng],
-          ['t', 'group'],
-        ],
-      ),
-    );
-    await app.settle(_listReads);
+    ], at: tick());
+    app.relay.readerGroups.add(_eng);
     await openComposer();
     await tester.enterText(composer, '@en');
     await app.settle(const Duration(seconds: 1));
@@ -813,8 +805,9 @@ void main() {
     await app.settle(const Duration(seconds: 2));
 
     // While the app is closed, messages mention the group. On the next launch
-    // the groups load only after the first catch-up has read the channel; the
-    // mention still earns attention.
+    // the relay's document arrives only after the first catch-up has read the
+    // channels; the mentions still earn attention then, the one in quiet too,
+    // though it is older than the newest mentions Activity reads.
     await app.quit();
     // Many mentions of eng in random, and one in a channel nothing else
     // mentions a group in.
@@ -822,7 +815,7 @@ void main() {
       app.relay.sign(
         kind: EventKind.streamMessage,
         content: '@eng the quiet one',
-        createdAt: ++clock,
+        createdAt: tick(),
         author: avery,
         tags: [
           ['h', _quiet],
@@ -833,7 +826,7 @@ void main() {
         app.relay.sign(
           kind: EventKind.streamMessage,
           content: '@eng busy $i',
-          createdAt: ++clock,
+          createdAt: tick(),
           author: avery,
           tags: [
             ['h', _random],
@@ -849,13 +842,15 @@ void main() {
         .where((entry) => entry.key.startsWith('random'))
         .map((entry) => entry.value)
         .firstOrNull;
-    // The relay's document is not read yet, and the groups saved with the
-    // list stand: the first catch-up judges with them.
+    // The relay's document is not read yet: mentions are read as main reads
+    // them, by `#p`, so a group mention is ordinary unread until it is.
     await app.settle();
-    expect(random(), 'Needs your attention');
+    expect(random(), 'Unread');
+    expect(app.badges['quiet'], 'Unread');
     relayInfo.complete();
     await app.settle(_listReads);
     expect(random(), 'Needs your attention');
+    expect(app.badges['quiet'], 'Needs your attention');
 
     // The restored draft's group key and its person are both in the open
     // composer, and only real keys were ever asked for as authors.
@@ -899,7 +894,7 @@ void main() {
       app.relay.seed([
         app.relay.sign(
           kind: 39002,
-          createdAt: ++clock,
+          createdAt: tick(),
           tags: [
             ...roster.tags,
             ['p', event.getTagValue('p')!],
@@ -1851,4 +1846,181 @@ void main() {
     );
     await app.quit();
   });
+
+  // Whether the relay reads the mentions of the phone's groups (NIP-11
+  // `live_mentions.reader_groups`) decides how the phone asks for its
+  // mentions. With it, one filter returns them from every channel, joined or
+  // not, live and as history, and the phone keeps no roster of its groups.
+  // Without it, every read is main's: `#p` alone, no marker.
+  for (final readerGroups in [true, false]) {
+    testWidgets('a group-only mention ${readerGroups ? 'is' : 'is not'} a '
+        'mention where the relay ${readerGroups ? 'does' : 'does not'} read '
+        'the mentions of the phone’s groups', (tester) async {
+      final relayKeys = nostr.Keys.generate();
+      final avery = nostr.Keys.generate();
+      // An open channel the phone is not in.
+      const launch = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd';
+      var clock = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+      int tick() => clock = max(
+        clock + 1,
+        fake.clock.now().millisecondsSinceEpoch ~/ 1000,
+      );
+      final app = await AppJourney.start(
+        tester,
+        channels: {_general: 'general', _random: 'random'},
+        overrides: [
+          relayDocumentOverride(
+            () => Future.value(
+              RelayInformation(
+                self: relayKeys.public,
+                extensions: {
+                  'buzz-mentionable-groups',
+                  if (readerGroups) 'buzz-live-mentions',
+                },
+                readerGroupMentions: readerGroups ? readerGroupMentions : null,
+              ),
+            ),
+          ),
+        ],
+        beforeLaunch: (app) {
+          app.relay.readerGroups.add(_eng);
+          app.relay.seed([
+            app.relay.sign(
+              kind: 39000,
+              tags: [
+                ['d', launch],
+                ['name', 'launch'],
+                ['t', 'stream'],
+                ['public'],
+              ],
+            ),
+            // Sent before the launch, in the channel the phone is not in.
+            _groupMention(
+              app.relay,
+              launch,
+              'stored launch note',
+              avery,
+              tick(),
+            ),
+          ]);
+        },
+      );
+      await app.openTab('Messages');
+      await app.settle();
+
+      // Live, in a channel the phone is in and in one it is not.
+      app.relay.deliver(
+        _groupMention(app.relay, _general, 'live general note', avery, tick()),
+      );
+      app.relay.deliver(
+        _groupMention(app.relay, launch, 'live launch note', avery, tick()),
+      );
+      await app.settle();
+      expect(
+        app.badges['general'],
+        readerGroups ? 'Needs your attention' : 'Unread',
+      );
+      expect(app.badges.keys.where((name) => name.contains('launch')), isEmpty);
+
+      // Left: the relay no longer returns the group's mentions.
+      app.relay.readerGroups.remove(_eng);
+      app.relay.deliver(
+        _groupMention(app.relay, _random, 'after leaving', avery, tick()),
+      );
+      await app.settle();
+      expect(app.badges['random'], 'Unread');
+
+      // Activity lists them as mentions, worded for a group the phone is in.
+      await app.openTab('Activity');
+      await app.settle();
+      expect(app.sees("mentioned a group you're in"), readerGroups);
+      final inbox = ProviderScope.containerOf(
+        tester.element(find.byType(App)),
+        listen: false,
+      ).read(inboxItemsProvider);
+      final mentions = {
+        for (final row in inbox)
+          for (final item in row.groupItems)
+            if (item.category == 'mention') item.content,
+      };
+      expect(
+        mentions,
+        readerGroups
+            ? {
+                '@eng stored launch note',
+                '@eng live general note',
+                '@eng live launch note',
+              }
+            : isEmpty,
+      );
+      expect([
+        for (final row in inbox)
+          for (final item in row.groupItems) item.content,
+      ], isNot(contains('@eng after leaving')));
+
+      final filters = [
+        for (final query in app.relay.queries) ...query,
+        for (final req in app.relay.reqs) ...req.skip(2).whereType<Map>(),
+      ];
+      bool marked(Map<dynamic, dynamic> filter) =>
+          (filter['#t'] as List?)?.contains('buzz:mentions') == true;
+      if (readerGroups) {
+        // One history read and one live subscription, each with the pair
+        // for exactly the phone, and no group named.
+        final pairs = filters.where(marked).toList();
+        expect(pairs, isNotEmpty);
+        for (final filter in pairs) {
+          expect(filter['#t'], readerMentionsMarkers);
+          expect(filter['#p'], [app.relay.pubkey]);
+          expect(filter['#g'], isNull);
+        }
+        expect(
+          app.relay.reqs.where(
+            (req) => req.skip(2).any((f) => marked(f as Map)),
+          ),
+          isNotEmpty,
+          reason: 'live',
+        );
+        expect(
+          app.relay.queries.where((query) => query.any(marked)),
+          isNotEmpty,
+          reason: 'history',
+        );
+      } else {
+        // Main's reads: the mentions of the phone by `#p` alone.
+        expect(filters.where(marked), isEmpty);
+        expect(
+          filters.where(
+            (filter) =>
+                filter['#p'] is List &&
+                (filter['#p'] as List).contains(app.relay.pubkey) &&
+                (filter['kinds'] as List?)?.contains(40002) == true,
+          ),
+          isNotEmpty,
+        );
+      }
+      // No group is ever named, by `#g` or `#h`, nor its roster read.
+      expect(filters.where((f) => f['#g'] != null), isEmpty);
+      expect(filters.where((f) => _namesInH(f, {_eng})), isEmpty);
+      await app.quit();
+    });
+  }
 }
+
+/// A message from [author] in [channel] that names only eng.
+NostrEvent _groupMention(
+  FakeRelay relay,
+  String channel,
+  String text,
+  nostr.Keys author,
+  int at,
+) => relay.sign(
+  kind: EventKind.streamMessage,
+  content: '@eng $text',
+  createdAt: at,
+  author: author,
+  tags: [
+    ['h', channel],
+    ['g', _eng],
+  ],
+);

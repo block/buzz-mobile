@@ -21,6 +21,7 @@ import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:hooks_riverpod/misc.dart' show Override;
 
 import '../helpers/fake_relay.dart';
+import '../helpers/relay_document.dart';
 import 'app_journey.dart';
 
 const _channel = '11111111-1111-4111-8111-111111111111';
@@ -383,14 +384,20 @@ void main() {
             }
             return {
               'self': relayKeys.public,
-              'supported_extensions': ['buzz-mentionable-groups'],
+              'supported_extensions': [
+                'buzz-mentionable-groups',
+                'buzz-live-mentions',
+              ],
+              'live_mentions': readerGroupsDescriptor,
             };
           };
         }),
       ],
     );
+    // A read of groups, or of the mentions of the phone's groups.
     bool groupRead(Map<dynamic, dynamic> filter) =>
         ((filter['#t'] as List?)?.contains('group') ?? false) ||
+        ((filter['#t'] as List?)?.contains('buzz:mentions-groups') ?? false) ||
         ((filter['#g'] as List?) != null) ||
         ((filter['kinds'] as List?)?.contains(39000) == true &&
             filter['authors'] != null);
@@ -399,7 +406,7 @@ void main() {
       for (final req in relay.reqs) ...req.skip(2).whereType<Map>(),
     ].where(groupRead);
     // Where the phone is in a group, on the first relay.
-    final firstRelay = app.relay;
+    final firstRelay = app.relay..readerGroups.add(groupId);
     firstRelay.seed([
       firstRelay.sign(
         kind: 39000,
@@ -427,9 +434,18 @@ void main() {
     await app.settle(const Duration(seconds: 14));
     await app.openTab('Messages');
     await app.tapText('general');
-    // A group read costs the first community's relay, and no one else's.
+    // A group read costs the first community's relay, and no one else's:
+    // its document carries `live_mentions.reader_groups`, so the phone reads
+    // its mentions there with the pair.
     await app.settle(const Duration(seconds: 14));
     expect(groupReads(firstRelay), isNotEmpty);
+    expect(
+      groupReads(firstRelay).where(
+        (filter) =>
+            (filter['#t'] as List?)?.contains('buzz:mentions-groups') == true,
+      ),
+      isNotEmpty,
+    );
 
     final container = ProviderScope.containerOf(
       tester.element(find.byType(App)),
