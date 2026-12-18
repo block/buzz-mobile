@@ -44,7 +44,11 @@ void main() {
     (120, 'oldest jump'),
     (120, 'oldest retry'),
     (120, 'oldest hidden'),
+    (120, 'oldest hidden reverse drag'),
+    (120, 'oldest hidden reverse tap'),
     (370, 'oldest hidden capped'),
+    (370, 'oldest hidden reverse drag'),
+    (370, 'oldest hidden reverse tap'),
     (120, 'oldest hidden live during'),
     (120, 'oldest hidden live after'),
     (120, 'join'),
@@ -239,14 +243,36 @@ void main() {
               await tester.pumpAndSettle();
               expect(reads(), 8);
             }
+            final interrupted = leave.contains('reverse')
+                ? relay.holdQuery()
+                : null;
+            if (interrupted != null) {
+              if (leave.endsWith('tap')) {
+                await tester.tap(button);
+              } else {
+                await tester.dragFrom(
+                  const Offset(190, 230),
+                  const Offset(0, 40),
+                );
+              }
+              await tester.pump();
+              expect(reads(), 3);
+            }
             if (!leave.contains('live')) {
               await tester.dragFrom(
                 const Offset(190, 230),
                 const Offset(0, -30),
               );
+              if (interrupted != null) {
+                await tester.pump();
+                expect(reads(), 3);
+                interrupted.complete();
+              }
               await tester.pumpAndSettle();
-              expect(reads(), capped ? 8 : 2);
-              expect(button, findsOneWidget);
+              if (interrupted == null) {
+                expect(reads(), capped ? 8 : 2);
+                expect(button, findsOneWidget);
+              }
             }
             if (failure) {
               failPage();
@@ -254,9 +280,16 @@ void main() {
               await tester.pumpAndSettle();
               expect(reads(), 3);
             }
-            await tester.tap(button);
-            await tester.pumpAndSettle();
-            expect(reads(), capped ? 9 : 4);
+            if (interrupted != null && burst == 370) {
+              // The drag spends one of five pages. The tap starts five more.
+              expect(reads(), leave.endsWith('tap') ? 8 : 7);
+              expect(button, findsOneWidget);
+            }
+            if (interrupted == null || burst == 370) {
+              await tester.tap(button);
+              await tester.pumpAndSettle();
+            }
+            expect(reads(), burst == 370 ? 9 : 4);
             if (!failure) {
               expect(loaded(rows.last.id), isTrue);
               expect(

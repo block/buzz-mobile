@@ -453,7 +453,8 @@ class _MessageList extends HookConsumerWidget {
       }
     }
 
-    void releaseInitialMessage() {
+    void releaseInitialMessage({bool drag = false}) {
+      if (!drag) paging.olderDemand = false;
       paging.manualFill = false;
       didJumpToInitialMessage.value = true;
       initialMessageAnchor.value = null;
@@ -633,7 +634,9 @@ class _MessageList extends HookConsumerWidget {
                 ? () => paging.searchPage(notifier, slotIndexById)
                 : null,
             // Re-check: a page of hidden notices adds no entry to re-run this.
-            continueFill: paging.manualFill ? checkOlderPages : null,
+            continueFill: paging.manualFill || (searchHit && paging.olderDemand)
+                ? checkOlderPages
+                : null,
             onDone: checkAfterLayout,
           );
         },
@@ -942,7 +945,7 @@ class _MessageList extends HookConsumerWidget {
             if (notification is UserScrollNotification &&
                 notification.direction != ScrollDirection.idle) {
               navigatingOldest.value = false;
-              releaseInitialMessage();
+              releaseInitialMessage(drag: true);
               oldestNavigationGeneration.value++;
               paging.drag(notification.direction, searchHit);
               hasUserScrolled.value = true;

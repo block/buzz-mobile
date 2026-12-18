@@ -134,8 +134,10 @@ class _HistoryPaging {
 
   void drag(ScrollDirection direction, bool searchRoute) {
     scrollingOlder = direction == ScrollDirection.reverse;
-    olderDemand = scrollingOlder;
+    // Reversing stops notice release but lets an older action finish
+    // through hidden pages without granting it a fresh budget.
     if (searchRoute && !scrollingOlder) return;
+    olderDemand = scrollingOlder;
     pages = 0;
     paused.value = false;
     _searchIds = null;
@@ -163,6 +165,7 @@ class _HistoryPaging {
 
   void loadEarlier() {
     pages = 0;
+    olderDemand = true;
     manualFill = true;
   }
 }
