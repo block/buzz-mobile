@@ -4487,6 +4487,26 @@ void main() {
     await tester.pumpAndSettle();
   }
 
+  testWidgets('Inbox tip covers the full iPhone Air glass tab bar', (
+    tester,
+  ) async {
+    tester.view.devicePixelRatio = 3;
+    tester.view.physicalSize = const Size(1260, 2736);
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(await buildHome(tipSeen: false));
+    await settleTip(tester);
+    expect(find.text('Your Inbox, your way'), findsOneWidget);
+    final slot = tester.getRect(find.byType(MessagesNavigationBar));
+    final host = tester.getRect(
+      find.byWidgetPredicate(
+        (widget) => widget is UiKitView && widget.viewType == 'buzz/home_tabs',
+      ),
+    );
+    expect(slot.height, 56);
+    expect(host.center.dy, slot.center.dy);
+    expect(host.height, greaterThanOrEqualTo(62));
+  }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
+
   for (final tab in [MobileTab.home, MobileTab.activity]) {
     testWidgets('Inbox defers the tip beside a tablet chat on $tab', (
       tester,
