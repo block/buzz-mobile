@@ -67,7 +67,8 @@ extension _ChannelLiveDelivery on ChannelMessagesNotifier {
   /// Counts the answers of the relay to the live subscription that the
   /// channel has just made with [filter] on [session]: see
   /// [_LiveResumes.liveResumes]. Calls [publish] for a count that no read
-  /// of history is left to show. Returns the function that stops it.
+  /// of history is left to show. Returns the function that unregisters the
+  /// recovery observer.
   void Function() _countLiveAnswers(
     RelaySessionNotifier session,
     NostrFilter filter,

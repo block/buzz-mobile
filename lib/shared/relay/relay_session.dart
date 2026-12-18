@@ -405,12 +405,12 @@ class RelaySessionNotifier extends Notifier<SessionState> {
     return () => _unsubscribe(subId);
   }
 
-  /// Calls [onAnswered] once, when the relay has answered the live
-  /// subscription made with [filter] with an event or the end of stored
-  /// events (`EOSE`): now, if it has on this connection, and otherwise at
-  /// its next answer. [subscribe] also returns after a timeout or a
-  /// retryable `CLOSED`, which answer nothing. Calls nothing for a
-  /// subscription this session does not hold.
+  /// Pass the same [filter] object used in [subscribe]. Calls [onAnswered]
+  /// once when the relay answers that subscription with an event or
+  /// end-of-stored-events (`EOSE`). If the relay already answered on this
+  /// connection, calls [onAnswered] immediately. [subscribe] also returns
+  /// after a timeout or a retryable `CLOSED`, which answer nothing. Calls
+  /// nothing for a subscription this session does not hold.
   void whenLiveAnswered(NostrFilter filter, void Function() onAnswered) =>
       _whenLiveAnswered(filter, onAnswered);
 
