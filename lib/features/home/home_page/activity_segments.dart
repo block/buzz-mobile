@@ -343,6 +343,15 @@ class _InboxSlide extends StatelessWidget {
       // Let row and card read actions win
       // horizontal drags before the pager handles unclaimed space.
       final gestures = MediaQuery.gestureSettingsOf(context);
+      // Both halves of the stationary tabs need the same canvas while the
+      // lists move. Use the same progress for drags, reversals and taps.
+      final theme = Theme.of(context);
+      final blendCanvas =
+          DuoToolbarScope.maybeStripOf(context) != null &&
+          theme.brightness == Brightness.light;
+      final updatesColor = blendCanvas
+          ? utilitySurfaceThemeData(theme).scaffoldBackgroundColor
+          : null;
       return inboxGestureSlop(
         context,
         GestureDetector(
@@ -389,11 +398,24 @@ class _InboxSlide extends StatelessWidget {
                   progress: progress,
                   index: index,
                   distance: bounds.maxWidth,
+                  paintsCanvas: blendCanvas,
                   child: child,
                 ),
                 builder: (context, child) => FractionalTranslation(
                   translation: Offset(sign * (index - progress.value), 0),
-                  child: ClipRect(child: child),
+                  child: ClipRect(
+                    child: ColoredBox(
+                      key: ValueKey('inbox-canvas-$index'),
+                      color: blendCanvas
+                          ? Color.lerp(
+                              updatesColor,
+                              theme.colorScheme.surface,
+                              progress.value,
+                            )!
+                          : Colors.transparent,
+                      child: child,
+                    ),
+                  ),
                 ),
               ),
             ),

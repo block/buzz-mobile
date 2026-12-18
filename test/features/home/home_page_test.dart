@@ -5316,6 +5316,25 @@ void main() {
         closeTo(105, .01),
       );
       if (wide) expect(tester.getRect(detail), chat);
+      if (!dark) {
+        final theme = Theme.of(tester.element(find.byType(HomePage)));
+        final expected = Color.lerp(
+          utilitySurfaceThemeData(theme).scaffoldBackgroundColor,
+          theme.colorScheme.surface,
+          1 - 105 / tester.getSize(find.byType(ActivityPage)).width,
+        );
+        for (final index in [0, 1]) {
+          final canvas = find.byKey(ValueKey('inbox-canvas-$index'));
+          expect(tester.widget<ColoredBox>(canvas).color, expected);
+          final scaffold = find
+              .descendant(of: canvas, matching: find.byType(Scaffold))
+              .first;
+          expect(
+            tester.widget<Scaffold>(scaffold).backgroundColor,
+            Colors.transparent,
+          );
+        }
+      }
       for (final rect in tester.renderObjectList<RenderBox>(inboxTabs)) {
         expect(rect.localToGlobal(Offset.zero).dx, closeTo(tabs.left, .01));
       }
