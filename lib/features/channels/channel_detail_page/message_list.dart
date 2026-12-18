@@ -124,6 +124,7 @@ class _MessageList extends HookConsumerWidget {
             ? label
             : label = formatDayHeading(day = timestamp);
       }, [useToday()]);
+    final messageListContext = context;
     final isLoadingOlder = useState(false);
     final navigatingOldest = useRef(false);
     final paging = useMemoized(_HistoryPaging.new, [
@@ -1019,7 +1020,7 @@ class _MessageList extends HookConsumerWidget {
                         if (searchHit) releaseInitialMessage();
                         paging.loadEarlier();
                         _fetchOlderPage(
-                          context,
+                          messageListContext,
                           notifier,
                           isLoadingOlder,
                           olderFetchPaused,

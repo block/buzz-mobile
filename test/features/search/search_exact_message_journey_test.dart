@@ -44,6 +44,8 @@ void main() {
     (120, 'oldest jump'),
     (120, 'oldest retry'),
     (120, 'oldest hidden'),
+    (120, 'oldest hidden held Latest'),
+    (120, 'oldest hidden held Back'),
     (120, 'oldest hidden reverse drag'),
     (120, 'oldest hidden reverse tap'),
     (370, 'oldest hidden capped'),
@@ -221,6 +223,53 @@ void main() {
                 .read(channelMessagesProvider(_channelId))
                 .value!
                 .any((e) => e.id == id);
+            void expectVisibleHistory() {
+              expect(loaded(rows.last.id), isTrue);
+              expect(
+                rows
+                    .skip(burst - 12)
+                    .any((e) => find.text(e.content).evaluate().isNotEmpty),
+                isTrue,
+              );
+            }
+
+            if (leave.contains('held')) {
+              final page = relay.holdQuery();
+              await tester.tap(button);
+              await tester.pump();
+              expect(reads(), 3);
+              if (leave.endsWith('Back')) {
+                await open(closed: true);
+                page.complete();
+                await tester.pumpAndSettle();
+                expect(tester.takeException(), isNull);
+                expect(reads(), 3);
+                return;
+              }
+              // A long jump replaces the list that built the button.
+              final newest = find.text('later 40');
+              expect(newest, findsNothing);
+              await tester.tap(
+                find.byKey(const ValueKey('channel-jump-to-latest')),
+              );
+              await tester.pumpAndSettle();
+              expect(newest, findsOneWidget);
+              page.complete();
+              await tester.pumpAndSettle();
+              expect(reads(), 3);
+              for (var i = 0; i < 24 && reads() == 3; i++) {
+                await tester.dragFrom(
+                  const Offset(190, 155),
+                  const Offset(0, 300),
+                );
+                await tester.pump(const Duration(milliseconds: 350));
+                await tester.pump();
+              }
+              expect(reads(), 4);
+              await tester.pumpAndSettle();
+              expectVisibleHistory();
+              return;
+            }
             if (leave.contains('live')) {
               if (held == null) expect(button, findsOneWidget);
               final live = message(
@@ -290,15 +339,7 @@ void main() {
               await tester.pumpAndSettle();
             }
             expect(reads(), burst == 370 ? 9 : 4);
-            if (!failure) {
-              expect(loaded(rows.last.id), isTrue);
-              expect(
-                rows
-                    .skip(burst - 12)
-                    .any((e) => find.text(e.content).evaluate().isNotEmpty),
-                isTrue,
-              );
-            }
+            if (!failure) expectVisibleHistory();
             expect(button, findsNothing);
             return;
           }
