@@ -1,3 +1,4 @@
+import 'package:buzz/shared/theme/expressive.dart';
 import 'package:buzz/features/activity/inbox_local_state_provider.dart';
 import 'package:buzz/features/activity/inbox_unread_provider.dart';
 import 'package:buzz/shared/read_state/thread_follows_format.dart';
@@ -671,9 +672,16 @@ void main() {
 
     final material = tester.widget<Material>(surface);
     final shape = material.shape! as RoundedRectangleBorder;
-    expect(shape.borderRadius, BorderRadius.circular(Radii.popover));
-    expect(shape.side.color, tester.element(surface).buzz.borderStandard);
-    expect(material.elevation, appPopoverElevation);
+    expect(
+      shape.borderRadius,
+      BorderRadius.circular(expressiveAndroid ? 24 : Radii.popover),
+    );
+    if (expressiveAndroid) {
+      expect(shape.side, BorderSide.none);
+    } else {
+      expect(shape.side.color, tester.element(surface).buzz.borderStandard);
+    }
+    expect(material.elevation, expressiveAndroid ? 3 : appPopoverElevation);
     expect(
       material.shadowColor,
       appPopoverShadowColor(tester.element(surface)),
@@ -2365,6 +2373,64 @@ void main() {
     expect(find.text('Follow thread'), findsOneWidget);
     expect(find.text('Remind me'), findsNothing);
   });
+
+  testWidgets('Android All Activity reveals a read action inside the segment', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      await buildTestable(
+        tab: true,
+        segments: const SizedBox(key: Key('android-activity-tabs'), height: 48),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(
+      tester
+              .getTopLeft(find.byKey(const ValueKey('activity-section-Unread')))
+              .dy -
+          tester
+              .getBottomLeft(find.byKey(const Key('android-activity-tabs')))
+              .dy,
+      24,
+    );
+    final row = find.byKey(const ValueKey('inbox-row-m1'));
+    final swipe = find.ancestor(of: row, matching: find.byType(InboxReadSwipe));
+    final widget = tester.widget<InboxReadSwipe>(swipe);
+    expect(widget.segmentRadius, isNotNull);
+    expect(widget.segmentColor, Colors.white);
+    final badge = tester.widget<Container>(
+      find.byKey(const ValueKey('activity-badge-m1')),
+    );
+    expect(
+      (badge.decoration! as ShapeDecoration).color,
+      const Color(0xfff5f5f6),
+    );
+    final avatar = tester.widget<CircleAvatar>(
+      find.descendant(of: row, matching: find.byType(CircleAvatar)).first,
+    );
+    expect(avatar.backgroundColor, const Color(0xfff1f1f2));
+    final destination = tester.widget<Container>(
+      find.byKey(const ValueKey('activity-destination-m1')),
+    );
+    expect(
+      (destination.decoration! as BoxDecoration).color,
+      const Color(0xfff5f5f6),
+    );
+    final origin = tester.getCenter(row);
+    final drag = await tester.startGesture(origin);
+    await drag.moveBy(const Offset(-120, 0));
+    await tester.pump();
+    expect(find.text('Mark read'), findsWidgets);
+    final background = tester.widget<Container>(
+      find.byKey(const ValueKey('inbox-swipe-background-m1')),
+    );
+    expect(background.color, isNull);
+    expect(background.decoration, isNull);
+    await drag.up();
+    await tester.pumpAndSettle();
+    expect(tester.getCenter(row).dx, origin.dx);
+    expect(tester.widget<InboxReadSwipe>(swipe).isRead, isTrue);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.android));
 
   testWidgets('iOS Reduce Motion keeps partial swipe feedback at full size', (
     tester,

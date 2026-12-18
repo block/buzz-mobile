@@ -13,6 +13,10 @@ const _inboxRowPadding = EdgeInsets.symmetric(
 );
 
 class _InboxRow extends HookConsumerWidget {
+  final MagneticStack stack;
+  final int position;
+  final String section;
+  final BorderRadius? segmentRadius;
   final InboxItem item;
   final DateTime today;
   final Channel? channel;
@@ -26,6 +30,10 @@ class _InboxRow extends HookConsumerWidget {
 
   const _InboxRow({
     super.key,
+    required this.stack,
+    required this.position,
+    required this.section,
+    required this.segmentRadius,
     required this.item,
     required this.today,
     required this.channel,
@@ -131,12 +139,19 @@ class _InboxRow extends HookConsumerWidget {
     final splitDuo = selected != null;
     final radius = BorderRadius.circular(Radii.container);
     final row = InboxReadSwipe(
+      stack: stack,
+      position: position,
+      section: section,
+      segmentRadius: segmentRadius,
+      segmentColor: segmentRadius == null ? null : _activityRowColor(context),
       id: 'inbox-swipe-read-${item.id}',
       isRead: isDone,
       onAction: isDone ? onMarkUnread : onMarkRead,
       backgroundKey: ValueKey('inbox-swipe-background-${item.id}'),
       child: Material(
-        color: context.colors.surface,
+        color: segmentRadius == null
+            ? context.colors.surface
+            : Colors.transparent,
         child: InkWell(
           key: ValueKey('inbox-row-${item.id}'),
           borderRadius: splitDuo ? radius : null,
@@ -161,7 +176,9 @@ class _InboxRow extends HookConsumerWidget {
                   ),
                 ),
               Padding(
-                padding: _inboxRowPadding,
+                padding: segmentRadius == null
+                    ? _inboxRowPadding
+                    : const EdgeInsets.all(12),
                 child: Row(
                   crossAxisAlignment: CrossAxisAlignment.center,
                   children: [
@@ -613,3 +630,8 @@ class _ActivityAvatarBadge extends StatelessWidget {
     );
   }
 }
+
+Color _activityRowColor(BuildContext context) =>
+    context.theme.brightness == Brightness.light
+    ? context.colors.surface
+    : segmentFill(context);

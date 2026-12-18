@@ -1,3 +1,5 @@
+import 'package:buzz/shared/theme/expressive.dart';
+import 'package:buzz/shared/widgets/expressive_list.dart';
 import '../../shared/outbox/text_outbox_store.dart';
 import 'text_outbox_provider.dart';
 import 'text_outbox_rows.dart';
@@ -820,6 +822,7 @@ class _ResolvedChannelDetailPage extends HookConsumerWidget {
     );
 
     return FrostedScaffold(
+      conversationSheet: true,
       yieldHeaderToLandscapeKeyboard: showsComposer || resolvedChannel.isForum,
       extendHeaderUnderRail: true,
       foreground: stickyDateOverlay,

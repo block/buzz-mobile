@@ -76,6 +76,8 @@ class _PairingCodeEntry extends HookConsumerWidget {
               ],
               decoration: const InputDecoration(
                 labelText: 'Desktop code, six digits',
+                filled: false,
+                constraints: BoxConstraints(),
                 border: InputBorder.none,
               ),
               onChanged: onChanged,
@@ -101,15 +103,27 @@ class _PairingCodeEntry extends HookConsumerWidget {
                       curve: Curves.easeOut,
                       padding: const EdgeInsets.symmetric(vertical: Grid.xs),
                       decoration: BoxDecoration(
-                        color: context._onboardingInputSurface,
-                        borderRadius: BorderRadius.circular(12),
-                        border: Border.all(
-                          color: invalid
-                              ? context._onboardingErrorInk
-                              : focus.hasFocus && activeIndex == index
-                              ? context._onboardingInk
-                              : context.colors.primary.withValues(alpha: 0.15),
-                        ),
+                        color: expressiveAndroid
+                            ? invalid
+                                  ? context.colors.errorContainer
+                                  : focus.hasFocus && activeIndex == index
+                                  ? context.colors.primaryContainer
+                                  : context.colors.surfaceContainerHigh
+                            : context._onboardingInputSurface,
+                        borderRadius: expressiveAndroid
+                            ? filledFieldShape.borderRadius
+                            : BorderRadius.circular(12),
+                        border: expressiveAndroid
+                            ? null
+                            : Border.all(
+                                color: invalid
+                                    ? context._onboardingErrorInk
+                                    : focus.hasFocus && activeIndex == index
+                                    ? context._onboardingInk
+                                    : context.colors.primary.withValues(
+                                        alpha: 0.15,
+                                      ),
+                              ),
                       ),
                       child: ClipRect(
                         child: AnimatedSwitcher(

@@ -59,6 +59,7 @@ import '../composer_send_origin.dart';
 import 'me_assistant_picker_sheet.dart';
 import 'new_me_project.dart';
 import 'me_workspace_picker.dart';
+import '../../../shared/theme/expressive.dart';
 import 'me_recovery_dialog.dart';
 import '../channel_actions_sheet.dart';
 import '../../../shared/widgets/swipe_read_action.dart';
@@ -158,16 +159,20 @@ class MePage extends HookConsumerWidget {
       }
     }
 
-    // Desktop's unified workspaces are read-only on mobile.
+    // Unified workspaces require a separate write from legacy Solo projects.
     final unified = ref.watch(
       channelSectionsProvider.select((state) => !state.editable),
     );
-    final VoidCallback? newProject = busy.value || !groups.hasValue || unified
+    final VoidCallback? newProject =
+        busy.value || !groups.hasValue || (unified && !expressiveAndroid)
         ? null
         : () => perform(() async {
             // The footer can hold this callback from before the unified
             // record arrived.
-            if (!ref.read(channelSectionsProvider).editable) return;
+            if (!ref.read(channelSectionsProvider).editable) {
+              if (expressiveAndroid) await createSharedWorkspace(context, ref);
+              return;
+            }
             await createMeProject(context, ref);
           });
     final filter = context

@@ -11,6 +11,22 @@ import '../../../shared/theme/theme.dart';
 import '../../../shared/widgets/modal_presentation.dart';
 import '../channel_sections/channel_sections_provider.dart';
 
+Future<void> createSharedWorkspace(BuildContext context, WidgetRef ref) async {
+  final manager = ref.read(channelSectionsProvider.notifier);
+  final sync = ref.read(meSyncProvider);
+  final name = await _name(context, 'New workspace');
+  if (name == null || name.trim().isEmpty || !context.mounted) return;
+  final current = ref.read(meSyncProvider);
+  if (current.community != sync.community ||
+      current.pubkey != sync.pubkey ||
+      manager != ref.read(channelSectionsProvider.notifier)) {
+    throw StateError(
+      'Your account or community changed. Open New workspace again.',
+    );
+  }
+  await manager.createSharedWorkspace(name.trim());
+}
+
 /// Creates or resumes a workspace and returns its stable ID.
 Future<String?> createMeProject(
   BuildContext context,

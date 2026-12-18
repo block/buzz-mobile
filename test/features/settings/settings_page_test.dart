@@ -1,3 +1,5 @@
+import 'package:buzz/shared/widgets/mobile_tab_footer_backdrop.dart'
+    show expressiveToolbar;
 import 'package:buzz/shared/widgets/frosted_app_bar.dart';
 import 'package:buzz/shared/widgets/ios_glass_navigation_button.dart';
 import 'package:buzz/shared/widgets/frosted_scaffold.dart';
@@ -135,7 +137,9 @@ void main() {
     );
     expect(
       workspaceTheme.colorScheme.surface,
-      utilitySurfaceThemeData(AppTheme.light()).colorScheme.surface,
+      expressiveToolbar
+          ? AppTheme.light().colorScheme.surface
+          : utilitySurfaceThemeData(AppTheme.light()).colorScheme.surface,
     );
     expect(
       workspaceTheme.scaffoldBackgroundColor,

@@ -990,6 +990,7 @@ class _ThreadDetailView extends HookConsumerWidget {
       reservesComposer: reservesComposer,
       safeBottom: safeBottom,
       child: FrostedScaffold(
+        conversationSheet: true,
         yieldHeaderToLandscapeKeyboard: true,
         foreground: threadViewportVisible
             ? Stack(

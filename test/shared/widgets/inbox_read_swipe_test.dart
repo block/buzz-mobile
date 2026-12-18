@@ -1,9 +1,80 @@
+import 'package:buzz/shared/widgets/magnetic_stack.dart';
+import 'package:buzz/shared/widgets/expressive_list.dart';
+import 'package:flutter_hooks/flutter_hooks.dart';
 import 'package:buzz/shared/theme/theme.dart';
 import 'package:buzz/shared/widgets/inbox_read_swipe.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  testWidgets(
+    'a feed refresh during a swipe releases the stack for the next drag',
+    (tester) async {
+      final rows = ValueNotifier(['first', 'moving', 'last']);
+      addTearDown(rows.dispose);
+      var actions = 0;
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.light(),
+          home: Scaffold(
+            body: HookBuilder(
+              builder: (context) {
+                final group = useMagneticStack();
+                final items = useValueListenable(rows);
+                return Column(
+                  children: [
+                    for (final (index, id) in items.indexed)
+                      KeyedSubtree(
+                        key: ValueKey(index),
+                        child: InboxReadSwipe(
+                          key: ValueKey(id),
+                          id: id,
+                          stack: group,
+                          position: index,
+                          section: 'Unread',
+                          segmentRadius: segmentCorners(
+                            index == 0,
+                            index == items.length - 1,
+                          ),
+                          segmentColor: Colors.white,
+                          onAction: () => actions++,
+                          child: SizedBox(
+                            key: ValueKey('content-$id'),
+                            height: 80,
+                          ),
+                        ),
+                      ),
+                  ],
+                );
+              },
+            ),
+          ),
+        ),
+      );
+      final moving = find.byKey(const ValueKey('content-moving'));
+      final origin = tester.getTopLeft(moving).dx;
+      final drag = await tester.startGesture(tester.getCenter(moving));
+      await drag.moveBy(const Offset(-50, 0));
+      await tester.pump();
+      expect(tester.getTopLeft(moving).dx, origin - 25);
+      rows.value = ['moving', 'last'];
+      await tester.pumpAndSettle();
+      await drag.up();
+      await tester.pumpAndSettle();
+      expect(tester.getTopLeft(moving).dx, origin);
+      expect(actions, 0);
+      final next = await tester.startGesture(tester.getCenter(moving));
+      await next.moveBy(const Offset(-50, 0));
+      await tester.pump();
+      expect(tester.getTopLeft(moving).dx, origin - 25);
+      await next.cancel();
+      await tester.pumpAndSettle();
+      expect(actions, 0);
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.android),
+  );
+
   testWidgets('a short card fills a narrow row', (tester) async {
     await tester.pumpWidget(
       MaterialApp(
@@ -30,4 +101,194 @@ void main() {
 
     expect(tester.getSize(find.byKey(const ValueKey('card'))).width, 320);
   });
+
+  testWidgets(
+    'Android row rounds, rebounds and signals only at the threshold',
+    (tester) async {
+      final haptics = <Object?>[];
+      final messenger = tester.binding.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+        if (call.method == 'HapticFeedback.vibrate') {
+          haptics.add(call.arguments);
+        }
+        return null;
+      });
+      addTearDown(
+        () => messenger.setMockMethodCallHandler(SystemChannels.platform, null),
+      );
+      var actions = 0;
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.light(),
+          home: Scaffold(
+            body: HookBuilder(
+              builder: (context) {
+                final stack = useMagneticStack();
+                return Column(
+                  children: [
+                    for (var i = 0; i < 8; i++)
+                      InboxReadSwipe(
+                        id: 'activity-$i',
+                        stack: stack,
+                        position: i,
+                        section: i < 7 ? 'Unread' : 'Today',
+                        segmentRadius: segmentCorners(i == 0 || i == 7, i >= 6),
+                        segmentColor: Colors.white,
+                        onAction: () => actions++,
+                        child: SizedBox(key: ValueKey(i), height: 70),
+                      ),
+                  ],
+                );
+              },
+            ),
+          ),
+        ),
+      );
+      Finder row(int i) => find.byKey(ValueKey(i));
+      double left(int i) => tester.getTopLeft(row(i)).dx;
+      BorderRadius shape(int i) =>
+          tester
+                  .widget<Material>(
+                    find
+                        .ancestor(of: row(i), matching: find.byType(Material))
+                        .first,
+                  )
+                  .borderRadius!
+              as BorderRadius;
+      final origin = left(3);
+      Future<TestGesture> start() =>
+          tester.startGesture(tester.getCenter(row(3)));
+      final short = await start();
+      await short.moveBy(const Offset(-50, 0));
+      await tester.pump();
+      expect(left(3), closeTo(origin - 25, .1));
+      for (final i in [1, 5]) {
+        expect(left(i), closeTo(origin - 2, .1));
+      }
+      for (final i in [0, 6]) {
+        expect(left(i), origin);
+      }
+      for (final i in [2, 4]) {
+        expect(left(i), closeTo(origin - 6, .1));
+        expect(
+          (i == 2 ? shape(i).bottomLeft : shape(i).topLeft).x,
+          greaterThan(4),
+        );
+      }
+      await short.up();
+      await tester.pumpAndSettle();
+      expect(left(3), origin);
+      expect(actions, 0);
+      expect(haptics, isEmpty);
+      // Swipe the second of five. The fifth must stay anchored.
+      final second = await tester.startGesture(tester.getCenter(row(1)));
+      await second.moveBy(const Offset(-50, 0));
+      await tester.pump();
+      expect(
+        [for (int i = 0; i < 5; i++) origin - left(i)],
+        [6.0, 25.0, 6.0, 2.0, 0.0],
+      );
+      await second.moveBy(const Offset(-32, 0));
+      await tester.pump();
+      expect(left(4), origin);
+      expect(shape(4).topLeft.x, closeTo(6.52, .01));
+      expect(shape(4).bottomLeft.x, 4);
+      expect(shape(5), BorderRadius.circular(4));
+      expect(shape(0).topLeft.x, 20);
+      expect(shape(2).topLeft.x, greaterThan(shape(3).topLeft.x));
+      expect(shape(3).topLeft.x, greaterThan(shape(4).topLeft.x));
+      await second.cancel();
+      await tester.pumpAndSettle();
+      final boundary = await tester.startGesture(tester.getCenter(row(6)));
+      await boundary.moveBy(const Offset(-50, 0));
+      await tester.pump();
+      expect(shape(7), BorderRadius.circular(20));
+      expect(left(7), origin, reason: 'Today stays still beside Unread');
+      expect(left(2), origin);
+      expect(left(1), origin, reason: 'Five rows away stays still');
+      expect(left(0), origin);
+      await boundary.cancel();
+      await tester.pumpAndSettle();
+      final reverse = await start();
+      await reverse.moveBy(const Offset(-72, 0));
+      await tester.pumpAndSettle();
+      expect(left(3), closeTo(origin - 35.73, .01));
+      await reverse.moveBy(const Offset(-15, 0));
+      await tester.pump();
+      expect(left(3), closeTo(origin - 41.30, .01));
+      expect(haptics, isEmpty);
+      await reverse.moveBy(const Offset(-1, 0));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 65));
+      expect(shape(3).topLeft.x, inExclusiveRange(14, 28));
+      await tester.pumpAndSettle();
+      expect(shape(3), BorderRadius.circular(28));
+      expect(shape(2).bottomRight.x, 28);
+      expect(shape(2).topRight.x, 4);
+      expect(shape(4).topRight.x, 28);
+      expect(shape(4).bottomRight.x, 4);
+      expect(shape(5), BorderRadius.circular(4));
+      expect(haptics, ['HapticFeedbackType.lightImpact']);
+      expect(left(3), closeTo(origin - 88, .1));
+      for (final i in [0, 1, 2, 4, 5, 6]) {
+        expect(left(i), origin);
+      }
+      await reverse.moveBy(const Offset(23, 0));
+      await tester.pumpAndSettle();
+      expect(left(3), closeTo(origin - 65, .1));
+      await reverse.moveBy(const Offset(1, 0));
+      await tester.pumpAndSettle();
+      expect(left(3), closeTo(origin - 32, .1));
+      expect(left(2), closeTo(origin - 64 * .12, .1));
+      expect(left(4), closeTo(origin - 64 * .12, .1));
+      await reverse.up();
+      await tester.pumpAndSettle();
+      expect(actions, 0);
+      expect(haptics, List.filled(2, 'HapticFeedbackType.lightImpact'));
+      final interrupted = await start();
+      await interrupted.moveBy(const Offset(-92, 0));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 80));
+      final mid = shape(2).bottomLeft.x;
+      expect(mid, inExclusiveRange(12, 28));
+      await interrupted.moveBy(const Offset(32, 0));
+      await tester.pump();
+      expect(shape(2).bottomLeft.x, closeTo(mid, .001));
+      await interrupted.cancel();
+      await tester.pumpAndSettle();
+      expect(shape(2), BorderRadius.circular(4));
+      expect(actions, 0);
+      haptics.clear();
+      final slow = await start();
+      await slow.moveBy(const Offset(-90, 0));
+      await tester.pumpAndSettle();
+      await slow.up();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 350));
+      expect(left(3), lessThan(0));
+      await tester.pump(const Duration(milliseconds: 120));
+      await tester.pump(const Duration(milliseconds: 80));
+      expect(tester.getTopLeft(row(4)).dy, lessThan(288));
+      await tester.pumpAndSettle();
+      expect(actions, 1);
+      expect(haptics.length, 1);
+      final flick = await start();
+      for (var i = 1; i <= 5; i++) {
+        await flick.moveBy(
+          const Offset(-13, 0),
+          timeStamp: Duration(milliseconds: i * 10),
+        );
+      }
+      await flick.up(timeStamp: const Duration(milliseconds: 51));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 150));
+      expect(shape(2).bottomLeft.x, greaterThan(25));
+      expect(shape(2).topLeft.x, 4);
+      expect(shape(3).topLeft.x, greaterThan(25));
+      await tester.pumpAndSettle();
+      expect(actions, 2);
+      expect(haptics.length, 1);
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.android),
+  );
 }

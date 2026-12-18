@@ -1,3 +1,4 @@
+import 'package:buzz/shared/theme/expressive.dart';
 import 'dart:math' as math;
 import 'dart:ui' show SemanticsRole;
 
@@ -24,10 +25,12 @@ Color appPopoverShadowColor(BuildContext context) =>
 
 /// Returns the grouped-container shape and shared popover hairline.
 RoundedRectangleBorder appPopoverShape(BuildContext context) =>
-    RoundedRectangleBorder(
-      borderRadius: BorderRadius.circular(Radii.popover),
-      side: BorderSide(color: context.buzz.borderStandard),
-    );
+    expressiveAndroid
+    ? expressiveMenuShape
+    : RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(Radii.popover),
+        side: BorderSide(color: context.buzz.borderStandard),
+      );
 
 /// Space between a menu's edge and its rows, equal on every side so a
 /// selected row's fill sits evenly inside the menu.
@@ -96,9 +99,11 @@ class AppMenuRow extends StatelessWidget {
                 Expanded(
                   child: Text(
                     label,
-                    style: context.textTheme.labelLarge?.copyWith(
-                      color: context.colors.onSurface,
-                    ),
+                    style:
+                        (expressiveAndroid
+                                ? context.textTheme.bodyLarge
+                                : context.textTheme.labelLarge)
+                            ?.copyWith(color: context.colors.onSurface),
                   ),
                 ),
                 if (trailing != null) ...[
@@ -148,6 +153,55 @@ enum AnchoredPopoverAlignment {
   end,
 }
 
+/// Header menus animate as one surface, including their checked items.
+class HeaderMenuButton<T> extends StatelessWidget {
+  const HeaderMenuButton({
+    super.key,
+    required this.tooltip,
+    required this.itemBuilder,
+    required this.onSelected,
+    required this.child,
+    this.enabled = true,
+    this.width = 248,
+    this.color,
+    this.menuPadding = const EdgeInsets.all(6),
+  });
+  final String tooltip;
+  final PopupMenuItemBuilder<T> itemBuilder;
+  final ValueChanged<T> onSelected;
+  final Widget child;
+  final bool enabled;
+  final double width;
+  final Color? color;
+  final EdgeInsetsGeometry menuPadding;
+
+  @override
+  Widget build(BuildContext context) {
+    Future<void> open() async {
+      final items = itemBuilder(context);
+      if (items.isEmpty) return;
+      final value = await showAnchoredPopoverContent<T>(
+        startScale: .8,
+        context: context,
+        items: items,
+        width: width,
+        color: color,
+        menuPadding: menuPadding,
+        alignment: AnchoredPopoverAlignment.end,
+        surfaceKey: const ValueKey('header-menu-surface'),
+      );
+      if (context.mounted && value != null) onSelected(value);
+    }
+
+    return IconButton(
+      tooltip: tooltip,
+      onPressed: enabled ? open : null,
+      padding: EdgeInsets.zero,
+      icon: child,
+    );
+  }
+}
+
 /// Shows an anchored, cross-platform popup menu with the Activity controls'
 /// sizing, motion, and safe-area placement.
 Future<T?> showAnchoredPopover<T>({
@@ -180,6 +234,7 @@ Future<T?> showAnchoredPopover<T>({
 
 Future<T?> showAnchoredPopoverContent<T>({
   required BuildContext context,
+  double startScale = appPopoverStartScale,
   required List<Widget> items,
   required double width,
   required AnchoredPopoverAlignment alignment,
@@ -208,6 +263,7 @@ Future<T?> showAnchoredPopoverContent<T>({
   final mediaQuery = MediaQuery.of(context);
 
   final route = _AnchoredPopoverRoute<T>(
+    startScale: startScale,
     position: RelativeRect.fromRect(triggerRect, overlayRect),
     items: items,
     width: width,
@@ -215,7 +271,9 @@ Future<T?> showAnchoredPopoverContent<T>({
     offset: offset,
     color: color ?? appPopoverColor(context),
     shape: shape ?? appPopoverShape(context),
-    elevation: elevation,
+    elevation: expressiveAndroid && elevation == appPopoverElevation
+        ? 3
+        : elevation,
     shadowColor: shadowColor ?? appPopoverShadowColor(context),
     menuPadding: menuPadding,
     clipBehavior: clipBehavior,
@@ -234,6 +292,7 @@ Future<T?> showAnchoredPopoverContent<T>({
 }
 
 class _AnchoredPopoverRoute<T> extends PopupRoute<T> {
+  final double startScale;
   final RelativeRect position;
   final List<Widget> items;
   final double width;
@@ -251,6 +310,7 @@ class _AnchoredPopoverRoute<T> extends PopupRoute<T> {
   final String _barrierLabel;
 
   _AnchoredPopoverRoute({
+    required this.startScale,
     required this.position,
     required this.items,
     required this.width,
@@ -295,7 +355,7 @@ class _AnchoredPopoverRoute<T> extends PopupRoute<T> {
       CurveTween(curve: appPopoverEnterCurve),
     );
     final scaleAnimation = Tween<double>(
-      begin: appPopoverStartScale,
+      begin: startScale,
       end: 1,
     ).animate(curvedAnimation);
     final transformOrigin = switch (alignment) {

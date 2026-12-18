@@ -11,6 +11,7 @@ import 'package:flutter_hooks/flutter_hooks.dart';
 import '../theme/buzz_icons.dart';
 import '../theme/theme.dart';
 import 'adaptive_conversation_pane.dart';
+import 'magnetic_stack.dart';
 
 class InboxReadSwipe extends HookWidget {
   const InboxReadSwipe({
@@ -18,9 +19,19 @@ class InboxReadSwipe extends HookWidget {
     required this.onAction,
     this.isRead = false,
     this.backgroundKey,
+    this.stack,
+    this.position = 0,
+    this.section = '',
+    this.segmentRadius,
+    this.segmentColor,
     super.key,
     required this.child,
   });
+  final MagneticStack? stack;
+  final int position;
+  final String section;
+  final BorderRadius? segmentRadius;
+  final Color? segmentColor;
   final String id;
   final VoidCallback onAction;
   final bool isRead;
@@ -40,6 +51,207 @@ class InboxReadSwipe extends HookWidget {
     final android = defaultTargetPlatform == TargetPlatform.android;
     final gestures = MediaQuery.gestureSettingsOf(context);
     final label = isRead ? 'Mark unread' : 'Mark read';
+    final radius = segmentRadius;
+    final start = useRef(0.0);
+    final ownsDrag = useRef(false);
+    final group = stack;
+    // A live feed can move or replace a row before the drag recognizer
+    // receives its end event. Release its claim on the shared stack.
+    useEffect(() {
+      if (group == null || !android || radius == null) return null;
+      return () {
+        if (!ownsDrag.value) return;
+        ownsDrag.value = false;
+        gestureRead.value = null;
+        group.cancelRemovedRow(id);
+      };
+    }, [group, id, position, section, android, radius != null]);
+    final direction = Directionality.of(context) == TextDirection.rtl
+        ? 1.0
+        : -1.0;
+    Widget feedback(double? reveal) => Container(
+      key: backgroundKey,
+      padding: EdgeInsetsDirectional.only(
+        end: Grid.sm + (reveal == null ? 0 : 8),
+      ),
+      child: Align(
+        alignment: AlignmentDirectional.centerEnd,
+        child: ExcludeSemantics(
+          child: AnimatedBuilder(
+            animation: Listenable.merge([progress, pulse]),
+            builder: (context, _) {
+              final amount = reveal ?? progress.value;
+              return Opacity(
+                opacity: amount,
+                child: Transform.scale(
+                  scale: reducedMotion
+                      ? 1
+                      : (.5 + .5 * amount) *
+                            (1 + .12 * math.sin(math.pi * pulse.value)),
+                  child: FittedBox(
+                    fit: BoxFit.scaleDown,
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        SizedBox.square(
+                          dimension: 44,
+                          child: Stack(
+                            fit: StackFit.expand,
+                            children: [
+                              DecoratedBox(
+                                decoration: BoxDecoration(
+                                  shape: BoxShape.circle,
+                                  color: amount == 1
+                                      ? accent
+                                      : Colors.transparent,
+                                ),
+                              ),
+                              CircularProgressIndicator(
+                                value: amount,
+                                strokeWidth: 2,
+                                strokeAlign: -1,
+                                color: accent,
+                                backgroundColor: Colors.transparent,
+                              ),
+                              Icon(
+                                isRead ? BuzzIcons.mail : BuzzIcons.check,
+                                size: 22,
+                                color: amount == 1
+                                    ? Colors.white
+                                    : context.colors.primary,
+                              ),
+                            ],
+                          ),
+                        ),
+                        ...[
+                          const SizedBox(height: Grid.quarter),
+                          Text(
+                            label,
+                            style: context.textTheme.labelSmall?.copyWith(
+                              color: context.colors.onSurfaceVariant,
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+                ),
+              );
+            },
+          ),
+        ),
+      ),
+    );
+    if (android && radius != null && group != null) {
+      return inboxGestureSlop(
+        context,
+        Semantics(
+          customSemanticsActions: {
+            CustomSemanticsAction(label: label): onAction,
+          },
+          child: GestureDetector(
+            key: ValueKey(id),
+            behavior: HitTestBehavior.opaque,
+            dragStartBehavior: DragStartBehavior.down,
+            onHorizontalDragStart: (event) {
+              ownsDrag.value = group.id == null;
+              if (!ownsDrag.value) return;
+              start.value = event.globalPosition.dx;
+              gestureRead.value = onAction;
+              group.begin(id, position, section, reducedMotion);
+            },
+            onHorizontalDragUpdate: (event) {
+              if (ownsDrag.value && group.id == id) {
+                group.update(
+                  direction * (event.globalPosition.dx - start.value),
+                  event.sourceTimeStamp,
+                );
+              }
+            },
+            onHorizontalDragCancel: () {
+              if (ownsDrag.value && group.id == id) group.release(0, 0, null);
+              ownsDrag.value = false;
+            },
+            onHorizontalDragEnd: (event) {
+              if (ownsDrag.value && group.id == id) {
+                final action = gestureRead.value!;
+                group.release(
+                  direction * (event.primaryVelocity ?? 0),
+                  MediaQuery.sizeOf(context).width,
+                  () {
+                    if (context.mounted) action();
+                  },
+                );
+              }
+              ownsDrag.value = false;
+            },
+            child: AnimatedBuilder(
+              animation: group.frames,
+              child: MediaQueryOverride(
+                transform: (media) => media.copyWith(gestureSettings: gestures),
+                child: child,
+              ),
+              builder: (context, content) {
+                final active = group.id == id;
+                final dx = active
+                    ? group.offset
+                    : group.pullAt(position, section);
+                final corners = group.cornersAt(position, section, radius);
+                // Dim only the contents of the pulled row. Its surface stays
+                // opaque so the read action never shows through the card.
+                final fade = active && !reducedMotion
+                    ? (dx / MediaQuery.sizeOf(context).width).clamp(0.0, .35)
+                    : 0.0;
+                return ClipRect(
+                  child: Align(
+                    alignment: Alignment.topCenter,
+                    heightFactor: active
+                        ? (1 - group.gap.value).clamp(0.0, 1.0)
+                        : 1,
+                    child: Padding(
+                      padding: const EdgeInsets.fromLTRB(16, 0, 16, 2),
+                      child: Stack(
+                        clipBehavior: Clip.none,
+                        children: [
+                          if (active && dx > 0)
+                            Positioned.fill(
+                              child: ClipRRect(
+                                borderRadius: corners,
+                                child: feedback(
+                                  group.detached
+                                      ? 1.0
+                                      : (group.travel / MagneticStack.detach)
+                                            .clamp(0.0, 1.0),
+                                ),
+                              ),
+                            ),
+                          Transform.translate(
+                            offset: Offset(direction * dx, 0),
+                            child: Material(
+                              color: segmentColor,
+                              animationDuration: Duration.zero,
+                              borderRadius: corners,
+                              clipBehavior: Clip.antiAlias,
+                              child: SizedBox(
+                                width: double.infinity,
+                                child: Opacity(
+                                  opacity: 1 - fade,
+                                  child: content,
+                                ),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                );
+              },
+            ),
+          ),
+        ),
+      );
+    }
     final swipe = Semantics(
       customSemanticsActions: {CustomSemanticsAction(label: label): onAction},
       child: Dismissible(
@@ -69,77 +281,7 @@ class InboxReadSwipe extends HookWidget {
             pulse.reset();
           }
         },
-        background: Padding(
-          key: backgroundKey,
-          padding: const EdgeInsetsDirectional.only(end: Grid.sm),
-          child: Align(
-            alignment: AlignmentDirectional.centerEnd,
-            child: ExcludeSemantics(
-              child: AnimatedBuilder(
-                animation: Listenable.merge([progress, pulse]),
-                builder: (context, _) {
-                  final amount = progress.value;
-                  return Opacity(
-                    opacity: amount,
-                    child: Transform.scale(
-                      scale: reducedMotion
-                          ? 1
-                          : (.5 + .5 * amount) *
-                                (1 + .12 * math.sin(math.pi * pulse.value)),
-                      child: FittedBox(
-                        fit: BoxFit.scaleDown,
-                        child: Column(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            SizedBox.square(
-                              dimension: 44,
-                              child: Stack(
-                                fit: StackFit.expand,
-                                children: [
-                                  DecoratedBox(
-                                    decoration: BoxDecoration(
-                                      shape: BoxShape.circle,
-                                      color: amount == 1
-                                          ? accent
-                                          : Colors.transparent,
-                                    ),
-                                  ),
-                                  CircularProgressIndicator(
-                                    value: amount,
-                                    strokeWidth: 2,
-                                    strokeAlign: -1,
-                                    color: accent,
-                                    backgroundColor: Colors.transparent,
-                                  ),
-                                  Icon(
-                                    isRead ? BuzzIcons.mail : BuzzIcons.check,
-                                    size: 22,
-                                    color: amount == 1
-                                        ? Colors.white
-                                        : context.colors.primary,
-                                  ),
-                                ],
-                              ),
-                            ),
-                            ...[
-                              const SizedBox(height: Grid.quarter),
-                              Text(
-                                label,
-                                style: context.textTheme.labelSmall?.copyWith(
-                                  color: context.colors.onSurfaceVariant,
-                                ),
-                              ),
-                            ],
-                          ],
-                        ),
-                      ),
-                    ),
-                  );
-                },
-              ),
-            ),
-          ),
-        ),
+        background: feedback(null),
         // The swipe lays its child out loosely; a short card still fills the row.
         child: SizedBox(
           width: double.infinity,

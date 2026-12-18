@@ -1,3 +1,4 @@
+import 'package:buzz/shared/theme/expressive.dart';
 import 'package:buzz/shared/theme/buzz_icons.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -88,6 +89,26 @@ void main() {
       );
 
       final dividers = find.byType(Divider);
+      if (expressiveAndroid) {
+        expect(dividers, findsNothing);
+        final rows = find.byType(AppListRow);
+        expect(
+          tester.getTopLeft(rows.at(1)).dy -
+              tester.getBottomLeft(rows.first).dy,
+          2,
+        );
+        final first = tester.widget<Material>(
+          find.ancestor(of: rows.first, matching: find.byType(Material)).first,
+        );
+        expect(
+          first.borderRadius,
+          const BorderRadius.vertical(
+            top: Radius.circular(20),
+            bottom: Radius.circular(4),
+          ),
+        );
+        return;
+      }
       expect(dividers, findsNWidgets(2));
 
       final divider = tester.widget<Divider>(dividers.first);
@@ -111,10 +132,12 @@ void main() {
       );
 
       final material = tester.widget<Material>(
-        find.descendant(
-          of: find.byType(AppListCard),
-          matching: find.byType(Material),
-        ),
+        find
+            .descendant(
+              of: find.byType(AppListCard),
+              matching: find.byType(Material),
+            )
+            .last,
       );
       expect(
         material.color,

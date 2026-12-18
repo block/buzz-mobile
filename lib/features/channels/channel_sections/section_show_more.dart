@@ -1,3 +1,4 @@
+import 'package:buzz/shared/theme/expressive.dart';
 import '../../../shared/widgets/android_page_header.dart';
 import '../../../shared/widgets/buzz_search_field.dart';
 
@@ -378,9 +379,11 @@ class _SectionChatsPage extends HookConsumerWidget {
                                               ),
                                           placeholderColor:
                                               context.colors.onSurfaceVariant,
-                                          surfaceColor: navigationSearchSurface(
-                                            context,
-                                          ),
+                                          surfaceColor: expressiveAndroid
+                                              ? fieldSurface(context)
+                                              : navigationSearchSurface(
+                                                  context,
+                                                ),
                                           isEditing: false,
                                           reduceMotion: true,
                                           motionDuration: Duration.zero,
@@ -439,6 +442,7 @@ class _SectionChatsPage extends HookConsumerWidget {
                                                   size: 22,
                                                 ),
                                                 filled: false,
+                                                constraints: BoxConstraints(),
                                                 border: InputBorder.none,
                                                 enabledBorder: InputBorder.none,
                                                 focusedBorder: InputBorder.none,

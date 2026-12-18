@@ -16,6 +16,7 @@ import 'package:buzz/features/channels/channels_provider.dart';
 import 'package:buzz/features/channels/me/me_page.dart';
 import 'package:buzz/features/channels/me/me_unread_provider.dart';
 import 'package:buzz/features/home/home_page.dart';
+import 'package:buzz/features/profile/profile_provider.dart';
 import 'package:buzz/shared/me/default_agent.dart';
 import 'package:buzz/shared/me/me_assistants.dart';
 import 'package:buzz/shared/me/me_groups.dart';
@@ -39,6 +40,53 @@ import 'sidebar_sync_fixture.dart';
 /// order, its filings across team and Solo rows, and no edits mobile can't
 /// save.
 void main() {
+  testWidgets('mobile creates a workspace alongside existing shared filings', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({});
+    final prefs = await SharedPreferences.getInstance();
+    final relay = SidebarRelay();
+    relay.session.debugRelayUrl = 'https://relay.example';
+    final container = ProviderContainer(
+      overrides: [
+        relayConfigProvider.overrideWith(() => _Config(relay.keys.nsec)),
+        relaySessionProvider.overrideWith(() => relay.session),
+        myPubkeyProvider.overrideWithValue(relay.pubkey),
+      ],
+    );
+    addTearDown(container.dispose);
+    container.read(relaySessionProvider);
+    const workspaces = {
+      'version': 1,
+      'sections': [
+        {'id': 'launch', 'name': 'Launch', 'order': 0},
+      ],
+      'assignments': {'general': 'launch'},
+      'sectionOrder': ['group:launch'],
+      'legacyImportClosed': true,
+    };
+    relay.stored.add(
+      relay.event('channel-workspaces', workspaces, nowSeconds() - 30),
+    );
+    final manager = ChannelSectionsManager(
+      pubkey: relay.pubkey,
+      relayUrl: 'https://relay.example',
+      prefs: prefs,
+      crypto: ChannelSectionsCrypto(relay.keys.nsec, relay.pubkey),
+      relaySession: relay.session,
+      signedEventRelay: relay.signer,
+      remoteEnabled: true,
+      onChanged: () {},
+    );
+    addTearDown(() => manager.dispose());
+    await manager.initialize();
+    await manager.createSharedWorkspace('Mobile');
+    final created = relay.decrypt(relay.published.single) as Map;
+    expect(created['sections'].last['name'], 'Mobile');
+    expect(created['assignments'], workspaces['assignments']);
+    expect(created['sectionOrder'], workspaces['sectionOrder']);
+  });
+
   testWidgets('Home renders workspaces and files Solo chats', (tester) async {
     tester.view.physicalSize = const Size(1170, 6000);
     tester.view.devicePixelRatio = 3;
@@ -85,6 +133,8 @@ void main() {
               addedAt: DateTime(2026),
             ),
           ),
+          // Isolate workspace writes from profile presence heartbeats.
+          presenceProvider.overrideWith(_Presence.new),
           channelsProvider.overrideWith(_Channels.new),
           channelFilterActivityProvider(
             'solo-scratch',
@@ -370,7 +420,10 @@ void main() {
       find.byKey(const ValueKey('channel-icon-general')),
     );
     // The section heading and its quick filter chip.
-    expect(inList('Favorites'), findsOneWidget);
+    expect(
+      find.widgetWithText(SectionHeadingLabel, 'Favorites'),
+      findsOneWidget,
+    );
     expect(find.text('Favorites'), findsNWidgets(2));
     expect(inList('solo-star'), findsOneWidget);
     expect(find.byTooltip('solo-star'), findsNothing);
@@ -440,7 +493,12 @@ void main() {
       isSemantics(isButton: false, hasExpandedState: false),
     );
     chipSemantics.dispose();
-    await tester.tap(find.widgetWithText(SectionHeadingLabel, 'Launch'));
+    await tester.tap(
+      find.descendant(
+        of: find.byType(SectionHeadingLabel),
+        matching: find.text('Launch'),
+      ),
+    );
     await tester.pumpAndSettle();
     expect(inList('design-crit'), findsOneWidget);
     await tester.ensureVisible(find.text('All'));
@@ -667,8 +725,11 @@ void main() {
       'solo': 'Solo',
       'dms': 'Direct messages',
     };
+    double headingTop(String id) => tester
+        .getTopLeft(find.widgetWithText(SectionHeadingLabel, labels[id]!))
+        .dy;
     final rendered = labels.keys.toList()
-      ..sort((a, b) => top(labels[a]!).compareTo(top(labels[b]!)));
+      ..sort((a, b) => headingTop(a).compareTo(headingTop(b)));
     expect(rendered, visibleOrder);
     newChat.value!();
     await tester.pumpAndSettle();
@@ -881,6 +942,11 @@ Channel _channel(String id, {bool solo = false, int day = 1}) => Channel(
   memberCount: 2,
   isMember: true,
 );
+
+class _Presence extends PresenceNotifier {
+  @override
+  Future<String> build() async => 'offline';
+}
 
 class _Channels extends ChannelsNotifier {
   @override

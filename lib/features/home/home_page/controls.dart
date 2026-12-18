@@ -47,20 +47,26 @@ extension _HomeControls on HomePage {
   }) {
     final ios = defaultTargetPlatform == TargetPlatform.iOS;
     final reducedMotion = reduceMotionOf(context);
-    final inboxLabel = hasUnreadInbox
-        ? 'Activity, unread items'
-        : 'Activity'; // Give the avatar its own native surface and profile popover.
-    Widget profileButton() => NavigationButtonGroup(
-      items: [
-        NavigationGroupItem(
-          icon: IosGlassNavigationIcon.person,
-          materialIcon: BuzzIcons.user,
-          semanticLabel: 'Your profile',
-          onPressed: openSettings,
-          profileBuilder: (child) => _ProfileMenuData(child: child),
-        ),
-      ],
-    );
+    final inboxLabel = hasUnreadInbox ? 'Activity, unread items' : 'Activity';
+    Widget profileButton() => expressiveAndroid
+        ? _ProfileMenuData(
+            child: (profile) => _AndroidProfileButton(
+              profile: profile,
+              openSettings: openSettings,
+              mayCover: mayCover,
+            ),
+          )
+        : NavigationButtonGroup(
+            items: [
+              NavigationGroupItem(
+                icon: IosGlassNavigationIcon.person,
+                materialIcon: BuzzIcons.user,
+                semanticLabel: 'Your profile',
+                onPressed: openSettings,
+                profileBuilder: (child) => _ProfileMenuData(child: child),
+              ),
+            ],
+          );
     final filtersOpen = useValueNotifier(false);
     void openActivityFilters() => cover(() async {
       if (!changeTab(MobileTab.activity)) return;
@@ -129,6 +135,9 @@ extension _HomeControls on HomePage {
           icon: IosGlassNavigationIcon.more,
           materialIcon: BuzzIcons.ellipsis,
           semanticLabel: 'Inbox options',
+          androidBackgroundColor: lightHeaderFill(context) == null
+              ? context.buzz.surfacePopover
+              : null,
           onPressed: openOptions,
         );
     Widget searchButton() => NavigationIconButton(
@@ -155,10 +164,13 @@ extension _HomeControls on HomePage {
             actions: creationActions,
             mayOpen: mayCover,
             dividerBefore: const {3},
-            width: mobileTabBarHeight,
-            height: mobileTabBarHeight,
-            trigger: const Icon(BuzzIcons.edit),
-            blurBackground: true,
+            width: floatingRowHeight,
+            height: floatingRowHeight,
+            trigger: expressiveToolbar
+                ? const Icon(BuzzIcons.plus, size: 24)
+                : const Icon(BuzzIcons.edit),
+            fabMenu: expressiveToolbar,
+            blurBackground: !expressiveToolbar,
             floating: true,
           );
     Widget activityButton() => NavigationIconButton(
@@ -192,7 +204,8 @@ extension _HomeControls on HomePage {
                         color: context.colors.primary,
                         border: Border.all(
                           color: defaultTargetPlatform == TargetPlatform.android
-                              ? context.buzz.surfaceApp
+                              ? lightHeaderFill(context) ??
+                                    context.buzz.surfaceApp
                               : context.controlSurface,
                           width: 2,
                         ),
@@ -208,7 +221,11 @@ extension _HomeControls on HomePage {
     );
     Widget segmentControl() => Padding(
       padding: EdgeInsets.only(
-        top: hasRail || usesPhoneHomeToolbar(context)
+        top:
+            hasRail ||
+                usesPhoneHomeToolbar(context) ||
+                (MediaQuery.sizeOf(context).shortestSide < 600 &&
+                    defaultTargetPlatform == TargetPlatform.android)
             ? phoneFilterTopGap +
                   math.max(
                     0.0,
@@ -396,6 +413,59 @@ class _ProfileMenuData extends HookConsumerWidget {
   }
 }
 
+List<({String label, String symbol, VoidCallback? onPressed})>
+_creationActions({
+  required VoidCallback? newChat,
+  required VoidCallback? newChannel,
+  required VoidCallback? newDm,
+  required VoidCallback? newWorkspace,
+}) => [
+  (label: 'New chat', symbol: 'message.circle', onPressed: newChat),
+  (label: 'New channel', symbol: 'number', onPressed: newChannel),
+  (label: 'New DM', symbol: 'person.circle', onPressed: newDm),
+  (label: 'New workspace', symbol: 'folder', onPressed: newWorkspace),
+];
+
+// The community avatar menu that leads every top-level page header.
+Widget _communityMenuButton(
+  BuildContext context, {
+  required List<({String label, String symbol, VoidCallback onPressed})>
+  actions,
+  required String? communityIcon,
+  required String communityName,
+  required String? relayUrl,
+  required bool Function() mayCover,
+  Color? fill,
+}) => defaultTargetPlatform == TargetPlatform.iOS
+    ? IosMessageCreateButton(
+        actions: actions,
+        dividerBefore: OrganizationEnvironment.enabled ? const {} : const {1},
+        avatarUrl: communityIcon,
+        avatarInitial: communityName.isEmpty
+            ? '?'
+            : communityName.characters.first.toUpperCase(),
+        accessibilityLabel: 'Community menu',
+        width: buzzNavigationActionSize,
+        height: buzzNavigationActionSize,
+        plain: false,
+      )
+    : AndroidExpandingMenuButton(
+        label: 'Community menu',
+        backgroundColor: fill ?? lightHeaderFill(context),
+        mayOpen: mayCover,
+        actions: actions,
+        dividerBefore: !expressiveAndroid && OrganizationEnvironment.enabled
+            ? const {}
+            : const {1},
+        width: androidNavigationActionSize,
+        height: androidNavigationActionSize,
+        trigger: CommunityAvatar(
+          name: communityName,
+          relayUrl: relayUrl,
+          size: buzzNavigationAvatarSize,
+        ),
+      );
+
 Widget _workspaceList(
   BuildContext paneContext, {
   required bool constrainBar,
@@ -477,7 +547,7 @@ Widget _workspaceList(
           right: barWidth == null ? insets.right : null,
           width: barWidth == null ? null : barWidth - insets.left,
           bottom: mobileTabBarBottom(paneContext),
-          height: mobileTabBarHeight,
+          height: floatingRowHeight,
           child: _NativeControlsGate(
             // Only iOS hides its native controls under a
             // covering route; Android's New menu opens

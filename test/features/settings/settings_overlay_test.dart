@@ -134,7 +134,7 @@ void main() {
         if (platform == TargetPlatform.iOS) {
           pressNativeNavigationControl(tester, 'Your profile');
         } else {
-          await tester.tap(find.byTooltip('Community menu'));
+          await tester.tap(find.byTooltip('Your profile'));
           await tester.pumpAndSettle();
           await tester.tap(find.text('Settings'));
         }
