@@ -18,12 +18,12 @@ import '../relay/nostr_models.dart';
 /// - `liveResumes` increases by one when the channel's live subscription
 ///   is re-established after an interruption for the same history owner. A
 ///   lost connection, an idle detach or a relay closure interrupts
-///   delivery. The interruption lasts until the relay answers the
-///   subscription the channel then has, with an event or the end of stored
-///   events, and that answer advances the count. Whatever happens
-///   meanwhile belongs to the same interruption: another closure, another
-///   lost connection, or a subscription that replaces the interrupted one,
-///   as a history retry makes.
+///   delivery. Retrying a failed history read can replace the live
+///   subscription. If delivery was already interrupted, the replacement
+///   inherits that interruption. Further closures or disconnects still
+///   count as part of the same interruption. The first event or
+///   end-of-stored-events response on the current subscription counts one
+///   resume. Responses on replaced subscriptions are ignored.
 ///   The first attachment, a history retry while delivery is healthy and
 ///   attachments while access is denied leave the count unchanged. A
 ///   refusal of access discards an interruption that is open. On an owner

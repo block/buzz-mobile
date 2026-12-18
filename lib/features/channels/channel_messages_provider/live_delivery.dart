@@ -21,8 +21,10 @@ mixin _LiveResumes {
   /// subscription for it: one object per account, community and relay.
   Object? _liveOwner;
 
-  /// Tracks an idle detach or a retryable relay closure across subscription
-  /// replacements. Before removing the old subscription, the channel checks
+  /// Tracks a detach by the channel (after it has been hidden for a while,
+  /// or after the relay revokes the subscription) or a retryable relay
+  /// closure, across subscription replacements. Before removing the old
+  /// subscription, the channel checks
   /// whether the session is still waiting to send a retry or receive its
   /// answer. Replacing a healthy subscription leaves this flag clear.
   /// [_liveConnectionUnchanged] detects connection loss separately. A
@@ -41,21 +43,20 @@ mixin _LiveResumes {
   /// The subscription is interrupted when the connection is lost, when the
   /// channel closes it after nothing has shown the channel for a while, or
   /// when the relay closes it for a reason that may pass. The channel
-  /// receives no live updates from then on. The interruption stays open
-  /// until the relay answers, and it is one interruption whatever happens
-  /// meanwhile: the relay closes a retry, the connection is lost, or the
-  /// channel replaces the subscription, as a retry of a failed history read
-  /// does.
+  /// receives no live updates from then on.
   ///
-  /// The first event or end-of-stored-events response to the subscription
-  /// the channel then has ends the interruption and counts one resume. If
+  /// Retrying a failed history read can replace the live subscription. If
+  /// delivery was already interrupted, the replacement inherits that
+  /// interruption. Further closures or disconnects still count as part of
+  /// the same interruption. The first event or end-of-stored-events
+  /// response on the current subscription counts one resume. Responses on
+  /// replaced subscriptions are ignored. If
   /// the relay closed that subscription and accepts the session's retry on
   /// the same connection, that is the retry's response: see
   /// [RelaySessionLiveRecoveries.addLiveRecoveryObserver]. If the channel
   /// made that subscription during the interruption, it is the first
   /// response to it: see [RelaySessionNotifier.whenLiveAnswered]. The
   /// session can return the subscription before then, which counts nothing.
-  /// A response to a subscription the channel has replaced counts nothing.
   ///
   /// Readers see the count with the next history publication when one is
   /// still to come, as it is from when the channel subscribes again until
