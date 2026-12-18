@@ -1,4 +1,6 @@
 import 'package:buzz/features/channels/text_outbox_provider.dart';
+import 'package:buzz/shared/verified_profiles/verified_profile_discovery_fetch.dart';
+import '../../helpers/membership_authority_support.dart';
 import 'package:buzz/shared/outbox/text_outbox_store.dart';
 import 'package:buzz/shared/widgets/native_profile_sheet.dart';
 import 'package:buzz/features/forum/forum_thread_page.dart';
@@ -397,6 +399,9 @@ Widget _buildTestable({
   Set<String> voiceAgents = const {},
   Future<Set<String>> Function()? loadChannelBotPubkeys,
   bool watchChannelMembershipUpdates = false,
+  // Whether NIP-11 lists NIP-MA, which shows a channel's authority row. Null
+  // leaves it to [extraOverrides], such as a FakeRelay's.
+  bool? relaySupportsMembershipAuthority = false,
   Future<List<AgentDirectoryEntry>> Function()? loadAgentDirectory,
   Future<Map<String, String>> Function()? loadAgentOwners,
   UserCacheNotifier? userCacheNotifier,
@@ -691,6 +696,8 @@ Widget _buildTestable({
         ),
       if (huddleHumanCountLoader != null)
         huddleHumanCountProvider.overrideWithValue(huddleHumanCountLoader),
+      if (relaySupportsMembershipAuthority != null)
+        membershipAuthoritySupportOverride(relaySupportsMembershipAuthority),
       relayAuthorProvider.overrideWith(
         (ref, url) async =>
             loadRelayAuthor == null ? huddleRelayAuthor : loadRelayAuthor(url),
@@ -7267,6 +7274,114 @@ void main() {
       expect(find.text('Leave conversation'), findsOneWidget);
     });
 
+    testWidgets('settings shows the manager last once the relay\'s support '
+        'is known, asking NIP-11 once and only for a manager', (tester) async {
+      final authority = 'b' * 64;
+      final managed = Channel.fromJson({
+        ..._testChannel.toJson(),
+        'membership_authority': authority,
+      });
+      final document = Completer<Object?>();
+      var lookups = 0;
+      await tester.pumpWidget(
+        _buildTestable(
+          relaySupportsMembershipAuthority: null,
+          messages: const [],
+          channel: managed,
+          channelsNotifier: _FakeChannelsNotifier([managed]),
+          userCacheNotifier: _FakeUserCacheNotifier({
+            authority: UserProfile(pubkey: authority, displayName: 'Directory'),
+          }),
+          members: [
+            ChannelMember(
+              pubkey: 'self',
+              role: 'member',
+              joinedAt: DateTime(2025),
+            ),
+          ],
+          extraOverrides: [
+            verifiedProfileDiscoveryFetchProvider.overrideWithValue(() {
+              lookups++;
+              return document.future;
+            }),
+          ],
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(lookups, 0, reason: 'nothing asks before settings opens');
+      await tester.tap(
+        find.byKey(const ValueKey('channel-header-settings-trigger')),
+      );
+      await tester.pumpAndSettle();
+      final star = find.byKey(const ValueKey('channel-details-star-action'));
+      final row = find.byKey(
+        const ValueKey('channel-details-membership-authority-row'),
+      );
+      await _scrollDetailsTo(tester, star);
+      expect(row, findsNothing, reason: 'nothing shown while unknown');
+      expect(lookups, 1);
+      final before = tester.getRect(star);
+
+      document.complete({
+        'supported_extensions': ['buzz-membership-authority'],
+      });
+      await tester.pumpAndSettle();
+      expect(tester.getRect(star), before, reason: 'Star did not move');
+      await _scrollDetailsTo(tester, row);
+      expect(row, findsOneWidget);
+      expect(
+        tester.getRect(row).top,
+        greaterThan(tester.getRect(star).bottom),
+        reason: 'the manager comes after every control',
+      );
+
+      // Closing settings and opening it again asks nothing more.
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.byKey(const ValueKey('channel-header-settings-trigger')),
+      );
+      await tester.pumpAndSettle();
+      expect(lookups, 1, reason: 'never asked again');
+    });
+
+    testWidgets('settings for a channel without a manager asks no NIP-11', (
+      tester,
+    ) async {
+      var lookups = 0;
+      await tester.pumpWidget(
+        _buildTestable(
+          relaySupportsMembershipAuthority: null,
+          messages: const [],
+          channel: _testChannel,
+          channelsNotifier: _FakeChannelsNotifier([_testChannel]),
+          members: [
+            ChannelMember(
+              pubkey: 'self',
+              role: 'member',
+              joinedAt: DateTime(2025),
+            ),
+          ],
+          extraOverrides: [
+            verifiedProfileDiscoveryFetchProvider.overrideWithValue(() async {
+              lookups++;
+              return null;
+            }),
+          ],
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.byKey(const ValueKey('channel-header-settings-trigger')),
+      );
+      await tester.pumpAndSettle();
+      expect(lookups, 0);
+      expect(
+        find.byKey(const ValueKey('channel-details-membership-authority-row')),
+        findsNothing,
+      );
+    });
+
     testWidgets('details name the membership authority and open it', (
       tester,
     ) async {
@@ -7277,6 +7392,7 @@ void main() {
       });
       await tester.pumpWidget(
         _buildTestable(
+          relaySupportsMembershipAuthority: true,
           messages: const [],
           channel: managed,
           channelsNotifier: _FakeChannelsNotifier([managed]),
@@ -7333,6 +7449,7 @@ void main() {
         final channels = _FakeChannelsNotifier([opening]);
         await tester.pumpWidget(
           _buildTestable(
+            relaySupportsMembershipAuthority: true,
             messages: const [],
             channel: opening,
             channelsNotifier: channels,
@@ -7363,6 +7480,8 @@ void main() {
             expect(row, findsNothing);
             return;
           }
+          // The row is the page's last section, built once scrolled to.
+          await _scrollDetailsTo(tester, row);
           expect(
             find.descendant(
               of: row,
@@ -7622,7 +7741,7 @@ void main() {
             tester,
           ) async {
             Completer<void>? held;
-            final relay = FakeRelay();
+            final relay = FakeRelay(membershipAuthority: true);
             final a = 'a' * 64;
             final b = 'b' * 64;
             final owner = 'c' * 64;
@@ -7662,6 +7781,7 @@ void main() {
             ]);
             await tester.pumpWidget(
               _buildTestable(
+                relaySupportsMembershipAuthority: null,
                 messages: const [],
                 useRealChannelProviders: true,
                 watchChannelMembershipUpdates: true,
@@ -7798,6 +7918,7 @@ void main() {
         ]);
         await tester.pumpWidget(
           _buildTestable(
+            relaySupportsMembershipAuthority: true,
             messages: const [],
             channel: _revisedChannel(b, at: 200, id: '2' * 64),
             channelsNotifier: channels,
@@ -7865,6 +7986,7 @@ void main() {
         );
         await tester.pumpWidget(
           _buildTestable(
+            relaySupportsMembershipAuthority: true,
             messages: const [],
             channel: listed,
             channelsNotifier: _FakeChannelsNotifier([listed]),
@@ -7922,7 +8044,7 @@ void main() {
           '(Browse $browse, ${beforeSettings ? 'before' : 'during'} '
           'settings)',
           (tester) async {
-            final relay = FakeRelay();
+            final relay = FakeRelay(membershipAuthority: true);
             final manager = FakeRelay().keys;
             final operator = FakeRelay().keys;
             final owner = FakeRelay().keys;
@@ -7992,6 +8114,7 @@ void main() {
                 messages: const [],
                 useRealChannelProviders: true,
                 watchChannelMembershipUpdates: true,
+                relaySupportsMembershipAuthority: null,
                 extraOverrides: relay.overrides,
                 signingPubkey: relay.pubkey,
                 providerRetry: relayProviderRetry,
@@ -8159,7 +8282,7 @@ void main() {
             'from the list ($via${crowded ? ', crowded Browse' : ''})', (
           tester,
         ) async {
-          final relay = FakeRelay();
+          final relay = FakeRelay(membershipAuthority: true);
           final manager = FakeRelay().keys;
           final operator = FakeRelay().keys;
           final owner = FakeRelay().keys;
@@ -8208,6 +8331,7 @@ void main() {
               messages: const [],
               useRealChannelProviders: true,
               watchChannelMembershipUpdates: true,
+              relaySupportsMembershipAuthority: null,
               extraOverrides: relay.overrides,
               signingPubkey: relay.pubkey,
               providerRetry: relayProviderRetry,
@@ -8361,7 +8485,7 @@ void main() {
         if (from == 'a link' && before == 'an empty first read') continue;
         testWidgets('a removal of an unjoined channel\'s manager opened from '
             '$from holds in settings ($before)', (tester) async {
-          final relay = FakeRelay();
+          final relay = FakeRelay(membershipAuthority: true);
           final manager = FakeRelay().keys;
           final operator = FakeRelay().keys;
           final owner = FakeRelay().keys;
@@ -8446,6 +8570,7 @@ void main() {
               messages: const [],
               useRealChannelProviders: true,
               watchChannelMembershipUpdates: true,
+              relaySupportsMembershipAuthority: null,
               extraOverrides: relay.overrides,
               signingPubkey: relay.pubkey,
               providerRetry: relayProviderRetry,
@@ -8523,6 +8648,7 @@ void main() {
               before.endsWith('scope replacement')) {
             await open();
             await openSettings();
+            await _scrollDetailsTo(tester, row);
             expect(row, findsOneWidget);
           }
           // The conversation's details reads, retries included, stall until
@@ -8644,7 +8770,7 @@ void main() {
     for (final removed in [true, false]) {
       testWidgets('covered settings waits for its reveal to follow a new '
           'manager${removed ? ' removed again' : ''}', (tester) async {
-        final relay = FakeRelay();
+        final relay = FakeRelay(membershipAuthority: true);
         final operator = FakeRelay().keys;
         final owner = FakeRelay().keys;
         final b = FakeRelay().keys.public;
@@ -8684,6 +8810,7 @@ void main() {
           _buildTestable(
             messages: const [],
             useRealChannelProviders: true,
+            relaySupportsMembershipAuthority: null,
             extraOverrides: relay.overrides,
             signingPubkey: relay.pubkey,
             providerRetry: relayProviderRetry,
@@ -8863,6 +8990,7 @@ void main() {
       ]);
       await tester.pumpWidget(
         _buildTestable(
+          relaySupportsMembershipAuthority: true,
           messages: const [],
           channel: _revisedChannel(a, at: 100, id: '1' * 64),
           channelsNotifier: channels,
@@ -8898,7 +9026,102 @@ void main() {
       }
       debugOnRebuildDirtyWidget = previous;
       expect(builds, 0);
+      await _scrollDetailsTo(
+        tester,
+        find.byKey(const ValueKey('channel-details-membership-authority-row')),
+      );
       expect(find.textContaining('Members managed by Manager'), findsOneWidget);
+    });
+
+    testWidgets(
+      'a hidden manager\'s newer revision does not rebuild settings',
+      (tester) async {
+        final a = 'a' * 64;
+        final channels = _FakeChannelsNotifier([
+          _revisedChannel(a, at: 100, id: '1' * 64),
+        ]);
+        await tester.pumpWidget(
+          _buildTestable(
+            relaySupportsMembershipAuthority: false,
+            messages: const [],
+            channel: _revisedChannel(a, at: 100, id: '1' * 64),
+            channelsNotifier: channels,
+            channelDetails: () => _revisedDetails(a, at: 100, id: '1' * 64),
+            userCacheNotifier: _FakeUserCacheNotifier({
+              a: UserProfile(pubkey: a, displayName: 'Manager'),
+            }),
+            members: [
+              ChannelMember(
+                pubkey: 'self',
+                role: 'member',
+                joinedAt: DateTime(2025),
+              ),
+            ],
+          ),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(
+          find.byKey(const ValueKey('channel-header-settings-trigger')),
+        );
+        await tester.pumpAndSettle();
+
+        var builds = 0;
+        final previous = debugOnRebuildDirtyWidget;
+        debugOnRebuildDirtyWidget = (element, builtOnce) {
+          if (element.widget is ChannelDetailsPage) builds++;
+          previous?.call(element, builtOnce);
+        };
+        addTearDown(() => debugOnRebuildDirtyWidget = previous);
+        final store = ProviderScope.containerOf(
+          tester.element(find.byType(ChannelDetailsPage)),
+        ).read(membershipAuthorityStoreProvider);
+        for (final at in [200, 300]) {
+          store.accept(_channelId, (
+            authority: a,
+            revision: (createdAt: at, id: '$at' * 16),
+          ));
+          await tester.pumpAndSettle();
+        }
+        debugOnRebuildDirtyWidget = previous;
+        // The relay lists no NIP-MA, so the row is hidden; a revision naming
+        // the same manager changes nothing on screen.
+        expect(builds, 0);
+        expect(find.textContaining('Members managed by'), findsNothing);
+      },
+    );
+
+    testWidgets('a relay without NIP-MA keeps the authority row hidden', (
+      tester,
+    ) async {
+      // The relay manages the list here whatever the metadata says.
+      final managed = Channel.fromJson({
+        ..._testChannel.toJson(),
+        'membership_authority': 'b' * 64,
+      });
+      await tester.pumpWidget(
+        _buildTestable(
+          messages: const [],
+          channel: managed,
+          channelsNotifier: _FakeChannelsNotifier([managed]),
+          members: [
+            ChannelMember(
+              pubkey: 'self',
+              role: 'member',
+              joinedAt: DateTime(2025),
+            ),
+          ],
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.byKey(const ValueKey('channel-header-settings-trigger')),
+      );
+      await tester.pumpAndSettle();
+      await _scrollDetailsTo(tester, find.text('Leave conversation'));
+      expect(
+        find.byKey(const ValueKey('channel-details-membership-authority-row')),
+        findsNothing,
+      );
     });
 
     testWidgets('Leave lives on the detail page instead of Manage', (

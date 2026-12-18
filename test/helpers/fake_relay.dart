@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'membership_authority_support.dart';
 import 'dart:convert';
 import 'dart:math';
 
@@ -32,10 +33,14 @@ class FakeRelay {
   ///
   /// [keys] signs the app user in as an existing identity, so a second relay
   /// can stand in for the same account after a restart.
+  ///
+  /// With [membershipAuthority] the relay lists `buzz-membership-authority`
+  /// in NIP-11, as one that supports NIP-MA does.
   FakeRelay({
     DateTime Function()? now,
     Duration Function()? elapsed,
     nostr.Keys? keys,
+    this.membershipAuthority = false,
   }) : _now = now,
        _elapsed = elapsed,
        keys = keys ?? nostr.Keys.generate() {
@@ -47,6 +52,12 @@ class FakeRelay {
   /// Other destinations reachable by this same session on a community switch.
   final otherHosts = <String, FakeRelay>{};
   final nostr.Keys keys;
+
+  /// Whether NIP-11 lists `buzz-membership-authority`. A test can change it
+  /// before the app launches. Like NIP-MA's relay, this one answers a
+  /// kind:39002 read that names no `authors` with every list it stores for the
+  /// channel, whoever signed it.
+  bool membershipAuthority;
   final stored = <NostrEvent>[];
   final published = <NostrEvent>[];
   final reqs = <List<dynamic>>[];
@@ -98,6 +109,7 @@ class FakeRelay {
     relaySessionProvider.overrideWith(() => session),
     relayConfigProvider.overrideWith(() => _FixedRelayConfig(keys.nsec)),
     authProvider.overrideWith(_SignedInAuth.new),
+    membershipAuthoritySupportOverride(membershipAuthority),
   ];
 
   /// Answers the next REQ with a filter [match] accepts with CLOSED [message]
@@ -690,6 +702,8 @@ const _filterKeys = {
   'limit',
   'before_id',
   'page',
+  // The writer pool: this one store is always current.
+  'consistency',
 };
 const _windowKeys = {
   'top_level',

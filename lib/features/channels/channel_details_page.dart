@@ -283,11 +283,32 @@ class ChannelDetailsPage extends HookConsumerWidget {
       return snapshot.membershipAuthority;
     }
 
-    final authority = showManager
+    final candidate = showManager
         ? ref.watch(
             channelByIdProvider(resolvedChannel.id).select(newestAuthority),
           )
         : null;
+    // A relay without NIP-MA manages every list itself, so it shows no
+    // manager. Its support is asked only when there's a manager to show,
+    // from the NIP-11 discovery the community already runs.
+    final relayBase = Uri.parse(
+      ref.watch(relayConfigProvider.select((config) => config.baseUrl)),
+    );
+    final supported = candidate == null
+        ? null
+        : ref.watch(membershipAuthoritySupportProvider(relayBase));
+    final authority = supported == true ? candidate : null;
+    final supportUnknown = candidate != null && supported == null;
+    useEffect(() {
+      // One lookup on a cold open, shared with profile discovery's request
+      // when one is pending; never retried, and not repeated on reopening.
+      if (supportUnknown) {
+        ref
+            .read(membershipAuthoritySupportProvider(relayBase).notifier)
+            .lookUpOnce(ref.read(verifiedProfileDiscoveryFetchProvider));
+      }
+      return null;
+    }, [supportUnknown, relayBase]);
     // While covered (TickerMode off), settings neither rebuilds for a store
     // change nor looks a manager up, even when something else rebuilds it
     // (a rotation changing its padding). Once visible it checks once: a
@@ -295,6 +316,10 @@ class ChannelDetailsPage extends HookConsumerWidget {
     final visible = TickerMode.getValuesNotifier(context);
     final shownAuthority = useRef(authority);
     shownAuthority.value = authority;
+    // The manager behind the row, shown or not: a newer revision naming the
+    // same key changes nothing, whether or not the relay's support is known.
+    final shownCandidate = useRef(candidate);
+    shownCandidate.value = candidate;
     final requestedAuthority = useRef<String?>(null);
     final authorityChanges = useState(0);
     useEffect(() {
@@ -313,8 +338,9 @@ class ChannelDetailsPage extends HookConsumerWidget {
           return;
         }
         final next = newestAuthority(ref.read(channelByIdProvider(id)));
-        if (next != shownAuthority.value ||
-            (next != null && next != requestedAuthority.value)) {
+        if (next != shownCandidate.value ||
+            (shownAuthority.value != null &&
+                next != requestedAuthority.value)) {
           authorityChanges.value++;
         }
       }
@@ -656,13 +682,6 @@ class ChannelDetailsPage extends HookConsumerWidget {
       iconColumnWidth: aligned ? Grid.md : null,
       verticalPadding: _channelDetailsSectionPadding,
       children: [
-        if (authority != null)
-          _MembershipAuthorityRow(
-            key: const ValueKey('channel-details-membership-authority-row'),
-            pubkey: authority,
-            label: authorityLabel,
-            onMemberTap: onMemberTap,
-          ),
         if (canAddMembers)
           AppListRowRaw(
             key: const ValueKey('channel-details-add-members-row'),
@@ -733,6 +752,17 @@ class ChannelDetailsPage extends HookConsumerWidget {
         ],
       ],
     );
+    // The manager, in its own section after every control, so it appears or
+    // goes (a late answer about the relay's support) without moving anything
+    // under a finger, here and in the native sheet.
+    final managerRow = authority == null
+        ? null
+        : _MembershipAuthorityRow(
+            key: const ValueKey('channel-details-membership-authority-row'),
+            pubkey: authority,
+            label: authorityLabel,
+            onMemberTap: onMemberTap,
+          );
     final showLifecycle =
         resolvedChannel.isMember ||
         canJoin ||
@@ -939,6 +969,7 @@ class ChannelDetailsPage extends HookConsumerWidget {
           if (solo) SheetActionSection(children: membersCard.children),
           if (showLifecycle)
             SheetActionSection(children: lifecycleCard.children),
+          if (managerRow != null) SheetActionSection(children: [managerRow]),
         ],
       );
       return sheetSoloSettings?.call(renameRow, present) ?? present(null);
@@ -1086,6 +1117,15 @@ class ChannelDetailsPage extends HookConsumerWidget {
         if (!regularChannel && !isDirectDm) membersCard,
         if (!solo && !regularChannel) channelActionsCard,
         if (showLifecycle) lifecycleCard,
+        if (managerRow != null)
+          AppListCard(
+            sheetActions: true,
+            key: const ValueKey('channel-details-manager-card'),
+            dividerIndent: Grid.xs + memberSize + Grid.xs,
+            iconColumnWidth: aligned ? Grid.md : null,
+            verticalPadding: _channelDetailsSectionPadding,
+            children: [managerRow],
+          ),
       ],
     );
     if (inSheet) return content;

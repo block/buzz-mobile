@@ -1,4 +1,5 @@
 import 'package:buzz/shared/widgets/bottom_up_page_route.dart';
+import '../../helpers/membership_authority_support.dart';
 import 'package:buzz/shared/huddle/huddle_session.dart';
 import 'package:buzz/features/channels/huddle_lifecycle_provider.dart';
 import 'package:buzz/features/channels/me/me_chat_settings.dart';
@@ -111,6 +112,8 @@ Widget _modalApp({
           ),
     ),
     channelActionsProvider.overrideWith(createChannelActions),
+    // The relay lists NIP-MA, so a channel's authority row shows.
+    membershipAuthoritySupportOverride(true),
   ],
   child: MaterialApp(
     theme: AppTheme.light(),
@@ -1153,6 +1156,12 @@ void main() {
       final row = members.firstWhere(
         (row) => row['id'] == 'membership-authority:$authority',
       );
+      expect(
+        sections.indexOf(members),
+        sections.length - 1,
+        reason: 'the manager comes after every control',
+      );
+      expect(members, hasLength(1));
       expect(row['label'], startsWith('Members managed by '));
       expect(row['subtitle'], contains('requests it decides'));
       expect(row['button'], isTrue);
@@ -1181,7 +1190,9 @@ void main() {
       );
       await tester.pumpAndSettle();
       final label = find.textContaining('Members managed by ');
+      // The manager is the sheet's last section, below every control.
       await tester.ensureVisible(label);
+      await tester.pumpAndSettle();
       expect(find.textContaining('requests it decides'), findsOneWidget);
       final handle = tester.ensureSemantics();
       expect(

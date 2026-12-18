@@ -17,5 +17,22 @@ final verifiedProfileDiscoveryFetchProvider =
       final uri = Uri.parse(
         ref.watch(relayConfigProvider.select((config) => config.baseUrl)),
       );
-      return () => fetchNip11Document(client, uri);
+      // One request at a time per relay connection: a caller that asks while
+      // one is pending (settings during profile discovery) shares it. Any
+      // change of connection status starts fresh, so neither a drop nor a new
+      // connection waits on a request made before it.
+      Future<Object?>? pending;
+      ref.listen(
+        relaySessionProvider.select((session) => session.status),
+        (_, _) => pending = null,
+      );
+      return () {
+        final shared = pending;
+        if (shared != null) return shared;
+        late final Future<Object?> request;
+        request = fetchNip11Document(client, uri).whenComplete(() {
+          if (identical(pending, request)) pending = null;
+        });
+        return pending = request;
+      };
     });

@@ -13,6 +13,45 @@ class AppRouteObserver extends RouteObserver<ModalRoute<dynamic>> {
   NavigatorObserver createNestedObserver() => _NestedAppRouteObserver(this);
 
   final _revealListeners = <ModalRoute<dynamic>, Set<VoidCallback>>{};
+  final _navigationListeners = <VoidCallback>{};
+
+  /// Registers [listener] for every page navigation: a [PageRoute] pushed,
+  /// popped, replaced or removed on any observed navigator, or a Home tab
+  /// change. Dialogs, menus and sheets aren't navigation away.
+  void addNavigationListener(VoidCallback listener) =>
+      _navigationListeners.add(listener);
+
+  void removeNavigationListener(VoidCallback listener) =>
+      _navigationListeners.remove(listener);
+
+  void _notifyPage(Route<dynamic>? route, [Route<dynamic>? other]) {
+    if (route is PageRoute || other is PageRoute) notifyNavigation();
+  }
+
+  /// Reports a navigation that isn't a route change, such as a tab change.
+  void notifyNavigation() {
+    for (final listener in List<VoidCallback>.of(_navigationListeners)) {
+      if (_navigationListeners.contains(listener)) listener();
+    }
+  }
+
+  @override
+  void didPush(Route<dynamic> route, Route<dynamic>? previousRoute) {
+    super.didPush(route, previousRoute);
+    _notifyPage(route);
+  }
+
+  @override
+  void didReplace({Route<dynamic>? newRoute, Route<dynamic>? oldRoute}) {
+    super.didReplace(newRoute: newRoute, oldRoute: oldRoute);
+    _notifyPage(newRoute, oldRoute);
+  }
+
+  @override
+  void didRemove(Route<dynamic> route, Route<dynamic>? previousRoute) {
+    super.didRemove(route, previousRoute);
+    _notifyPage(route);
+  }
 
   /// Registers a layout refresh for the end of a covering route's transition.
   void addRevealListener(ModalRoute<dynamic> route, VoidCallback listener) {
@@ -29,6 +68,7 @@ class AppRouteObserver extends RouteObserver<ModalRoute<dynamic>> {
   @override
   void didPop(Route<dynamic> route, Route<dynamic>? previousRoute) {
     super.didPop(route, previousRoute);
+    _notifyPage(route);
     if (route is! TransitionRoute<dynamic> ||
         previousRoute is! ModalRoute<dynamic>) {
       return;
@@ -65,4 +105,12 @@ class _NestedAppRouteObserver extends NavigatorObserver {
   @override
   void didPop(Route<dynamic> route, Route<dynamic>? previousRoute) =>
       delegate.didPop(route, previousRoute);
+
+  @override
+  void didReplace({Route<dynamic>? newRoute, Route<dynamic>? oldRoute}) =>
+      delegate.didReplace(newRoute: newRoute, oldRoute: oldRoute);
+
+  @override
+  void didRemove(Route<dynamic> route, Route<dynamic>? previousRoute) =>
+      delegate.didRemove(route, previousRoute);
 }

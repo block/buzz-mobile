@@ -148,29 +148,27 @@ class ChannelActions {
     _ensureCommunityValid();
     // One query per kind: stale kind:39000 revisions from before the relay's
     // d_tag backfill can linger and would crowd the roster out of a shared
-    // limit.
-    Future<NostrEvent?> latest(int kind) async {
-      final events = await _session.fetchHistory(
-        NostrFilter(
-          kinds: [kind],
-          tags: {
-            '#d': [channelId],
-          },
-          limit: 1,
-        ),
-      );
-      return events
-          .where((e) => e.kind == kind && e.getTagValue('d') == channelId)
-          .firstOrNull;
-    }
-
+    // limit. The roster read has room for every list the channel has; the
+    // one that counts is picked from them.
+    final metadataRequest = _session.fetchHistory(
+      NostrFilter(
+        kinds: const [39000],
+        tags: {
+          '#d': [channelId],
+        },
+        limit: 1,
+      ),
+    );
+    final rosterRequest = _session.fetchHistory(
+      NostrFilters.channelMembers(channelId),
+    );
     final scope = _ref.read(membershipAuthorityStoreProvider).scope;
-    final metadataRequest = latest(39000);
-    final rosterRequest = latest(39002);
     // Future.wait rethrows the first failure unchanged.
     await Future.wait(eagerError: true, [metadataRequest, rosterRequest]);
-    final metadata = await metadataRequest;
-    final roster = await rosterRequest;
+    final metadata = (await metadataRequest)
+        .where((e) => e.kind == 39000 && e.getTagValue('d') == channelId)
+        .firstOrNull;
+    final roster = pickMemberList(channelId, await rosterRequest);
     _ensureCommunityValid();
     if (metadata == null || roster == null) return null;
     final members = membersFromEvent(roster);
@@ -535,29 +533,62 @@ class ChannelActions {
       throw StateError('No signing identity available');
     }
     var confirmed = false;
+    // The channel's newest list as far as the last attempt saw, when it left
+    // the user out. Later `#p` reads start at its time and keep only lists
+    // that beat it by NIP-01, so it isn't downloaded again and a tie is still
+    // settled the same way. A handoff to `none` grants nothing, and the
+    // relay's next list is dated at least a second after it (NIP-MA).
+    NostrEvent? winner;
+    final budget = TagBudget(slice: rosterSlice, pause: rosterPause);
     for (final delay in _joinConfirmationDelays) {
       if (delay > Duration.zero) await Future<void>.delayed(delay);
       _ensureCommunityValid();
-      final List<NostrEvent> rosters;
       try {
-        rosters = await _session.queryRelay([
-          NostrFilter(
-            kinds: const [39002],
-            tags: {
-              '#d': [channelId],
-              '#p': [pubkey],
+        final last = winner;
+        final named = [
+          for (final list in await _session.queryRelay([
+            NostrFilter(
+              kinds: const [39002],
+              tags: {
+                '#d': [channelId],
+                '#p': [pubkey],
+              },
+              limit: 1,
+              since: last == null
+                  ? null
+                  : last.membershipAuthority == 'none'
+                  ? last.createdAt + 1
+                  : last.createdAt,
+              extensions: const {'consistency': 'strong'},
+            ),
+          ]))
+            if (last == null || isNewerMemberList(list, last)) list,
+        ];
+        // The same check as the channel list.
+        final checks = await checkMembership(
+          named,
+          pubkey,
+          fetchNewest: (since) => readNewestMemberLists(
+            since.keys,
+            (filters) {
+              _ensureCommunityValid();
+              return _session.queryRelay(filters);
             },
-            limit: 1,
-            extensions: const {'consistency': 'strong'},
+            strong: true,
+            since: since,
           ),
-        ]);
+          budget: budget,
+        );
+        final check = checks[channelId];
+        confirmed = check?.membership == Membership.joined;
+        if (check != null && check.membership == Membership.removed) {
+          winner = check.winner;
+        }
       } catch (error) {
         debugPrint('Join confirmation read failed: $error');
         throw const ChannelJoinUnconfirmed();
       }
-      confirmed = rosters.any(
-        (event) => event.kind == 39002 && event.getTagValue('d') == channelId,
-      );
+      _ensureCommunityValid();
       if (confirmed) break;
     }
     if (!confirmed) throw const ChannelJoinUnconfirmed();

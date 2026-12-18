@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:buzz/features/channels/channel.dart';
 import 'package:buzz/features/channels/channel_detail_page.dart';
+import 'package:buzz/features/channels/channel_link_navigation.dart';
 import 'package:buzz/features/channels/channel_messages_provider.dart';
 import 'package:buzz/features/channels/channels_provider.dart';
 import 'package:buzz/features/channels/deep_link_dispatcher.dart';
@@ -271,6 +272,391 @@ void main() {
     };
     expect(latestRead, {secondDm});
     expect(find.text('Conversation not found here'), findsNothing);
+  });
+
+  testWidgets('keeps a link to a private channel whose membership check '
+      'failed until the retried list opens it', (tester) async {
+    const target = '66666666-6666-4666-8666-666666666666';
+    SharedPreferences.setMockInitialValues({});
+    final prefs = await SharedPreferences.getInstance();
+    final relay = FakeRelay();
+    final links = StreamController<Uri>();
+    PendingDeepLinkNotifier.debugUriStreamOverride = links.stream;
+    addTearDown(() async {
+      PendingDeepLinkNotifier.debugUriStreamOverride = null;
+      await links.close();
+    });
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          ...relay.overrides,
+          savedPrefsProvider.overrideWithValue(prefs),
+        ],
+        child: MaterialApp(
+          home: DeepLinkDispatcher(
+            destinationBuilder: (channel, link) =>
+                _CapturedDestination(channel: channel, link: link),
+            child: const Scaffold(body: SizedBox()),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // Since the list was read, a handoff names the viewer in a private
+    // channel, and its notification arrives. Checking whether a newer list
+    // replaced the handoff fails for the link's read and the first retry.
+    bool newestRead(Map<String, dynamic> filter) =>
+        filter.containsKey('#d') &&
+        !filter.containsKey('#p') &&
+        ((filter['kinds'] as List?)?.contains(39002) ?? false);
+    relay
+      ..seed([
+        relay.sign(
+          kind: 39002,
+          author: nostr.Keys.generate(),
+          createdAt: 1700000001,
+          tags: [
+            ['d', target],
+            ['membership_authority', 'b' * 64],
+            ['p', relay.pubkey, '', 'member'],
+          ],
+        ),
+        relay.sign(
+          kind: 39000,
+          createdAt: 1700000002,
+          tags: [
+            ['d', target],
+            ['name', 'secret'],
+            ['t', 'stream'],
+            ['private'],
+          ],
+        ),
+      ])
+      ..failQuery(newestRead)
+      ..failQuery(newestRead);
+    links.add(Uri.parse('buzz://channel/$target'));
+    await tester.pumpAndSettle();
+
+    expect(find.byType(_CapturedDestination), findsNothing);
+    expect(find.text('Conversation not found here'), findsNothing);
+
+    // The list read's retries check it, and the link opens with no new tap.
+    for (var i = 0; i < 30; i++) {
+      await tester.pump(const Duration(seconds: 1));
+    }
+    await tester.pumpAndSettle();
+
+    final opened = tester.widget<_CapturedDestination>(
+      find.byType(_CapturedDestination).last,
+    );
+    expect(opened.channel.id, target);
+    expect(find.text('Conversation not found here'), findsNothing);
+  });
+
+  for (final joinedWithoutRow in [false, true]) {
+    final what = joinedWithoutRow
+        ? 'joined before its row can be read'
+        : 'whose membership check failed';
+    testWidgets('a tap on a channel $what offers a retry instead of reporting '
+        'it gone or queueing it', (tester) async {
+      const target = '77777777-7777-4777-8777-777777777777';
+      SharedPreferences.setMockInitialValues({});
+      final prefs = await SharedPreferences.getInstance();
+      final relay = FakeRelay();
+      relay.seed([
+        relay.sign(
+          kind: 39002,
+          author: nostr.Keys.generate(),
+          createdAt: 1700000001,
+          tags: [
+            ['d', target],
+            if (!joinedWithoutRow) ['membership_authority', 'b' * 64],
+            ['p', relay.pubkey, '', 'member'],
+          ],
+        ),
+        if (!joinedWithoutRow)
+          relay.sign(
+            kind: 39000,
+            createdAt: 1700000002,
+            tags: [
+              ['d', target],
+              ['name', 'secret'],
+              ['t', 'stream'],
+              ['private'],
+            ],
+          ),
+      ]);
+      if (!joinedWithoutRow) {
+        relay.failQuery(
+          (filter) =>
+              filter.containsKey('#d') &&
+              !filter.containsKey('#p') &&
+              ((filter['kinds'] as List?)?.contains(39002) ?? false),
+        );
+      }
+      final opened = <Channel?>[];
+      late ProviderContainer container;
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            ...relay.overrides,
+            savedPrefsProvider.overrideWithValue(prefs),
+          ],
+          child: MaterialApp(
+            home: Scaffold(
+              body: Consumer(
+                builder: (context, ref, _) {
+                  container = ProviderScope.containerOf(context);
+                  ref.watch(channelsProvider);
+                  return TextButton(
+                    onPressed: () async => opened.add(
+                      await resolveChannelToOpen(context, ref, target),
+                    ),
+                    child: const Text('link'),
+                  );
+                },
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('link'));
+      await tester.pumpAndSettle();
+
+      expect(opened, [null]);
+      expect(find.text('Conversation not found here'), findsNothing);
+      expect(find.text('Could not open the conversation'), findsOneWidget);
+      expect(container.read(pendingDeepLinkProvider), isNull);
+    });
+  }
+
+  testWidgets('a link to a channel joined before its row can be read waits '
+      'for the list read\'s own retry, then opens', (tester) async {
+    const target = '99999999-9999-4999-8999-999999999999';
+    SharedPreferences.setMockInitialValues({});
+    final prefs = await SharedPreferences.getInstance();
+    final relay = FakeRelay();
+    final links = StreamController<Uri>();
+    PendingDeepLinkNotifier.debugUriStreamOverride = links.stream;
+    addTearDown(() async {
+      PendingDeepLinkNotifier.debugUriStreamOverride = null;
+      await links.close();
+    });
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          ...relay.overrides,
+          savedPrefsProvider.overrideWithValue(prefs),
+        ],
+        child: MaterialApp(
+          home: DeepLinkDispatcher(
+            destinationBuilder: (channel, link) =>
+                _CapturedDestination(channel: channel, link: link),
+            child: const Scaffold(body: SizedBox()),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // The viewer was added; their member list is readable, the channel's
+    // kind:39000 isn't yet.
+    relay.seed([
+      relay.sign(
+        kind: 39002,
+        author: nostr.Keys.generate(),
+        createdAt: 1700000001,
+        tags: [
+          ['d', target],
+          ['p', relay.pubkey, '', 'member'],
+        ],
+      ),
+    ]);
+    links.add(Uri.parse('buzz://channel/$target'));
+    await tester.pumpAndSettle();
+    expect(find.text('Opening conversation…'), findsOneWidget);
+    expect(find.byType(_CapturedDestination), findsNothing);
+    expect(find.text('Conversation not found here'), findsNothing);
+
+    // The row becomes readable; nothing else happens but the list's backoff.
+    relay.seed([
+      relay.sign(
+        kind: 39000,
+        createdAt: 1700000002,
+        tags: [
+          ['d', target],
+          ['name', 'secret'],
+          ['t', 'stream'],
+          ['private'],
+        ],
+      ),
+    ]);
+    for (var i = 0; i < 10; i++) {
+      await tester.pump(const Duration(seconds: 1));
+    }
+    await tester.pumpAndSettle();
+
+    expect(
+      tester
+          .widget<_CapturedDestination>(find.byType(_CapturedDestination).last)
+          .channel
+          .id,
+      target,
+    );
+    expect(find.text('Opening conversation…'), findsNothing);
+  });
+
+  Future<(FakeRelay, StreamController<Uri>, ProviderContainer)> pumpRelayApp(
+    WidgetTester tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({});
+    final prefs = await SharedPreferences.getInstance();
+    final relay = FakeRelay();
+    final links = StreamController<Uri>();
+    PendingDeepLinkNotifier.debugUriStreamOverride = links.stream;
+    addTearDown(() async {
+      PendingDeepLinkNotifier.debugUriStreamOverride = null;
+      await links.close();
+    });
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          ...relay.overrides,
+          savedPrefsProvider.overrideWithValue(prefs),
+        ],
+        child: MaterialApp(
+          home: DeepLinkDispatcher(
+            destinationBuilder: (channel, link) =>
+                _CapturedDestination(channel: channel, link: link),
+            child: const Scaffold(body: SizedBox()),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final container = ProviderScope.containerOf(
+      tester.element(find.byType(DeepLinkDispatcher)),
+    );
+    return (relay, links, container);
+  }
+
+  testWidgets('cancelling waits for a channel whose check keeps failing '
+      'leaves none registered', (tester) async {
+    const target = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+    final (relay, links, container) = await pumpRelayApp(tester);
+    final notifier = container.read(channelsProvider.notifier);
+    relay.seed([
+      relay.sign(
+        kind: 39002,
+        author: nostr.Keys.generate(),
+        createdAt: 1700000001,
+        tags: [
+          ['d', target],
+          ['membership_authority', 'b' * 64],
+          ['p', relay.pubkey, '', 'member'],
+        ],
+      ),
+    ]);
+    for (var i = 0; i < 40; i++) {
+      relay.failQuery(
+        (filter) =>
+            filter.containsKey('#d') &&
+            !filter.containsKey('#p') &&
+            ((filter['kinds'] as List?)?.contains(39002) ?? false),
+      );
+    }
+
+    for (var attempt = 0; attempt < 3; attempt++) {
+      links.add(Uri.parse('buzz://channel/$target'));
+      await tester.pumpAndSettle();
+      expect(find.text('Opening conversation…'), findsOneWidget);
+      expect(notifier.debugMembershipWaitCount, 1);
+
+      await tester.tap(find.text('Cancel'));
+      await tester.pumpAndSettle();
+      expect(find.text('Opening conversation…'), findsNothing);
+      expect(notifier.debugMembershipWaitCount, 0);
+    }
+  });
+
+  testWidgets('a channel joined with no readable row gets one extra list '
+      'read, then settles and retries no more', (tester) async {
+    const target = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+    final (relay, _, container) = await pumpRelayApp(tester);
+    final notifier = container.read(channelsProvider.notifier);
+    relay.seed([
+      relay.sign(
+        kind: 39002,
+        author: nostr.Keys.generate(),
+        createdAt: 1700000001,
+        tags: [
+          ['d', target],
+          ['p', relay.pubkey, '', 'member'],
+        ],
+      ),
+    ]);
+    int memberListReads() => relay.queries
+        .expand((filters) => filters)
+        .where(
+          (f) =>
+              f.containsKey('#p') &&
+              !f.containsKey('until') &&
+              ((f['kinds'] as List?)?.contains(39002) ?? false),
+        )
+        .length;
+
+    await notifier.refresh();
+    await tester.pumpAndSettle();
+    expect(notifier.membershipOf(target), Membership.unconfirmed);
+    final settled = notifier.settledMembership(target).future;
+    final before = memberListReads();
+
+    for (var i = 0; i < 20; i++) {
+      await tester.pump(const Duration(seconds: 1));
+    }
+    await tester.pumpAndSettle();
+    expect(memberListReads(), before + 1, reason: 'exactly one retry');
+    expect(await settled, Membership.joined);
+
+    for (var i = 0; i < 600; i += 10) {
+      await tester.pump(const Duration(seconds: 10));
+    }
+    expect(memberListReads(), before + 1, reason: 'no further retries');
+  });
+
+  testWidgets('a link to a channel joined whose row never arrives ends, after '
+      'the one retry, in a retryable failure', (tester) async {
+    const target = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+    final (relay, links, _) = await pumpRelayApp(tester);
+    relay.seed([
+      relay.sign(
+        kind: 39002,
+        author: nostr.Keys.generate(),
+        createdAt: 1700000001,
+        tags: [
+          ['d', target],
+          ['p', relay.pubkey, '', 'member'],
+        ],
+      ),
+    ]);
+    links.add(Uri.parse('buzz://channel/$target'));
+    await tester.pumpAndSettle();
+    expect(find.text('Opening conversation…'), findsOneWidget);
+
+    // Pump until the one retry answers; the failure shows for a few seconds.
+    for (var i = 0; i < 40; i++) {
+      await tester.pump(const Duration(milliseconds: 500));
+      if (find.text('Opening conversation…').evaluate().isEmpty) break;
+    }
+    await tester.pump();
+
+    expect(find.text('Opening conversation…'), findsNothing);
+    expect(find.text('Could not open the conversation'), findsOneWidget);
+    expect(find.text('Conversation not found here'), findsNothing);
+    expect(find.byType(_CapturedDestination), findsNothing);
   });
 
   for (final visibility in ['open', 'private']) {

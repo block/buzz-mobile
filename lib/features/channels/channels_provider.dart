@@ -46,6 +46,7 @@ part 'channel_member_snapshots.dart';
 part 'channels_provider_lifecycle.dart';
 part 'channel_list_changes.dart';
 part 'channels_provider_joins.dart';
+part 'channel_membership_waits.dart';
 part 'channel_thread_follows.dart';
 part 'channel_latest_activity.dart';
 part 'channel_quiet_agents.dart';
@@ -60,7 +61,8 @@ const _authoredRootIdsPrefix = 'buzz-thread-authored.v1';
 
 /// Loads the user's channel list from the relay over WebSocket.
 ///
-/// Membership loading resolves kind:39002 events tagged `#p:<my-pubkey>`,
+/// Membership loading resolves kind:39002 events tagged `#p:<my-pubkey>`
+/// (the list that counts for each channel, see [pickMemberLists]),
 /// then fetches kind:39000 metadata for those channel ids.
 ///
 /// The paginated kind:39000 directory is fetched separately when Browse
@@ -96,6 +98,23 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
   final Set<String> _terminallyClosedLiveChunks = {};
   // This client's own confirmed joins and removals that replicas may lag.
   final Set<String> _confirmedJoins = {}, _confirmedRemovals = {};
+
+  /// Per channel, the `#p` member list a check found a newer list replaces.
+  final Map<String, String> _replacedMemberLists = {};
+
+  /// The last pass's membership per channel, and the published list's.
+  final Map<String, Membership> _memberOutcomes = {};
+  Map<String, Membership> _publishedOutcomes = const {};
+
+  /// Joined, removed, unconfirmed (retried) or null (not named) for [channelId].
+  Membership? membershipOf(String channelId) => _publishedOutcomes[channelId];
+
+  /// Waits until the published list settles [channelId]'s membership.
+  MembershipWait settledMembership(String channelId) =>
+      _awaitMembership(channelId);
+
+  /// Channels the last membership read kept joined without confirming.
+  final Set<String> _unconfirmedMemberships = {};
   // Refused for good, so left alone until the next connection.
   final Set<String> _refusedLiveChunks = {};
   String? _subscriptionRelayBaseUrl;
@@ -283,6 +302,7 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
         _restoreSnapshot(pubkey, relayBaseUrl);
     if (snapshot != null) _hasCachedSnapshot = true;
     listenSelf((_, next) {
+      _settleMembershipWaits();
       final listed = next.value;
       if (listed == null || !ref.exists(_openedAheadProvider)) return;
       ref.read(_openedAheadProvider.notifier).dropListed(listed);
@@ -427,10 +447,9 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
 
     // Step 1: find the channels I'm a member of via kind:39002.
     final memberships = await _readMemberships(fence, session, myPk);
-    final memberChannelIds = memberships
-        .map((e) => e.getTagValue('d'))
-        .whereType<String>()
-        .toSet();
+    final memberChannelIds =
+        memberships.map((e) => e.getTagValue('d')).whereType<String>().toSet()
+          ..addAll(_unconfirmedMemberships);
 
     // Step 2: everything below the membership list depends only on it, so
     // send those reads together instead of one round trip after another. A
@@ -558,6 +577,7 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
     }());
     // Name resolution may return without a fenced read; check before writing.
     fence.ensureCurrent();
+    _keepUnconfirmedRosters(rosters);
     _memberSnapshotsByChannelId = Map.unmodifiable(rosters.members);
     _hasAuthoritativeMemberships = true;
     // Without the hidden-DM response, keep the DMs hidden before. The read is
@@ -585,6 +605,7 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
       channels.add(channel);
     }
 
+    _keepUnconfirmedRows(channels);
     for (var i = 0; i < channels.length; i++) {
       final count = rosters.memberCounts[channels[i].id];
       if (count != null) {
@@ -697,8 +718,13 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
     _needsSnapshotRevalidation =
         latestEvents == null ||
         (!fetchLastMessage && _needsSnapshotRevalidation);
-    if (latestEvents == null) _listReadRetry.schedule(_readListIfChanged);
-    if (hiddenDmIds != null) {
+    final unchecked = _publishMemberships(dedupedMetas.keys);
+    if (latestEvents == null || unchecked) {
+      _listReadRetry.schedule(_readListIfChanged);
+    }
+    // A membership read that left a channel unchecked kept its previous state
+    // and is incomplete, like a missing hidden-DM answer: retried.
+    if (hiddenDmIds != null && !unchecked) {
       _channelListChangesRead = max(_channelListChangesRead, listChanges);
     } else {
       _channelListChanges++;
