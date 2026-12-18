@@ -4799,6 +4799,17 @@ void main() {
     );
     final apply = find.byKey(const ValueKey('duo-toolbar-Apply filters'));
     final sort = find.byKey(const ValueKey('activity-choice-Chronological'));
+    expect(apply, findsNothing);
+    await tester.tap(sort);
+    await tester.pumpAndSettle();
+    expect(apply, findsOneWidget);
+    await tester.tap(
+      find.byKey(const ValueKey('activity-choice-Unread first')),
+    );
+    await tester.pumpAndSettle();
+    expect(apply, findsNothing);
+    await tester.tap(sort);
+    await tester.pumpAndSettle();
     for (final (left, consumed) in [
       (false, false),
       (false, true),
@@ -4905,6 +4916,7 @@ void main() {
       ),
       findsOneWidget,
     );
+    expect(find.byTooltip('Apply filters'), findsNothing);
     for (final label in ['Chronological', 'Mentions', 'Agents']) {
       await tester.ensureVisible(choice(label));
       await tester.pumpAndSettle();
@@ -4919,6 +4931,7 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('Activity filters'));
     await tester.pumpAndSettle();
+    expect(find.byTooltip('Apply filters'), findsNothing);
     for (final label in ['Chronological', 'Mentions', 'Agents']) {
       expect(tester.widget<ListTile>(choice(label)).trailing, isNotNull);
     }

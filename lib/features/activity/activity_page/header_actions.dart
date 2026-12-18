@@ -140,7 +140,7 @@ Future<T?> showInboxSheet<T>({
   required BuildContext context,
   required String title,
   required WidgetBuilder builder,
-  ({String label, T result})? confirmation,
+  SheetConfirmation<T>? confirmation,
   bool useMediumDetent = false,
 }) async {
   final presenting = defaultTargetPlatform == TargetPlatform.iOS
@@ -253,7 +253,15 @@ Future<void> showActivityFilters(
   final pendingView = ValueNotifier(view.value);
   try {
     final apply = await showInboxSheet<bool>(
-      confirmation: (label: 'Apply filters', result: true),
+      confirmation: (
+        label: 'Apply filters',
+        result: true,
+        changes: Listenable.merge([pendingType, pendingSender, pendingView]),
+        visible: () =>
+            pendingType.value != type.value ||
+            pendingSender.value != sender.value ||
+            pendingView.value != view.value,
+      ),
       context: context,
       title: 'Activity filters',
       useMediumDetent: coverRail,
@@ -295,43 +303,36 @@ Future<void> showActivityFilters(
             Grid.gutter,
             Grid.xs,
           ),
-          child: ListenableBuilder(
-            listenable: Listenable.merge([
-              pendingType,
-              pendingSender,
-              pendingView,
-            ]),
-            builder: (_, _) => Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                if (pendingType.value != InboxFilter.reminders &&
-                    pendingType.value != InboxFilter.drafts) ...[
-                  choices(
-                    'Sort by',
-                    views,
-                    pendingView.value,
-                    (value) => pendingView.value = value,
-                  ),
-                  const SizedBox(height: Grid.sm),
-                ],
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (pendingType.value != InboxFilter.reminders &&
+                  pendingType.value != InboxFilter.drafts) ...[
                 choices(
-                  'What to show',
-                  _activityTypeOptions,
-                  pendingType.value,
-                  (value) => pendingType.value = value,
+                  'Sort by',
+                  views,
+                  pendingView.value,
+                  (value) => pendingView.value = value,
                 ),
-                if (pendingType.value != InboxFilter.reminders &&
-                    pendingType.value != InboxFilter.drafts) ...[
-                  const SizedBox(height: Grid.sm),
-                  choices(
-                    'From',
-                    _senderOptions,
-                    pendingSender.value,
-                    (value) => pendingSender.value = value,
-                  ),
-                ],
+                const SizedBox(height: Grid.sm),
               ],
-            ),
+              choices(
+                'What to show',
+                _activityTypeOptions,
+                pendingType.value,
+                (value) => pendingType.value = value,
+              ),
+              if (pendingType.value != InboxFilter.reminders &&
+                  pendingType.value != InboxFilter.drafts) ...[
+                const SizedBox(height: Grid.sm),
+                choices(
+                  'From',
+                  _senderOptions,
+                  pendingSender.value,
+                  (value) => pendingSender.value = value,
+                ),
+              ],
+            ],
           ),
         );
       },

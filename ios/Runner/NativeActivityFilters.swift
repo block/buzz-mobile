@@ -5,6 +5,7 @@ import UIKit
 final class NativeActivityFilters: UITableViewController, UIAdaptivePresentationControllerDelegate {
   private var reply: FlutterResult?
   private var containerBackgroundColor: UIColor = .secondarySystemGroupedBackground
+  private var initialSelection = [String]()
   private var selected = [String]()
   private var rows = [[[String: String]]]()
 
@@ -27,6 +28,7 @@ final class NativeActivityFilters: UITableViewController, UIAdaptivePresentation
       sheet.containerBackgroundColor = UIColor(argb: container.uint32Value)
       sheet.rows = [views, types, senders]
       sheet.selected = [view, type, sender]
+      sheet.initialSelection = sheet.selected
       sheet.reply = result
       let nav = UINavigationController(rootViewController: sheet)
       nav.modalPresentationStyle = .formSheet
@@ -57,9 +59,18 @@ final class NativeActivityFilters: UITableViewController, UIAdaptivePresentation
     title = "Activity filters"
     navigationItem.leftBarButtonItem = UIBarButtonItem(
       barButtonSystemItem: .close, target: self, action: #selector(close))
-    navigationItem.rightBarButtonItem = UIBarButtonItem(
-      image: UIImage(systemName: "checkmark"), style: .done, target: self, action: #selector(applyFilters))
-    navigationItem.rightBarButtonItem?.accessibilityLabel = "Apply filters"
+    let style: UIBarButtonItem.Style
+    if #available(iOS 26.0, *) {
+      style = .prominent
+    } else {
+      style = .done
+    }
+    let apply = UIBarButtonItem(
+      image: UIImage(systemName: "checkmark"), style: style, target: self, action: #selector(applyFilters))
+    apply.tintColor = .label
+    apply.accessibilityLabel = "Apply filters"
+    apply.isHidden = true
+    navigationItem.rightBarButtonItem = apply
     NativeSheetRail.configureActions(navigationItem)
     tableView.rowHeight = UITableView.automaticDimension
     tableView.estimatedRowHeight = 52
@@ -115,6 +126,7 @@ final class NativeActivityFilters: UITableViewController, UIAdaptivePresentation
     let section = sections[indexPath.section].rawValue
     guard let id = rows[section][indexPath.row]["id"] else { return }
     selected[section] = id
+    navigationItem.rightBarButtonItem?.isHidden = selected == initialSelection
     tableView.reloadData()
   }
 

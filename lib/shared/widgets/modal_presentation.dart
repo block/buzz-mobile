@@ -25,6 +25,13 @@ const buzzModalAnimationStyle = AnimationStyle(
   reverseDuration: Duration(milliseconds: 220),
 );
 
+typedef SheetConfirmation<T> = ({
+  String label,
+  T result,
+  Listenable changes,
+  bool Function() visible,
+});
+
 /// Shows a bottom sheet with Buzz's shared motion and sheet chrome.
 ///
 /// Sheets include the shared close control by default. On iOS, the surface
@@ -59,7 +66,7 @@ Future<T?> showBuzzModalBottomSheet<T>({
   bool isDismissible = true,
   bool enableDrag = true,
   bool? showDragHandle,
-  ({String label, T result})? confirmation,
+  SheetConfirmation<T>? confirmation,
   bool showCloseButton = true,
   bool showRailCloseButton = false,
   bool useSafeArea = false,
@@ -100,7 +107,7 @@ Future<T?> showBuzzModalBottomSheet<T>({
         : DuoToolbarScope.maybeOf(sheetContext)?.strip ??
               FoldGeometry.of(sheetContext).strip;
     final fullWidth = strip != null && useDuoFullWidth;
-    final confirm = confirmation == null
+    final confirm = confirmation == null || !confirmation.visible()
         ? null
         : IosNavigationAction(
             label: confirmation.label,
@@ -238,13 +245,20 @@ Future<T?> showBuzzModalBottomSheet<T>({
     );
   }
 
+  Widget sheetBuilder(BuildContext context) => confirmation == null
+      ? buildSheet(context)
+      : ListenableBuilder(
+          listenable: confirmation.changes,
+          builder: (context, _) => buildSheet(context),
+        );
+
   Future<T?> flutterSheet() {
     if (isIos && nativeIosBarrier) {
       final navigator = Navigator.of(context, rootNavigator: !localProfile);
       final localizations = MaterialLocalizations.of(context);
       return navigator.push(
         _NativeBarrierSheetRoute<T>(
-          builder: buildSheet,
+          builder: sheetBuilder,
           capturedThemes: InheritedTheme.capture(
             from: context,
             to: navigator.context,
@@ -268,7 +282,7 @@ Future<T?> showBuzzModalBottomSheet<T>({
     }
     return showModalBottomSheet<T>(
       context: context,
-      builder: buildSheet,
+      builder: sheetBuilder,
       backgroundColor: isIos || title != null
           ? Colors.transparent
           : surfaceColor,
