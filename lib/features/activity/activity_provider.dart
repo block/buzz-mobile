@@ -16,6 +16,7 @@ import 'dm_resurface.dart';
 import '../../shared/activity/feed_item.dart';
 import 'inbox_item.dart';
 
+part 'activity_provider/activity_reads.dart';
 part 'activity_provider/inbox_projection.dart';
 
 typedef DmResurfaceAction = Future<String> Function(List<String> pubkeys);
@@ -63,8 +64,11 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
   /// the list, so a websocket read can still show how far it read.
   final _fellOff = Expando<List<FeedItem>>();
 
-  /// For each partial feed, how many rows main would show in each category.
-  final _mainCounts = Expando<Map<String, int>>();
+  /// For each partial feed, the rows main would show in each category, as
+  /// main orders them, up to its source's limit (main can show more where a
+  /// second source adds to a category). Only their ids and times are kept:
+  /// a row shows only while it is still on screen.
+  final _mainRows = Expando<Map<String, List<_Cursor>>>();
 
   /// The category main keeps when each source fails, by filter index.
   static const _sourceCategories = [
@@ -724,13 +728,14 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
 
   /// [next], with the rows [shown] still has on screen that a source which
   /// failed in [next] would still return. Main's rule decides first: a failed
-  /// source's category keeps the rows shown past its failed page's cursor, up
-  /// to main's count ([_mainCounts]). Proof corrects it both ways, and rows
-  /// past a page's limit are live: a main row is gone when a read that
-  /// returns it surely read past it ([_Reads.sure]); another is kept when a
-  /// failed source returns it and no read that returns it could have read
-  /// that far ([_Reads.far]). A failed source keeps no more rows than its
-  /// limit, counting [next]'s; a deleted row fills no place. It is incomplete.
+  /// source's category keeps the rows main would keep past its failed page's
+  /// cursor ([_mainRows]), those still on screen. Proof corrects it both
+  /// ways, and rows past a page's limit are live: a main row is gone when a
+  /// read that returns it surely read past it ([_Reads.sure]); another is
+  /// kept when a failed source returns it and no read that returns it could
+  /// have read that far ([_Reads.far]). A failed source keeps no more rows
+  /// than its limit, counting [next]'s; a deleted row fills no place. It is
+  /// incomplete.
   HomeFeedResponse _keepFailed(HomeFeedResponse shown, HomeFeedResponse next) {
     final reads = _reads[next];
     if (next.complete || reads == null) return next;
@@ -743,23 +748,38 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
         !(cursor?.precedes(item.createdAt, item.id) ?? false) &&
         !(reads.pastLimit[source]?.contains(item.id) ?? false);
     final mainIds = <String>{};
-    final counts = <String, int>{};
+    final mainRows = <String, List<_Cursor>>{};
     for (final (source, category) in _sourceCategories.indexed) {
-      bool ofCategory(FeedItem item) => item.category == category;
-      final loaded = counts[category] = next.all.where(ofCategory).length;
-      if (!reads.failed.containsKey(source)) continue;
+      List<_Cursor> rowsOf(HomeFeedResponse feed) => [
+        for (final item in feed.all)
+          if (item.category == category)
+            (createdAt: item.createdAt, id: item.id),
+      ]..sort(_cursorOrder);
+      final loaded = rowsOf(next);
+      // A feed without DM channels reads no DMs.
+      final limit = source < reads.filters.length
+          ? reads.filters[source].limit
+          : loaded.length;
+      if (!reads.failed.containsKey(source)) {
+        mainRows[category] = loaded.take(limit).toList();
+        continue;
+      }
+      // Main keeps what its read loaded, then the rows it showed before past
+      // the failed page's cursor, no more than the larger of the two.
       final cursor = reads.failed[source];
-      final before = [...shown.all.where(ofCategory)]..sort(_feedOrder);
-      final eligible = [
-        for (final item in before)
-          if (!loadedIds.contains(item.id) &&
-              (cursor?.precedes(item.createdAt, item.id) ?? true))
-            item.id,
-      ];
-      final had = _mainCounts[shown]?[category] ?? before.length;
-      final room = (had - loaded).clamp(0, eligible.length);
-      mainIds.addAll(eligible.take(room));
-      counts[category] = loaded + room;
+      final before = _mainRows[shown]?[category] ?? rowsOf(shown);
+      final kept = [
+        ...loaded,
+        for (final row in before)
+          if (!loadedIds.contains(row.id) &&
+              (cursor?.precedes(row.createdAt, row.id) ?? true))
+            row,
+      ].take(before.length > loaded.length ? before.length : loaded.length);
+      mainRows[category] = ([...kept]..sort(_cursorOrder)).take(limit).toList();
+      mainIds.addAll([
+        for (final row in mainRows[category]!)
+          if (!loadedIds.contains(row.id)) row.id,
+      ]);
     }
     bool failedSupplies(FeedItem item) =>
         reads.failed.keys.any((source) => supplies(source, item));
@@ -805,7 +825,7 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
       complete: false,
     );
     _reads[kept] = reads;
-    _mainCounts[kept] = counts;
+    _mainRows[kept] = mainRows;
     final gone = {
       for (final item in [...shown.all, ...?_fellOff[shown]])
         if (!kept.all.any((row) => row.id == item.id)) item.id: item,
@@ -827,6 +847,12 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
 
   /// Newest first, ties by ascending id, as the relay pages.
   static int _feedOrder(FeedItem a, FeedItem b) {
+    final time = b.createdAt.compareTo(a.createdAt);
+    return time != 0 ? time : a.id.compareTo(b.id);
+  }
+
+  /// [_feedOrder] for rows kept by id and time.
+  static int _cursorOrder(_Cursor a, _Cursor b) {
     final time = b.createdAt.compareTo(a.createdAt);
     return time != 0 ? time : a.id.compareTo(b.id);
   }
@@ -1147,21 +1173,6 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
   }
 }
 
-/// A relay history cursor: a page ends at this event (`until`, `before_id`).
-typedef _Cursor = ({int createdAt, String id});
-
-/// How a feed's sources read, by filter index: those that failed, from the
-/// cursor of the failed page (null for a first); how far each surely read,
-/// to its oldest sure row; how far each could have read, to the last row of
-/// a full sure page (null for its end); rows past its limit; the filters.
-typedef _Reads = ({
-  Map<int, _Cursor?> failed,
-  Map<int, _Cursor> sure,
-  Map<int, _Cursor?> far,
-  Map<int, Set<String>> pastLimit,
-  List<NostrFilter> filters,
-});
-
 /// A history read's events, the filters it failed for, and each filter's own
 /// events over the websocket fallback (null over HTTP's one batch).
 typedef _Fetched = ({
@@ -1169,14 +1180,6 @@ typedef _Fetched = ({
   Set<int> failed,
   List<List<NostrEvent>>? reads,
 });
-
-extension on _Cursor {
-  /// Whether this cursor comes before the event created [at] with [eventId]
-  /// in relay order (newest first, ties by ascending id), so that event lies
-  /// past what a page ending here read.
-  bool precedes(int at, String eventId) =>
-      at < createdAt || (at == createdAt && eventId.compareTo(id) > 0);
-}
 
 /// A generation-owned, in-flight hidden-DM resurface attempt. `generation` ties
 /// the entry to the subscription that started it so a follower on a rebuilt
