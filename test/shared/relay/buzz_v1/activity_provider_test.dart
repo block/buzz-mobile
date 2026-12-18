@@ -49,7 +49,7 @@ bool Function()? discoveryCanSend;
 
 late _Members _members;
 final other = nostr.Keys.generate();
-ProviderContainer start({bool enabled = true}) {
+ProviderContainer start({bool enabled = true, HostedRelayAuth? auth}) {
   BuzzV1ActivitySwitch.debugEnabledOverride = enabled;
   final container = ProviderContainer(
     overrides: [
@@ -89,6 +89,15 @@ ProviderContainer start({bool enabled = true}) {
         if (failNextTransport) {
           failNextTransport = false;
           throw StateError('no transport');
+        }
+        if (auth != null) {
+          return HostedRelayHttpClient(
+            auth,
+            RelayConfig(baseUrl: 'https://relay.example.org', nsec: _keys.nsec),
+            inner: relay.client,
+            canSend: canSend,
+            canPost: canPost,
+          );
         }
         return relay.client;
       }),
@@ -151,6 +160,38 @@ void main() {
     expect(transports, 0);
     expect(relay.requests, isEmpty);
     expect(saved, isEmpty);
+  });
+
+  test('a mark that times out during sign-in cannot overtake a carry', () {
+    fakeAsync((async) {
+      final auth = _DelayedAuth();
+      addTearDown(() {
+        auth.dispose();
+        auth.account.dispose();
+      });
+      final container = start(auth: auth);
+      settled.set(true);
+      async.flushMicrotasks();
+      final activity = container.read(buzzV1ActivityProvider.notifier);
+      final held = auth.hold = Completer<void>();
+      activity.sendReadState([ReadIntent.markThrough('general', hex('1'))]);
+      async.flushMicrotasks();
+      expect(auth.waiting, isTrue);
+      activity.sendReadState([const ReadIntent.carryUnread('random')]);
+      async.elapse(const Duration(seconds: 16));
+      auth.hold = null;
+      held.complete();
+      async.elapse(const Duration(minutes: 1));
+      expect(
+        [
+          for (final r in relay.requests)
+            if (r.method == 'POST')
+              for (final intent in jsonDecode(r.body)['intents'])
+                intent['type'],
+        ],
+        ['carry_unread', 'mark_through'],
+      );
+    });
   });
 
   test('a write waiting on sign-in rechecks the snapshot gate', () async {
@@ -931,4 +972,25 @@ class _Members extends CommunityListNotifier {
         ),
   ]);
   void leave() => state = const AsyncData([]);
+}
+
+class _DelayedAuth extends HostedRelayAuth {
+  _DelayedAuth() : super(BuilderlabAccountClient());
+  Completer<void>? hold;
+  bool waiting = false;
+
+  @override
+  bool protects(RelayConfig config) => true;
+
+  @override
+  Future<Map<String, String>> headers(
+    RelayConfig config, {
+    bool Function()? isCurrentSocket,
+    bool background = false,
+    bool fresh = false,
+  }) async {
+    waiting = hold != null;
+    await hold?.future;
+    return {};
+  }
 }

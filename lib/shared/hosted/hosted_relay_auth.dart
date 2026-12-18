@@ -8,6 +8,7 @@ import 'package:http/http.dart' as http;
 import 'package:buzz/shared/http/app_http_client.dart';
 
 import '../diagnostics/diagnostic_reporter.dart';
+import '../relay/relay_http_query_client.dart' show BoundedRelayRequest;
 import '../relay/relay_provider.dart';
 import 'builderlab_account.dart';
 import 'account_identity_store.dart';
@@ -746,6 +747,9 @@ class HostedRelayHttpClient extends http.BaseClient {
     if (scoped) {
       request.followRedirects = false;
       request.headers.addAll(await auth.headers(config));
+    }
+    if (request is BoundedRelayRequest && request.expired) {
+      throw HostedRequestExpired();
     }
     if (request.method == 'POST' && canPost?.call() == false) {
       throw HostedRequestExpired();
