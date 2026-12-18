@@ -327,9 +327,9 @@ class _ThreadContent extends HookConsumerWidget {
   /// [_AgentRepliesNotice]. The room is there whether or not the notice
   /// shows, so the list is the same length either way.
   ///
-  /// With no reply to show while the agent replies are unavailable, the
-  /// thread may still have replies. The list then shows the post alone,
-  /// with no count and no text that says there are none.
+  /// If there are no replies to display and agent replies are unavailable,
+  /// the page keeps the failure notice and hides the reply count and empty
+  /// message.
   Widget _replyList(BuildContext context, double bottomInset) {
     final post = thread.post;
     final replies = thread.replies;
@@ -367,8 +367,7 @@ class _ThreadContent extends HookConsumerWidget {
             ),
           ),
 
-        // Reply list. While the replies are unknown there is none to list,
-        // so the loop adds nothing.
+        // Reply list
         if (replies.isEmpty && !repliesUnknown)
           Padding(
             padding: const EdgeInsets.all(Grid.sm),

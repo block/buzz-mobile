@@ -18,7 +18,8 @@ import '../relay/nostr_models.dart';
 /// - `liveResumes` increases when the channel's live subscription is
 ///   re-established after an interruption for the same history owner. A
 ///   lost connection, an idle detach or a relay closure can interrupt
-///   delivery.
+///   delivery. A retry on the same connection can also advance the count
+///   once the relay answers it.
 ///   The first attachment and attachments while access is denied leave the
 ///   count unchanged. On an owner change, take the current count as the
 ///   baseline. With the same owner, a changed count tells you that live

@@ -40,26 +40,26 @@ final _liveRecoveryObserverLists =
 /// Observation of live subscriptions that the relay closed and this session
 /// re-established on the same connection.
 extension RelaySessionLiveRecoveries on RelaySessionNotifier {
-  /// Calls [observer] when a live subscription that the relay closed is
-  /// answered again on the same connection, with the filter object that
-  /// subscription was made with.
+  /// Registers [observer] for same-connection recovery of a live
+  /// subscription.
   ///
-  /// After a retryable or rate-limited `CLOSED`, the session sends the
-  /// subscription's request again without its subscriber subscribing again.
-  /// [observer] is called once for each such interruption: at the first
-  /// event or the end of stored events (`EOSE`) the relay sends for a retry,
-  /// whichever comes first. An `EOSE` with no event before it counts.
-  /// Sending the retry calls nothing, and neither does a retry that the
-  /// relay closes again.
+  /// The relay must have answered the subscription before closing it with a
+  /// retryable or rate-limited `CLOSED`. The observer runs once for each
+  /// recovery, on the first event or end-of-stored-events (`EOSE`) response
+  /// to the retry. An empty replay counts when `EOSE` arrives. If the relay
+  /// closes the retry before either response, the observer is still waiting
+  /// for recovery.
   ///
-  /// Only a subscription the relay had answered on this connection before
-  /// the `CLOSED` is interrupted, so a subscription's first request never
-  /// calls [observer]. Neither does a terminal `CLOSED`, which ends the
-  /// subscription, or the replay of a subscription on a new connection.
+  /// The observer does not run for a subscription that the relay closed
+  /// before answering it, so never for a first request:
+  /// [RelaySessionNotifier.whenLiveAnswered] reports that answer. It does
+  /// not run for a terminal `CLOSED`, which ends the subscription, or for
+  /// the replay of a subscription on a new connection.
   ///
-  /// [observer] runs before the events of the retry are delivered. It must
-  /// return at once, and its throw is reported without costing the
-  /// delivery. Returns the function that removes it.
+  /// It receives the original filter object before any replay events are
+  /// delivered. Handle the callback promptly. The session reports callback
+  /// errors and continues delivery. Call the returned function to
+  /// unregister the observer.
   void Function() addLiveRecoveryObserver(
     void Function(NostrFilter filter) observer,
   ) {

@@ -38,30 +38,28 @@ mixin _LiveResumes {
   /// The subscription is interrupted when the connection is lost, when the
   /// channel closes it after nothing has shown the channel for a while, or
   /// when the relay closes it. The channel receives no live updates from
-  /// then on. The count goes up by one when the relay answers the
-  /// subscription that replaces the interrupted one, with an event or the
-  /// end of stored events, however many causes the interruption had.
-  /// Making that subscription does not count: the session also returns it
-  /// after a wait that ran out, or after the relay closed its request for a
-  /// reason that may pass.
+  /// then on. One interruption counts one resume, however many causes it
+  /// had.
   ///
-  /// The relay session retries a subscription that the relay closed for a
-  /// reason that may pass, on the same connection and without the channel
-  /// subscribing again. The count then goes up by one when the relay answers
-  /// a retry, with an event or the end of stored events: see
-  /// [RelaySessionLiveRecoveries.addLiveRecoveryObserver]. A retry that is
-  /// sent and not answered, or that the relay closes again, does not count.
+  /// If the relay closes an answered subscription and accepts a retry on
+  /// the same connection, the channel counts one resume on the retry's
+  /// first event or end-of-stored-events response: see
+  /// [RelaySessionLiveRecoveries.addLiveRecoveryObserver]. When the channel
+  /// subscribes again itself after an interruption, it counts one resume on
+  /// that subscription's first event or end-of-stored-events response: see
+  /// [RelaySessionNotifier.whenLiveAnswered]. The session can return the
+  /// subscription before then, which counts nothing.
+  ///
+  /// Readers see the count with the next history publication when one is
+  /// still to come, as it is from when the channel subscribes again until
+  /// its history read publishes. After that the channel notifies readers
+  /// with the same message list: a retry has no follow-up history read, and
+  /// neither has a response that arrives after the read has published.
   ///
   /// The first subscription of an account, community and relay does not
   /// count, whenever the relay answers it. Neither does one made while the
   /// relay refuses access to the channel: a refusal discards what the
   /// channel held.
-  ///
-  /// A reader sees the count with the channel's next publish. That is the
-  /// result of the read of history that follows a subscription, when the
-  /// relay answers before it. No read follows a later answer, or a retry by
-  /// the session, so the channel publishes when it counts one then: its
-  /// messages are unchanged.
   int get liveResumes => _liveResumes;
 }
 
