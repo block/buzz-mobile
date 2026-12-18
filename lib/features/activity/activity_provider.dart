@@ -865,8 +865,8 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
       // drops those whose `h` differs, so even a short page proves nothing
       // past its last row. A short mention read reads to the end, as main
       // has it. The first page comes in one batch with the other filters'
-      // rows, so its cursor rests on a row only this filter returns: a row
-      // another filter returns too may lie past this filter's own page.
+      // rows, so its cursor rests on a row no other filter that loaded
+      // returns: such a row may lie past this filter's own page.
       void cover(Iterable<NostrEvent> batch, {bool batched = false}) {
         final ids = <String>{};
         final exact = _relayOrder([
@@ -882,6 +882,7 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
         bool shared(NostrEvent event) => filters.indexed.any(
           (other) =>
               other.$1 != index &&
+              !fetched.failed.contains(other.$1) &&
               _relayReturns(other.$2, event.kind, event.tags),
         );
         for (final event in exact.reversed) {

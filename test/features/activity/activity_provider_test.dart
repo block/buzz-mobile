@@ -1603,6 +1603,36 @@ void main() {
       expect(feed.activity.map((item) => item.id), contains('dm-plain'));
     });
 
+    test(
+      'a DM read that fails brings back no deleted DM mention a full '
+      'mention page read past, though its last row is a DM mention',
+      () async {
+        final session = _RecordingSessionNotifier()
+          ..seed(message('dm-gone', 250, channel: 'dm-1'))
+          ..seed(message('dm-keep', 200, channel: 'dm-1'));
+        for (var i = 0; i < 49; i++) {
+          session.seed(message('channel-$i', 300 + i, channel: 'channel-1'));
+        }
+        final container = await start(session);
+        var feed = container.read(activityProvider).requireValue;
+        expect(feed.mentions, hasLength(51));
+
+        // The DM read fails, so the mention page's last row, a DM mention,
+        // came from the mention read alone.
+        session
+          ..unseed('dm-gone')
+          ..failDmHistory = true;
+        feed = await refresh(container);
+        expect(feed.complete, isFalse);
+        expect(feed.mentions, hasLength(50));
+        expect(feed.mentions.last.id, 'dm-keep');
+        expect(
+          feed.mentions.map((item) => item.id),
+          isNot(contains('dm-gone')),
+        );
+      },
+    );
+
     test('a mention read that fails keeps a live DM mention past the last row '
         'a short DM page returned', () async {
       // The relay selects the DM page's 30 rows by channel UUID, then drops
