@@ -439,7 +439,7 @@ class _ChannelRecap extends StatelessWidget {
 
     final title = senderTitle ?? source;
     final twoLineMention = senderTitle != null && source != null;
-    final titleStyle = typography.copyWith(fontWeight: FontWeight.w600);
+    final titleStyle = typography.copyWith(fontWeight: FontWeight.w500);
     // At larger text sizes the prefix alone can fill the available lines,
     // hiding the DM name or the fact that this was a mention.
     final titleSize = titleStyle.fontSize!;
@@ -525,6 +525,12 @@ class _ChannelRecap extends StatelessWidget {
                     container: true,
                     child: sender == null
                         ? Text(title, style: titleStyle)
+                        : item.section == 'DMs'
+                        ? _DmHeading(
+                            item: item,
+                            style: titleStyle.copyWith(height: 1.2),
+                            enlarged: enlarged,
+                          )
                         : Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [

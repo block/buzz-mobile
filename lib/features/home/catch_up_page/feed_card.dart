@@ -464,10 +464,7 @@ class _FeedCard extends HookConsumerWidget {
       behavior: HitTestBehavior.opaque,
       onTap: openCard,
       child: Padding(
-        padding: const EdgeInsets.symmetric(
-          horizontal: Grid.sm,
-          vertical: Grid.md,
-        ),
+        padding: const EdgeInsets.all(Grid.sm),
         child: _ChannelRecap(
           messages: messages,
           showSenderAvatars: groupAvatar,

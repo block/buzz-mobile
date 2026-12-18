@@ -212,12 +212,27 @@ void _wesRegressionTests() {
       findsOneWidget,
     );
     if (scale > 1) {
-      final title = find.descendant(
-        of: card,
-        matching: find.text('DM with Willow'),
-      );
+      final title = find.descendant(of: card, matching: find.text('Willow'));
       expect(
         tester.renderObject<RenderParagraph>(title).didExceedMaxLines,
+        isFalse,
+      );
+    }
+    if (count >= 5) {
+      final overflow = find.descendant(
+        of: card,
+        matching: find.textContaining(RegExp(r'\+\d+ more')),
+      );
+      expect(overflow, findsOneWidget);
+      final names = find.descendant(
+        of: find.ancestor(of: overflow, matching: find.byType(Row)).first,
+        matching: find.textContaining('Honey'),
+      );
+      final shown = tester.widget<Text>(names).data!.split(', ').length;
+      expect(tester.widget<Text>(overflow).data, ' +${count - shown} more');
+      expect(tester.getCenter(names).dy, tester.getCenter(overflow).dy);
+      expect(
+        tester.renderObject<RenderParagraph>(overflow).didExceedMaxLines,
         isFalse,
       );
     }
@@ -226,10 +241,11 @@ void _wesRegressionTests() {
       of: cluster,
       matching: find.byType(AvatarImage),
     );
-    expect(peers, findsNWidgets(count));
-    for (var i = 0; i < count; i++) {
+    final portraitCount = count.clamp(1, 5);
+    expect(peers, findsNWidgets(portraitCount));
+    for (var i = 0; i < portraitCount; i++) {
       final face = tester.getRect(peers.at(i));
-      final next = tester.getRect(peers.at((i + 1) % count));
+      final next = tester.getRect(peers.at((i + 1) % portraitCount));
       expect(
         face.width - (face.center - next.center).distance,
         closeTo(2, 0.01),
@@ -281,9 +297,15 @@ void _wesRegressionTests() {
     expect(card, findsNothing);
   }
 
-  for (final (count, scale) in [(2, 3.0), (3, 1.0), (4, 2.0), (5, 1.0)]) {
+  for (final (count, scale) in [
+    (2, 3.0),
+    (3, 1.0),
+    (4, 2.0),
+    (5, 1.0),
+    (8, 1.0),
+  ]) {
     testWidgets(
-      'group DM shows $count participants and each sender byline at ${scale}x',
+      'group DM with $count participants shows portraits and each sender byline at ${scale}x',
       (tester) => checkGroupDm(tester, count, scale),
     );
   }

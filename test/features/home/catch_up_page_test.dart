@@ -1013,16 +1013,13 @@ void main() {
           find.descendant(
             of: card,
             matching: find.text(
-              card == thread ? 'Thread in DM with Honey' : 'DM with Honey',
+              card == thread ? 'Thread in DM with Honey' : 'DM with',
             ),
           ),
           findsOneWidget,
         );
       }
-      final heading = find.descendant(
-        of: top,
-        matching: find.text('DM with Honey'),
-      );
+      final heading = find.descendant(of: top, matching: find.text('DM with'));
       final avatar = find.descendant(
         of: top,
         matching: find.byType(AvatarImage),
@@ -1031,13 +1028,27 @@ void main() {
         find.descendant(of: top, matching: find.byType(Card)),
         findsOneWidget,
       );
-      expect(tester.getCenter(heading).dy, tester.getCenter(avatar).dy);
+      final name = find.descendant(of: top, matching: find.text('Honey'));
+      expect(tester.widget<Text>(name).style?.fontWeight, FontWeight.w600);
+      expect(tester.widget<Text>(name).style?.fontSize, 26);
+      expect(tester.widget<Text>(heading).style?.fontWeight, FontWeight.w500);
+      final bounds = tester
+          .getRect(heading)
+          .expandToInclude(tester.getRect(name));
+      expect(bounds.center.dy, closeTo(tester.getCenter(avatar).dy, 0.5));
+      final cardBounds = tester.getRect(
+        find.descendant(of: top, matching: find.byType(Card)),
+      );
+      expect(
+        tester.getTopLeft(avatar) - cardBounds.topLeft,
+        const Offset(24, 24),
+      );
       expect(
         tester.getTopLeft(heading).dx,
         greaterThan(tester.getTopRight(avatar).dx),
       );
-      expect(tester.widget<Text>(heading).maxLines, 2);
-      expect(tester.widget<Text>(heading).overflow, TextOverflow.ellipsis);
+      expect(tester.widget<Text>(name).maxLines, 1);
+      expect(tester.widget<Text>(name).overflow, TextOverflow.ellipsis);
       expect(tester.widget<Text>(heading).style?.fontSize, 16);
       final earlier = find.descendant(
         of: top,
@@ -1398,7 +1409,7 @@ void main() {
     expect(tester.widget<Text>(title).maxLines, 1);
     expect(tester.widget<Text>(channel).maxLines, 1);
     expect(tester.widget<Text>(title).style?.fontSize, 16);
-    expect(tester.widget<Text>(title).style?.fontWeight, FontWeight.w600);
+    expect(tester.widget<Text>(title).style?.fontWeight, FontWeight.w500);
     expect(
       tester.widget<Text>(channel).style,
       tester.widget<Text>(title).style,

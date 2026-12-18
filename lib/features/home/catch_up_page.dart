@@ -72,6 +72,7 @@ import '../../shared/read_state/read_state_provider.dart';
 import '../activity/inbox_local_state_provider.dart';
 
 part 'catch_up_page/cards.dart';
+part 'catch_up_page/dm_heading.dart';
 part 'catch_up_page/feed_card.dart';
 part 'catch_up_page/channel_unreads.dart';
 part 'catch_up_page/unread_thread_exchange.dart';
