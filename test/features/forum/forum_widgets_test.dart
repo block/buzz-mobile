@@ -99,14 +99,21 @@ void main() {
     };
     final retry = find.byKey(const ValueKey('load-error-retry'));
 
-    /// Waits for a failed load to show Retry. The thread has a retry policy
-    /// of its own, which the policy of the scope does not replace: it
-    /// retries an ordinary error as the app does, for most of a minute,
-    /// before it shows Retry.
-    Future<void> showRetry(WidgetTester tester) async {
+    /// Expects a failed load to show Retry after two pumps. With
+    /// [retriesFirst], waits up to 90 seconds instead: the thread has a retry
+    /// policy of its own, which the scope's "no retry" does not replace, so
+    /// it retries an ordinary error as the app does before it shows Retry.
+    Future<void> showRetry(
+      WidgetTester tester, {
+      required bool retriesFirst,
+    }) async {
       await tester.pump();
       await tester.pump();
-      for (var second = 0; second < 90 && retry.evaluate().isEmpty; second++) {
+      for (
+        var second = 0;
+        retriesFirst && second < 90 && retry.evaluate().isEmpty;
+        second++
+      ) {
         await tester.pump(const Duration(seconds: 1));
       }
       expect(retry, findsOneWidget);
@@ -144,10 +151,13 @@ void main() {
         ('deadline', deadline as Object),
         ('ordinary error', Exception('reset') as Object),
       ]) {
+        // Only the thread retries an ordinary error before it shows Retry.
+        final retriesFirst =
+            surface is ForumThreadPage && error is! RelayException;
         testWidgets('$name Retry after a $kind loads once', (tester) async {
           final session = _CountingForumSession(error);
           await tester.pumpWidget(_buildLiveForum(session, surface));
-          await showRetry(tester);
+          await showRetry(tester, retriesFirst: retriesFirst);
           final before = session.forumAttempts;
           session.error = null;
           await tester.tap(retry);
@@ -165,7 +175,7 @@ void main() {
         ) async {
           final session = _CountingForumSession(error);
           await tester.pumpWidget(_buildLiveForum(session, surface));
-          await showRetry(tester);
+          await showRetry(tester, retriesFirst: retriesFirst);
           final before = session.forumAttempts;
           final park = session.park = Completer<void>();
           await tester.tap(retry);
