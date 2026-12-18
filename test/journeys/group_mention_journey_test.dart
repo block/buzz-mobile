@@ -1908,6 +1908,27 @@ void main() {
                 ['public'],
               ],
             ),
+            // Older, in the channel the phone is not in: one group mention
+            // under a page of quiet agent messages that name the group too.
+            _groupMention(
+              app.relay,
+              launch,
+              'behind quiet',
+              avery,
+              clock - 3000,
+            ),
+            for (var i = 0; i < 50; i++)
+              app.relay.sign(
+                kind: EventKind.streamMessage,
+                content: '@eng agents only $i',
+                createdAt: clock - 2900 + i,
+                author: avery,
+                tags: [
+                  ['h', launch],
+                  ['g', _eng],
+                  ['audience', 'agents'],
+                ],
+              ),
             // Sent before the launch, in the channel the phone is not in.
             _groupMention(
               app.relay,
@@ -2009,6 +2030,7 @@ void main() {
         readerGroups
             ? {
                 '@eng stored launch note',
+                '@eng behind quiet',
                 '@eng live general note',
                 '@eng live launch note',
                 '@eng after reopening',
@@ -2083,6 +2105,8 @@ void main() {
     final relayKeys = nostr.Keys.generate();
     final avery = nostr.Keys.generate();
     const elsewhere = 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee';
+    // A DM with Avery.
+    const dm = 'ffffffff-ffff-4fff-8fff-ffffffffffff';
     var clock = DateTime.now().millisecondsSinceEpoch ~/ 1000;
     int tick() =>
         clock = max(clock + 1, fake.clock.now().millisecondsSinceEpoch ~/ 1000);
@@ -2103,7 +2127,30 @@ void main() {
           ),
         ),
       ],
-      beforeLaunch: (app) => app.relay.readerGroups.add(_eng),
+      beforeLaunch: (app) {
+        app.relay.readerGroups.add(_eng);
+        app.relay.seed([
+          app.relay.sign(
+            kind: 39002,
+            tags: [
+              ['d', dm],
+              ['p', app.relay.pubkey],
+              ['p', avery.public],
+            ],
+          ),
+          app.relay.sign(
+            kind: 39000,
+            tags: [
+              ['d', dm],
+              ['name', 'avery'],
+              ['t', 'dm'],
+              ['private'],
+              ['p', app.relay.pubkey],
+              ['p', avery.public],
+            ],
+          ),
+        ]);
+      },
     );
     final container = ProviderScope.containerOf(
       tester.element(find.byType(App)),
@@ -2115,6 +2162,10 @@ void main() {
     app.relay.deliver(mention);
     await app.settle();
     expect(app.badges['random'], 'Needs your attention');
+    // And a DM that names only the group, left unread.
+    final dmMention = _groupMention(app.relay, dm, 'in our DM', avery, tick());
+    app.relay.deliver(dmMention);
+    await app.settle();
 
     // More of the relay's mentions than the set keeps, from a channel the
     // phone is not in.
@@ -2136,6 +2187,16 @@ void main() {
         .read(inboxItemsProvider)
         .firstWhere((row) => row.item.id == mention.id);
     expect(matchesInboxFilter(row, InboxFilter.mention), isTrue);
+    // The DM too, though DM history reads it as activity.
+    final dmRow = container
+        .read(inboxItemsProvider)
+        .firstWhere(
+          (row) => row.groupItems.any((item) => item.id == dmMention.id),
+        );
+    expect(
+      dmRow.groupItems.firstWhere((item) => item.id == dmMention.id).category,
+      'mention',
+    );
 
     // Muting judges the channel's kept messages again.
     container.read(channelMutesProvider.notifier).muteChannel(_random);
@@ -2210,6 +2271,78 @@ void main() {
     expect(container.read(readerMentionsProvider).length, 20);
     expect(published, 1);
     listening.close();
+    await app.quit();
+  });
+
+  // A failed read of the community's groups is said in the picker, with a
+  // Retry, rather than shown as a community with no groups.
+  testWidgets('the picker says the groups could not be read, and Retry reads '
+      'them again', (tester) async {
+    void Function()? stopRefusing;
+    final relayKeys = nostr.Keys.generate();
+    final app = await AppJourney.start(
+      tester,
+      channels: {_general: 'general'},
+      overrides: [
+        relayDocumentOverride(
+          () => Future.value(
+            RelayInformation(
+              self: relayKeys.public,
+              extensions: const {'buzz-mentionable-groups'},
+            ),
+          ),
+        ),
+      ],
+      beforeLaunch: (app) {
+        app.relay.seed([
+          app.relay.sign(
+            kind: 39000,
+            author: relayKeys,
+            tags: [
+              ['d', _eng],
+              ['name', 'eng'],
+              ['t', 'group'],
+              ['t', 'mentionable'],
+              ['handle', 'eng'],
+              ['mentionable'],
+            ],
+          ),
+        ]);
+        app.teammatePosts(_general, 'morning', offline: true);
+        stopRefusing = app.relay.refuseReqs(
+          (filter) =>
+              (filter['kinds'] as List?)?.contains(39000) == true &&
+              (filter['#t'] as List?)?.contains('mentionable') == true &&
+              filter['#d'] == null,
+          'restricted: not now',
+        );
+      },
+    );
+    await app.settle(const Duration(seconds: 12));
+    await app.openTab('Messages');
+    await app.tapText('general');
+    await tester.tap(find.text('Message'));
+    await app.settle(const Duration(seconds: 2));
+    await tester.enterText(find.byType(TextField), '@en');
+    await app.settle(const Duration(seconds: 1));
+    final popover = find.byKey(const ValueKey('mention-suggestions-popover'));
+    expect(
+      find.descendant(
+        of: popover,
+        matching: find.text('Could not load groups.'),
+      ),
+      findsOneWidget,
+    );
+    stopRefusing!();
+    await tester.tap(
+      find.descendant(of: popover, matching: find.text('Retry')),
+    );
+    await app.settle(const Duration(seconds: 2));
+    expect(
+      find.descendant(of: popover, matching: find.text('eng')),
+      findsOneWidget,
+    );
+    expect(app.sees('Could not load groups.'), isFalse);
     await app.quit();
   });
 }
