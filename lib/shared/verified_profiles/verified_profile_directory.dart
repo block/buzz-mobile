@@ -231,6 +231,10 @@ class VerifiedProfilesNotifier extends Notifier<Map<String, VerifiedProfile>> {
     drop.forEach(_heads.remove);
   }
 
+  void _ensureDiscovery() {
+    if (!_discoveryFresh) unawaited(_refreshDiscovery(_generation));
+  }
+
   Future<void> _onConnected(int generation) async {
     if (generation != _generation) return;
     await _refreshDiscovery(generation);
@@ -658,3 +662,21 @@ class VerifiedNamesEnabled extends Notifier<bool> {
     if (state != enabled) state = enabled;
   }
 }
+
+/// Chats can be the first view opened, before any profile is tracked.
+final chatNamePreferenceAvailableProvider = Provider.autoDispose<bool>((ref) {
+  ref.watch(
+    relayConfigProvider.select((config) => (config.baseUrl, config.nsec)),
+  );
+  final status = ref.watch(
+    relaySessionProvider.select((session) => session.status),
+  );
+  if (status == SessionStatus.connected) {
+    Future.microtask(() {
+      if (ref.mounted) {
+        ref.read(verifiedProfilesProvider.notifier)._ensureDiscovery();
+      }
+    });
+  }
+  return ref.watch(verifiedNamesEnabledProvider);
+});

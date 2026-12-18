@@ -394,7 +394,11 @@ class _ChipNaming {
 
   List<Object?> get signature => [
     sources.viewer,
-    for (final chip in chips) ...[chip.pubkey.toLowerCase(), chip.label],
+    for (final chip in chips) ...[
+      chip.pubkey.toLowerCase(),
+      chip.label,
+      sources.verifiedNames.containsKey(chip.pubkey.toLowerCase()),
+    ],
     ..._taken.values,
     for (final owner in _outsideOwners) ...[
       owner,
@@ -404,13 +408,9 @@ class _ChipNaming {
   ];
 }
 
-/// Display labels for chips whose name another candidate shares, by
-/// lowercase key: the picked name with the chooser's short key suffix
-/// (`Sam · a1b2`), from the same identity-name policy. [context] is the
-/// comparison context from [_chipNamingContext], which names the chips as
-/// the channel's members and the chips together would, so a single picked
-/// namesake is qualified, and so is a person picked from the directory who
-/// shares a member's name. The key never enters the text.
+/// Chip labels that differ from the draft text, including full names and
+/// namesake suffixes. Use the chooser's identity policy without changing
+/// the bound recipient or inserting presentation text into the draft.
 Map<String, String> _namedChipQualifiers(
   IdentityNameSources sources,
   List<MentionCandidate> context,
@@ -418,11 +418,20 @@ Map<String, String> _namedChipQualifiers(
 ) {
   mentionQualifierNamingPasses++;
   final names = mentionPickerNames(sources, context);
-  return {
-    for (final chip in chips)
-      if (names.resolve(chip.pubkey)?.qualifier case final suffix?)
-        chip.pubkey.toLowerCase(): '${chip.label} · $suffix',
-  };
+  final labels = <String, String>{};
+  for (final chip in chips) {
+    final key = chip.pubkey.toLowerCase();
+    final resolved = names.resolve(key);
+    if (resolved == null) continue;
+    // Verified labels follow the preference. Keep the picked text for
+    // other chips, including agents disambiguated by their owners.
+    if (sources.verifiedNames.containsKey(key)) {
+      if (resolved.name != chip.label) labels[key] = resolved.name;
+    } else if (resolved.qualifier case final suffix?) {
+      labels[key] = '${chip.label} · $suffix';
+    }
+  }
+  return labels;
 }
 
 /// The chip labels for [chips] among [members], as the composer computes

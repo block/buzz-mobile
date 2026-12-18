@@ -359,13 +359,14 @@ class _SettableVerified extends VerifiedProfilesNotifier {
   @override
   Map<String, VerifiedProfile> build() => const {};
 
-  void set(String pubkey, String? name) => state = {
+  void set(String pubkey, String? name, {String? fullName}) => state = {
     for (final entry in state.entries)
       if (entry.key != pubkey) entry.key: entry.value,
     if (name != null)
       pubkey: VerifiedProfile(
         displayName: name,
         username: name,
+        fullName: fullName,
         issuerLabel: 'Example Corp',
         verifiedAt: 1000,
         checked: true,

@@ -16,6 +16,7 @@ void exactMentionTests() {
     WidgetTester tester,
     List<ChannelMember> roster,
     ComposeBarOnSend onSend, {
+    List<Override> overrides = const [],
     nostr.Keys? signer,
     List<OwnedAgentDirectoryEntry>? ownedAgents,
     bool ownedAgentsUnknown = false,
@@ -25,6 +26,7 @@ void exactMentionTests() {
         uploadService: _testUploadService(
           (signer ?? nostr.Keys.generate()).nsec,
         ),
+        overrides: overrides,
         members: roster,
         channels: [_makeCurrentChannel()],
         currentPubkey: signer?.public,
@@ -666,6 +668,51 @@ void exactMentionTests() {
     await tester.tap(find.byIcon(BuzzIcons.arrowUp));
     await tester.pumpAndSettle();
     expect(sent, [second]);
+  });
+
+  testWidgets('full names distinguish spoken and visible namesake chips', (
+    tester,
+  ) async {
+    final verified = _SettableVerified();
+    List<String>? sent;
+    await mountComposer(
+      tester,
+      members(),
+      (text, keys, {mediaTags = const []}) async {
+        sent = keys;
+      },
+      overrides: [
+        verifiedProfilesProvider.overrideWith(() => verified),
+        showFullNamesProvider.overrideWith(() => ShowFullNames(true)),
+      ],
+    );
+    verified.set(first, 'Scout', fullName: 'Scout Lee');
+    await tester.pumpAndSettle();
+    for (final (draft, label) in [('@', 'Scout Lee'), ('@Scout @', 'Scout')]) {
+      await tester.enterText(find.byType(TextField), draft);
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.descendant(
+          of: find.byKey(const ValueKey('mention-suggestions-popover')),
+          matching: find.text(label),
+        ),
+      );
+      await tester.pumpAndSettle();
+    }
+    expect(
+      tester.widget<TextField>(find.byType(TextField)).controller!.text,
+      '@Scout @Scout ',
+    );
+    expect(
+      find.bySemanticsLabel('Mention: Scout Lee\nMention: Scout'),
+      findsOneWidget,
+    );
+    for (final label in ['Scout Lee', 'Scout']) {
+      expect(find.text(label), findsOneWidget);
+    }
+    await tester.tap(find.byIcon(BuzzIcons.arrowUp));
+    await tester.pumpAndSettle();
+    expect(sent, [first, second]);
   });
 
   testWidgets(

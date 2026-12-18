@@ -48,6 +48,7 @@ import '../../shared/widgets/bottom_up_page_route.dart';
 import '../../shared/widgets/ios_glass_navigation_button.dart';
 import '../../shared/widgets/immediate_page_route.dart';
 
+part 'settings_page/chat_settings.dart';
 part 'settings_page/profile_section.dart';
 part 'settings_page/status_section.dart';
 part 'settings_page/connection_section.dart';
@@ -419,67 +420,6 @@ class _RowChevron extends StatelessWidget {
       BuzzIcons.chevronRight,
       size: 18,
       color: context.colors.onSurfaceVariant,
-    );
-  }
-}
-
-class _ChatSettings extends ConsumerWidget {
-  const _ChatSettings();
-
-  @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final verified = ref.watch(verifiedNamesEnabledProvider);
-    final full = verified && ref.watch(showFullNamesProvider);
-    return Column(
-      children: [
-        const _FollowUpSetting(),
-        if (verified)
-          AppListCard(
-            verticalPadding: Grid.twelve,
-            children: [
-              BuzzSettingMenu<bool>(
-                controlKey: const ValueKey('show-people-by'),
-                grouped: true,
-                enabled: true,
-                label: 'Show people by',
-                value: full,
-                valueLabel: full ? 'Full name' : 'Username',
-                options: const [
-                  BuzzSettingMenuOption(label: 'Username', value: false),
-                  BuzzSettingMenuOption(label: 'Full name', value: true),
-                ],
-                onSelected: ref.read(showFullNamesProvider.notifier).select,
-              ),
-            ],
-          ),
-      ],
-    );
-  }
-}
-
-class _FollowUpSetting extends ConsumerWidget {
-  const _FollowUpSetting();
-
-  @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final queued = ref.watch(followUpBehavior);
-    return AppListCard(
-      verticalPadding: Grid.twelve,
-      children: [
-        BuzzSettingMenu<bool>(
-          controlKey: const ValueKey('follow-up-behavior'),
-          grouped: true,
-          enabled: true,
-          label: 'Follow-up behavior',
-          value: queued,
-          valueLabel: queued ? 'Queue' : 'Send immediately',
-          options: const [
-            BuzzSettingMenuOption(label: 'Send immediately', value: false),
-            BuzzSettingMenuOption(label: 'Queue', value: true),
-          ],
-          onSelected: ref.read(followUpBehavior.notifier).setQueued,
-        ),
-      ],
     );
   }
 }
