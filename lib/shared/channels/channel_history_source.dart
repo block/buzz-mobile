@@ -26,6 +26,10 @@ import '../relay/nostr_models.dart';
 ///   the one last seen to learn that an interruption has ended. It does not
 ///   start over when `owner` changes, so take the count at that change as
 ///   already seen.
+/// - `editEvidence` is what the channel has observed, for this `owner`, of
+///   the edits in `events` and of the deletions delivered to it: see
+///   [ChannelEditEvidence]. It describes `events` as they are in the same
+///   [ChannelHistory].
 typedef ChannelHistory = ({
   Object owner,
   List<NostrEvent> events,
@@ -34,7 +38,91 @@ typedef ChannelHistory = ({
   bool failed,
   bool denied,
   int liveResumes,
+  ChannelEditEvidence editEvidence,
 });
+
+/// How the channel classifies an edit that it holds, from what it has
+/// observed of that edit for the current history owner.
+enum ChannelEditStanding {
+  /// The channel has held the edit at every publish since the edit first
+  /// arrived, and no deletion delivered to the channel names it.
+  established,
+
+  /// No deletion delivered to the channel names the edit, but its presence
+  /// is not known to be continuous. Either it left the channel's data and
+  /// came back, or it arrived after [ChannelEditEvidence.departuresUncertain]
+  /// was set, when a first arrival cannot be told from a return.
+  returned,
+
+  /// The edit arrived after [ChannelEditEvidence.deletionsUncertain] was
+  /// set, so the channel cannot tell whether a deletion that names it was
+  /// delivered before it arrived.
+  uncertain,
+
+  /// A deletion delivered to the channel names the edit.
+  deleted,
+}
+
+/// What a channel has observed of its edits and of the deletions delivered
+/// to it, for one history owner. Every value is immutable: the channel
+/// replaces the whole object when anything in it changes.
+///
+/// The channel observes each of its publishes as it is made, so nothing
+/// here depends on how often a reader looks.
+class ChannelEditEvidence {
+  const ChannelEditEvidence({
+    this.deletedIds = const {},
+    this.deletionsUncertain = false,
+    this.unrecordedDeletions = 0,
+    this.departuresUncertain = false,
+    this.heldEdits = const {},
+  });
+
+  /// The ids that the deletion events delivered to the channel name, as
+  /// their `e` tags spell them, in the order they were first delivered. An
+  /// id is recorded when its deletion is delivered, whether or not the
+  /// channel holds the event it names, and it stays for the life of the
+  /// history owner. An id already recorded takes no room.
+  ///
+  /// Bound: [channelEditEvidenceLimit] distinct ids. The record takes
+  /// exactly that many. It never drops one to make room.
+  final Set<String> deletedIds;
+
+  /// Whether a deletion named an id that [deletedIds] had no room for.
+  /// Once set, it stays set for the life of the history owner. From then
+  /// on an id absent from [deletedIds] may still have been named by a
+  /// deletion, unless [heldEdits] says otherwise for an edit the channel
+  /// holds.
+  final bool deletionsUncertain;
+
+  /// How many times a deletion event has newly named an id that
+  /// [deletedIds] had no room for. Such an id is in no record: it is
+  /// visible only in the deletion events of `events`, for as long as the
+  /// channel holds them. A reader that compares this count with the ids it
+  /// saw arrive can tell whether one came and went between two of its
+  /// reads.
+  final int unrecordedDeletions;
+
+  /// Whether an edit left the channel's data when the channel's record of
+  /// departed edits had no room for its id. That record has the same bound
+  /// as [deletedIds], and an id already in it takes no room. Once set, this
+  /// stays set for the life of the history owner. From then on an edit
+  /// that arrives is [ChannelEditStanding.returned]. An edit that was
+  /// [ChannelEditStanding.established] before stays so while the channel
+  /// holds it.
+  final bool departuresUncertain;
+
+  /// The standing of every edit in `events`, by event id.
+  ///
+  /// Bound: one entry for each edit the channel holds. An entry goes when
+  /// its edit leaves the channel's data.
+  final Map<String, ChannelEditStanding> heldEdits;
+}
+
+/// The most distinct ids a channel keeps in each of its two records for
+/// one history owner: the ids deletions name, and the ids of the edits
+/// that left its data.
+const channelEditEvidenceLimit = 256;
 
 /// Watches the [ChannelHistory] of [channelId] through [ref], so the
 /// provider is built again when the history changes. The caller shares the

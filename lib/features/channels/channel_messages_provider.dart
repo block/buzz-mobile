@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 
+import '../../shared/channels/channel_history_source.dart';
 import '../../shared/channels/edit_authority_evidence.dart';
 import '../../shared/channels/saved_message_store.dart';
 import '../../shared/community/community_provider.dart';
@@ -24,6 +25,7 @@ part 'channel_messages_provider/pagination.dart';
 part 'channel_messages_provider/timeline_snapshot.dart';
 part 'channel_messages_provider/notices.dart';
 part 'channel_messages_provider/live_delivery.dart';
+part 'channel_messages_provider/edit_evidence.dart';
 
 /// How long a chat nobody shows keeps its live subscription. A brief cover,
 /// such as a profile pushed over the chat, returns without a catch-up fetch.
@@ -39,7 +41,7 @@ const _channelLiveEventKinds = [
 /// window fast path, falling back to the legacy websocket history path when the
 /// relay does not return a valid NIP-CW bounds overlay.
 class ChannelMessagesNotifier extends Notifier<AsyncValue<List<NostrEvent>>>
-    with _SummaryEditAuthority, _LiveResumes {
+    with _SummaryEditAuthority, _LiveResumes, _EditEvidence {
   final String channelId;
   final bool flatTimeline;
   void Function()? _unsubscribe;
@@ -281,6 +283,7 @@ class ChannelMessagesNotifier extends Notifier<AsyncValue<List<NostrEvent>>>
       }
       _previewSnapshot = snapshot;
       listenSelf((_, next) {
+        _observeEditEvidence(snapshot, next.value ?? const []);
         if (isAccessDenied) {
           snapshot.value = null;
         } else if (next.asData case final data?) {
