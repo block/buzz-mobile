@@ -588,9 +588,9 @@ class _Deletions {
   /// Whether the forum has evidence for every deletion target that could be
   /// an edit and was newly named since the previous build. The forum
   /// compares the increase in the channel's overflow count with the number
-  /// of newly named overflow targets still visible in the snapshot. It
-  /// always has that evidence until the channel's record of deletions is
-  /// full.
+  /// of newly named overflow targets still visible in the snapshot. The
+  /// record covers every qualifying target until a new target would exceed
+  /// its limit.
   late final bool complete;
 
   /// Whether a deletion is known to name [id].
