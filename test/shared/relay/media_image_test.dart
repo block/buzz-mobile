@@ -435,18 +435,23 @@ void main() {
         await cache.dispose();
         await directory.delete(recursive: true);
       });
+      // Each file is named by its bytes' hash, as the relay names uploads.
+      final files = {
+        for (final bytes in [_pngBytes, await _square(2), await _square(3)])
+          sha256.convert(bytes).toString(): bytes,
+      };
+      final [pngHash, galleryHash, otherHash] = files.keys.toList();
       final requested = <String>[];
       final client = http_testing.MockClient((request) async {
         requested.add(request.url.toString());
         final path = request.url.path;
-        final type = path.contains('a1' * 32) || path.contains('a4' * 32)
-            ? 'image/png'
-            : 'image/webp';
-        return http.Response.bytes(
-          _pngBytes,
-          200,
-          headers: {'content-type': type},
-        );
+        final hash = path.split('/').last.split('.').first;
+        // The copy of a2 is in the original's format but resized.
+        final bytes = files[hash] ?? files[otherHash]!;
+        final type = path.endsWith('.webp') && !path.contains('a2' * 32)
+            ? 'image/webp'
+            : 'image/png';
+        return http.Response.bytes(bytes, 200, headers: {'content-type': type});
       });
       Future<Uint8List> load(String url, {MediaVariant? variant}) =>
           MediaImageProvider(
@@ -466,7 +471,7 @@ void main() {
 
       // The relay served the original's PNG at the medium URL. It is saved
       // once, as the original, which both a pinch and the preview reuse.
-      final small = '$_relayBase/media/${'a1' * 32}.png';
+      final small = '$_relayBase/media/$pngHash.png';
       await load(small, variant: MediaVariant.medium);
       await settle(small);
       await Future<void>.delayed(const Duration(milliseconds: 50));
@@ -479,7 +484,7 @@ void main() {
       expect(await load(small, variant: MediaVariant.medium), _pngBytes);
       expect(requested, isEmpty);
 
-      // A resized WebP copy is not the original.
+      // A resized copy is not the original, even in the original's format.
       final large = '$_relayBase/media/${'a2' * 32}.png';
       await load(large, variant: MediaVariant.medium);
       await settle(large.replaceFirst('.png', '.medium.webp'));
@@ -487,7 +492,7 @@ void main() {
 
       // A WebP original served unchanged has a variant's type, but its bytes
       // match the hash in its URL.
-      final webp = '$_relayBase/media/${sha256.convert(_pngBytes)}.webp';
+      final webp = '$_relayBase/media/$pngHash.webp';
       await load(webp, variant: MediaVariant.medium);
       await settle(webp);
       expect(await cache.contains(webp), isTrue);
@@ -498,11 +503,11 @@ void main() {
 
       // The background download of the size a saved smaller copy stands in
       // for is saved as the original too.
-      final gallery = '$_relayBase/media/${'a4' * 32}.png';
+      final gallery = '$_relayBase/media/$galleryHash.png';
       final galleryLarge = gallery.replaceFirst('.png', '.large.webp');
       await cache.write(
         gallery.replaceFirst('.png', '.medium.webp'),
-        _pngBytes,
+        files[galleryHash]!,
         immutable: true,
       );
       requested.clear();
@@ -510,6 +515,53 @@ void main() {
       await settle(gallery);
       expect(requested, [galleryLarge]);
       expect(await cache.contains(galleryLarge), isFalse);
+    });
+
+    test('a load of the original while its variant downloads waits for it, '
+        'and reuses it when the relay served the original', () async {
+      final directory = await Directory.systemTemp.createTemp('media_variant');
+      final cache = MediaDiskCache.open(directory);
+      addTearDown(() async {
+        await cache.dispose();
+        await directory.delete(recursive: true);
+      });
+      final served = '$_relayBase/media/${sha256.convert(_pngBytes)}.png';
+      final built = '$_relayBase/media/${'c3' * 32}.png';
+      final auth = _auth();
+      final requested = <String>[];
+      final release = Completer<void>();
+      final client = http_testing.MockClient((request) async {
+        requested.add(request.url.toString());
+        await release.future;
+        return http.Response.bytes(_pngBytes, 200);
+      });
+      Future<Uint8List> load(String url, {MediaVariant? variant}) =>
+          MediaImageProvider(
+            url: url,
+            auth: auth,
+            client: client,
+            diskCache: cache,
+            variant: variant,
+            fullResolution: variant == null,
+          ).loadEncodedBytes(cancel: Completer<void>().future);
+
+      // A preload of the original starts while the preview still downloads.
+      final previews = [
+        for (final url in [served, built])
+          load(url, variant: MediaVariant.medium),
+      ];
+      await _until(() => requested.length == 2);
+      final originals = [load(served), load(built)];
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      expect(requested, hasLength(2));
+      release.complete();
+      expect(
+        await Future.wait([...previews, ...originals]),
+        everyElement(_pngBytes),
+      );
+      // Only the built copy, whose bytes aren't its original's, needs the
+      // original downloaded.
+      expect(requested.where((url) => !url.contains('.medium.')), [built]);
     });
 
     test('shows a saved copy of another size at once', () async {
