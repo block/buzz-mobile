@@ -186,6 +186,18 @@ class ActivityPage extends HookConsumerWidget {
       hasLoaded ? inboxItemsProvider : observedInboxItemsProvider,
     );
     final myPk = ref.watch(myPubkeyProvider);
+    final strip = DuoToolbarScope.maybeStripOf(context);
+    final splitDuo =
+        defaultTargetPlatform == TargetPlatform.iOS &&
+        strip != null &&
+        DuoToolbarScope.besideConversationOf(context);
+    final selectedId = splitDuo
+        ? ConversationPaneScope.maybeOf(context)?.selectedId
+        : null;
+    InboxItem? selectedSolo;
+
+    // The current read, whose `complete` says whether a source failed.
+    final feed = feedAsync.asData?.value;
 
     final channels = channelsAsync.asData?.value ?? const <Channel>[];
     final channelById = {for (final c in channels) c.id: c};
@@ -266,6 +278,9 @@ class ActivityPage extends HookConsumerWidget {
         if (events.isEmpty) continue;
         final row = buildInboxItems(events, isDmChannel: isDm).first;
         attentionRows.add(row);
+        if (selectedId != null && group.soloMarks.containsKey(selectedId)) {
+          selectedSolo = row;
+        }
         if (group.soloMarks.isNotEmpty &&
             sender.value == 'Anyone' &&
             !byMention &&
@@ -719,7 +734,11 @@ class ActivityPage extends HookConsumerWidget {
         onDelete: (draft) =>
             ref.read(composeDraftsProvider.notifier).remove(draft.key),
       );
-    } else if (feedAsync.hasError && allItems.isEmpty && visibleItems.isEmpty) {
+    } else if (allItems.isEmpty &&
+        visibleItems.isEmpty &&
+        (feedAsync.hasError || feed?.complete == false)) {
+      // A read that failed with nothing to show offers Retry, not an empty
+      // inbox.
       bodySliver = _FillSurface(child: _ErrorView(onRetry: refresh));
     } else if (!hasLoaded && allItems.isEmpty && visibleItems.isEmpty) {
       bodySliver = const _LoadingSkeleton();
@@ -758,6 +777,10 @@ class ActivityPage extends HookConsumerWidget {
                     channel: channel,
                     currentPubkey: myPk,
                     isDone: read,
+                    selected: splitDuo
+                        ? item == selectedSolo ||
+                              item.groupItems.any((e) => e.id == selectedId)
+                        : null,
                     onTap: () => unawaited(openItem(item)),
                     onMarkRead: () => markItemRead(item),
                     onMarkUnread: () => markItemUnread(item),
@@ -819,7 +842,6 @@ class ActivityPage extends HookConsumerWidget {
     final portraitHeader = measurePortrait
         ? IosNavigationMetrics.of(context).portraitHeaderFor(windowSize)
         : null;
-    final strip = DuoToolbarScope.maybeStripOf(context);
     final closeInRail =
         showClose &&
         defaultTargetPlatform == TargetPlatform.iOS &&
@@ -873,7 +895,7 @@ class ActivityPage extends HookConsumerWidget {
     );
     if (segmentControl case final control?) {
       final ios = defaultTargetPlatform == TargetPlatform.iOS;
-      final pinnedInbox = usesPinnedInboxToolbar(context);
+      final pinnedInbox = usesPhoneHomeToolbar(context);
       final top = frostedAppBarHeight(context, alignWithStatusRegion: ios);
       final inset = MediaQuery.paddingOf(context).top;
       final toolbar = FrostedAppBar(

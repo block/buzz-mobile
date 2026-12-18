@@ -4,14 +4,19 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../theme/utility_surface_theme.dart';
 import 'profile_sheet_bottom_inset.dart';
+import 'profile_workspace.dart';
+import 'duo_toolbar.dart';
 
 const _channel = MethodChannel('buzz/profile_sheet');
 int _nextId = 0;
+final _frames = <(int, bool), Completer<void>>{};
 final _sessions =
     <
       int,
       ({
         void Function({bool interactive}) dismiss,
+        VoidCallback closeFromRail,
+        ValueNotifier<bool> inRail,
         Future<void> closed,
         ValueNotifier<bool> expanded,
         ValueNotifier<double> compactVisibility,
@@ -118,6 +123,9 @@ class _ProfileRoute<T> extends PageRouteBuilder<T> {
 Future<T?> showNativeProfileSheet<T>({
   required BuildContext context,
   bool initiallyExpanded = false,
+  bool centered = false,
+  bool allowRailClose = false,
+  bool initiallyInRail = false,
   required WidgetBuilder builder,
   required Future<T?> Function() fallback,
 }) async {
@@ -125,31 +133,50 @@ Future<T?> showNativeProfileSheet<T>({
   final id = ++_nextId;
   final rosterKey = GlobalKey();
   final offset = ValueNotifier(0.0);
+  final inRail = ValueNotifier(allowRailClose && initiallyInRail);
   final expanded = ValueNotifier(initiallyExpanded);
   final compactVisibility = ValueNotifier(initiallyExpanded ? 0.0 : 1.0);
-  final route = _ProfileRoute<T>(
-    pageBuilder: (_, _, _) => ValueListenableBuilder<bool>(
-      valueListenable: expanded,
-      builder: (routeContext, large, child) => NativeProfileSheet(
-        id: id,
-        bottomInset: ProfileSheetBottomInset.of(routeContext),
-        expanded: large,
-        compactVisibility: compactVisibility,
-        offset: offset,
-        rosterKey: rosterKey,
-        child: Material(
-          color: utilitySurfaceThemeData(
-            Theme.of(routeContext),
-          ).scaffoldBackgroundColor,
-          child: child,
-        ),
+  final page = ValueListenableBuilder<bool>(
+    valueListenable: expanded,
+    builder: (routeContext, large, child) => NativeProfileSheet(
+      id: id,
+      bottomInset: ProfileSheetBottomInset.of(routeContext),
+      expanded: large,
+      compactVisibility: compactVisibility,
+      offset: offset,
+      rosterKey: rosterKey,
+      child: Material(
+        color: utilitySurfaceThemeData(
+          Theme.of(routeContext),
+        ).scaffoldBackgroundColor,
+        child: child,
       ),
+    ),
+    child: ValueListenableBuilder<bool>(
+      valueListenable: inRail,
+      builder: (_, rail, child) =>
+          DuoSheetCloseScope(inRail: rail, child: child!),
       child: Builder(builder: builder),
     ),
   );
+  final route = _ProfileRoute<T>(
+    pageBuilder: (_, _, _) =>
+        centered ? ProfileWorkspace.viewport<T>(page) : page,
+  );
   _channel.setMethodCallHandler((call) async {
     final args = call.arguments as Map;
+    if (call.method == 'frame') {
+      _frames.remove((
+        args['id'] as int,
+        args['restoring'] as bool,
+      ))?.complete();
+      return;
+    }
     final session = _sessions[args['id']];
+    if (call.method == 'railOwnership') {
+      session?.inRail.value = args['inRail'] == true;
+    }
+    if (call.method == 'railClose') session?.closeFromRail();
     if (call.method == 'dismissed') session?.dismiss(interactive: true);
     if (call.method == 'compactVisibility') {
       session?.compactVisibility.value = (args['value'] as num).toDouble();
@@ -166,6 +193,10 @@ Future<T?> showNativeProfileSheet<T>({
   final restored = Completer<void>();
   _sessions[id] = (
     closed: restored.future,
+    inRail: inRail,
+    closeFromRail: () {
+      if (route.isCurrent) navigator.pop();
+    },
     dismiss: ({bool interactive = false}) {
       interactiveDismissal |= interactive;
       cancelled = true;
@@ -176,25 +207,48 @@ Future<T?> showNativeProfileSheet<T>({
     offset: offset,
   );
   var presented = false;
+  var shown = false;
+  String? marker;
+  var pushed = false;
   try {
     try {
-      presented =
-          await _channel.invokeMethod<bool>('prepare', {
-            'id': id,
-            'expanded': initiallyExpanded,
-          }) ??
-          false;
+      final response = await _channel.invokeMethod<Object>('prepare', {
+        'id': id,
+        'expanded': initiallyExpanded,
+        if (centered) 'centered': true,
+        if (allowRailClose) 'allowRailClose': true,
+      });
+      if (response is String) marker = response;
+      presented = marker != null || response == true;
     } on MissingPluginException {
       presented = false;
     }
     if (cancelled || !context.mounted || !navigator.mounted) return null;
     if (presented) {
+      if (centered) ProfileWorkspace.hold(id, navigator.context);
       final closed = navigator.push(route);
+      pushed = true;
+      // Insert the marker in the push build so it rides the profile's first
+      // frame instead of adding a frame before presentation. Marker creation
+      // starts a frame earlier, so the platform view can still compose after
+      // the profile's first build. The deadline waits for that first frame.
+      final composed = marker == null
+          ? Future.value(true)
+          : _waitForComposition(
+              navigator,
+              id,
+              marker,
+              cancelled: closed.then((_) {}),
+            );
+      await WidgetsBinding.instance.endOfFrame;
       if (!route.isActive) return await closed;
-      var shown = false;
+      final ready = await composed;
+      if (!route.isActive) return await closed;
       try {
-        shown =
-            await _channel.invokeMethod<bool>('present', {'id': id}) ?? false;
+        if (ready) {
+          shown =
+              await _channel.invokeMethod<bool>('present', {'id': id}) ?? false;
+        }
       } on PlatformException {
         // UIKit can reject presentation while another controller is transitioning.
       }
@@ -209,22 +263,17 @@ Future<T?> showNativeProfileSheet<T>({
         final needsFrame = await _channel.invokeMethod<bool>('dismiss', {
           'id': id,
         });
+        // Reattach first. A fold or rotation may have changed the window
+        // while UIKit was presenting the sheet. Render that size under cover.
+        ProfileWorkspace.release(id);
         if (needsFrame == true) {
           try {
             final binding = WidgetsBinding.instance;
             await binding.endOfFrame;
-            if (interactiveDismissal) {
-              // A one-pixel offscreen draw queues behind the submitted chat on
-              // Flutter's raster runner, without waiting for batched telemetry.
-              final recorder = ui.PictureRecorder();
-              final canvas = Canvas(recorder);
-              canvas.drawColor(Colors.black, BlendMode.src);
-              final picture = recorder.endRecording();
-              try {
-                (await picture.toImage(1, 1)).dispose();
-              } finally {
-                picture.dispose();
-              }
+            if (!shown && pushed && marker != null) {
+              await _waitForComposition(navigator, id, marker);
+            } else if (interactiveDismissal || centered) {
+              await _waitForRaster();
               await binding.endOfFrame;
             }
           } finally {
@@ -233,12 +282,85 @@ Future<T?> showNativeProfileSheet<T>({
         }
       }
     } finally {
+      ProfileWorkspace.release(id);
       _sessions.remove(id);
       restored.complete();
     }
     compactVisibility.dispose();
+    inRail.dispose();
     expanded.dispose();
     offset.dispose();
   }
   return !cancelled && context.mounted ? await fallback() : null;
+}
+
+// Insert in the same build as the route change, or after it. A queued chat
+// frame cannot contain this platform view. UIKit acknowledges it on the
+// display refresh after attachment, even when sheet animation is disabled.
+Future<bool> _waitForComposition(
+  NavigatorState navigator,
+  int id,
+  String viewType, {
+  Future<void>? cancelled,
+}) async {
+  final overlay = navigator.overlay;
+  if (overlay == null || !overlay.mounted) return false;
+  final restoring = cancelled == null;
+  final key = (id, restoring);
+  final frame = _frames[key] = Completer<void>();
+  final entry = OverlayEntry(
+    builder: (_) => Positioned(
+      top: 0,
+      left: 0,
+      width: 1,
+      height: 1,
+      child: IgnorePointer(
+        child: ExcludeSemantics(
+          child: UiKitView(
+            viewType: viewType,
+            creationParams: {'id': id, 'restoring': restoring},
+            creationParamsCodec: const StandardMessageCodec(),
+          ),
+        ),
+      ),
+    ),
+  );
+  overlay.insert(entry);
+  try {
+    if (cancelled != null) {
+      // Start the deadline after a profile frame drawn with frames enabled. A
+      // frame requested before the app paused can still draw while paused, and
+      // must not start it. A frame drawn while inactive on the way into the
+      // background does start it, as before.
+      var closed = false;
+      unawaited(cancelled.then((_) => closed = true));
+      do {
+        await Future.any([WidgetsBinding.instance.endOfFrame, cancelled]);
+      } while (!closed && !WidgetsBinding.instance.framesEnabled);
+    }
+    // A detached window may never display the marker. Release the cover
+    // and let the ordinary fallback handle a failed presentation.
+    return await Future.any([
+      frame.future.then((_) => true),
+      if (cancelled != null) cancelled.then((_) => false),
+    ]).timeout(const Duration(seconds: 2), onTimeout: () => false);
+  } finally {
+    _frames.remove(key);
+    entry.remove();
+    entry.dispose();
+  }
+}
+
+Future<void> _waitForRaster() async {
+  // A one-pixel offscreen draw queues behind the submitted frame on
+  // Flutter's raster runner, without waiting for batched telemetry.
+  final recorder = ui.PictureRecorder();
+  final canvas = Canvas(recorder);
+  canvas.drawColor(Colors.black, BlendMode.src);
+  final picture = recorder.endRecording();
+  try {
+    (await picture.toImage(1, 1)).dispose();
+  } finally {
+    picture.dispose();
+  }
 }
