@@ -68,6 +68,8 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
   void Function()? _unsubscribeReaderMentions;
   Timer? _readerMentionsRetry;
   int _readerMentionsAttempts = 0;
+  final List<NostrEvent> _pendingReaderMentions = [];
+  bool _readerMentionsFlushScheduled = false;
   final List<void Function()> _unsubscribeDms = [];
   final List<void Function()> _unsubscribeHiddenDms = [];
   Timer? _liveRefreshTimer;
@@ -1000,10 +1002,12 @@ final observedActivityItemsProvider = Provider<List<FeedItem>>((ref) {
   final myPk = ref.watch(myPubkeyProvider);
   // What the relay returned as a mention of the reader is one, a message that
   // names only a group the reader is in too.
-  final mentioned = ref.watch(readerMentionsProvider);
+  // Watched so a new verdict re-projects; judged by the channel list, whose
+  // kept verdict outlives the bounded set.
+  ref.watch(readerMentionsProvider);
+  final notifier = ref.read(channelsProvider.notifier);
   return [
-    for (final event
-        in ref.read(channelsProvider.notifier).observedActivityEvents(channels))
+    for (final event in notifier.observedActivityEvents(channels))
       FeedItem(
         id: event.id,
         kind: event.kind,
@@ -1015,7 +1019,9 @@ final observedActivityItemsProvider = Provider<List<FeedItem>>((ref) {
         tags: event.tags,
         category:
             myPk != null &&
-                (tagsAddress(event.tags, myPk) || mentioned.contains(event.id))
+                (tagsAddress(event.tags, myPk) ||
+                    (event.channelId != null &&
+                        notifier.readerMentioned(event.channelId!, event.id)))
             ? 'mention'
             : 'activity',
       ),

@@ -129,10 +129,24 @@ extension _ActivityReaderMentions on ActivityNotifier {
     );
   }
 
+  /// Queues a live mention, kept and published once in the microtask after
+  /// the relay session's flush delivers it, however many that flush holds.
   void _handleReaderMention(NostrEvent event, int generation) {
     if (generation != _subscriptionGeneration) return;
-    ref.read(readerMentionsProvider.notifier).add([event]);
-    _scheduleLiveRefresh(generation);
+    _pendingReaderMentions.add(event);
+    if (_readerMentionsFlushScheduled) return;
+    _readerMentionsFlushScheduled = true;
+    Future.microtask(() {
+      _readerMentionsFlushScheduled = false;
+      if (generation != _subscriptionGeneration ||
+          _pendingReaderMentions.isEmpty) {
+        return;
+      }
+      final events = List.of(_pendingReaderMentions);
+      _pendingReaderMentions.clear();
+      ref.read(readerMentionsProvider.notifier).add(events);
+      _scheduleLiveRefresh(generation);
+    });
   }
 
   void _clearReaderMentions() {
@@ -141,5 +155,6 @@ extension _ActivityReaderMentions on ActivityNotifier {
     _readerMentionsRetry?.cancel();
     _readerMentionsRetry = null;
     _readerMentionsAttempts = 0;
+    _pendingReaderMentions.clear();
   }
 }
