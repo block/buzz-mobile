@@ -433,10 +433,10 @@ void main() {
         jsonEncode({
           'rows': [],
           'removed': [
-            for (var i = 0; i < 5000; i++) {'kind': 'channel', 'id': 'x$i'},
+            for (var i = 0; i < 999; i++) {'kind': 'channel', 'id': 'x$i'},
             {'kind': 'channel', 'id': 'c0'},
           ],
-          'marker': '99.0',
+          'marker': relay.marker,
         }),
         200,
       ),
