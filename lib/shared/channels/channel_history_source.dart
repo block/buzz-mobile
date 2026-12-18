@@ -15,17 +15,13 @@ import '../relay/nostr_models.dart';
 /// - `failed` means the channel reports a history error and may still have
 ///   events available.
 /// - `denied` means the relay has refused access to the channel.
-/// - `liveResumes` counts the re-establishments of the channel's
-///   interrupted live subscription, for this `owner`: after the connection
-///   was lost, after the channel closed the subscription because nothing
-///   had shown it for a while, or after the relay closed it. The first live
-///   subscription of an owner does not count, and neither does one
-///   established while access is refused. Events published during an
-///   interruption are not delivered live, and the read that follows leaves
-///   a deleted event out without a deletion event. Compare the count with
-///   the one last seen to learn that an interruption has ended. It does not
-///   start over when `owner` changes, so take the count at that change as
-///   already seen.
+/// - `liveResumes` increases when the channel re-establishes its live
+///   subscription after an interruption for the same history owner. A lost
+///   connection, an idle detach or a relay closure can interrupt delivery.
+///   The first attachment and attachments while access is denied leave the
+///   count unchanged. On an owner change, take the current count as the
+///   baseline. With the same owner, a changed count tells you that live
+///   delivery resumed.
 /// - `editEvidence` is what the channel has observed, for this `owner`, of
 ///   the edits in `events` and of the deletions delivered to it: see
 ///   [ChannelEditEvidence]. It describes `events` as they are in the same

@@ -20,8 +20,7 @@ const _lookupVersion = 1;
 /// The answer holds two events.
 const _maxAnswerBytes = 512 * 1024;
 
-/// What the relay's effective-edit lookup established for one message: the
-/// signed `original`, and the latest live `edit` of it, or no edit.
+/// The result of [lookUpEffectiveEdit] for one message.
 typedef EffectiveEdit = ({NostrEvent original, NostrEvent? edit});
 
 /// Runs the decode and the signature checks of a lookup's answer off the
@@ -34,23 +33,15 @@ Future<T> Function<T>(T Function() decode) debugRunEffectiveEditDecode =
 /// Asks the relay which edit of message [eventId] in [channelId] is in
 /// effect, with one authenticated `POST /query` through [session].
 ///
-/// Returns null when the answer establishes nothing:
-/// - the request fails, or the device is offline;
-/// - The relay returns an error. A 404 leaves the cause unknown, so callers
-///   must keep the card and leave its text unavailable.
-/// - the relay does not support the lookup. An older relay ignores the
-///   extension and answers with an ordinary event array, which says nothing
-///   about edits;
-/// - the answer does not verify.
-///
-/// Verified here: the envelope and its version, the id and signature of
-/// each event, that the original is [eventId] in [channelId] and of a kind
-/// the lookup covers, and that the edit is a kind:40003 event in
-/// [channelId] that targets [eventId].
-///
-/// Not verified here: whether the edit's signer may edit the message. The
-/// relay picks the latest live edit by time and does not check that, so the
-/// caller judges the edit with [winningEdits].
+/// A non-null result contains the verified original and the relay's
+/// reported edit. If that result has `edit: null`, the relay reports that
+/// no edit applies. The function itself returns null for failed requests,
+/// unsupported responses such as a plain event array, or responses that
+/// fail verification. A 404 leaves the cause unknown, so the forum keeps
+/// the card and its text unavailable. The lookup verifies the response
+/// version, event IDs and signatures, channel, original kind, and the
+/// edit's kind and target. Before displaying a returned edit, callers must
+/// check the signer's authority with [winningEdits].
 Future<EffectiveEdit?> lookUpEffectiveEdit(
   RelaySessionNotifier session, {
   required String channelId,
