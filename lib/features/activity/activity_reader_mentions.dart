@@ -50,8 +50,10 @@ extension _ActivityReaderMentions on ActivityNotifier {
     final read = await _queryWithWebSocketFallback(session, [
       filter,
     ], generation);
+    // Pages past quiet agent messages, as for the feed's own sources.
+    final refill = await _refillPastQuiet(session, [filter], read, generation);
     final events = [
-      for (final event in read.events)
+      for (final event in [...read.events, ...refill.events])
         if (!dropped(event)) event,
     ];
     if (generation == _subscriptionGeneration) {
@@ -65,7 +67,10 @@ extension _ActivityReaderMentions on ActivityNotifier {
         }
       }
     }
-    return (events: events, failed: read.failed.isNotEmpty);
+    return (
+      events: events,
+      failed: read.failed.isNotEmpty || refill.failed.isNotEmpty,
+    );
   }
 
   /// Follows the mentions of [myPk] live ([_subscribeReaderMentions]), and

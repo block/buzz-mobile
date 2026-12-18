@@ -862,6 +862,7 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
             kinds: filter.kinds,
             tags: filter.tags,
             limit: filter.limit,
+            since: filter.since,
             until: last.createdAt,
             extensions: {'before_id': last.id},
           ),
@@ -891,6 +892,9 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
 
   static bool _matchesFilter(NostrFilter filter, NostrEvent event) {
     if (!filter.kinds.contains(event.kind)) return false;
+    // The relay's mentions filter: its markers and `#p` are the relay's to
+    // judge, and everything it returned matched them.
+    if (filter.tags['#t']?.contains('buzz:mentions') ?? false) return true;
     for (final MapEntry(:key, :value) in filter.tags.entries) {
       final name = key.startsWith('#') ? key.substring(1) : key;
       if (!event.tags.any(
@@ -1012,9 +1016,10 @@ final observedActivityItemsProvider = Provider<List<FeedItem>>((ref) {
   final myPk = ref.watch(myPubkeyProvider);
   // What the relay returned as a mention of the reader is one, a message that
   // names only a group the reader is in too.
-  // Watched so a new verdict re-projects; judged by the channel list, whose
-  // kept verdict outlives the bounded set.
-  ref.watch(readerMentionsProvider);
+  // Judged by the channel list, whose kept verdict outlives the bounded set
+  // of the relay's mentions. A new verdict for one of these events
+  // republishes the list (see `_noteReaderMentions`); a mention elsewhere
+  // changes nothing here.
   final notifier = ref.read(channelsProvider.notifier);
   return [
     for (final event in notifier.observedActivityEvents(channels))
@@ -1070,13 +1075,22 @@ final inboxItemsProvider = Provider<List<InboxItem>>((ref) {
 
   final byId = <String, FeedItem>{
     for (final item in ref.watch(observedActivityItemsProvider)) item.id: item,
-    // The addressed feed owns category precedence for overlapping events.
-    // The channel list applies live deletions; the feed does not see them.
-    for (final item in feed?.all ?? const <FeedItem>[])
-      if (!quieted(item) &&
-          !channelsNotifier.isUnreadDeleted(item.id, channelId: item.channelId))
-        item.id: item,
   };
+  // The channel list applies live deletions; the feed does not see them.
+  // Where both have an event the feed's item stands, unless it would lower
+  // the category: DM history reads a DM that names only a group the reader
+  // is in as activity, which the channel list knows is a mention.
+  for (final item in feed?.all ?? const <FeedItem>[]) {
+    if (quieted(item) ||
+        channelsNotifier.isUnreadDeleted(item.id, channelId: item.channelId)) {
+      continue;
+    }
+    final kept = byId[item.id];
+    if (kept == null ||
+        categoryPriority(item.category) <= categoryPriority(kept.category)) {
+      byId[item.id] = item;
+    }
+  }
   return _inboxRows(ref, byId.values);
 });
 
