@@ -1,3 +1,4 @@
+import 'package:buzz/shared/widgets/profile_workspace.dart';
 import '../../shared/widgets/top_edge_fade.dart';
 
 import 'dart:async';
@@ -153,8 +154,7 @@ class SearchPage extends HookConsumerWidget {
         usesConversationPanes(
           context,
           strip: toolbar?.strip,
-          windowSize:
-              View.of(context).physicalSize / View.of(context).devicePixelRatio,
+          windowSize: ProfileWorkspace.windowSizeOf(context),
         );
     return DuoToolbarPortal(
       strip: toolbar?.strip,
@@ -780,7 +780,7 @@ class _MessagesSection extends HookConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final profiles = ref.watch(userCacheProvider);
-    final channels = ref.watch(channelsProvider).value ?? [];
+    final channels = ref.watch(channelsProvider).asData?.value ?? [];
 
     // Preload author profiles.
     final preloadPubkeys = {
