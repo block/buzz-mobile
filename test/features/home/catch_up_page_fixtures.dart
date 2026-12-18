@@ -245,7 +245,7 @@ class _Channels extends ChannelsNotifier {
     for (final name in names)
       Channel(
         id: name,
-        name: name,
+        name: name == 'DM' && dmPeers > 1 ? 'Willow' : name,
         channelType: name == 'DM'
             ? 'dm'
             : forum && name == 'mobile'

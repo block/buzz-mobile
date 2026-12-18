@@ -139,11 +139,15 @@ void _wesRegressionTests() {
       findsOneWidget,
     );
   });
-  Future<void> checkGroupDm(WidgetTester tester, int count) async {
+  Future<void> checkGroupDm(
+    WidgetTester tester,
+    int count,
+    double scale,
+  ) async {
     tester.view.devicePixelRatio = 1;
     tester.view.physicalSize = const Size(320, 960);
     addTearDown(tester.view.reset);
-    tester.platformDispatcher.textScaleFactorTestValue = count.isEven ? 2 : 1;
+    tester.platformDispatcher.textScaleFactorTestValue = scale;
     addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
     final reactions = _Reactions();
     await _openHome(
@@ -154,6 +158,18 @@ void _wesRegressionTests() {
       reactions: reactions,
       viewer: root,
       inbox: buildInboxItems([
+        if (scale > 1)
+          FeedItem(
+            id: 'long-mention',
+            kind: 9,
+            pubkey: 'alexandra',
+            content: 'Review?',
+            createdAt: 120,
+            channelId: 'mobile',
+            channelName: 'mobile',
+            tags: const [],
+            category: 'mention',
+          ),
         for (var i = 0; i < 3; i++)
           FeedItem(
             id: 'older-$i',
@@ -170,6 +186,18 @@ void _wesRegressionTests() {
           ),
       ]),
     );
+    if (scale > 1) {
+      final cue = find.text('Alexandra Rivera mentioned you in');
+      await tester.scrollUntilVisible(
+        cue,
+        200,
+        scrollable: find.byType(Scrollable).first,
+      );
+      expect(
+        tester.renderObject<RenderParagraph>(cue).didExceedMaxLines,
+        isFalse,
+      );
+    }
     final card = find.byKey(const ValueKey('source:DM'));
     await tester.scrollUntilVisible(
       card,
@@ -183,6 +211,16 @@ void _wesRegressionTests() {
       ),
       findsOneWidget,
     );
+    if (scale > 1) {
+      final title = find.descendant(
+        of: card,
+        matching: find.text('DM with Willow'),
+      );
+      expect(
+        tester.renderObject<RenderParagraph>(title).didExceedMaxLines,
+        isFalse,
+      );
+    }
     final cluster = find.byKey(const ValueKey('inbox-dm-avatars'));
     final peers = find.descendant(
       of: cluster,
@@ -243,10 +281,10 @@ void _wesRegressionTests() {
     expect(card, findsNothing);
   }
 
-  for (final count in [2, 3, 4, 5]) {
+  for (final (count, scale) in [(2, 3.0), (3, 1.0), (4, 2.0), (5, 1.0)]) {
     testWidgets(
-      'group DM shows $count participants and each sender byline',
-      (tester) => checkGroupDm(tester, count),
+      'group DM shows $count participants and each sender byline at ${scale}x',
+      (tester) => checkGroupDm(tester, count, scale),
     );
   }
   testWidgets(

@@ -9,6 +9,7 @@ import 'package:buzz/shared/home/home_feed_snapshot_storage.dart';
 import 'package:buzz/shared/relay/channel_window.dart';
 import 'package:buzz/shared/read_state/read_state_format.dart';
 import 'package:flutter/semantics.dart';
+import 'package:flutter/rendering.dart' show RenderParagraph;
 import 'package:buzz/shared/widgets/skeleton.dart';
 import 'package:buzz/shared/widgets/ios_navigation_bar.dart';
 import 'package:buzz/features/forum/forum_models.dart';
@@ -83,6 +84,10 @@ class _Profiles extends UserCacheNotifier {
   @override
   Map<String, UserProfile> build() => {
     author: const UserProfile(pubkey: author, displayName: 'Honey'),
+    'alexandra': const UserProfile(
+      pubkey: 'alexandra',
+      displayName: 'Alexandra Rivera',
+    ),
     'long-byline': const UserProfile(
       pubkey: 'long-byline',
       displayName:
