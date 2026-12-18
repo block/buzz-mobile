@@ -2061,6 +2061,34 @@ void main() {
       expect(feed.all.map((item) => item.id), isNot(contains('dm-gone')));
     });
 
+    test('a mention page that fails brings back no deleted DM mention that the '
+        'DM read passed, though its one copy could have come from either '
+        'read', () async {
+      final session = _RecordingSessionNotifier()
+        ..seed(message('dm-a-gone', 200, channel: 'dm-a'));
+      final container = await start(session, dms: ['dm-a', 'dm-b']);
+      var feed = container.read(activityProvider).requireValue;
+      expect(feed.mentions.map((item) => item.id), ['dm-a-gone']);
+
+      // 50 channel mentions, two quiet, fill the mention read's page, so the
+      // one copy of DM B's mention came from the DM read, which read past
+      // the deleted mention in DM A. The quiet rows send the mention read to
+      // a page that fails.
+      session.unseed('dm-a-gone');
+      for (var i = 0; i < 50; i++) {
+        session.seed(
+          message('channel-$i', 300 + i, channel: 'channel-1', quiet: i < 2),
+        );
+      }
+      session
+        ..seed(message('dm-b', 100, channel: 'dm-b'))
+        ..failPages = true;
+      feed = await refresh(container);
+      expect(feed.complete, isFalse);
+      expect(feed.mentions.map((item) => item.id), contains('dm-b'));
+      expect(feed.all.map((item) => item.id), isNot(contains('dm-a-gone')));
+    });
+
     test('over the websocket fallback, a DM page that fails brings back no '
         'deleted plain DM, though a newer DM arrived live', () async {
       final session = _RecordingSessionNotifier()

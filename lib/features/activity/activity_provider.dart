@@ -893,14 +893,30 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
       copies[event.id] = (copies[event.id] ?? 0) + 1;
       rows[event.id] = event;
     }
-    bool returnedByAll(NostrEvent event) =>
+    // A filter whose rows that way already fill its limit returned no other
+    // row, so the copies of a row it could return came from the rest.
+    bool returnedByAll(NostrEvent event, [Set<int> full = const {}]) =>
         copies[event.id]! >=
         [
           for (final (index, filter) in filters.indexed)
             if (!fetched.failed.contains(index) &&
+                !full.contains(index) &&
                 _relayReturns(filter, event.kind, event.tags))
               index,
         ].length;
+    List<NostrEvent> returnedBy(int index, [Set<int> full = const {}]) =>
+        _relayOrder([
+          for (final event in rows.values)
+            if (_relayReturns(filters[index], event.kind, event.tags) &&
+                returnedByAll(event, full))
+              event,
+        ]);
+    final full = {
+      for (final (index, filter) in filters.indexed)
+        if (!fetched.failed.contains(index) &&
+            returnedBy(index).length >= filter.limit)
+          index,
+    };
     for (final (index, filter) in filters.indexed) {
       if (fetched.failed.contains(index)) continue;
       final seen = <String>{};
@@ -940,12 +956,7 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
 
       reached(
         fetched.reads == null
-            ? _relayOrder([
-                for (final event in rows.values)
-                  if (_relayReturns(filter, event.kind, event.tags) &&
-                      returnedByAll(event))
-                    event,
-              ])
+            ? returnedBy(index, full.contains(index) ? const {} : full)
             : proof(fetched.reads![index]),
       );
       var page = window(fetched.events);
