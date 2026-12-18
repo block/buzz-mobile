@@ -22,6 +22,9 @@ class _InboxRow extends HookConsumerWidget {
   final VoidCallback onMarkRead;
   final VoidCallback onMarkUnread;
 
+  /// Told the channel whose roster this row reads.
+  final ValueChanged<String> onRosterOpened;
+
   const _InboxRow({
     super.key,
     required this.item,
@@ -32,6 +35,7 @@ class _InboxRow extends HookConsumerWidget {
     required this.onTap,
     required this.onMarkRead,
     required this.onMarkUnread,
+    required this.onRosterOpened,
   });
 
   @override
@@ -88,6 +92,7 @@ class _InboxRow extends HookConsumerWidget {
         if (profiles[pubkey]?.displayName?.trim().isNotEmpty == true)
           pubkey: profiles[pubkey]!.displayName!.trim(),
     };
+    if (channel case final channel?) onRosterOpened(channel.id);
     final knownAgentPubkeys = channel == null
         ? ref.watch(knownAgentPubkeysProvider)
         : ref.watch(agentMentionPubkeysProvider(channel!.id));
