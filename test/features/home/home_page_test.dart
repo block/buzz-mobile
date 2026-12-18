@@ -3810,6 +3810,9 @@ void main() {
     testWidgets('New opens creation actions with reduced motion $reduced', (
       tester,
     ) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(400, 860);
+      addTearDown(tester.view.reset);
       ValueNotifier<VoidCallback?>? chat;
       var created = 0;
       await pumpMessages(
@@ -3874,6 +3877,15 @@ void main() {
           find.descendant(of: menu, matching: find.text(heading)),
           findsNothing,
         );
+      }
+      if (expressiveToolbar) {
+        tester.view.physicalSize = const Size(860, 400);
+        await tester.pumpAndSettle();
+        expect(find.byKey(const ValueKey('fab-menu-close')), findsNothing);
+        expect(created, 0);
+        await tester.tap(find.byTooltip('New message'));
+        await tester.pumpAndSettle();
+        expect(find.text('New chat').hitTestable(), findsOneWidget);
       }
       await tester.tap(find.text('New chat'));
       await tester.pumpAndSettle();

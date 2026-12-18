@@ -129,7 +129,7 @@ class FrostedScaffold extends HookWidget {
         extendHeaderUnderRail || contentInsets != EdgeInsets.zero;
     final scrollOffset = useValueNotifier(0.0);
     final bottomDepth = useValueNotifier(0.0);
-    final trackBottom = conversationSheet && expressiveAndroid;
+    final androidConversation = conversationSheet && expressiveAndroid;
     final pinnedController = useScrollController(keepScrollOffset: false);
     // A keyed page/tab owns both coordinated positions and their restoration
     // bucket, so a new timeline cannot restore a stale inner offset.
@@ -236,7 +236,7 @@ class FrostedScaffold extends HookWidget {
         final topContentDepth = metrics.axisDirection == AxisDirection.up
             ? metrics.extentAfter
             : metrics.extentBefore;
-        if (trackBottom) {
+        if (androidConversation) {
           // Chat lists are reversed. Thread replies flow down from the head.
           final remaining = metrics.axisDirection == AxisDirection.up
               ? metrics.extentBefore
@@ -324,16 +324,21 @@ class FrostedScaffold extends HookWidget {
         if (next != isScrolledUnder.value) updateScrollUnder(next);
         return false;
       },
-      child: sheet
+      // Keep the composer mounted when a resize crosses the phone breakpoint.
+      // Only the clip and surface change, so a recording continues.
+      child: androidConversation
           ? Builder(
-              builder: (context) {
-                final top = visibleHeaderHeightOf(context);
-                return ClipRRect(
-                  key: const ValueKey('conversation-sheet'),
-                  clipper: _ConversationSheetClipper(top),
-                  child: ColoredBox(color: context.colors.surface, child: body),
-                );
-              },
+              builder: (context) => ClipRRect(
+                key: const ValueKey('conversation-sheet'),
+                clipBehavior: sheet ? Clip.antiAlias : Clip.none,
+                clipper: sheet
+                    ? _ConversationSheetClipper(visibleHeaderHeightOf(context))
+                    : null,
+                child: ColoredBox(
+                  color: sheet ? context.colors.surface : Colors.transparent,
+                  child: body,
+                ),
+              ),
             )
           : body,
     );
@@ -360,7 +365,7 @@ class FrostedScaffold extends HookWidget {
           floatingActionButton: floatingActionButton,
           body: FrostedScrollUnderScope(
             isScrolledUnder: isScrolledUnder.value,
-            bottomDepth: trackBottom ? bottomDepth : null,
+            bottomDepth: androidConversation ? bottomDepth : null,
             child: Padding(
               padding: fullWidthHeader ? EdgeInsets.zero : contentInsets,
               child: Stack(

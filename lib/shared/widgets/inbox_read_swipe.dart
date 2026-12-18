@@ -143,7 +143,18 @@ class InboxReadSwipe extends HookWidget {
       ),
     );
     if (android && radius != null && group != null) {
-      return inboxGestureSlop(
+      void cancelDrag() {
+        if (!ownsDrag.value) return;
+        ownsDrag.value = false;
+        gestureRead.value = null;
+        if (group.id == id) group.release(0, 0, null);
+      }
+
+      final content = MediaQueryOverride(
+        transform: (media) => media.copyWith(gestureSettings: gestures),
+        child: child,
+      );
+      final swipe = inboxGestureSlop(
         context,
         Semantics(
           customSemanticsActions: {
@@ -168,10 +179,7 @@ class InboxReadSwipe extends HookWidget {
                 );
               }
             },
-            onHorizontalDragCancel: () {
-              if (ownsDrag.value && group.id == id) group.release(0, 0, null);
-              ownsDrag.value = false;
-            },
+            onHorizontalDragCancel: cancelDrag,
             onHorizontalDragEnd: (event) {
               if (ownsDrag.value && group.id == id) {
                 final action = gestureRead.value!;
@@ -185,18 +193,30 @@ class InboxReadSwipe extends HookWidget {
               }
               ownsDrag.value = false;
             },
-            child: AnimatedBuilder(
-              animation: group.frames,
-              child: MediaQueryOverride(
-                transform: (media) => media.copyWith(gestureSettings: gestures),
-                child: child,
-              ),
-              builder: (context, content) {
-                final active = group.id == id;
-                final dx = active
-                    ? group.offset
-                    : group.pullAt(position, section);
-                final corners = group.cornersAt(position, section, radius);
+            child: HookBuilder(
+              builder: (context) {
+                // Rows outside the moving group retain their geometry and
+                // skip the build, including the final return to rest.
+                final (
+                  active,
+                  dx,
+                  corners,
+                  gap,
+                  reveal,
+                ) = useListenableSelector(group.frames, () {
+                  final active = group.id == id;
+                  return (
+                    active,
+                    active ? group.offset : group.pullAt(position, section),
+                    group.cornersAt(position, section, radius),
+                    active ? group.gap.value : 0.0,
+                    !active
+                        ? 0.0
+                        : group.detached
+                        ? 1.0
+                        : (group.travel / MagneticStack.detach).clamp(0.0, 1.0),
+                  );
+                });
                 // Dim only the contents of the pulled row. Its surface stays
                 // opaque so the read action never shows through the card.
                 final fade = active && !reducedMotion
@@ -205,9 +225,7 @@ class InboxReadSwipe extends HookWidget {
                 return ClipRect(
                   child: Align(
                     alignment: Alignment.topCenter,
-                    heightFactor: active
-                        ? (1 - group.gap.value).clamp(0.0, 1.0)
-                        : 1,
+                    heightFactor: (1 - gap).clamp(0.0, 1.0),
                     child: Padding(
                       padding: const EdgeInsets.fromLTRB(16, 0, 16, 2),
                       child: Stack(
@@ -217,12 +235,7 @@ class InboxReadSwipe extends HookWidget {
                             Positioned.fill(
                               child: ClipRRect(
                                 borderRadius: corners,
-                                child: feedback(
-                                  group.detached
-                                      ? 1.0
-                                      : (group.travel / MagneticStack.detach)
-                                            .clamp(0.0, 1.0),
-                                ),
+                                child: feedback(reveal),
                               ),
                             ),
                           Transform.translate(
@@ -251,6 +264,9 @@ class InboxReadSwipe extends HookWidget {
           ),
         ),
       );
+      // Flutter also calls drag end for an accepted, cancelled pointer.
+      // Release without an action before that callback can commit the swipe.
+      return Listener(onPointerCancel: (_) => cancelDrag(), child: swipe);
     }
     final swipe = Semantics(
       customSemanticsActions: {CustomSemanticsAction(label: label): onAction},

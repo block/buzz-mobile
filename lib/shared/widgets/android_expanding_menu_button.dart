@@ -93,6 +93,9 @@ class AndroidExpandingMenuButton extends HookWidget {
     // The menu sits on the root navigator, so it would outlive this button,
     // say when a community switch rebuilds the page under it. Close it along
     // with the button, after the frame, as a tab's own navigator once did.
+    // The floating menu stores the button's opening rect. Dismiss it if
+    // rotation or a resize moves the toolbar out from under that rect.
+    final viewport = fabMenu ? MediaQuery.sizeOf(context) : null;
     final openRoute = useRef<_CreateMenuRoute?>(null);
     useEffect(
       () => () {
@@ -102,7 +105,7 @@ class AndroidExpandingMenuButton extends HookWidget {
           if (route.isActive) route.navigator?.removeRoute(route);
         });
       },
-      const [],
+      [viewport],
     );
     return IgnorePointer(
       ignoring: open.value,

@@ -68,6 +68,10 @@ void main() {
       await next.moveBy(const Offset(-50, 0));
       await tester.pump();
       expect(tester.getTopLeft(moving).dx, origin - 25);
+      // A pointer cancellation after detaching still ends the drag in Flutter.
+      await next.moveBy(const Offset(-50, 0));
+      await tester.pumpAndSettle();
+      expect(tester.getTopLeft(moving).dx, closeTo(origin - 100, .1));
       await next.cancel();
       await tester.pumpAndSettle();
       expect(actions, 0);
@@ -199,6 +203,18 @@ void main() {
       expect(shape(3).topLeft.x, greaterThan(shape(4).topLeft.x));
       await second.cancel();
       await tester.pumpAndSettle();
+      final unaffected = [
+        for (final i in [0, 1, 2, 7])
+          tester.element(
+            find.ancestor(of: row(i), matching: find.byType(Material)).first,
+          ),
+      ];
+      var rebuilds = 0;
+      final previous = debugOnRebuildDirtyWidget;
+      addTearDown(() => debugOnRebuildDirtyWidget = previous);
+      debugOnRebuildDirtyWidget = (element, _) {
+        if (unaffected.contains(element)) rebuilds++;
+      };
       final boundary = await tester.startGesture(tester.getCenter(row(6)));
       await boundary.moveBy(const Offset(-50, 0));
       await tester.pump();
@@ -209,6 +225,8 @@ void main() {
       expect(left(0), origin);
       await boundary.cancel();
       await tester.pumpAndSettle();
+      debugOnRebuildDirtyWidget = previous;
+      expect(rebuilds, 0, reason: 'Only neighbors in the same section move');
       final reverse = await start();
       await reverse.moveBy(const Offset(-72, 0));
       await tester.pumpAndSettle();
