@@ -2906,6 +2906,51 @@ void main() {
       expect(feed.activity.last.id, plain(0));
     });
 
+    test('a DM read that keeps failing holds back at most another limit of '
+        'DMs it left out only for the limit', () async {
+      String plain(int i) => 'dm-plain-${i.toString().padLeft(2, '0')}';
+      final session = _RecordingSessionNotifier();
+      for (var i = 0; i < 30; i++) {
+        session.seed(
+          message(plain(i), 100 + i, channel: 'dm-1', mention: false),
+        );
+      }
+      final container = await start(session);
+
+      // Thirty newer DM mentions fill the failed DM read's limit, so the
+      // plain DMs wait for room.
+      session.failDmHistory = true;
+      final mentions = <String>[];
+      void mention(String id, int at) {
+        mentions.add(id);
+        session.seed(message(id, at, channel: 'dm-1'));
+      }
+
+      for (var i = 0; i < 30; i++) {
+        mention('dm-mention-a$i', 200 + i);
+      }
+      var feed = await refresh(container);
+      expect(feed.mentions, hasLength(30));
+      expect(feed.activity, isEmpty);
+
+      // Thirty more leave them behind the twenty older mentions the mention
+      // read loads. Only the ten next in line are held back past the limit.
+      for (var i = 0; i < 30; i++) {
+        mention('dm-mention-b$i', 300 + i);
+      }
+      feed = await refresh(container);
+      expect(feed.activity, isEmpty);
+
+      // With every mention gone, only those ten come back.
+      mentions.forEach(session.unseed);
+      feed = await refresh(container);
+      expect(feed.complete, isFalse);
+      expect(feed.mentions, isEmpty);
+      expect(feed.activity.map((item) => item.id), [
+        for (var i = 29; i >= 20; i--) plain(i),
+      ]);
+    });
+
     test('an approval or agent-activity read that fails keeps its own rows, '
         'and the one that loads drops what it no longer returns', () async {
       NostrEvent addressed(String id, int at, int kind) => NostrEvent(

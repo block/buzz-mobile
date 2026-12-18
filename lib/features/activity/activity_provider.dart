@@ -62,7 +62,7 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
   /// The rows main would have kept, for each partial feed ([_keepFailed]).
   final _mainKept = Expando<List<FeedItem>>();
 
-  /// Rows each partial feed left out only for a source's limit.
+  /// Rows a partial feed left out only for a limit, up to another limit's.
   final _limited = Expando<List<FeedItem>>();
 
   /// The category main keeps when each source fails, by filter index.
@@ -774,16 +774,15 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
     final channels = ref.read(channelsProvider.notifier);
     bool deleted(FeedItem item) =>
         channels.isUnreadDeleted(item.id, channelId: item.channelId);
-    final keptIds = <String>{};
+    final keptIds = <String>{}, spareIds = <String>{};
     for (final source in reads.failed.keys) {
       final window = [
         for (final item in [...next.all, ...missed])
           if (supplies(source, item) && !deleted(item)) item,
       ]..sort(_feedOrder);
-      keptIds.addAll([
-        for (final item in window.take(reads.filters[source].limit))
-          if (!loadedIds.contains(item.id)) item.id,
-      ]);
+      final limit = reads.filters[source].limit;
+      keptIds.addAll(window.take(limit).map((item) => item.id));
+      spareIds.addAll(window.skip(limit).take(limit).map((item) => item.id));
     }
     final rows = [
       ...next.all,
@@ -809,7 +808,7 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
     ];
     _limited[kept] = [
       for (final item in missed)
-        if (!rows.contains(item) && !deleted(item)) item,
+        if (spareIds.contains(item.id) && !rows.contains(item)) item,
     ];
     return kept;
   }
