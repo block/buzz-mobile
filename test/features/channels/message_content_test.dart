@@ -1476,8 +1476,8 @@ void main() {
           final content =
               '[reply]($message) $origin$path [other]($foreign) [invalid]($malformed)';
           final launcher = _FakeUrlLauncher();
-          String? opened;
-          void onChannel(String id) => opened = id;
+          void onChannel(String id) =>
+              fail('Relay links need dispatcher recovery');
           final widget = preview
               ? MessagePreview(
                   content: content,
@@ -1506,7 +1506,11 @@ void main() {
             await tester.pump();
           }
           expect(launcher.launched, [foreign, malformed]);
-          expect(opened, channel);
+          expect(
+            container.read(pendingDeepLinkProvider),
+            const ChannelDeepLink(channelId: channel),
+          );
+          container.read(pendingDeepLinkProvider.notifier).consume();
           expect(
             container.read(pendingDeepLinkProvider),
             MessageDeepLink(

@@ -2,20 +2,20 @@ part of '../message_content.dart';
 
 /// Resolve only on tap so a community switch cannot reuse a stale origin.
 /// Keep the original URL for display, copying, sharing and browser fallback.
-Uri _navigationUri(WidgetRef ref, Uri uri) {
+bool _openRelayLink(WidgetRef ref, Uri uri) {
   if (uri.scheme != 'https' ||
       uri.host.isEmpty ||
       uri.userInfo.isNotEmpty ||
       uri.hasFragment ||
       (uri.path != '/open/message' && !uri.path.startsWith('/open/channel/'))) {
-    return uri;
+    return false;
   }
   final relay = Uri.tryParse(ref.read(relayConfigProvider).baseUrl);
   if (relay == null ||
       relay.scheme != 'https' ||
       relay.host.isEmpty ||
       relay.origin != uri.origin) {
-    return uri;
+    return false;
   }
 
   final message = uri.path == '/open/message';
@@ -26,14 +26,18 @@ Uri _navigationUri(WidgetRef ref, Uri uri) {
     query: uri.hasQuery ? uri.query : null,
   );
   try {
-    return parseMessageDeepLink(target) != null ||
-            parseChannelDeepLink(target) != null
-        ? target
-        : uri;
+    if (parseMessageDeepLink(target) == null &&
+        parseChannelDeepLink(target) == null) {
+      return false;
+    }
   } on FormatException {
     // Invalid UTF-8 in a path segment or query parameter.
-    return uri;
+    return false;
   }
+  // Match the browser handoff: the dispatcher refreshes stale memberships
+  // and retries unlisted channels when the session reconnects.
+  ref.read(pendingDeepLinkProvider.notifier).open(target);
+  return true;
 }
 
 /// Wraps a rendered link so a hold opens [_showLinkActions] instead of the

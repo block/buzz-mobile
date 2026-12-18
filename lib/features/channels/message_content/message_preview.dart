@@ -314,7 +314,8 @@ Future<void> _openLink(
   PreviewLink link,
   void Function(String channelId)? onChannelTap,
 ) async {
-  final uri = _navigationUri(ref, Uri.parse(link.url));
+  final uri = Uri.parse(link.url);
+  if (_openRelayLink(ref, uri)) return;
   if (uri.scheme == 'buzz') {
     if (parseBuzzDeepLink(uri) case ChannelDeepLink(
       :final channelId,
