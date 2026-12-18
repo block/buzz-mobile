@@ -242,6 +242,11 @@ class ActivityStore extends ChangeNotifier {
     final saved = flags.load();
     _flagsKnown = saved != null;
     _flags = saved ?? const ActivityFlags();
+    // A completed plan retains its mute baseline across the final write.
+    // Check for local edits made during that write before releasing marks.
+    if (_flags.carried && _flags.progress != null) {
+      _flags = ActivityFlags(mutesMoved: true, progress: _flags.progress);
+    }
     loaded = _load();
     _queue = ActivityIntentQueue(
       write: (intents) {
@@ -398,14 +403,20 @@ class ActivityStore extends ChangeNotifier {
   /// [carried], which later starts read, and once it is saved opens
   /// [send]'s marks, held until now. False when the save failed, so the
   /// carryover saves again rather than carrying again on the next start.
-  Future<bool> settleCarryover({bool Function()? current}) async {
+  Future<bool> settleCarryover({
+    String? handoff,
+    bool Function()? current,
+  }) async {
     if (_closed || !_flagsKnown) return false;
-    final next = _flags.merge(const ActivityFlags(carried: true));
+    final next = ActivityFlags(
+      mutesMoved: _flags.mutesMoved,
+      carried: true,
+      progress: handoff,
+    );
     if (!await _flagStorage.save(next) || _closed) return false;
-    if (current != null && !current()) {
-      await _flagStorage.save(_flags);
-      return false;
-    }
+    // A changed source needs only the edits after the snapshot. The saved
+    // handoff already describes that work even if the process exits here.
+    if (current != null && !current()) return false;
     _flags = next;
     _queue.gateOpened();
     return true;
@@ -456,8 +467,10 @@ class ActivityStore extends ChangeNotifier {
   /// As [send], for the carryover's own `set_state` and `carry_unread`
   /// intents: these go ahead of every mark from [send], and don't wait for
   /// the carryover to settle.
-  Future<List<IntentOutcome>> carry(List<ReadIntent> intents) =>
-      _queue.send(intents, carry: true);
+  Future<List<IntentOutcome>> carry(
+    List<ReadIntent> intents, {
+    Future<bool> Function(List<IntentOutcome>)? checkpoint,
+  }) => _queue.send(intents, carry: true, checkpoint: checkpoint);
 
   /// The relay's current rows for applied targets, as a write echoed them.
   ///

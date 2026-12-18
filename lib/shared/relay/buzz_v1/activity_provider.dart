@@ -210,6 +210,11 @@ class BuzzV1ActivityNotifier extends Notifier<ActivityState?> {
       },
     );
     _binding = binding;
+    if (carrySource is _DeviceCarrySource) {
+      final history = carrySource._history;
+      history.onRecovered = binding.evidenceChanged;
+      ref.onDispose(() => history.onRecovered = null);
+    }
     ref.onDispose(binding.dispose);
 
     if (!ref.read(appForegroundProvider)) binding.backgrounded();
@@ -222,6 +227,7 @@ class BuzzV1ActivityNotifier extends Notifier<ActivityState?> {
       if (!foreground) return binding.backgrounded();
       if (was != false) return;
       binding.resuming();
+      binding.evidenceChanged();
       // Resume is published before the session hears it, as the channel
       // list finds. Let the session decide first: one that reconnects reads
       // when it connects, so reading here too would read twice.
@@ -445,6 +451,10 @@ class _ActivityBinding {
 
   /// The carryover may be due: the list answered, NIP-RS settled, or the
   /// mutes or channel list changed.
+  void evidenceChanged() {
+    if (sending) _parts?.carryover.evidenceChanged();
+  }
+
   void carryTrigger() {
     if (!_closed) unawaited(_parts?.carryover.run() ?? Future.value());
   }
@@ -707,9 +717,6 @@ class _DeviceCarrySource implements CarryoverSource {
 
   @override
   bool get confirmed => _channels.carryRosterReady;
-
-  @override
-  int get revision => _channels.carryRevision;
 
   @override
   bool get evidenceReady => _history.ready(_channels);

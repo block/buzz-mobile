@@ -206,6 +206,17 @@ class RelaySessionNotifier extends Notifier<SessionState> {
     timeout: timeout,
   );
 
+  /// Optional migration reads may lose eligibility during hosted sign-in.
+  Future<List<NostrEvent>> queryWhileEligible(
+    List<NostrFilter> filters,
+    bool Function() eligible,
+  ) => _postForEvents(
+    '/query',
+    filters.map((f) => f.toJson()).toList(),
+    timeout: const Duration(seconds: 8),
+    eligible: eligible,
+  );
+
   RelayConfig get _snapshotConfig => ref.read(relayConfigProvider);
   HostedRelayAuth get _snapshotAuth => ref.read(hostedRelayAuthProvider);
 
@@ -278,6 +289,7 @@ class RelaySessionNotifier extends Notifier<SessionState> {
     String path,
     Object payload, {
     required Duration timeout,
+    bool Function()? eligible,
   }) async {
     if (_disposed || _ageRestricted) {
       throw StateError('Relay session is unavailable');
@@ -307,7 +319,10 @@ class RelaySessionNotifier extends Notifier<SessionState> {
         config,
         inner: client,
         canSend: () =>
-            active() && !_disposed && generation == _contextGeneration,
+            active() &&
+            !_disposed &&
+            generation == _contextGeneration &&
+            (eligible == null || eligible()),
       ),
     );
     bool retired() =>

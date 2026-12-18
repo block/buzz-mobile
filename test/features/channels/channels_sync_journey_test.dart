@@ -26,7 +26,15 @@ const _dm = '44444444-4444-4444-8444-444444444444';
 void main() {
   final binding = TestWidgetsFlutterBinding.ensureInitialized();
 
-  for (final mode in ['empty', 'post', 'live', 'retry']) {
+  for (final mode in [
+    'empty',
+    'post',
+    'live',
+    'retry',
+    'quiet',
+    'during',
+    'after',
+  ]) {
     final hasPost = mode != 'empty';
     test('carry recovers only the unmuted channel ($mode)', () async {
       SharedPreferences.setMockInitialValues({});
@@ -35,7 +43,7 @@ void main() {
         final relay = FakeRelay();
         final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
         relay.seed([
-          for (final id in [_channel, _added]) ...[
+          for (final id in [_channel, _added, _third]) ...[
             relay.sign(
               kind: 39002,
               tags: [
@@ -53,6 +61,17 @@ void main() {
               ],
             ),
           ],
+          if (mode == 'quiet')
+            for (var i = 0; i < 1000; i++)
+              relay.sign(
+                kind: 9,
+                createdAt: now - 1,
+                content: 'quiet $i',
+                tags: [
+                  ['h', _channel],
+                  ['audience', 'agents'],
+                ],
+              ),
           if (hasPost && mode != 'live')
             relay.sign(
               kind: 9,
@@ -111,6 +130,21 @@ void main() {
         async.elapse(const Duration(milliseconds: 100));
         expect(carry.evidenceReady, !hasPost);
         expect(list.hasCompleteUnreadWindow(_added), isTrue);
+        void traffic() {
+          relay.deliver(
+            relay.sign(
+              kind: 9,
+              createdAt: now,
+              content: 'unrelated',
+              tags: [
+                ['h', _third],
+              ],
+            ),
+          );
+          async.elapse(const Duration(milliseconds: 100));
+        }
+
+        if (mode == 'during') traffic();
         hold.complete();
         if (mode == 'retry') {
           async.elapse(const Duration(seconds: 1));
@@ -120,6 +154,7 @@ void main() {
         }
         expect(list.unreadCatchUpSettled, isTrue);
         async.elapse(const Duration(seconds: 1));
+        if (mode == 'after') traffic();
         expect(carry.evidenceReady, isTrue);
         expect(
           carry.inputs().channels.firstWhere((c) => c.id == _channel).rowUnread,
@@ -998,9 +1033,12 @@ class _Mutes extends ChannelMutesNotifier {
     isReady: true,
     relayLoaded: true,
     store: ChannelMuteStore(
-      channels: {channelId: const ChannelMuteEntry(muted: true, updatedAt: 1)},
+      channels: {
+        _third: const ChannelMuteEntry(muted: true, updatedAt: 1),
+        channelId: const ChannelMuteEntry(muted: true, updatedAt: 1),
+      },
     ),
   );
   @override
-  void unmuteChannel(String channelId) => state = build();
+  void unmuteChannel(String channelId) => muteChannel(_third);
 }

@@ -28,6 +28,25 @@ void main() {
     );
   });
 
+  test(
+    'a malformed or duplicate journal cannot start a new migration',
+    () async {
+      for (final records in [
+        ['migration.v1:{'],
+        ['migration.v1:{"pending":{"a":1}}'],
+        ['migration.v1:{"plan":["a"]}'],
+        ['migration.v1:{}', 'migration.v1:{}'],
+      ]) {
+        SharedPreferences.setMockInitialValues({pref: records});
+        final prefs = await SharedPreferences.getInstance();
+        final storage = PrefsActivityFlagStorage(prefs, key);
+        expect(storage.load(), isNull);
+        expect(await storage.save(const ActivityFlags(carried: true)), isFalse);
+        expect(prefs.getStringList(pref), records);
+      }
+    },
+  );
+
   test('a value that can\'t be read is unknown, not a first start', () async {
     SharedPreferences.setMockInitialValues({pref: 3});
     final prefs = await SharedPreferences.getInstance();

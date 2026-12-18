@@ -860,8 +860,6 @@ void main() {
 /// default nothing muted and nothing stored, so the carryover settles as
 /// soon as it may run.
 class TestCarrySource implements CarryoverSource {
-  @override
-  int revision = 0;
   Set<String>? mutes = {};
   @override
   bool confirmed = true;

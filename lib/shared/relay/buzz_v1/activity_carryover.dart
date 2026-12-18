@@ -53,9 +53,6 @@ class CarryInputs {
 
 /// What the carryover reads of this device.
 abstract interface class CarryoverSource {
-  /// Changes synchronously when wider follow choices require fresh history.
-  int get revision;
-
   /// Muted conversations, or null until the mute preferences are known.
   Set<String>? muted();
 
@@ -181,6 +178,7 @@ class ActivityCarryover {
   final math.Random _random;
   Future<void>? _running;
   Timer? _waiting;
+  bool _waitingForEvidence = false;
   int _failures = 0;
   int _unready = 0;
   bool _closed = false;
@@ -189,15 +187,37 @@ class ActivityCarryover {
   late final _owned = Set<String>.from(_journal['owned'] ?? []);
   late final _done = Set<String>.from(_journal['done'] ?? []);
   late final _pending = Map<String, bool>.from(_journal['pending'] ?? {});
-  final _known = <String, bool>{};
-  int? _lastRevision;
-  Set<String>? _lastMutes;
+  late final _known = Map<String, bool>.from(_journal['known'] ?? {});
+  late Set<String>? _plan = _journal['plan'] == null
+      ? null
+      : Set<String>.from(_journal['plan']);
+  late final _baseline = Set<String>.from(_journal['baseline'] ?? []);
+  late final _edits = [
+    for (final item in _journal['edits'] ?? []) Map<String, bool>.from(item),
+  ];
+
+  void _observe(Set<String> muted) {
+    if (_plan == null || setEquals(muted, _baseline)) return;
+    _edits.add({
+      for (final id in muted.difference(_baseline)) id: true,
+      for (final id in _baseline.difference(muted)) id: false,
+    });
+    _baseline
+      ..clear()
+      ..addAll(muted);
+  }
 
   Future<bool> _checkpoint() => _store.checkpoint(
     jsonEncode({
       'owned': _owned.toList(),
       'done': _done.toList(),
       'pending': _pending,
+      'known': _known,
+      if (_plan != null) ...{
+        'plan': _plan!.toList(),
+        'baseline': _baseline.toList(),
+        'edits': _edits,
+      },
     }),
   );
 
@@ -212,8 +232,23 @@ class ActivityCarryover {
     return _source.muted();
   }
 
+  /// Recovery and resume can interrupt evidence waits only. They must never
+  /// shorten a failed write's backoff or a wait requested by the relay.
+  void evidenceChanged() {
+    if (_closed || !_waitingForEvidence) return;
+    _waiting?.cancel();
+    _waiting = null;
+    _waitingForEvidence = false;
+    unawaited(run());
+  }
+
   Future<void> run() {
-    if (_closed || _waiting != null) return Future.value();
+    if (_closed || _store.carried) return Future.value();
+    if (_plan != null) {
+      final muted = _source.muted();
+      if (muted != null) _observe(muted);
+    }
+    if (_waiting != null) return Future.value();
     return _running ??= _attempt().whenComplete(() => _running = null);
   }
 
@@ -232,6 +267,7 @@ class ActivityCarryover {
       case _Stop.unknown:
         _later(oneTimeBackoff(_failures++, _random));
       case _Stop.evidence:
+        _waitingForEvidence = true;
         _later(oneTimeBackoff(_unready - 1, _random));
     }
   }
@@ -242,6 +278,7 @@ class ActivityCarryover {
       final current = _readyMutes;
       if (current == null) return _Stop.waiting;
       final muted = Set.of(current);
+      if (_plan != null) return _finishPlan();
       // Replay unresolved writes before reversing them. An already-muted
       // relay row alone never gives this installation ownership.
       if (_pending.isEmpty) {
@@ -263,21 +300,26 @@ class ActivityCarryover {
           for (final e in _pending.entries)
             ReadIntent.setState(e.key, muted: e.value),
         ];
-        final outcomes = await _store.carry(writes);
+        await _store.carry(
+          writes,
+          checkpoint: (outcomes) {
+            for (var i = 0; i < writes.length; i++) {
+              if (outcomes[i] == IntentOutcome.unknown) continue;
+              final id = writes[i].channelId;
+              final target = _pending.remove(id);
+              if (target == null) continue;
+              _known[id] = target;
+              if (outcomes[i] != IntentOutcome.applied) continue;
+              if (target) {
+                _owned.add(id);
+              } else {
+                _owned.remove(id);
+              }
+            }
+            return _checkpoint();
+          },
+        );
         if (_closed) return _Stop.waiting;
-        for (var i = 0; i < writes.length; i++) {
-          if (outcomes[i] == IntentOutcome.unknown) continue;
-          final id = writes[i].channelId;
-          final target = _pending.remove(id)!;
-          _known[id] = target;
-          if (outcomes[i] != IntentOutcome.applied) continue;
-          if (target) {
-            _owned.add(id);
-          } else {
-            _owned.remove(id);
-          }
-        }
-        if (!await _checkpoint()) return _Stop.unknown;
         if (_pending.isNotEmpty) return _Stop.waiting;
         if (setEquals(muted, _source.muted()) &&
             !_store.mutesMoved &&
@@ -291,39 +333,71 @@ class ActivityCarryover {
         continue;
       }
       if (!_source.confirmed) return _Stop.waiting;
-      final revision = _source.revision;
-      if (_lastRevision != revision || !setEquals(_lastMutes, muted)) {
-        if (!_evidenceReady()) return _Stop.evidence;
-        final carries = carryIntents(
+      if (!_evidenceReady()) return _Stop.evidence;
+      _baseline.addAll(muted);
+      _plan = {
+        for (final intent in carryIntents(
           _source.inputs(),
           muted,
           _store.state.rows,
-        ).where((intent) => !_done.contains(intent.channelId)).toList();
-        if (carries.isNotEmpty) {
-          final outcomes = await _store.carry(carries);
-          if (_closed) return _Stop.waiting;
-          for (var i = 0; i < carries.length; i++) {
-            if (outcomes[i] != IntentOutcome.unknown) {
-              _done.add(carries[i].channelId);
-            }
-          }
-          if (outcomes.contains(IntentOutcome.unknown)) return _Stop.waiting;
-          if (!await _checkpoint()) return _Stop.unknown;
+        ))
+          if (!_done.contains(intent.channelId)) intent.channelId,
+      };
+    }
+  }
+
+  /// Freeze unread decisions once. Later mute changes are separate ordered
+  /// writes and never cause a second scan of the old unread history.
+  Future<_Stop?> _finishPlan() async {
+    while (true) {
+      final current = _readyMutes;
+      if (current == null) return _Stop.waiting;
+      _observe(current);
+      if (!await _checkpoint()) return _Stop.unknown;
+      if (_readyMutes == null) return _Stop.waiting;
+      final remaining = _plan!;
+      _edits.removeWhere((edit) => edit.isEmpty);
+      if (remaining.isEmpty && _edits.isEmpty) {
+        final handoff = jsonEncode({
+          'plan': <String>[],
+          'baseline': _baseline.toList(),
+        });
+        bool unchanged() => _edits.isEmpty && setEquals(_baseline, _readyMutes);
+        if (await _store.settleCarryover(
+          handoff: handoff,
+          current: unchanged,
+        )) {
+          onCompleted?.call();
+          return null;
         }
-        _lastMutes = muted;
-        _lastRevision = revision;
-      }
-      bool currentPass() =>
-          revision == _source.revision &&
-          setEquals(muted, _readyMutes) &&
-          _source.confirmed;
-      if (!currentPass()) continue;
-      if (!await _store.settleCarryover(current: currentPass)) {
-        if (!currentPass()) continue;
+        if (!unchanged()) continue;
         return _Stop.unknown;
       }
-      onCompleted?.call();
-      return null;
+      final edit = remaining.isEmpty ? _edits.first : null;
+      final writes = edit == null
+          ? [for (final id in remaining) ReadIntent.carryUnread(id)]
+          : [
+              for (final e in edit.entries)
+                ReadIntent.setState(e.key, muted: e.value),
+            ];
+      final outcomes = await _store.carry(
+        writes,
+        checkpoint: (answers) {
+          for (var i = 0; i < writes.length; i++) {
+            if (answers[i] == IntentOutcome.unknown) continue;
+            final id = writes[i].channelId;
+            if (edit == null) {
+              remaining.remove(id);
+            } else {
+              edit.remove(id);
+            }
+          }
+          return _checkpoint();
+        },
+      );
+      if (_closed || outcomes.contains(IntentOutcome.unknown)) {
+        return _Stop.waiting;
+      }
     }
   }
 
@@ -337,6 +411,7 @@ class ActivityCarryover {
   void _later(Duration wait) {
     if (_closed) return;
     _waiting = Timer(wait, () {
+      _waitingForEvidence = false;
       _waiting = null;
       unawaited(run());
     });

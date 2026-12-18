@@ -95,9 +95,10 @@ class ActivityIntentQueue {
   Future<List<IntentOutcome>> send(
     List<ReadIntent> intents, {
     bool carry = false,
+    Future<bool> Function(List<IntentOutcome>)? checkpoint,
   }) {
     if (_closed || intents.isEmpty) return Future.value(_unknown(intents));
-    final job = _Job(List.of(intents), carry: carry);
+    final job = _Job(List.of(intents), carry: carry, checkpoint: checkpoint);
     (carry ? _carryJobs : _jobs).add(job);
     unawaited(_pump());
     return job.done.future;
@@ -213,6 +214,19 @@ class ActivityIntentQueue {
       // Dropped unsent at a pause: nothing went out, so nothing counts.
       if (failure is HostedRequestExpired) return _Step.paused;
       if (attempt.answer case final answer? when _settle(job, owed, answer)) {
+        // Persist every newly acknowledged prefix or subset before any
+        // later POST. Retry a failed local save without repeating the write.
+        if (job.checkpoint case final save?) {
+          while (!_stale(epoch)) {
+            try {
+              if (await save(job.outcomes)) break;
+            } on Object catch (error) {
+              debugPrint('carry checkpoint failed: ${error.runtimeType}');
+            }
+            if (_stale(epoch)) return _Step.dropped;
+            await _sleep(_retryDelay(++failures, null), asked: false);
+          }
+        }
         failures = 0;
         resends.clear();
       } else if (failure != null && _refusal(failure)) {
@@ -316,13 +330,14 @@ class ActivityIntentQueue {
 enum _Step { done, paused, dropped }
 
 class _Job {
-  _Job(this.intents, {required this.carry})
+  _Job(this.intents, {required this.carry, this.checkpoint})
     : outcomes = [for (final _ in intents) IntentOutcome.unknown];
 
   final List<ReadIntent> intents;
 
   /// Sent in the carry lane.
   final bool carry;
+  final Future<bool> Function(List<IntentOutcome>)? checkpoint;
   final List<IntentOutcome> outcomes;
   final done = Completer<List<IntentOutcome>>();
 

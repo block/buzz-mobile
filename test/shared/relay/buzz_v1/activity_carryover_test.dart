@@ -30,8 +30,6 @@ const _vectorsPath = 'test/shared/relay/buzz_v1/relay_unread_vectors.json';
 
 /// The channel list, mutes and NIP-RS as a test sets them.
 class _Source implements CarryoverSource {
-  @override
-  int revision = 0;
   _Source({
     this.mutes = const {},
     this.channels = const [],
@@ -91,8 +89,6 @@ class _Fixed implements math.Random {
   @override
   int nextInt(int max) => 0;
 }
-
-const _allFlags = ActivityFlags(mutesMoved: true, carried: true);
 
 typedef _Run = ({
   ActivityStore store,
@@ -578,7 +574,9 @@ void main() {
       // The write works the next time: nothing is carried again.
       flags.failSaves = null;
       wait(async, oneTimeBackoff(0, _Fixed(0.5)));
-      expect(flags.flags, _allFlags);
+      expect(flags.flags!.carried, isTrue);
+      expect(flags.flags!.mutesMoved, isTrue);
+      expect(flags.flags!.journal['plan'], isEmpty);
       expect(run.store.carried, isTrue);
       expect(marked, [IntentOutcome.applied]);
       expect(posts(), [
@@ -609,7 +607,9 @@ void main() {
         [mute('quiet')],
         [carry('general')],
       ]);
-      expect(flags.flags, _allFlags);
+      expect(flags.flags!.carried, isTrue);
+      expect(flags.flags!.mutesMoved, isTrue);
+      expect(flags.flags!.journal['plan'], isEmpty);
       expect(run.store.carried, isTrue);
     });
   });
@@ -793,7 +793,7 @@ void main() {
   );
 
   test(
-    'a late unmute during the final save adds a carry before releasing marks',
+    'a late unmute during the final save applies separately before releasing marks',
     () async {
       relay.put(channelRow('general', at: 1));
       final source = _Source(mutes: {'general'}, channels: [unreadGeneral])
@@ -801,7 +801,7 @@ void main() {
       final run = start(source);
       await trigger(run);
       final hold = Completer<void>();
-      flags.saving = hold.future;
+      flags.completing = hold.future;
       source.confirmed = true;
       final pass = run.carryover.run();
       await pumpEventQueue();
@@ -815,34 +815,125 @@ void main() {
       expect(posts(), [
         [mute('general')],
         [mute('general', muted: false)],
-        [carry('general')],
         [markThrough('general')],
       ]);
     },
   );
 
   test(
-    'widening follows during completion waits for updated history',
+    'restart after unmute during completion sends only the later edit',
     () async {
       relay.put(channelRow('general', at: 1));
-      final source = _Source()..confirmed = false;
+      final source = _Source(mutes: {'general'}, channels: [unreadGeneral])
+        ..confirmed = false;
       final run = start(source);
       await trigger(run);
       final hold = Completer<void>();
-      flags.saving = hold.future;
+      flags.completing = hold.future;
       source.confirmed = true;
       final pass = run.carryover.run();
       await pumpEventQueue();
-      source
-        ..revision = 1
-        ..historyComplete = false;
+      source.mutes = {};
+      run.carryover.dispose();
+      run.store.dispose();
       hold.complete();
       await pass;
-      expect(run.store.carried, isFalse);
-      expect(flags.flags!.carried, isFalse);
+      final next = start(source);
+      await trigger(next);
+      expect(next.store.carried, isTrue);
+      expect(posts(), [
+        [mute('general')],
+        [mute('general', muted: false)],
+      ]);
     },
   );
 
+  test(
+    'changes after the cutoff keep their order without rescanning history',
+    () async {
+      relay.put(channelRow('general', at: 1));
+      final source = _Source(mutes: {'general'}, channels: [unreadGeneral]);
+      final run = start(source);
+      final hold = Completer<void>();
+      flags.completing = hold.future;
+      final work = trigger(run);
+      await pumpEventQueue();
+      expect(flags.flags!.journal['plan'], isEmpty);
+      source.mutes = {};
+      unawaited(run.carryover.run());
+      source.mutes = {'general'};
+      unawaited(run.carryover.run());
+      hold.complete();
+      await work;
+      expect(run.store.carried, isTrue);
+      expect(source.inputsReads, 1);
+      expect(posts(), [
+        [mute('general')],
+        [mute('general', muted: false)],
+        [mute('general')],
+      ]);
+    },
+  );
+
+  test('restart during backoff skips an acknowledged carry', () async {
+    relay
+      ..put(channelRow('general', at: 1, unread: true))
+      ..put(channelRow('random', at: 1, unread: true));
+    final source = _Source(
+      channels: [
+        unreadGeneral,
+        const CarryChannel(id: 'random', dm: false, rowUnread: true),
+      ],
+      contexts: {'general': 5, 'random': 5},
+    );
+    final run = start(source);
+    await run.store.sync();
+    await pumpEventQueue();
+    // Only general has a known outcome when the app closes.
+    relay.queued.add(answer(['applied', 'unknown']));
+    for (var i = 0; i < 3; i++) {
+      relay.queued.add(answer(['unknown']));
+    }
+    unawaited(run.carryover.run());
+    await pumpEventQueue();
+    final settled = posts().first.first;
+    run.carryover.dispose();
+    run.store.dispose();
+    relay.queued.clear();
+    final next = start(source);
+    await trigger(next);
+    await pumpEventQueue();
+    expect(next.store.carried, isTrue);
+    expect(sent().where((v) => jsonEncode(v) == jsonEncode(settled)).length, 1);
+  });
+
+  test('restart during backoff skips an acknowledged mute', () async {
+    relay
+      ..put(channelRow('quiet', at: 1))
+      ..put(channelRow('news', at: 1));
+    relay.put(channelRow('later', at: 1));
+    final source = _Source(mutes: {'quiet', 'news', 'done'}, contexts: {});
+    relay.put(channelRow('done', at: 1));
+    final run = start(source);
+    await run.store.sync();
+    await pumpEventQueue();
+    // The first answer settles one mute; the rest stay unknown.
+    relay.queued.add(answer(['unknown', 'unknown', 'applied']));
+    for (var i = 0; i < 3; i++) {
+      relay.queued.add(answer(['unknown', 'unknown']));
+    }
+    unawaited(run.carryover.run());
+    await pumpEventQueue();
+    final settled = posts().first.last;
+    run.carryover.dispose();
+    run.store.dispose();
+    relay.queued.clear();
+    final next = start(source);
+    await trigger(next);
+    await pumpEventQueue();
+    expect(next.store.carried, isTrue);
+    expect(sent().where((v) => jsonEncode(v) == jsonEncode(settled)).length, 1);
+  });
   test('a one-time step backs off from 2 s, doubling to 5 minutes, with '
       'jitter', () {
     Duration backoff(int failures, double random) =>

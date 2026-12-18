@@ -18,7 +18,7 @@ extension ChannelCarryReadiness on ChannelsNotifier {
       _discardedWhileMuted[id] ?? 0,
       event.createdAt,
     );
-    _carryRevision++;
+    // Live skips invalidate only this channel via _mutedSkips.
   }
 }
 
@@ -28,6 +28,8 @@ class CarryHistoryReader {
   int? _revision;
   ChannelsNotifier? _owner;
   bool _reading = false;
+  VoidCallback? onRecovered;
+  final _skips = <String, int?>{};
   final _recovered = <String, Map<String, ObservedUnreadEvent>>{};
 
   Map<String, ObservedUnreadEvent>? events(String id) => _recovered[id];
@@ -45,6 +47,7 @@ class CarryHistoryReader {
       _owner = home;
       _revision = home.carryRevision;
       _recovered.clear();
+      _skips.clear();
     }
     final muted = home._mutedChannelIds();
     for (final entry in _recovered.entries) {
@@ -52,7 +55,9 @@ class CarryHistoryReader {
         (id, _) => home.isUnreadDeleted(id, channelId: entry.key),
       );
     }
-    _recovered.removeWhere((id, _) => muted.contains(id));
+    _recovered.removeWhere(
+      (id, _) => muted.contains(id) || _skips[id] != home._mutedSkips[id],
+    );
     if (home._discardedWhileMuted.isEmpty) return true;
     final state = ref.read(readStateProvider);
     final overrides = ref
@@ -107,17 +112,20 @@ class CarryHistoryReader {
     try {
       final viewer = ref.read(myPubkeyProvider);
       if (viewer == null) return;
+      final skips = {for (final id in missing.keys) id: home._mutedSkips[id]};
+      bool eligible() =>
+          ref.mounted &&
+          revision == home.carryRevision &&
+          ref.read(appForegroundProvider) &&
+          ref.read(relaySessionProvider).status == SessionStatus.connected;
       final events = await home._fetchChannelHistoryBatch(
         ref.read(relaySessionProvider.notifier),
         filters,
         operation: 'unread carryover',
         optional: true,
+        eligible: eligible,
       );
-      if (events == null ||
-          !ref.mounted ||
-          revision != home.carryRevision ||
-          !home.unreadCatchUpSettled ||
-          !ref.read(appForegroundProvider)) {
+      if (events == null || !eligible() || !home.unreadCatchUpSettled) {
         return;
       }
       final muted = home._mutedChannelIds();
@@ -132,10 +140,17 @@ class CarryHistoryReader {
         for (final id in missing.keys) id: <String, ObservedUnreadEvent>{},
       };
       final quiet = home._quietAgents;
+      final sizes = <String, int>{};
+      final oldest = <String, NostrEvent>{};
       for (final event in events) {
         final channel = missing[event.channelId];
         if (channel == null ||
             muted.contains(channel.id) ||
+            !EventKind.channelMessageEventKinds.contains(event.kind)) {
+          continue;
+        }
+        sizes.update(channel.id, (n) => n + 1, ifAbsent: () => 1);
+        if (event.pubkey.toLowerCase() == viewer.toLowerCase() ||
             deleted.contains(event.id) ||
             home.isUnreadDeleted(event.id, channelId: channel.id) ||
             !shouldNotifyForEvent(
@@ -150,8 +165,14 @@ class CarryHistoryReader {
                 follows.unfollowedRootIds,
               ),
               channelId: channel.id,
-            ) ||
-            home._isQuiet(event, channel, quiet)) {
+            )) {
+          continue;
+        }
+        if (home._isQuiet(event, channel, quiet)) {
+          final prior = oldest[channel.id];
+          if (prior == null || event.createdAt < prior.createdAt) {
+            oldest[channel.id] = event;
+          }
           continue;
         }
         result[channel.id]![event.id] = home._observedEvent(
@@ -160,8 +181,25 @@ class CarryHistoryReader {
           viewer,
         );
       }
-      result.removeWhere((id, _) => muted.contains(id));
+      // Match Home when a full page of quiet posts hides older unreads.
+      for (final MapEntry(key: id, value: event) in oldest.entries) {
+        if (result[id]!.isEmpty && sizes[id]! >= _unreadCatchUpLimit) {
+          result[id]![event.id] = home._observedEvent(
+            missing[id]!,
+            event,
+            viewer,
+            countQuiet: true,
+          );
+        }
+      }
+      result.removeWhere(
+        (id, _) => muted.contains(id) || skips[id] != home._mutedSkips[id],
+      );
+      for (final id in result.keys) {
+        _skips[id] = skips[id];
+      }
       _recovered.addAll(result);
+      if (result.isNotEmpty) Timer.run(() => onRecovered?.call());
     } catch (error) {
       debugPrint('[CarryHistoryReader] history unavailable: $error');
     } finally {

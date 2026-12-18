@@ -20,7 +20,8 @@ class ActivityFlags {
   /// The one-time carryover from NIP-RS has settled on this installation.
   final bool carried;
 
-  /// Write-ahead record scoped to this installation, removed on completion.
+  /// Before completion, the migration plan and outstanding edits. After
+  /// completion only the mute baseline and an empty plan survive a restart.
   final String? progress;
   Map<String, dynamic> get journal =>
       progress == null ? {} : jsonDecode(progress!) as Map<String, dynamic>;
@@ -79,13 +80,33 @@ class PrefsActivityFlagStorage implements ActivityFlagStorage {
     try {
       final names = _prefs.getStringList(_key);
       if (names == null) return const ActivityFlags();
+      final records = names.where((s) => s.startsWith('migration.v1:'));
+      if (records.length > 1) return null;
+      final progress = records.singleOrNull?.substring('migration.v1:'.length);
+      if (progress != null) {
+        final data = jsonDecode(progress) as Map<String, dynamic>;
+        for (final key in ['owned', 'done', 'plan', 'baseline']) {
+          if (data.containsKey(key)) List<String>.from(data[key] as List);
+        }
+        for (final key in ['pending', 'known']) {
+          if (data.containsKey(key)) Map<String, bool>.from(data[key] as Map);
+        }
+        if (data.containsKey('edits')) {
+          for (final edit in data['edits'] as List) {
+            Map<String, bool>.from(edit as Map);
+          }
+        }
+        if (data.containsKey('plan') != data.containsKey('baseline')) {
+          return null;
+        }
+        if (names.contains('carried') && (data['plan'] as List).isNotEmpty) {
+          return null;
+        }
+      }
       return ActivityFlags(
         mutesMoved: names.contains('mutesMoved'),
         carried: names.contains('carried'),
-        progress: names
-            .where((s) => s.startsWith('migration.v1:'))
-            .map((s) => s.substring('migration.v1:'.length))
-            .singleOrNull,
+        progress: progress,
       );
     } on Object catch (error) {
       // Only the type is logged, never what the preference held.

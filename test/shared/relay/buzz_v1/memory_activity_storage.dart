@@ -41,6 +41,7 @@ class MemoryActivityFlagStorage implements ActivityFlagStorage {
   /// Null reads as flags that can't be read.
   ActivityFlags? flags;
   int saves = 0;
+  Future<void>? completing;
   Future<void>? saving;
 
   /// A write of flags this says true for fails: nothing is kept.
@@ -51,6 +52,7 @@ class MemoryActivityFlagStorage implements ActivityFlagStorage {
 
   @override
   Future<bool> save(ActivityFlags value) async {
+    if (value.carried && completing != null) await completing;
     if (value.mutesMoved && saving != null) await saving;
     if (failSaves?.call(value) ?? false) return false;
     flags = value;

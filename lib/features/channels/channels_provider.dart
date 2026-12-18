@@ -749,6 +749,7 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
     required String operation,
     Set<String>? failedChannelIds,
     bool optional = false,
+    bool Function()? eligible,
   }) async {
     final requests = <List<NostrFilter>>[];
     var channelValues = 0;
@@ -770,6 +771,7 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
       start < requests.length;
       start += _historyRequestConcurrency
     ) {
+      if (eligible != null && !eligible()) return null;
       final wave = requests.sublist(
         start,
         min(start + _historyRequestConcurrency, requests.length),
@@ -777,6 +779,9 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
       final results = await Future.wait(
         wave.map((request) async {
           try {
+            if (eligible != null) {
+              return await session.queryWhileEligible(request, eligible);
+            }
             return await session.queryRelay(request);
           } catch (error) {
             // Per-filter fallback would re-run the timed-out work another way.
