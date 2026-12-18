@@ -38,6 +38,7 @@ extension ReadStateRetry on ReadStateManager {
   /// [syncError], which publish and capacity failures set too, only a
   /// snapshot moves it.
   bool get snapshotRead =>
+      !_liveRefused &&
       _lastSnapshotSucceeded &&
       _snapshotComplete &&
       _newestSettledSnapshot > _staleThrough;

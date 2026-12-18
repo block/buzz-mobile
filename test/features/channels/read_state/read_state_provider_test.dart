@@ -32,6 +32,7 @@ void main() {
   late _FakeRelaySession session;
 
   Future<ReadStateNotifier> pumpNotifier({
+    bool refuseLive = false,
     Map<String, Object> Function(String pubkey)? stored,
   }) async {
     final keys = nostr.Keys.generate();
@@ -44,7 +45,9 @@ void main() {
       overrides: [
         savedPrefsProvider.overrideWithValue(prefs),
         relayConfigProvider.overrideWith(() => config),
-        relaySessionProvider.overrideWith(_FakeRelaySession.new),
+        relaySessionProvider.overrideWith(
+          () => _FakeRelaySession(refuseLive: refuseLive),
+        ),
         activeCommunityProvider.overrideWith((ref) async => null),
         appLifecycleProvider.overrideWith(_FakeAppLifecycle.new),
       ],
@@ -468,6 +471,31 @@ void main() {
   );
 
   test(
+    'a refused live subscription still allows overrides after HTTP sync',
+    () async {
+      final notifier = await pumpNotifier(refuseLive: true);
+      expect(
+        container.read(relaySessionProvider).status,
+        SessionStatus.connected,
+      );
+      expect(session.liveSubscriptions, 0);
+      expect(session.subscribeCount, greaterThan(0));
+      final before = session.fetchCount;
+      notifier.markContextRead(channelId, now);
+      await notifier.flush();
+      expect(session.fetchCount, greaterThan(before));
+      expect(container.read(nipRsSettledProvider), isFalse);
+      expect(
+        notifier.markContextUnread(channelId, channelId: channelId),
+        isTrue,
+      );
+      await notifier.flush();
+      expect(notifier.clearForcedUnread(channelId), isTrue);
+      expect(container.read(nipRsSettledProvider), isFalse);
+    },
+  );
+
+  test(
     'terminal live closure requires a new subscription and snapshot',
     () async {
       await pumpNotifier();
@@ -754,6 +782,8 @@ class _SessionRebuild extends Notifier<int> {
 Future<void>? _subscribeGate;
 
 class _FakeRelaySession extends RelaySessionNotifier {
+  _FakeRelaySession({this.refuseLive = false});
+  final bool refuseLive;
   final pending = <Completer<List<NostrEvent>>>[];
   void Function(String)? closeLive;
   int fetchCount = 0;
@@ -781,7 +811,9 @@ class _FakeRelaySession extends RelaySessionNotifier {
       liveSubscriptions = 0;
       debugDispose();
     });
-    return const SessionState(status: SessionStatus.disconnected);
+    return SessionState(
+      status: refuseLive ? SessionStatus.connected : SessionStatus.disconnected,
+    );
   }
 
   @override
@@ -838,6 +870,11 @@ class _FakeRelaySession extends RelaySessionNotifier {
     required void Function(RelaySubscriptionStatus status) onStatusChanged,
     bool resumeSince = true,
   }) async {
+    if (refuseLive) {
+      subscribeCount++;
+      onClosed?.call('subscription cap');
+      throw StateError('subscription cap');
+    }
     final unsubscribe = await subscribe(filter, onEvent, onClosed: onClosed);
     _open.add(onStatusChanged);
     closeLive = (reason) {
