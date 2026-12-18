@@ -699,8 +699,9 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
   /// [next], with [shown]'s rows that a source which failed to load in
   /// [next] would still have returned. A row [next] loaded is kept as loaded.
   /// A row it didn't load is gone when a source that would return it read
-  /// that far: one that loaded returned a row at or past its place in relay
-  /// order, and none of its own pages returned it past the limit
+  /// that far: one that loaded read to its end, or returned a row at or
+  /// past its place in relay order, and none of its own pages returned it
+  /// past the limit
   /// ([_Reads.pastLimit]): another read's overflow says nothing of it. So
   /// a DM that mentions the reader and is missing from a DM read that
   /// returned older rows is gone, though the mention read failed, and the
@@ -720,7 +721,7 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
     bool reached(FeedItem item) => reads.reach.entries.any(
       (read) =>
           supplies(read.key, item) &&
-          !read.value.precedes(item) &&
+          !(read.value?.precedes(item) ?? false) &&
           !(reads.pastLimit[read.key]?.contains(item.id) ?? false),
     );
     final missed = [
@@ -825,7 +826,7 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
     ({
       List<NostrEvent> events,
       Set<int> failed,
-      Map<int, _Cursor> reach,
+      Map<int, _Cursor?> reach,
       Map<int, Set<String>> pastLimit,
     })
   >
@@ -838,7 +839,7 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
     const maxPages = 3;
     final found = <NostrEvent>[];
     final failed = <int>{};
-    final reach = <int, _Cursor>{};
+    final reach = <int, _Cursor?>{};
     final pastLimit = <int, Set<String>>{};
     for (final (index, filter) in filters.indexed) {
       if (fetched.failed.contains(index)) continue;
@@ -858,20 +859,29 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
         return kept;
       }
 
-      // How far the relay read: the last row a page that loaded returned
-      // for this filter. The relay limits a read before its exact tag check
-      // drops rows, so even a short page proves nothing past its last row.
-      void cover(List<NostrEvent> page) {
-        for (final event in page.reversed) {
-          if (_relayReturns(filter, event.kind, event.tags)) {
-            reach[index] = (createdAt: event.createdAt, id: event.id);
-            return;
-          }
+      // How far the relay read, from what a page that loaded returned for
+      // this filter by its exact check, before the pager's window drops
+      // anything. A DM read selects rows by channel UUID and only then
+      // drops those whose `h` differs, so even a short page proves nothing
+      // past its last row. A short mention read reads to the end, as main
+      // has it.
+      void cover(Iterable<NostrEvent> batch) {
+        final ids = <String>{};
+        final exact = _relayOrder([
+          for (final event in batch)
+            if (_relayReturns(filter, event.kind, event.tags) &&
+                ids.add(event.id))
+              event,
+        ]).take(filter.limit).toList();
+        if (exact.length < filter.limit && !filter.tags.containsKey('#h')) {
+          reach[index] = null;
+        } else if (exact.isNotEmpty) {
+          reach[index] = (createdAt: exact.last.createdAt, id: exact.last.id);
         }
       }
 
       var page = window(fetched.events);
-      cover(page);
+      cover(fetched.events);
       var visible = page.where((e) => !isQuietAgentMessage(e.tags)).length;
       for (var i = 0; i < maxPages; i++) {
         if (page.length < filter.limit || visible >= filter.limit) break;
@@ -892,7 +902,7 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
           break;
         }
         page = window(next.events);
-        cover(page);
+        cover(next.events);
         final shown = page.where((e) => !isQuietAgentMessage(e.tags)).toList();
         final kept = shown.take(filter.limit - visible).toList();
         (pastLimit[index] ??= {}).addAll(
@@ -1033,13 +1043,13 @@ typedef _Cursor = ({int createdAt, String id});
 
 /// How a feed's sources read, by index in [ActivityNotifier._fetch]'s
 /// filters: those that failed, on their first page or a later one; how far
-/// each read, the last row its pages that loaded returned for it, absent
-/// when they returned none; the events each source's pages returned past
+/// each read: null when it read to the end, else the last row its pages
+/// that loaded returned for it, absent when they returned none; the events each source's pages returned past
 /// its limit, which are live though not shown, as far as that read knows;
 /// and the filters themselves.
 typedef _Reads = ({
   Set<int> failed,
-  Map<int, _Cursor> reach,
+  Map<int, _Cursor?> reach,
   Map<int, Set<String>> pastLimit,
   List<NostrFilter> filters,
 });

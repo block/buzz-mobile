@@ -1479,18 +1479,17 @@ void main() {
     });
 
     test('a DM read that fails brings back no deleted mention the mention '
-        'read returned an older row than', () async {
+        'read reached', () async {
       final session = _RecordingSessionNotifier()
         ..seed(message('dm', 100, channel: 'dm-1'))
-        ..seed(message('dm-plain', 90, channel: 'dm-1', mention: false))
-        ..seed(message('note', 80, channel: 'channel-1'));
+        ..seed(message('dm-plain', 90, channel: 'dm-1', mention: false));
       final container = await start(session);
       var feed = container.read(activityProvider).requireValue;
-      expect(feed.mentions.map((item) => item.id), ['dm', 'note']);
+      expect(feed.mentions.map((item) => item.id), ['dm']);
 
       // The DM mention is deleted with no live deletion seen, and the DM
-      // read fails: the mention read returned an older row without it, so
-      // it's gone, while the plain DM only the DM read supplies stays.
+      // read fails: the mention read read to its end without it, so it's
+      // gone, while the plain DM only the DM read supplies stays.
       session
         ..unseed('dm')
         ..failDmHistory = true;
@@ -1499,7 +1498,7 @@ void main() {
         await pumpEventQueue();
         feed = container.read(activityProvider).requireValue;
         expect(feed.complete, isFalse);
-        expect(feed.mentions.map((item) => item.id), ['note']);
+        expect(feed.mentions, isEmpty);
         expect(feed.activity.map((item) => item.id), ['dm-plain']);
       }
     });
@@ -1740,6 +1739,133 @@ void main() {
         expect(feed.mentions.map((item) => item.id), isNot(contains('dm')));
       }
     });
+
+    test('a workflow message that only names the reader as owner does not '
+        'fill the mention window', () async {
+      // The relay returns no owner attribution for `#p`, so the mention read
+      // returns 49 rows and reads to the end. Counting the DM's workflow
+      // message as a row it returned would make it look full and stop short
+      // of the deleted DM mention, which the failed DM read then brought
+      // back.
+      final session = _RecordingSessionNotifier()
+        ..seed(message('dm', 50, channel: 'dm-1'));
+      for (var i = 0; i < 49; i++) {
+        session.seed(message('channel-$i', 200 + i, channel: 'channel-1'));
+      }
+      for (var i = 0; i < 28; i++) {
+        session.seed(
+          message('dm-plain-$i', 100 + i, channel: 'dm-1', mention: false),
+        );
+      }
+      session
+        ..seed(
+          message(
+            'dm-quiet',
+            130,
+            channel: 'dm-1',
+            mention: false,
+            quiet: true,
+          ),
+        )
+        ..seed(
+          NostrEvent(
+            id: 'dm-workflow',
+            pubkey: 'agent_pk',
+            createdAt: 1_700_000_131,
+            kind: 9,
+            tags: const [
+              ['p', 'me_pk', '', 'owner'],
+              ['buzz:workflow', 'true'],
+              ['h', 'dm-1'],
+            ],
+            content: 'hi',
+            sig: '',
+          ),
+        );
+      final container = await start(session);
+      var feed = container.read(activityProvider).requireValue;
+      expect(feed.mentions, hasLength(50));
+      expect(feed.mentions.last.id, 'dm');
+
+      // The DM mention is deleted, and the DM read's refill page fails.
+      session
+        ..unseed('dm')
+        ..failPages = true;
+      feed = await refresh(container);
+      expect(feed.complete, isFalse);
+      expect(feed.mentions, hasLength(49));
+      expect(feed.mentions.map((item) => item.id), isNot(contains('dm')));
+      expect(
+        feed.activity.map((item) => item.id),
+        contains('dm-workflow'),
+        reason: 'the workflow message is DM traffic, not a mention',
+      );
+    });
+
+    test(
+      'a DM read that fails brings back no deleted DM mention the mention '
+      'read reached, though a workflow DM took its 50th row in the window',
+      () async {
+        final session = _RecordingSessionNotifier()
+          ..seed(message('dm-a', 175, channel: 'dm-1'));
+        final container = await start(session, dms: ['dm-1', 'dm-2']);
+        expect(
+          container
+              .read(activityProvider)
+              .requireValue
+              .mentions
+              .map((item) => item.id),
+          ['dm-a'],
+        );
+
+        // The mention read returns 49 mentions and a quiet 50th at 150. The
+        // DM read brings a newer workflow DM that only names the reader as
+        // owner, which takes the quiet one's place in the pager's window,
+        // though the relay returned the quiet one past the deleted mention.
+        for (var i = 0; i < 49; i++) {
+          session.seed(message('channel-$i', 200 + i, channel: 'channel-1'));
+        }
+        session
+          ..seed(message('quiet', 150, channel: 'channel-1', quiet: true))
+          ..seed(
+            message(
+              'dm-2-quiet',
+              299,
+              channel: 'dm-2',
+              mention: false,
+              quiet: true,
+            ),
+          )
+          ..seed(
+            NostrEvent(
+              id: 'dm-workflow',
+              pubkey: 'agent_pk',
+              createdAt: 1_700_000_300,
+              kind: 9,
+              tags: const [
+                ['p', 'me_pk', '', 'owner'],
+                ['buzz:workflow', 'true'],
+                ['h', 'dm-2'],
+              ],
+              content: 'hi',
+              sig: '',
+            ),
+          );
+        for (var i = 0; i < 28; i++) {
+          session.seed(
+            message('dm-2-$i', 301 + i, channel: 'dm-2', mention: false),
+          );
+        }
+        session
+          ..unseed('dm-a')
+          ..failPages = true;
+        final feed = await refresh(container);
+        expect(feed.complete, isFalse);
+        expect(feed.mentions, hasLength(49));
+        expect(feed.mentions.map((item) => item.id), isNot(contains('dm-a')));
+        expect(feed.activity, hasLength(29));
+      },
+    );
 
     test('the mention pager counts a workflow DM that names the reader as '
         'owner, as before, and reads no extra page for it', () async {
