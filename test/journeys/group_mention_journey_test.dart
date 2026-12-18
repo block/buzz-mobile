@@ -7,6 +7,7 @@ import 'package:buzz/features/channels/channels_provider.dart';
 import 'package:buzz/features/channels/channel_mutes/channel_mutes_provider.dart';
 import 'package:buzz/shared/mentions/reader_mentions.dart';
 import 'package:buzz/features/activity/activity_provider.dart';
+import 'package:buzz/features/activity/inbox_item.dart';
 import 'package:clock/clock.dart' as fake;
 import 'package:buzz/features/channels/mentions/mentionable_groups_provider.dart';
 import 'package:buzz/shared/relay/relay.dart';
@@ -2081,15 +2082,24 @@ void main() {
 
     // More of the relay's mentions than the set keeps, from a channel the
     // phone is not in.
-    container.read(readerMentionsProvider.notifier).add([
+    // The relay holds them too, so Activity's newest mentions are theirs.
+    final crowd = [
       for (var i = 0; i <= maxReaderMentions; i++)
         _groupMention(app.relay, elsewhere, 'elsewhere $i', avery, tick()),
-    ]);
+    ];
+    app.relay.seed(crowd);
+    container.read(readerMentionsProvider.notifier).add(crowd);
+    await container.read(activityProvider.notifier).refresh();
     await app.settle();
     expect(
       container.read(readerMentionsProvider).contains(mention.id),
       isFalse,
     );
+    // Activity still lists it under Mentions, by the channel's kept verdict.
+    final row = container
+        .read(inboxItemsProvider)
+        .firstWhere((row) => row.item.id == mention.id);
+    expect(matchesInboxFilter(row, InboxFilter.mention), isTrue);
 
     // Muting judges the channel's kept messages again.
     container.read(channelMutesProvider.notifier).muteChannel(_random);
@@ -2111,6 +2121,59 @@ void main() {
           .readerMentioned(_random, mention.id),
       isTrue,
     );
+    await app.quit();
+  });
+
+  // A burst of live mentions in one relay flush is kept, and published, once
+  // (the live-path rule: per flush, not per event).
+  testWidgets('a burst of live mentions publishes the relay’s mentions once', (
+    tester,
+  ) async {
+    final relayKeys = nostr.Keys.generate();
+    final avery = nostr.Keys.generate();
+    const elsewhere = 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee';
+    var clock = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+    int tick() =>
+        clock = max(clock + 1, fake.clock.now().millisecondsSinceEpoch ~/ 1000);
+    final app = await AppJourney.start(
+      tester,
+      channels: {_general: 'general'},
+      overrides: [
+        relayDocumentOverride(
+          () => Future.value(
+            RelayInformation(
+              self: relayKeys.public,
+              extensions: const {
+                'buzz-mentionable-groups',
+                'buzz-live-mentions',
+              },
+              readerGroupMentions: readerGroupMentions,
+            ),
+          ),
+        ),
+      ],
+      beforeLaunch: (app) => app.relay.readerGroups.add(_eng),
+    );
+    final container = ProviderScope.containerOf(
+      tester.element(find.byType(App)),
+      listen: false,
+    );
+    await app.openTab('Messages');
+    await app.settle();
+    var published = 0;
+    final listening = container.listen(
+      readerMentionsProvider,
+      (_, _) => published++,
+    );
+    for (var i = 0; i < 20; i++) {
+      app.relay.deliver(
+        _groupMention(app.relay, elsewhere, 'burst $i', avery, tick()),
+      );
+    }
+    await app.settle();
+    expect(container.read(readerMentionsProvider).length, 20);
+    expect(published, 1);
+    listening.close();
     await app.quit();
   });
 }
