@@ -673,21 +673,28 @@ void exactMentionTests() {
   testWidgets('full names distinguish spoken and visible namesake chips', (
     tester,
   ) async {
-    final verified = _SettableVerified();
+    final signer = nostr.Keys.generate();
     List<String>? sent;
-    await mountComposer(
-      tester,
-      members(),
-      (text, keys, {mediaTags = const []}) async {
-        sent = keys;
-      },
-      overrides: [
-        verifiedProfilesProvider.overrideWith(() => verified),
-        showFullNamesProvider.overrideWith(() => ShowFullNames(true)),
-      ],
-    );
-    verified.set(first, 'Scout', fullName: 'Scout Lee');
-    await tester.pumpAndSettle();
+    Future<void> mount() async {
+      final verified = _SettableVerified();
+
+      await mountComposer(
+        tester,
+        members(),
+        (text, keys, {mediaTags = const []}) async {
+          sent = keys;
+        },
+        signer: signer,
+        overrides: [
+          verifiedProfilesProvider.overrideWith(() => verified),
+          showFullNamesProvider.overrideWith(() => ShowFullNames(true)),
+        ],
+      );
+      verified.set(first, 'Scout', fullName: 'Scout Lee');
+      await tester.pumpAndSettle();
+    }
+
+    await mount();
     for (final (draft, label) in [('@', 'Scout Lee'), ('@Scout @', 'Scout')]) {
       await tester.enterText(find.byType(TextField), draft);
       await tester.pumpAndSettle();
@@ -699,17 +706,25 @@ void exactMentionTests() {
       );
       await tester.pumpAndSettle();
     }
-    expect(
-      tester.widget<TextField>(find.byType(TextField)).controller!.text,
-      '@Scout @Scout ',
-    );
-    expect(
-      find.bySemanticsLabel('Mention: Scout Lee\nMention: Scout'),
-      findsOneWidget,
-    );
-    for (final label in ['Scout Lee', 'Scout']) {
-      expect(find.text(label), findsOneWidget);
+    void checkChips() {
+      expect(
+        tester.widget<TextField>(find.byType(TextField)).controller!.text,
+        '@Scout @Scout ',
+      );
+      expect(
+        find.bySemanticsLabel('Mention: Scout Lee\nMention: Scout'),
+        findsOneWidget,
+      );
+      for (final label in ['Scout Lee', 'Scout']) {
+        expect(find.text(label), findsOneWidget);
+      }
     }
+
+    checkChips();
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pumpAndSettle();
+    await mount();
+    checkChips();
     await tester.tap(find.byIcon(BuzzIcons.arrowUp));
     await tester.pumpAndSettle();
     expect(sent, [first, second]);
