@@ -478,6 +478,89 @@ void main() {
     await _close(tester);
   });
 
+  testWidgets('a post deleted while the relay had closed the channel\'s '
+      'live subscription goes when Retry replaced that subscription before '
+      'the relay answered, once the relay answers the replacement, with one '
+      'lookup', (tester) async {
+    const busy = 'error: relay busy';
+    final retry = find.widgetWithText(TextButton, 'Retry');
+    late final NostrEvent deleted;
+    late final NostrEvent other;
+    final relay = _relayWithForum(
+      (relay) => [
+        deleted = _post(relay, 'Deleted in the gap', 20),
+        other = _post(relay, 'Still there', 10),
+      ],
+    );
+    await _openForum(tester, relay);
+    expect(_shownPosts(tester), ['Deleted in the gap', 'Still there']);
+
+    // The channel's read of its history runs out of time on the next
+    // connection, which leaves Retry on screen. The relay answers the
+    // channel's subscription there, and the forum sends that reconnect's
+    // lookup.
+    relay.failQuery(
+      (filter) =>
+          filter['top_level'] == true &&
+          ((filter['#h'] as List?)?.contains(_channelId) ?? false),
+      body: '{"error":"query timed out"}',
+    );
+    await _reconnect(tester, relay);
+    expect(retry, findsOneWidget);
+    expect(_channelIsLive(relay), isTrue);
+    expect(_shownPosts(tester), ['Deleted in the gap', 'Still there']);
+    final lookupsBefore = _lookups(relay).length;
+    expect(lookupsBefore, 1);
+    List<Map<String, dynamic>> lookups() =>
+        _lookups(relay).skip(lookupsBefore).toList();
+
+    // The relay closes the subscription for a reason that may pass, and
+    // closes the session's first retry of it too. The post is deleted
+    // meanwhile.
+    relay
+      ..refuseReq(_channelLive, busy)
+      ..closeLive(_channelLive, busy);
+    _deleteUnseen(relay, deleted);
+    await _elapse(tester, seconds: 2);
+    expect(_channelIsLive(relay), isFalse);
+    expect(lookups(), isEmpty);
+
+    // Retry reads the history again, which closes that subscription and
+    // makes another on the same connection. The relay holds back its
+    // answer to the new one. The read leaves the post out and sends no
+    // deletion event, so the card stays.
+    final liveRequests = _requests(relay, _channelLive).length;
+    final admitted = relay.holdReq();
+    await tester.tap(retry);
+    await _elapse(tester, seconds: 2);
+    expect(retry, findsNothing);
+    expect(_requests(relay, _channelLive), hasLength(liveRequests + 1));
+    expect(_channelIsLive(relay), isFalse);
+    expect(_shownPosts(tester), ['Deleted in the gap', 'Still there']);
+    // A subscription the relay has not answered re-establishes nothing.
+    expect(lookups(), isEmpty);
+
+    admitted.complete();
+    await _elapse(tester, seconds: 2);
+    expect(_channelIsLive(relay), isTrue);
+    expect(_shownPosts(tester), ['Still there']);
+    expect(lookups(), [
+      {
+        'kinds': [EventKind.deletion, EventKind.nip29DeleteEvent],
+        '#e': [deleted.id, other.id],
+        '#h': [_channelId],
+        'limit': 1000,
+      },
+    ]);
+    expect(relay.sockets, hasLength(2));
+
+    relay.deliver(_livePost(relay, 'Live post'));
+    await _elapse(tester, seconds: 20);
+    expect(_shownPosts(tester), ['Live post', 'Still there']);
+    expect(lookups(), hasLength(1));
+    await _close(tester);
+  });
+
   group('a lookup that names no deletion removes no card:', () {
     // What the relay does with the lookup. The channel's read leaves the
     // post out in every case.

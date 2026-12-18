@@ -442,6 +442,7 @@ class ChannelMessagesNotifier extends Notifier<AsyncValue<List<NostrEvent>>>
           publish: ref.notifyListeners,
         );
         _unsubscribe = () {
+          // First, while the session still holds the subscription.
           stopCounting();
           unsubscribe();
         };

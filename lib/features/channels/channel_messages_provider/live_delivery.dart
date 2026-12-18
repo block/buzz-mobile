@@ -21,8 +21,11 @@ mixin _LiveResumes {
   /// subscription for it: one object per account, community and relay.
   Object? _liveOwner;
 
-  /// Whether the channel has closed the live subscription since the relay
-  /// last answered it, or since the first one was made. A rebuild that
+  /// Whether an interruption is open that a lost connection did not cause:
+  /// since the relay last answered the live subscription, or since the
+  /// first one was made, the channel has closed the subscription, or the
+  /// relay has closed it for a reason that may pass. It stays set while one
+  /// subscription replaces another, until the relay answers. A rebuild that
   /// Riverpod deferred clears `_liveDetached` before the next subscription,
   /// and leaves this as it is.
   bool _liveClosedSinceAnswered = false;
@@ -37,18 +40,22 @@ mixin _LiveResumes {
   ///
   /// The subscription is interrupted when the connection is lost, when the
   /// channel closes it after nothing has shown the channel for a while, or
-  /// when the relay closes it. The channel receives no live updates from
-  /// then on. One interruption counts one resume, however many causes it
-  /// had.
+  /// when the relay closes it for a reason that may pass. The channel
+  /// receives no live updates from then on. The interruption stays open
+  /// until the relay answers, and it is one interruption whatever happens
+  /// meanwhile: the relay closes a retry, the connection is lost, or the
+  /// channel replaces the subscription, as a retry of a failed history read
+  /// does.
   ///
-  /// If the relay closes an answered subscription and accepts a retry on
-  /// the same connection, the channel counts one resume on the retry's
-  /// first event or end-of-stored-events response: see
-  /// [RelaySessionLiveRecoveries.addLiveRecoveryObserver]. When the channel
-  /// subscribes again itself after an interruption, it counts one resume on
-  /// that subscription's first event or end-of-stored-events response: see
-  /// [RelaySessionNotifier.whenLiveAnswered]. The session can return the
-  /// subscription before then, which counts nothing.
+  /// The first event or end-of-stored-events response to the subscription
+  /// the channel then has ends the interruption and counts one resume. If
+  /// the relay closed that subscription and accepts the session's retry on
+  /// the same connection, that is the retry's response: see
+  /// [RelaySessionLiveRecoveries.addLiveRecoveryObserver]. If the channel
+  /// made that subscription during the interruption, it is the first
+  /// response to it: see [RelaySessionNotifier.whenLiveAnswered]. The
+  /// session can return the subscription before then, which counts nothing.
+  /// A response to a subscription the channel has replaced counts nothing.
   ///
   /// Readers see the count with the next history publication when one is
   /// still to come, as it is from when the channel subscribes again until
@@ -57,9 +64,11 @@ mixin _LiveResumes {
   /// neither has a response that arrives after the read has published.
   ///
   /// The first subscription of an account, community and relay does not
-  /// count, whenever the relay answers it. Neither does one made while the
+  /// count, whenever the relay answers it. Neither does one that replaces
+  /// a subscription nothing had interrupted, as a retry of a failed history
+  /// read does while delivery is healthy. Neither does one made while the
   /// relay refuses access to the channel: a refusal discards what the
-  /// channel held.
+  /// channel held, and an open interruption with it.
   int get liveResumes => _liveResumes;
 }
 
@@ -67,17 +76,17 @@ extension _ChannelLiveDelivery on ChannelMessagesNotifier {
   /// Counts the answers of the relay to the live subscription that the
   /// channel has just made with [filter] on [session]: see
   /// [_LiveResumes.liveResumes]. Calls [publish] for a count that no read
-  /// of history is left to show. Returns the function that unregisters the
-  /// recovery observer.
+  /// of history is left to show. Returns the function to call before the
+  /// channel closes that subscription.
   void Function() _countLiveAnswers(
     RelaySessionNotifier session,
     NostrFilter filter,
     int initVersion, {
     required void Function() publish,
   }) {
-    void answered({required bool afterClose}) {
+    void answered() {
       if (!_isCurrentInit(initVersion)) return;
-      if (!_noteLiveAnswered(session, afterClose: afterClose)) return;
+      if (!_noteLiveAnswered(session)) return;
       // While the read of history is out, its result shows the count to a
       // reader. After it nothing else would. The messages are unchanged.
       if (!_initInFlight) publish();
@@ -86,10 +95,18 @@ extension _ChannelLiveDelivery on ChannelMessagesNotifier {
     _noteLiveSubscribed(session);
     // The relay may have answered before the session returned the
     // subscription. The session keeps that answer, and tells of it here.
-    session.whenLiveAnswered(filter, () => answered(afterClose: false));
-    return session.addLiveRecoveryObserver((recovered) {
-      if (identical(recovered, filter)) answered(afterClose: true);
+    session.whenLiveAnswered(filter, answered);
+    final stopObserving = session.addLiveRecoveryObserver((recovered) {
+      if (!identical(recovered, filter)) return;
+      _liveClosedSinceAnswered = true;
+      answered();
     });
+    return () {
+      // The relay closed this subscription and has not answered since. That
+      // interruption stays open for the subscription that replaces this one.
+      if (session.awaitsLiveRecovery(filter)) _liveClosedSinceAnswered = true;
+      stopObserving();
+    };
   }
 
   /// Records that the channel has made a live subscription on [session].
@@ -110,19 +127,12 @@ extension _ChannelLiveDelivery on ChannelMessagesNotifier {
   }
 
   /// Records that the relay answered the live subscription on [session],
-  /// and counts the answer when the subscription had been interrupted:
-  /// [afterClose] when the relay had closed it and this answers the
-  /// session's retry. Returns whether it counted: see
-  /// [_LiveResumes.liveResumes].
-  bool _noteLiveAnswered(
-    RelaySessionNotifier session, {
-    required bool afterClose,
-  }) {
+  /// which ends an open interruption, and counts the answer when there was
+  /// one. Returns whether it counted: see [_LiveResumes.liveResumes].
+  bool _noteLiveAnswered(RelaySessionNotifier session) {
     final resumed =
         _accessDenial == null &&
-        (afterClose ||
-            _liveClosedSinceAnswered ||
-            !_liveConnectionUnchanged!());
+        (_liveClosedSinceAnswered || !_liveConnectionUnchanged!());
     if (resumed) _liveResumes++;
     _liveClosedSinceAnswered = false;
     _liveConnectionUnchanged = session.captureConnectionCheck();

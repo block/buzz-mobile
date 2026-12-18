@@ -4,6 +4,7 @@ import 'package:buzz/features/channels/channel_typing_provider.dart';
 import 'package:buzz/features/channels/channels_provider.dart';
 import 'package:buzz/features/channels/pending_local_messages_provider.dart';
 import 'package:buzz/features/channels/send_message_provider.dart';
+import 'package:buzz/shared/channels/channel_history_source.dart';
 import 'package:buzz/shared/relay/relay.dart';
 import 'package:buzz/shared/theme/theme_provider.dart';
 import 'package:fake_async/fake_async.dart';
@@ -17,6 +18,12 @@ const _channel = '11111111-1111-4111-8111-111111111111';
 
 /// The channel's history as another feature reads it.
 final _history = Provider((ref) => watchChannelMessagesHistory(ref, _channel));
+
+/// The forum's Retry of the channel's history.
+final _forumRetry = Provider(
+  (ref) =>
+      () => retryChannelMessagesHistory(ref, _channel),
+);
 
 /// The channel's live subscription.
 bool _channelLive(Map<String, dynamic> filter) =>
@@ -437,6 +444,263 @@ void main() {
         admitted.complete();
         async.elapse(const Duration(seconds: 1));
         expectResumes(1);
+      });
+    });
+  });
+
+  // The relay closes the channel's live subscription for a reason that may
+  // pass. Before the relay answers a retry of it, the channel closes that
+  // subscription and makes another on the same connection, as a Retry of
+  // its history does. The interruption stays open for the subscription the
+  // channel then has, and the relay's first answer to that one counts it.
+  group('a live subscription that the channel replaces', () {
+    const busy = 'error: relay busy';
+    const refused = 'restricted: not a channel member';
+    NostrEvent message(FakeRelay relay, String text) => relay.sign(
+      kind: EventKind.streamMessage,
+      content: text,
+      // As old as the first request for live events allows.
+      createdAt: _liveReqs(relay).first[2]['since'] as int,
+      tags: [
+        ['h', _channel],
+      ],
+    );
+    Set<Object?> subscriptions(FakeRelay relay) => {
+      for (final req in _liveReqs(relay)) req[1],
+    };
+
+    // The two controls that read a channel's history again.
+    final retries =
+        <String, void Function(ProviderContainer, ChannelMessagesNotifier)>{
+          'the channel page\'s Retry': (_, channel) =>
+              channel.retryHistoryRefresh(),
+          'the forum\'s Retry': (container, _) => expect(
+            container.read(_forumRetry)(),
+            isNot(ChannelHistoryRetry.alreadyReading),
+          ),
+        };
+
+    // Each row starts with the channel open and its history loaded. `retry`
+    // uses one of the two controls. `replace` uses it while the relay
+    // holds back its answer to the subscription that results: it checks
+    // that the session returned that subscription unanswered, that the
+    // channel read its history, and that nothing was counted, and returns
+    // what makes the relay answer.
+    final cases =
+        <
+          String,
+          void Function(
+            FakeAsync async,
+            FakeRelay relay,
+            ProviderContainer container,
+            ChannelMessagesNotifier channel, {
+            required void Function() retry,
+            required void Function() Function() replace,
+            required void Function(int count) expectResumes,
+          })
+        >{
+          'counts one resume when the relay had closed it and the retry was '
+                  'not yet sent, once the relay answers what replaced it':
+              (
+                async,
+                relay,
+                container,
+                channel, {
+                required retry,
+                required replace,
+                required expectResumes,
+              }) {
+                relay.closeLive(_channelLive, busy);
+                async.elapse(const Duration(milliseconds: 300));
+                expect(_liveReqs(relay), hasLength(1));
+                expectResumes(0);
+
+                final answer = replace();
+                expect(subscriptions(relay), hasLength(2));
+                answer();
+                async.elapse(const Duration(seconds: 1));
+                expectResumes(1);
+
+                // Nothing that follows the answer counts again.
+                relay.deliver(message(relay, 'later'));
+                async.elapse(const Duration(seconds: 10));
+                expectResumes(1);
+              },
+          'counts one resume when the relay had closed it and the retry was '
+                  'sent and not answered, once the relay answers what replaced '
+                  'it':
+              (
+                async,
+                relay,
+                container,
+                channel, {
+                required retry,
+                required replace,
+                required expectResumes,
+              }) {
+                // The relay holds back the one event of the retry's replay,
+                // and its end.
+                relay
+                  ..seed([message(relay, 'held back')])
+                  ..stallReplay(_channelLive, after: 0)
+                  ..closeLive(_channelLive, busy);
+                async.elapse(const Duration(seconds: 3));
+                expect(_liveReqs(relay), hasLength(2));
+                expect(subscriptions(relay), hasLength(1));
+                expectResumes(0);
+
+                final answer = replace();
+                expect(subscriptions(relay), hasLength(2));
+                answer();
+                async.elapse(const Duration(seconds: 1));
+                expectResumes(1);
+
+                relay.deliver(message(relay, 'later'));
+                async.elapse(const Duration(seconds: 10));
+                expectResumes(1);
+              },
+          'counts no resume when nothing had interrupted it, whenever the '
+                  'relay answers what replaced it':
+              (
+                async,
+                relay,
+                container,
+                channel, {
+                required retry,
+                required replace,
+                required expectResumes,
+              }) {
+                retry();
+                async.elapse(const Duration(seconds: 2));
+                expect(subscriptions(relay), hasLength(2));
+                expectResumes(0);
+
+                replace()();
+                async.elapse(const Duration(seconds: 10));
+                expect(subscriptions(relay), hasLength(3));
+                expectResumes(0);
+              },
+          'counts one resume in all when the channel replaces it twice '
+                  'before the relay answers':
+              (
+                async,
+                relay,
+                container,
+                channel, {
+                required retry,
+                required replace,
+                required expectResumes,
+              }) {
+                relay.closeLive(_channelLive, busy);
+                async.elapse(const Duration(milliseconds: 300));
+
+                // The relay never answers the first of the two.
+                replace();
+                final answer = replace();
+                expect(subscriptions(relay), hasLength(3));
+                answer();
+                async.elapse(const Duration(seconds: 10));
+                expectResumes(1);
+              },
+          'counts no resume when the relay then refuses access to what '
+                  'replaced it, and none when the relay answers the next '
+                  'subscription, until the relay closes that one':
+              (
+                async,
+                relay,
+                container,
+                channel, {
+                required retry,
+                required replace,
+                required expectResumes,
+              }) {
+                Object? refusal;
+                container.listen(channelMessagesProvider(_channel), (_, next) {
+                  refusal = channel.isAccessDenied ? next.error : null;
+                });
+                relay.closeLive(_channelLive, busy);
+                async.elapse(const Duration(milliseconds: 300));
+
+                final answer = replace();
+                relay.refuseReq(_channelLive, refused);
+                answer();
+                async.elapse(const Duration(seconds: 10));
+                expect('$refusal', contains(refused));
+                expectResumes(0);
+
+                // The reader is let in again. The refusal discarded the
+                // interruption, so the relay's late answer counts nothing.
+                replace()();
+                async.elapse(const Duration(seconds: 10));
+                expect(refusal, isNull);
+                expectResumes(0);
+
+                relay.closeLive(_channelLive, busy);
+                async.elapse(const Duration(seconds: 2));
+                expectResumes(1);
+              },
+        };
+    for (final MapEntry(key: control, value: use) in retries.entries) {
+      for (final MapEntry(key: name, value: row) in cases.entries) {
+        test('$name ($control)', () {
+          fakeAsync((async) {
+            final relay = FakeRelay();
+            final (:container, :channel) = _openChannel(async, relay);
+            // Both the count and what a reader of the history is shown.
+            void expectResumes(int count) {
+              expect(channel.liveResumes, count);
+              expect(container.read(_history).liveResumes, count);
+            }
+
+            void retry() => use(container, channel);
+            void Function() replace() {
+              final admitted = relay.holdReq();
+              retry();
+              async.elapse(const Duration(seconds: 2));
+              expect(container.read(_history).reading, isFalse);
+              expect(container.read(_history).loaded, isTrue);
+              expectResumes(0);
+              return admitted.complete;
+            }
+
+            expectResumes(0);
+            row(
+              async,
+              relay,
+              container,
+              channel,
+              retry: retry,
+              replace: replace,
+              expectResumes: expectResumes,
+            );
+            expect(relay.sockets, hasLength(1));
+          });
+        });
+      }
+    }
+
+    test('counts no resume for the subscription of another owner, made '
+        'while the relay had closed the one before it', () {
+      fakeAsync((async) {
+        final relay = FakeRelay();
+        final (:container, :channel) = _openChannel(async, relay);
+        final owner = container.read(_history).owner;
+        relay.closeLive(_channelLive, busy);
+        async.elapse(const Duration(milliseconds: 300));
+
+        // The history starts over for another owner, on the same
+        // connection.
+        final admitted = relay.holdReq();
+        container.invalidate(channelTimelineSnapshotProvider(_channel));
+        async.elapse(const Duration(seconds: 2));
+        expect(container.read(_history).owner, isNot(same(owner)));
+        expect(container.read(_history).loaded, isTrue);
+        expect(subscriptions(relay), hasLength(2));
+        admitted.complete();
+        async.elapse(const Duration(seconds: 10));
+        expect(channel.liveResumes, 0);
+        expect(container.read(_history).liveResumes, 0);
+        expect(relay.sockets, hasLength(1));
       });
     });
   });

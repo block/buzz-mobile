@@ -67,6 +67,20 @@ extension RelaySessionLiveRecoveries on RelaySessionNotifier {
     return () => observers.remove(observer);
   }
 
+  /// Whether the subscription made with [filter] awaits the recovery that
+  /// [addLiveRecoveryObserver] reports: the relay closed it after answering
+  /// it, and has not answered a retry, which is sent or still to be sent.
+  /// Pass the same [filter] object used in [RelaySessionNotifier.subscribe].
+  ///
+  /// False for a subscription this session does not hold, and once the
+  /// connection is lost: the next one answers the subscription afresh.
+  bool awaitsLiveRecovery(NostrFilter filter) => _liveSubscriptions.values.any(
+    (subscription) =>
+        identical(subscription.filter, filter) &&
+        (subscription.answer == _LiveAnswer.interrupted ||
+            subscription.answer == _LiveAnswer.retried),
+  );
+
   List<void Function(NostrFilter filter)> get _liveRecoveryObservers =>
       _liveRecoveryObserverLists[this] ??= [];
 
