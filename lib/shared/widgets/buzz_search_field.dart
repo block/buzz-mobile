@@ -184,8 +184,10 @@ class BuzzSearchField extends StatelessWidget {
                       fontSize: buzzSearchIdleTextSize,
                       height: 20 / buzzSearchIdleTextSize,
                     ),
-                    filled: false,
-                    constraints: const BoxConstraints(),
+                    filled: expressiveAndroid ? false : null,
+                    constraints: expressiveAndroid
+                        ? const BoxConstraints()
+                        : null,
                     border: InputBorder.none,
                     enabledBorder: InputBorder.none,
                     focusedBorder: InputBorder.none,

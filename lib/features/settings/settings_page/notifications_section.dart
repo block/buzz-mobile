@@ -121,7 +121,11 @@ class _NotificationsSection extends HookConsumerWidget {
             subtitle:
                 'You can keep using Buzz. New messages appear when you '
                 'open the app.',
-          ),
+          )
+        else if (!expressiveToolbar)
+          // The grouped list keeps the separator above the switch. Android
+          // needs only visible rows to determine its outer corners.
+          const SizedBox.shrink(),
         MergeSemantics(
           key: const ValueKey('push-notifications-setting'),
           child: Stack(

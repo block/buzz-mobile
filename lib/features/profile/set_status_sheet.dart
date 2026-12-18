@@ -508,8 +508,8 @@ class _StatusInput extends ConsumerWidget {
                 hintStyle: context.textTheme.bodyLarge?.copyWith(
                   color: context.colors.onSurfaceVariant,
                 ),
-                filled: false,
-                constraints: const BoxConstraints(),
+                filled: expressiveAndroid ? false : null,
+                constraints: expressiveAndroid ? const BoxConstraints() : null,
                 border: InputBorder.none,
                 enabledBorder: InputBorder.none,
                 focusedBorder: InputBorder.none,

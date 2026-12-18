@@ -1,4 +1,3 @@
-import 'package:buzz/shared/theme/expressive.dart';
 import 'package:buzz/features/activity/inbox_local_state_provider.dart';
 import 'package:buzz/features/activity/inbox_unread_provider.dart';
 import 'package:buzz/shared/read_state/thread_follows_format.dart';
@@ -621,13 +620,34 @@ void main() {
     expect(find.text('Retry'), findsOneWidget);
   });
 
-  testWidgets('activity popovers use fixed-layout scale and opacity motion', (
+  final phones = TargetPlatformVariant({
+    TargetPlatform.iOS,
+    TargetPlatform.android,
+  });
+  testWidgets('activity popovers use the platform menu and motion', (
     tester,
   ) async {
     await tester.pumpWidget(await buildTestable());
     await tester.pumpAndSettle();
 
     final filterTrigger = find.byKey(const ValueKey('activity-sender-menu'));
+    if (defaultTargetPlatform == TargetPlatform.iOS) {
+      final menu = tester.widget<IosMessageCreateButton>(filterTrigger);
+      expect(menu.label, 'Anyone');
+      expect(menu.actions.map((action) => action.label), [
+        'Anyone',
+        'People',
+        'Agents',
+      ]);
+      expect(menu.selectedIndex, 0);
+      menu.actions.last.onPressed!();
+      await tester.pumpAndSettle();
+      expect(
+        tester.widget<IosMessageCreateButton>(filterTrigger).label,
+        'Agents',
+      );
+      return;
+    }
     expect(
       tester.getSize(filterTrigger).height,
       greaterThanOrEqualTo(Grid.xl),
@@ -672,16 +692,9 @@ void main() {
 
     final material = tester.widget<Material>(surface);
     final shape = material.shape! as RoundedRectangleBorder;
-    expect(
-      shape.borderRadius,
-      BorderRadius.circular(expressiveAndroid ? 24 : Radii.popover),
-    );
-    if (expressiveAndroid) {
-      expect(shape.side, BorderSide.none);
-    } else {
-      expect(shape.side.color, tester.element(surface).buzz.borderStandard);
-    }
-    expect(material.elevation, expressiveAndroid ? 3 : appPopoverElevation);
+    expect(shape.borderRadius, BorderRadius.circular(24));
+    expect(shape.side, BorderSide.none);
+    expect(material.elevation, 3);
     expect(
       material.shadowColor,
       appPopoverShadowColor(tester.element(surface)),
@@ -725,7 +738,7 @@ void main() {
       find.descendant(of: surface, matching: find.text('Anyone')),
     );
     await tester.pumpAndSettle();
-  });
+  }, variant: phones);
 
   testWidgets('rows lead with sender, contextual label, and preview', (
     tester,
@@ -2438,9 +2451,16 @@ void main() {
     tester.platformDispatcher.accessibilityFeaturesTestValue =
         const FakeAccessibilityFeatures(reduceMotion: true);
     addTearDown(tester.platformDispatcher.clearAccessibilityFeaturesTestValue);
-    await tester.pumpWidget(await buildTestable());
+    await tester.pumpWidget(
+      await buildTestable(tab: true, segments: const SizedBox(height: 48)),
+    );
     await tester.pumpAndSettle();
-    final drag = await tester.startGesture(tester.getCenter(_unreadRow('m1')));
+    final row = _unreadRow('m1');
+    expect(
+      find.descendant(of: row, matching: find.byType(Dismissible)),
+      findsOneWidget,
+    );
+    final drag = await tester.startGesture(tester.getCenter(row));
     await drag.moveBy(const Offset(-50, 0));
     await drag.moveBy(const Offset(-120, 0));
     await tester.pump();

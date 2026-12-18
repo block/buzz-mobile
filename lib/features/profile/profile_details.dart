@@ -159,10 +159,10 @@ class ProfileDetailsCards extends StatelessWidget {
           if (field.value.trim().isNotEmpty) field.label: field,
       };
       final email = personal.remove('Email');
-      final handle = ((ldap ?? username)?.trim() ?? '').replaceFirst(
-        RegExp(r'^@+'),
-        '',
-      );
+      final account = platform == TargetPlatform.android
+          ? ldap ?? username
+          : ldap;
+      final handle = (account?.trim() ?? '').replaceFirst(RegExp(r'^@+'), '');
       final pronunciation = personal.remove('Pronunciation');
       final pronouns = personal.remove('Pronouns');
       final rows = <Widget>[];

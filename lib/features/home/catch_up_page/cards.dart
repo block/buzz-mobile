@@ -21,7 +21,10 @@ class _ExpandableHomeCard extends HookWidget {
     final progress = useAnimation(spring);
     final extent = useRef(0.0);
     final magnetic = expressiveAndroid;
-    final reduced = reduceMotionOf(context);
+    final reduced = magnetic
+        ? reduceMotionOf(context)
+        : MediaQuery.disableAnimationsOf(context);
+    final label = Text(expanded.value ? 'Show less' : 'See more');
     final buttonSpace = magnetic
         ? 48.0 * math.max(0.0, progress)
         : expanded.value
@@ -111,20 +114,20 @@ class _ExpandableHomeCard extends HookWidget {
                   alignment: Alignment.bottomCenter,
                   padding: const EdgeInsets.only(bottom: 16),
                 ),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Text(expanded.value ? 'Show less' : 'See more'),
-                    if (magnetic) ...[
-                      const SizedBox(width: 4),
-                      Transform.rotate(
-                        key: const ValueKey('home-expand-arrow'),
-                        angle: math.pi * progress,
-                        child: const Icon(BuzzIcons.chevronDown, size: 16),
+                child: !magnetic
+                    ? label
+                    : Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          label,
+                          const SizedBox(width: 4),
+                          Transform.rotate(
+                            key: const ValueKey('home-expand-arrow'),
+                            angle: math.pi * progress,
+                            child: const Icon(BuzzIcons.chevronDown, size: 16),
+                          ),
+                        ],
                       ),
-                    ],
-                  ],
-                ),
               ),
             ),
           ),

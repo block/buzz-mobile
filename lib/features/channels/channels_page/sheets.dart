@@ -112,8 +112,6 @@ class _CreateChannelSheet extends HookConsumerWidget {
                           )
                         : InputDecoration(
                             hintText: 'release-notes',
-                            filled: false,
-                            constraints: const BoxConstraints(),
                             border: InputBorder.none,
                             enabledBorder: InputBorder.none,
                             focusedBorder: InputBorder.none,
@@ -161,8 +159,6 @@ class _CreateChannelSheet extends HookConsumerWidget {
                           )
                         : InputDecoration(
                             hintText: 'What this channel is for',
-                            filled: false,
-                            constraints: const BoxConstraints(),
                             border: InputBorder.none,
                             enabledBorder: InputBorder.none,
                             focusedBorder: InputBorder.none,
@@ -665,8 +661,10 @@ class _NewDirectMessageSheet extends HookConsumerWidget {
                                       hintText: hasSelectedUsers
                                           ? null
                                           : 'Search for people or agents',
-                                      filled: false,
-                                      constraints: const BoxConstraints(),
+                                      filled: expressiveAndroid ? false : null,
+                                      constraints: expressiveAndroid
+                                          ? const BoxConstraints()
+                                          : null,
                                       border: InputBorder.none,
                                       enabledBorder: InputBorder.none,
                                       focusedBorder: InputBorder.none,

@@ -30,7 +30,7 @@ import 'package:buzz/features/channels/message_mention_pill.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:buzz/shared/emoji/emoji_picker.dart';
 import 'package:buzz/shared/theme/theme.dart';
-import 'package:buzz/shared/theme/expressive.dart';
+import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:buzz/features/activity/activity_page.dart';
 import 'package:buzz/features/activity/activity_provider.dart';
 import 'package:buzz/shared/activity/feed_item.dart';
@@ -1354,7 +1354,7 @@ void main() {
     );
     await tester.ensureVisible(more);
     await tester.tap(more);
-    if (expressiveAndroid) {
+    if (defaultTargetPlatform == TargetPlatform.android) {
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 16));
       await tester.pump(const Duration(milliseconds: 32));
@@ -1383,7 +1383,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(more, findsNothing);
     expect(cardElement.size!.height, greaterThan(collapsedHeight));
-    if (expressiveAndroid) {
+    if (defaultTargetPlatform == TargetPlatform.android) {
       expect(peakHeight, greaterThan(cardElement.size!.height));
       // A split pane or rotation can rewrap an already open card.
       final originalHeight = cardElement.size!.height;
@@ -1404,6 +1404,9 @@ void main() {
       await tester.binding.setSurfaceSize(const Size(500, 1200));
       await tester.pumpAndSettle();
       expect(cardElement.size!.height, closeTo(originalHeight, 1));
+    } else {
+      expect(find.byKey(const ValueKey('home-expand-arrow')), findsNothing);
+      expect(peakHeight, cardElement.size!.height);
     }
     final less = find.text('Show less');
     final expandedPreview = find
@@ -1421,7 +1424,7 @@ void main() {
     expect(more, findsOneWidget);
     expect(cardElement.size!.height, collapsedHeight);
     expect(find.byType(CatchUpPage), findsOneWidget);
-  });
+  }, variant: TargetPlatformVariant.mobile());
 
   testWidgets('mention card renders emphasis and a signed mention chip', (
     tester,

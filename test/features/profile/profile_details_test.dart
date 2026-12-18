@@ -16,6 +16,33 @@ void main() {
     expect(compactProfileCity('Paris, France'), 'Paris, FR');
     expect(compactProfileCity('Remote'), 'Remote');
   });
+  testWidgets('a username without LDAP appears only on Android', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      ProviderScope(
+        child: MaterialApp(
+          theme: AppTheme.light(),
+          home: const Scaffold(
+            body: ProfileDetailsCards(
+              avatarUrl: null,
+              about: 'About me',
+              username: '@alex',
+              details: ProfileDetails(),
+            ),
+          ),
+        ),
+      ),
+    );
+    expect(find.text('About me'), findsOneWidget);
+    expect(
+      find.text('alex'),
+      defaultTargetPlatform == TargetPlatform.android
+          ? findsOneWidget
+          : findsNothing,
+    );
+  }, variant: TargetPlatformVariant.mobile());
+
   testWidgets('maps named regions and shows remote clocks under About', (
     tester,
   ) async {

@@ -865,15 +865,15 @@ class ActivityPage extends HookConsumerWidget {
             SliverList.list(
               children: [
                 const _ActivityHeading('Unread', first: true),
-                for (final c in manual)
+                for (final (index, c) in manual.indexed)
                   InboxReadSwipe(
                     stack: magnetic,
-                    position: manual.indexOf(c),
+                    position: index,
                     section: 'Unread',
                     id: 'manual-${c.id}',
                     segmentRadius: segmentRadius(
-                      c == manual.first,
-                      c == manual.last && !joinsManual,
+                      index == 0,
+                      index == manual.length - 1 && !joinsManual,
                     ),
                     segmentColor: segmented ? _activityRowColor(context) : null,
                     onAction: () => clearManual(c),

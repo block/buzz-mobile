@@ -74,10 +74,10 @@ class _PairingCodeEntry extends HookConsumerWidget {
                   return limited;
                 }),
               ],
-              decoration: const InputDecoration(
+              decoration: InputDecoration(
                 labelText: 'Desktop code, six digits',
-                filled: false,
-                constraints: BoxConstraints(),
+                filled: expressiveAndroid ? false : null,
+                constraints: expressiveAndroid ? const BoxConstraints() : null,
                 border: InputBorder.none,
               ),
               onChanged: onChanged,

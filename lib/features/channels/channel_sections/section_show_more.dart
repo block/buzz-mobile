@@ -442,7 +442,6 @@ class _SectionChatsPage extends HookConsumerWidget {
                                                   size: 22,
                                                 ),
                                                 filled: false,
-                                                constraints: BoxConstraints(),
                                                 border: InputBorder.none,
                                                 enabledBorder: InputBorder.none,
                                                 focusedBorder: InputBorder.none,

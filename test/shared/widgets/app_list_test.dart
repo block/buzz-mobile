@@ -1,4 +1,4 @@
-import 'package:buzz/shared/theme/expressive.dart';
+import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:buzz/shared/theme/buzz_icons.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -89,7 +89,7 @@ void main() {
       );
 
       final dividers = find.byType(Divider);
-      if (expressiveAndroid) {
+      if (defaultTargetPlatform == TargetPlatform.android) {
         expect(dividers, findsNothing);
         final rows = find.byType(AppListRow);
         expect(
@@ -122,7 +122,7 @@ void main() {
       final titleLeft = tester.getRect(find.text('Appearance')).left;
       final lineLeft = tester.getRect(dividers.first).left + divider.indent!;
       expect(lineLeft, closeTo(titleLeft, 0.5));
-    });
+    }, variant: TargetPlatformVariant.mobile());
 
     testWidgets('fills with the softest container step', (tester) async {
       await tester.pumpWidget(
