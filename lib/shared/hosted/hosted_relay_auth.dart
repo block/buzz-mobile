@@ -278,16 +278,22 @@ class HostedRelayAuth extends ChangeNotifier {
   /// next connect; HTTP requests reuse the latest discovery.
   Future<Map<String, String>> headers(
     RelayConfig config, {
+    bool Function()? isCurrentSocket,
     bool background = false,
     bool fresh = false,
   }) async {
     final client = _accountFor(config);
     if (client == null) return const {};
-    final login = client.relayLogin;
+    var login = client.relayLogin;
     try {
-      if (_hostedOrigin(config, client) case final origin?
-          when !await _requires(origin, fresh)) {
-        return const {};
+      if (_hostedOrigin(config, client) case final origin?) {
+        if (!await _requires(origin, fresh)) return const {};
+        // Discovery is public. Only the current socket may start authentication
+        // with a first sign-in or uninterrupted renewal that finished meanwhile.
+        if (isCurrentSocket != null) {
+          if (_disposed || !isCurrentSocket()) throw AccountFailure.unavailable;
+          if (client.canReconnectSince(login)) login = client.relayLogin;
+        }
       }
     } on AccountFailure {
       // Discovery cannot establish that this relay needs a login.

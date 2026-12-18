@@ -185,16 +185,24 @@ void main() {
     'discovery',
     'assertion',
     'exchange',
+    'exchange and reconnect',
     'switch',
+    'switch during discovery',
     'first sign-in',
+    'renew discovery',
+    'renew and reconnect',
     'explicit reconnect',
     'simultaneous discovery and reconnect',
     'failed discovery',
   ]) {
     testWidgets('hosted socket recovery during $stage', (tester) async {
-      final explicit = stage == 'explicit reconnect';
+      final switching = stage.startsWith('switch');
+      final exchanging = stage.startsWith('exchange');
+      final renewal = stage.startsWith('renew');
       final racing = stage == 'simultaneous discovery and reconnect';
-      final first = stage == 'first sign-in' || explicit || racing;
+      final explicit = !racing && stage.endsWith('reconnect');
+      final first =
+          stage == 'first sign-in' || stage == 'explicit reconnect' || racing;
       final failed = stage == 'failed discovery';
       if (!first) await saveMember();
       final started = Completer<void>();
@@ -231,7 +239,7 @@ void main() {
             );
           }
           if (path.endsWith('/nostr-identities/current')) {
-            await pause(stage == 'switch' ? 'switch' : 'exchange');
+            if (exchanging || stage == 'switch') await pause(stage);
             if (request.headers['X-BB-Session-Credential'] == 'other') {
               return http.Response('{"identity":null}', 200);
             }
@@ -264,7 +272,9 @@ void main() {
         enabled: true,
         discover: (_) async {
           discoveries++;
-          await pause(first || failed ? stage : 'discovery');
+          if (!exchanging && stage != 'switch' && stage != 'assertion') {
+            await pause(stage);
+          }
           if (failed) throw Exception('offline');
           return true;
         },
@@ -284,11 +294,11 @@ void main() {
         container.listen(relaySessionProvider, (_, _) {});
         await tester.pump();
         expect(started.isCompleted, isTrue);
-        if (stage == 'exchange' || first) {
+        if (exchanging || first || renewal) {
           await client.exchange(code: 'code', verifier: 'a' * 43);
         } else {
           await client.clearLocalSession();
-          if (stage == 'switch') {
+          if (switching) {
             await const FlutterSecureStorage().write(
               key: 'buzz_hosted_session_app_builderlab_xyz_v1',
               value: jsonEncode({
@@ -310,27 +320,18 @@ void main() {
           );
         }
         await tester.pump();
-        if (racing) {
-          expect(
-            container.read(relaySessionProvider).status,
-            SessionStatus.connected,
-          );
-          expect(discoveries, 2);
-          await tester.pump(const Duration(seconds: 3));
-          expect(discoveries, 2);
-          expect(issued, ['renewed']);
-        } else if (failed) {
+        if (failed) {
           expect(
             container.read(relaySessionProvider).status,
             SessionStatus.reconnecting,
           );
           expect(auth.failure, isNull);
           expect(issued, isEmpty);
-        } else if (stage == 'exchange' || first) {
-          expect(discoveries, 1);
+        } else if (exchanging || first || renewal) {
+          expect(discoveries, racing ? 2 : 1);
           expect(
             container.read(relaySessionProvider).status,
-            SessionStatus.reconnecting,
+            exchanging ? SessionStatus.reconnecting : SessionStatus.connected,
           );
           if (explicit) {
             unawaited(
@@ -341,20 +342,21 @@ void main() {
               container.read(relaySessionProvider).status,
               SessionStatus.connected,
             );
+            expect(discoveries, 2);
           }
           await tester.pump(const Duration(seconds: 3));
           expect(
             container.read(relaySessionProvider).status,
             SessionStatus.connected,
           );
-          expect(discoveries, 2);
+          expect(discoveries, exchanging || explicit || racing ? 2 : 1);
           expect(issued, ['renewed']);
         } else {
           expect(
             container.read(relaySessionProvider).status,
             SessionStatus.disconnected,
           );
-          if (stage == 'switch') {
+          if (switching) {
             expect(issued, isEmpty);
             expect(auth.failure, isNull);
             return;

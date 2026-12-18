@@ -667,7 +667,14 @@ class RelaySessionNotifier extends Notifier<SessionState> {
     try {
       final auth = ref.read(hostedRelayAuthProvider);
       if (auth.protects(config)) {
-        socket.headers = await auth.headers(config, fresh: true);
+        socket.headers = await auth.headers(
+          config,
+          fresh: true,
+          isCurrentSocket: () =>
+              !_disposed &&
+              generation == _connectionGeneration &&
+              config.isSameCommunity(ref.read(relayConfigProvider)),
+        );
       }
       if (_disposed || generation != _connectionGeneration) return;
       await socket.connect();
