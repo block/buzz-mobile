@@ -98,6 +98,9 @@ extension _ChannelLiveDelivery on ChannelMessagesNotifier {
     session.whenLiveAnswered(filter, answered);
     final stopObserving = session.addLiveRecoveryObserver((recovered) {
       if (!identical(recovered, filter)) return;
+      // The session may call an observer it had already picked before the
+      // channel removed it. A retired one must not mark an interruption.
+      if (!_isCurrentInit(initVersion)) return;
       _liveClosedSinceAnswered = true;
       answered();
     });
