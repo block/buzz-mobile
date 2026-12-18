@@ -394,11 +394,7 @@ class _ChipNaming {
 
   List<Object?> get signature => [
     sources.viewer,
-    for (final chip in chips) ...[
-      chip.pubkey.toLowerCase(),
-      chip.label,
-      sources.verifiedNames.containsKey(chip.pubkey.toLowerCase()),
-    ],
+    for (final chip in chips) ...[chip.pubkey.toLowerCase(), chip.label],
     ..._taken.values,
     for (final owner in _outsideOwners) ...[
       owner,
@@ -421,15 +417,8 @@ Map<String, String> _namedChipQualifiers(
   final labels = <String, String>{};
   for (final chip in chips) {
     final key = chip.pubkey.toLowerCase();
-    final resolved = names.resolve(key);
-    if (resolved == null) continue;
-    // Verified labels follow the preference. Keep the picked text for
-    // other chips, including agents disambiguated by their owners.
-    if (sources.verifiedNames.containsKey(key)) {
-      if (resolved.name != chip.label) labels[key] = resolved.name;
-    } else if (resolved.qualifier case final suffix?) {
-      labels[key] = '${chip.label} · $suffix';
-    }
+    final label = names.resolve(key)?.name;
+    if (label != null && label != chip.label) labels[key] = label;
   }
   return labels;
 }
