@@ -47,7 +47,7 @@ extension ChannelNoticeVisibility on ChannelMessagesNotifier {
     final deferred = _searchFloor;
     if (visible != null) {
       if (deferred == null) return;
-      final floor = channelWindowFloor(_windowStore);
+      final floor = _historyFloor;
       // Display order can interleave pages by millisecond. Only a message
       // inside the preloaded relay interval calls for the deferred read.
       if (floor == null ||
@@ -69,7 +69,8 @@ extension ChannelNoticeVisibility on ChannelMessagesNotifier {
     }
     if (deferred == null) return;
     _searchFloor = null;
-    if (_noticeFillVersion == null &&
+    if (_usingChannelWindow &&
+        _noticeFillVersion == null &&
         _noticeCursor?.eventId == deferred.eventId) {
       unawaited(_fillNotices());
     }

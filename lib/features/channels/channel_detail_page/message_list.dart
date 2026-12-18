@@ -127,8 +127,7 @@ class _MessageList extends HookConsumerWidget {
     final isLoadingOlder = useState(false);
     final navigatingOldest = useRef(false);
     final olderFetchPaused = useRef(false);
-    final viewportFillPages = useRef(0);
-    final scrollingOlder = useRef(false);
+    final paging = useMemoized(_HistoryPaging.new, [channelId]);
     final checkOlderPages = useRef<VoidCallback?>(null);
     final boundaryFetchInFlight = useRef(false);
     final showLoadEarlier = useState(false);
@@ -450,6 +449,7 @@ class _MessageList extends HookConsumerWidget {
     }
 
     void releaseInitialMessage() {
+      paging.releasePlacement();
       didJumpToInitialMessage.value = true;
       initialMessageAnchor.value = null;
       markTargetPlaced();
@@ -503,15 +503,8 @@ class _MessageList extends HookConsumerWidget {
       }
     }
 
-    bool latestIsAtBoundary() {
-      // Item 0's leading edge meets the composer; a row pulled off it stays.
-      final boundary = latestAlignment();
-      return itemPositionsListener.itemPositions.value.any(
-        (position) =>
-            position.index == 0 &&
-            (position.itemLeadingEdge - boundary).abs() < 0.01,
-      );
-    }
+    bool latestIsAtBoundary() =>
+        _atLatest(itemPositionsListener.itemPositions.value, latestAlignment());
 
     void updateJumpToLatestVisibility() {
       final positions = itemPositionsListener.itemPositions.value;
@@ -594,9 +587,14 @@ class _MessageList extends HookConsumerWidget {
             rows: displayEntries,
             notifier: notifier,
             searchAnchor: searchHit ? initialMessageAnchor.value : null,
-            scrolled: hasUserScrolled.value,
+            searchRoute: searchHit,
+            scrolled:
+                hasUserScrolled.value && (!searchHit || paging.olderDemand),
+            height: timelineViewportHeight.value,
+            header: headerHeight.value,
+            bottom: timelineBottomInset(),
             busy: boundaryFetchInFlight.value || isLoadingOlder.value,
-            pages: viewportFillPages.value,
+            paging: paging,
             paused: olderFetchPaused.value,
           );
           if (showLoadEarlier.value != offerLoadEarlier) {
@@ -604,7 +602,7 @@ class _MessageList extends HookConsumerWidget {
           }
           if (navigatingOldest.value) return;
           if (!fetch || isLoadingOlder.value) {
-            if (scrollingOlder.value) {
+            if (paging.scrollingOlder) {
               // At a clamped edge a drag can join a preload before it lands.
               notifier.resumeSearchNotices(
                 visible: fetch
@@ -620,7 +618,7 @@ class _MessageList extends HookConsumerWidget {
             }
             return;
           }
-          viewportFillPages.value++;
+          paging.beginPage(searchContext, displayEntries.length);
           _fetchOlderPage(
             context,
             notifier,
@@ -873,6 +871,7 @@ class _MessageList extends HookConsumerWidget {
       onStart: () {
         releaseInitialMessage();
         followsLatest.value = false;
+        paging.olderDemand = true;
         hasUserScrolled.value = true;
         isAtLatest.value = false;
         if (showUnreadNavigation) detachedWhileUnreadShown.value = true;
@@ -937,13 +936,11 @@ class _MessageList extends HookConsumerWidget {
               releaseInitialMessage();
               oldestNavigationGeneration.value++;
               olderFetchPaused.value = false;
-              viewportFillPages.value = 0;
+              paging.drag(notification.direction);
               hasUserScrolled.value = true;
               followsLatest.value = false;
               // A drag at a clamped older edge moves no positions.
-              scrollingOlder.value =
-                  notification.direction == ScrollDirection.reverse;
-              if (scrollingOlder.value) {
+              if (paging.scrollingOlder) {
                 checkOlderPages.value?.call();
               }
               if (showUnreadNavigation) {
@@ -953,7 +950,7 @@ class _MessageList extends HookConsumerWidget {
                 hasUserScrolled.value) {
               WidgetsBinding.instance.addPostFrameCallback((_) {
                 if (!context.mounted) return;
-                scrollingOlder.value = false;
+                paging.scrollingOlder = false;
                 if (!latestIsAtBoundary()) return;
                 hasUserScrolled.value = false;
                 followsLatest.value = true;
@@ -1008,12 +1005,13 @@ class _MessageList extends HookConsumerWidget {
                     return _LoadEarlierButton(
                       onPressed: () {
                         showLoadEarlier.value = false;
-                        viewportFillPages.value = 0;
-                        _fetchOlderPage(
+                        if (searchHit) releaseInitialMessage();
+                        paging.loadEarlier(
                           context,
                           notifier,
                           isLoadingOlder,
                           olderFetchPaused,
+                          checkOlderPages,
                         );
                       },
                     );

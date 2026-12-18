@@ -39,6 +39,10 @@ void main() {
     (120, 'second hit'),
     (120, 'oldest hit'),
     (120, 'both oldest'),
+    (120, 'oldest newer'),
+    (120, 'oldest jump'),
+    (120, 'oldest retry'),
+    (120, 'oldest hidden'),
     (120, 'join'),
     (120, 'failure'),
   ]) {
@@ -71,6 +75,18 @@ void main() {
         hit,
         for (var i = 0; i < 41; i++) message('later $i', second + 2 + i),
       ]);
+      if (leave == 'oldest hidden') {
+        // Two pages of job events advance the relay cursor without adding rows.
+        final ordered =
+            relay.stored.where((e) => e.createdAt == second).toList()
+              ..sort((a, b) => a.id.compareTo(b.id));
+        for (final event in ordered.skip(8).take(100)) {
+          relay.stored[relay.stored.indexOf(event)] = NostrEvent.fromJson({
+            ...event.toJson(),
+            'kind': EventKind.jobProgress,
+          });
+        }
+      }
       int reads() => relay.queries
           .expand((q) => q)
           .where((f) => f['top_level'] == true)
@@ -175,6 +191,25 @@ void main() {
           List<NostrEvent> displayed(int count) =>
               rows.take(count).toList()
                 ..sort(compareChannelTimelineEventsChronologically);
+          if (leave == 'oldest retry' || leave == 'oldest hidden') {
+            final failure = leave == 'oldest retry';
+            void failPage() => relay.failQuery((f) => f['top_level'] == true);
+            if (failure) failPage();
+            await open(id: displayed(8).first.id, search: true);
+            expect(reads(), 2);
+            final button = find.text('Load earlier messages');
+            if (failure) {
+              failPage();
+              await tester.tap(button);
+              await tester.pumpAndSettle();
+              expect(reads(), 3);
+            }
+            await tester.tap(button);
+            await tester.pumpAndSettle();
+            expect(reads(), 4);
+            expect(button, findsNothing);
+            return;
+          }
           final initial = leave == 'both oldest' ? displayed(8).first : hit;
           final pending = leave == 'join' ? relay.holdQuery() : null;
           await open(id: initial.id, search: true, settle: pending == null);
@@ -202,6 +237,25 @@ void main() {
             expect(find.text('Load earlier messages'), findsNothing);
             expect(reads(), 2);
             expect(noticeReads(), 1);
+          }
+          if (leave == 'oldest jump' || leave == 'oldest newer') {
+            if (leave == 'oldest jump') {
+              await tester.tap(
+                find.byKey(const ValueKey('channel-jump-to-latest')),
+              );
+              await tester.pump();
+              await tester.pump(const Duration(milliseconds: 16));
+            } else {
+              await tester.dragFrom(
+                const Offset(190, 230),
+                const Offset(0, -50),
+              );
+            }
+            await tester.pumpAndSettle();
+            expect(reads(), 2);
+            expect(noticeReads(), 1);
+            expect(find.text('Load earlier messages'), findsNothing);
+            if (leave == 'oldest jump') return;
           }
           final removal = relay.sign(
             kind: EventKind.systemMessage,

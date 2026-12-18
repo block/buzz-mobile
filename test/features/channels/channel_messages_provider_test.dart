@@ -873,6 +873,33 @@ void main() {
       expect(container.read(meMessagesProvider(_channelId)).value!.length, 351);
     },
   );
+  for (final solo in [true, false]) {
+    test('WebSocket Search shares a same-second page (solo: $solo)', () async {
+      final relay = _CursorRelay();
+      if (!solo) relay._queryResults.add(Exception('window unavailable'));
+      final container = _buildContainer(relay);
+      addTearDown(container.dispose);
+      final provider = solo
+          ? meMessagesProvider(_channelId)
+          : channelMessagesProvider(_channelId);
+      container.read(provider);
+      await relay.subscribed;
+      await _pumpEventQueue();
+      final notifier = container.read(provider.notifier);
+      expect(await notifier.fetchOlder(searchContext: true), isTrue);
+      expect(await notifier.fetchOlder(searchContext: true), isFalse);
+      final loaded = container.read(provider).value!;
+      expect(loaded.length, 300);
+      if (solo) {
+        notifier.resumeSearchNotices(visible: formatTimeline(loaded));
+        expect(notifier.hasPendingSearchContext, isFalse);
+      }
+      expect(await notifier.fetchOlder(), isTrue);
+      expect(notifier.hasPendingSearchContext, isFalse);
+      expect(container.read(provider).value!.length, 351);
+    });
+  }
+
   test('Solo paginates through more than 100 equal-second events', () async {
     final relay = _CursorRelay();
     final container = _buildContainer(relay);

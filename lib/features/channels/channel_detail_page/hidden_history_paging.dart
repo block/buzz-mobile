@@ -103,11 +103,67 @@ bool _historyFits(
     (!notifier.isDetachedTarget(rows.first.first.message.id) ||
         positions.any((position) => position.index == 0));
 
+bool _atLatest(Iterable<ItemPosition> positions, double boundary) => positions
+    .any((p) => p.index == 0 && (p.itemLeadingEdge - boundary).abs() < 0.01);
+
 bool _newestRowVisible(Iterable<ItemPosition> positions, double bottom) =>
     positions.any(
       (p) =>
           p.index == 0 && p.itemLeadingEdge < 1 && p.itemTrailingEdge > bottom,
     );
+
+/// Paging intent outlives the placement anchor and the drag itself. A page
+/// containing only hidden rows can finish after the gesture ends.
+class _HistoryPaging {
+  int pages = 0;
+  int? rowsBeforeSearch;
+  bool scrollingOlder = false;
+  bool olderDemand = false;
+  bool manualFill = false;
+
+  void releasePlacement() {
+    rowsBeforeSearch = null;
+    manualFill = false;
+  }
+
+  void drag(ScrollDirection direction) {
+    pages = 0;
+    scrollingOlder = direction == ScrollDirection.reverse;
+    olderDemand = scrollingOlder;
+  }
+
+  void beginPage(bool searchContext, int rows) {
+    pages++;
+    rowsBeforeSearch = searchContext ? rows : null;
+  }
+
+  void loadEarlier(
+    BuildContext context,
+    ChannelMessagesNotifier notifier,
+    ValueNotifier<bool> loading,
+    ObjectRef<bool> paused,
+    ObjectRef<VoidCallback?> check,
+  ) {
+    pages = 0;
+    manualFill = true;
+    _fetchOlderPage(
+      context,
+      notifier,
+      loading,
+      paused,
+      onDone: () {
+        // On failure, replace the spinner before layout drops the retry row.
+        if (paused.value) {
+          check.value?.call();
+          return;
+        }
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (context.mounted) check.value?.call();
+        });
+      },
+    );
+  }
+}
 
 /// A drag can page near the older edge. Without a drag, fill a viewport
 /// that cannot scroll or supply context for a Search hit at that edge.
@@ -117,16 +173,30 @@ bool _newestRowVisible(Iterable<ItemPosition> positions, double bottom) =>
   required List<List<MainTimelineEntry>> rows,
   required ChannelMessagesNotifier notifier,
   required int? searchAnchor,
+  required bool searchRoute,
+  required double height,
+  required double header,
+  required double bottom,
   required bool scrolled,
   required bool busy,
-  required int pages,
+  required _HistoryPaging paging,
   required bool paused,
 }) {
-  // Search can place the entire oldest row on screen while newer rows
-  // are offscreen. That placement uses the Search page allowance.
-  final fits =
-      _historyFits(positions, rows, notifier) &&
-      (searchAnchor == null || scrolled || _newestRowVisible(positions, 0));
+  // Releasing the placement anchor (e.g. Jump to Latest) does not request
+  // older history. Until an older drag, both ends must clear the padding.
+  // Allow half a logical pixel of rounding in reported item positions.
+  final fits = searchRoute && !scrolled && !paging.manualFill
+      ? !notifier.isCatchingUp &&
+            height > header + bottom &&
+            positions.any(
+              (p) => p.index == 0 && p.itemLeadingEdge * height >= bottom - 0.5,
+            ) &&
+            positions.any(
+              (p) =>
+                  p.index == rows.length - 1 &&
+                  p.itemTrailingEdge * height <= height - header + 0.5,
+            )
+      : _historyFits(positions, rows, notifier);
   // A page can split a second in ID order while rows display by milliseconds.
   // Let a placed Search hit fill the same edge a drag would, once. A normal
   // viewport fill already spent that page. Detached hits have no nearby cursor.
@@ -134,13 +204,15 @@ bool _newestRowVisible(Iterable<ItemPosition> positions, double bottom) =>
       rows.isNotEmpty && positions.any((p) => p.index >= rows.length - 3);
   final search =
       searchAnchor != null &&
-      pages == 0 &&
+      paging.pages == 0 &&
       nearEdge &&
       !notifier.hasPendingSearchContext &&
       !notifier.windowRefreshDue &&
       !notifier.isDetachedTarget(rows.first.first.message.id) &&
       positions.any((p) => p.index == searchAnchor);
-  final stopped = paused || pages >= _maxAutoOlderPages;
+  final stopped = paused || paging.pages >= _maxAutoOlderPages;
+  final hiddenPage =
+      searchAnchor != null && paging.rowsBeforeSearch == rows.length;
   return (
     fetch:
         nearEdge &&
@@ -148,7 +220,12 @@ bool _newestRowVisible(Iterable<ItemPosition> positions, double bottom) =>
         !stopped &&
         (scrolled || (!busy && (fits || search))),
     searchContext: search && !fits && !scrolled,
-    offerLoadEarlier: fits && !notifier.reachedOldest && !busy && stopped,
+    // A failed or capped fetch still offers the ordinary edge retry.
+    offerLoadEarlier:
+        (stopped || hiddenPage) &&
+        !busy &&
+        !notifier.reachedOldest &&
+        _historyFits(positions, rows, notifier),
   );
 }
 

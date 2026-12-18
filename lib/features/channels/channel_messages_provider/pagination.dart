@@ -197,11 +197,13 @@ extension _ChannelHistoryPagination on ChannelMessagesNotifier {
     _notifySummaryListeners();
   }
 
+  ChannelPageCursor? get _historyFloor => _usingChannelWindow
+      ? channelWindowFloor(_windowStore)
+      : _legacyHistoryCursor;
+
   bool _isDetachedTarget(String eventId) {
     final event = _deepLinkEvents[eventId];
-    final floor = _usingChannelWindow
-        ? channelWindowFloor(_windowStore)
-        : _legacyHistoryCursor;
+    final floor = _historyFloor;
     return event != null &&
         floor != null &&
         !_reachedOldest &&
@@ -231,6 +233,7 @@ extension _ChannelHistoryPagination on ChannelMessagesNotifier {
 
   Future<bool> _fetchOlder(bool searchContext) async {
     if (_reachedOldest || _initInFlight || _accessDenial != null) return false;
+    if (searchContext && _searchFloor != null) return false;
     final initVersion = _initVersion;
 
     final session = _summarySession;
@@ -240,8 +243,6 @@ extension _ChannelHistoryPagination on ChannelMessagesNotifier {
         _reachedOldest = true;
         return false;
       }
-      // Warm hits share one automatic page until the reader enters it.
-      if (searchContext && _searchFloor != null) return false;
       try {
         final pageVersion = ++_threadQuerySerial;
         final before = searchContext ? channelWindowFloor(_windowStore) : null;
@@ -290,6 +291,9 @@ extension _ChannelHistoryPagination on ChannelMessagesNotifier {
           ..sort(compareChannelTimelineEventsChronologically);
     if (preceding.isEmpty) return false;
     _legacyHistoryCursor = _nextCursor(preceding, oldest, 'Channel history');
+    if (searchContext && _legacyHistoryCursor?.createdAt == oldest.createdAt) {
+      _searchFloor = oldest;
+    }
     final seenIds = _historyState.value?.map((e) => e.id).toSet() ?? {};
     // A relay can repeat an event within one page, not just across pages.
     final deduped = preceding.where((e) => seenIds.add(e.id)).toList();
