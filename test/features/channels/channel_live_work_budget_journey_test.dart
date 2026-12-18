@@ -1286,6 +1286,30 @@ void main() {
     );
     final position = tester.state<ScrollableState>(viewport.first).position;
 
+    // In Android chat the footer follows scroll depth. Count builds while
+    // the gradient both grows and shrinks, before the Latest button appears.
+    final footer = find.byKey(const ValueKey('composer-footer-gradient'));
+    final restingHeight = tester.getSize(footer).height;
+    final previousHook = debugOnRebuildDirtyWidget;
+    var composerBuilds = 0;
+    debugOnRebuildDirtyWidget = (element, builtOnce) {
+      if (element.widget is ComposeBar) composerBuilds++;
+      previousHook?.call(element, builtOnce);
+    };
+    try {
+      for (final depth in [24.0, 48.0, 24.0, 0.0]) {
+        position.jumpTo(depth);
+        await tester.pump();
+        expect(
+          tester.getSize(footer).height,
+          closeTo(restingHeight + depth, .1),
+        );
+      }
+      expect(composerBuilds, 0);
+    } finally {
+      debugOnRebuildDirtyWidget = previousHook;
+    }
+
     Map<Key, Widget> mountedRows() => {
       for (final element in find.byWidgetPredicate((widget) {
         final key = widget.key;
