@@ -133,12 +133,10 @@ public final class BuzzPushNotificationResolver: BuzzPushNotificationResolving {
       let newestFirst = candidates.sorted {
         $0.0.createdAt == $1.0.createdAt ? $0.0.id < $1.0.id : $0.0.createdAt > $1.0.createdAt
       }
-      // Serialize claiming with cancellation. A late community must not
-      // consume another community's preview after the extension handed off.
-      self.retryLock.lock()
-      let selected = self.isCancelled ? nil : self.firstUnpresented(newestFirst, communities: communities)
-      self.retryLock.unlock()
-      guard let newest = selected else {
+      guard !newestFirst.isEmpty, self.canClaim(),
+        let newest = self.firstUnpresented(newestFirst, communities: communities),
+        self.canClaim()
+      else {
         completion(nil)
         return
       }
@@ -147,6 +145,13 @@ public final class BuzzPushNotificationResolver: BuzzPushNotificationResolving {
       self.assertionLock.unlock()
       self.resolvePresentation(event: newest.0, community: newest.1, completion: completion)
     }
+  }
+
+  // Expiry must not wait for the cache lock, Keychain or disk access.
+  private func canClaim() -> Bool {
+    retryLock.lock()
+    defer { retryLock.unlock() }
+    return !isCancelled
   }
 
   /// The push doesn't say which event it is for, so take the newest message not yet
@@ -169,7 +174,8 @@ public final class BuzzPushNotificationResolver: BuzzPushNotificationResolving {
       // community with nothing shown yet can't surface its old messages.
       return try notificationCache.claimFirstUnpresented(
         candidates.map { (event: $0.candidate.0, scope: $0.scope) },
-        scopes: communities.compactMap(BuzzNotificationCacheScope.init(community:))
+        scopes: communities.compactMap(BuzzNotificationCacheScope.init(community:)),
+        canClaim: canClaim
       ).map { candidates[$0].candidate }
     } catch {
       // Unusable storage must not hide new messages; it can only fail to dedupe them.

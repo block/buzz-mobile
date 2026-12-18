@@ -45,6 +45,46 @@ extension BuzzPushNotificationResolverTests {
     XCTAssertNil(wake())
   }
 
+  func testExpiryDuringCacheReadDoesNotWaitOrClaim() throws {
+    let snapshot = try snapshotData([community()])
+    let event = try Self.signedEvent(privateKey: Self.profilePrivateKey, createdAt: Self.now - 1,
+      kind: 9, tags: [["h", Self.channelID]], content: "Ready")
+    URLProtocolStub.handler = { request in
+      Self.response(request, status: 200, data: try JSONEncoder().encode([event]))
+    }
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    addTeardownBlock { try? FileManager.default.removeItem(at: root) }
+    let now = Date(timeIntervalSince1970: TimeInterval(Self.now))
+    let held = expectation(description: "reading claim history")
+    let finished = expectation(description: "selection stopped")
+    let release = DispatchSemaphore(value: 0)
+    var first = true
+    let cache = BuzzNotificationCache(directory: root, now: { now }) { _ in
+      if first {
+        first = false
+        held.fulfill()
+        _ = release.wait(timeout: .now() + 5)
+      }
+      return true
+    }
+    let resolver = makeResolver(communitiesData: snapshot, cacheOverride: cache, now: now)
+    resolver.resolve { result in
+      XCTAssertNil(result)
+      finished.fulfill()
+    }
+    wait(for: [held], timeout: 2)
+    let handedOff = DispatchSemaphore(value: 0)
+    DispatchQueue.global().async {
+      resolver.cancel()
+      handedOff.signal()
+    }
+    XCTAssertEqual(handedOff.wait(timeout: .now() + 1), .success)
+    release.signal()
+    wait(for: [finished], timeout: 2)
+    let next = makeResolver(communitiesData: snapshot, cacheOverride: cache, now: now)
+    XCTAssertEqual(resolve(next)?.body, "Ready")
+  }
+
   func testCancelledEligibilityDoesNotClaimAnotherCommunity() throws {
     try interruptedEligibility(cancel: true)
   }
