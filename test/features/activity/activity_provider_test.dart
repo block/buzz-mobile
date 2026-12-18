@@ -1553,6 +1553,41 @@ void main() {
       }
     });
 
+    test('a DM read that fails brings back no DM mention a mention page the '
+        'limit cut short read past', () async {
+      // As above, but the DM mention is deleted: the mention read's refill
+      // page reads past its place and doesn't return it, though only ten of
+      // that page's rows fit.
+      final session = _RecordingSessionNotifier()
+        ..seed(message('dm', 120, channel: 'dm-1'));
+      for (var i = 0; i < 10; i++) {
+        session.seed(
+          message('quiet-$i', 300 + i, channel: 'channel-1', quiet: true),
+        );
+      }
+      for (var i = 0; i < 40; i++) {
+        session.seed(message('new-$i', 200 + i, channel: 'channel-1'));
+      }
+      for (var i = 0; i < 50; i++) {
+        session.seed(message('old-$i', 100 + i, channel: 'channel-1'));
+      }
+      final container = await start(session);
+      expect(
+        container.read(activityProvider).requireValue.mentions.last.id,
+        'dm',
+      );
+
+      session
+        ..unseed('dm')
+        ..failDmHistory = true;
+      for (var round = 0; round < 2; round++) {
+        final feed = await refresh(container);
+        expect(feed.complete, isFalse);
+        expect(feed.mentions, hasLength(50));
+        expect(feed.mentions.map((item) => item.id), isNot(contains('dm')));
+      }
+    });
+
     test('a workflow message that only names the reader as owner does not '
         'fill the mention window', () async {
       // The relay returns no owner attribution for `#p`, so the mention read
