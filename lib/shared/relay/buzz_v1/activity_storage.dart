@@ -490,6 +490,9 @@ var debugActivityBusyTimeout = const Duration(seconds: 5);
 /// sqlite's own busy wait doesn't cover every statement on every platform.
 @visibleForTesting
 var debugActivityBusyLimit = const Duration(seconds: 5);
+@visibleForTesting
+void Function(Database)? debugActivityBusy;
+
 const _busyPause = Duration(milliseconds: 20);
 
 /// The database's outcomes besides [work]'s own: none at [missing], an
@@ -550,6 +553,9 @@ T _withDatabaseOnce<T>(
     return work(db);
   } on SqliteException catch (error) {
     _rollBack(db);
+    if (db != null && error.resultCode == SqlError.SQLITE_BUSY) {
+      debugActivityBusy?.call(db);
+    }
     if (error.resultCode == SqlError.SQLITE_FULL) return outcomes.refused;
     if (!_drops(error)) rethrow;
     db?.close();

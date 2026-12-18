@@ -38,6 +38,7 @@ extension ReadStateRetry on ReadStateManager {
   /// [syncError], which publish and capacity failures set too, only a
   /// snapshot moves it.
   bool get snapshotRead =>
+      !_liveRefused &&
       _lastSnapshotSucceeded &&
       _snapshotComplete &&
       _newestSettledSnapshot > _staleThrough;
@@ -77,8 +78,11 @@ extension ReadStateRetry on ReadStateManager {
   /// newer read already settled.
   bool _settleSnapshot(int read, {Object? error}) {
     if (read < _newestSettledSnapshot) return false;
+    final wasCurrent = snapshotRead;
     _newestSettledSnapshot = read;
     _lastSnapshotSucceeded = error == null;
+    // A queued flush may start its next read before publication notifies.
+    if (wasCurrent && !snapshotRead && !_disposed) onSnapshotChanged?.call();
     return true;
   }
 

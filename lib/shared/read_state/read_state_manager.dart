@@ -88,6 +88,9 @@ class ReadStateManager {
   // the newest successful snapshot decrypted and decoded. One that didn't
   // holds state this device never loaded.
   bool _snapshotComplete = true;
+  // A refused subscription blocks Activity until EOSE and a new snapshot.
+  // Ordinary override actions can still use a complete HTTP read.
+  bool _liveRefused = false;
   // The error a failed snapshot read set: a later successful read clears
   // only this one, not a publish or capacity error.
   Object? _snapshotError;
@@ -628,10 +631,16 @@ class ReadStateManager {
           if (_disposed) return;
           if (status != RelaySubscriptionStatus.ready) return liveInterrupted();
           _invalidateSnapshot(_snapshotsStarted);
+          _liveRefused = false;
           unawaited(_requestSync());
         },
         // The session dropped it, so the next reconnect opens a new one.
-        onClosed: (_) => _unsubscribeLive = null,
+        onClosed: (_) {
+          _unsubscribeLive = null;
+          final wasCurrent = snapshotRead;
+          _liveRefused = true;
+          if (wasCurrent && !_disposed) onSnapshotChanged?.call();
+        },
         // A peer's mark can carry an older created_at (its clock, or a
         // publish that waited), and a since bound would drop it live.
         resumeSince: false,

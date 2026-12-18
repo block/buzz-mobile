@@ -179,7 +179,14 @@ class ActivityFormatException extends FormatException {
 final _hex = RegExp(r'^[0-9a-f]{64}$');
 final _channel = RegExp(r'^[a-zA-Z0-9_-]{1,128}$');
 final _cursor = RegExp(r'^[A-Za-z0-9_-]{1,512}$');
-final _marker = RegExp(r'^[0-9.]{1,64}$');
+final _marker = RegExp(r'^[0-9]+[.][0-9]+$');
+
+/// Match the relay's two nonnegative signed 64-bit fields without
+/// interpreting or rewriting their values.
+bool validActivityMarker(String value) =>
+    value.length <= 64 &&
+    _marker.hasMatch(value) &&
+    value.split('.').every((field) => int.tryParse(field) != null);
 
 bool _matches(Object? value, RegExp pattern) =>
     value is String && pattern.hasMatch(value);
@@ -289,6 +296,10 @@ ActivityPage parseActivityPage(Object? raw) {
   if (raw is! Map || raw['rows'] is! List) {
     throw const ActivityFormatException();
   }
+  final marker = _token(raw['marker'], _marker);
+  if (marker != null && !validActivityMarker(marker)) {
+    throw const ActivityFormatException();
+  }
   final reset = raw['reset'];
   if (reset != null && reset is! bool) throw const ActivityFormatException();
   return ActivityPage(
@@ -296,7 +307,7 @@ ActivityPage parseActivityPage(Object? raw) {
     removed: _removed(raw['removed']),
     totals: _totals(raw['totals']),
     next: _token(raw['next'], _cursor),
-    marker: _token(raw['marker'], _marker),
+    marker: marker,
     reset: reset == true,
   );
 }
