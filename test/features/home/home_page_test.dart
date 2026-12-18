@@ -1,3 +1,4 @@
+import 'package:buzz/shared/widgets/profile_workspace.dart';
 import 'package:buzz/shared/widgets/native_profile_sheet.dart';
 import 'package:flutter/gestures.dart' show PointerDeviceKind;
 import 'package:buzz/shared/widgets/android_expanding_menu_button.dart';
@@ -2469,7 +2470,9 @@ void main() {
     addTearDown(tester.view.reset);
     await pumpMessages(
       tester,
-      IosNavigationMetricsHost(child: await buildHome(longSolo: true)),
+      ProfileWorkspace(
+        child: IosNavigationMetricsHost(child: await buildHome(longSolo: true)),
+      ),
     );
     IosNavigationMetrics.updatePortraitHeader(
       tester.element(find.byType(HomePage)),
@@ -2504,6 +2507,49 @@ void main() {
 
     await selectNativeTab('activity');
     await tester.pumpAndSettle();
+    checkInbox();
+    // UIKit returns the Flutter view after the covered Inbox becomes current.
+    const bridge = MethodChannel('buzz/profile_sheet');
+    final messenger = tester.binding.defaultBinaryMessenger;
+    final restored = Completer<bool>();
+    late int id;
+    var revealed = false;
+    messenger.setMockMethodCallHandler(bridge, (call) async {
+      id = (call.arguments as Map)['id'] as int;
+      if (call.method == 'dismiss') return restored.future;
+      if (call.method == 'reveal') revealed = true;
+      return true;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(bridge, null));
+    unawaited(
+      showNativeProfileSheet<void>(
+        context: tester.element(inboxTabs),
+        centered: true,
+        builder: (_) => const Text('Open profile'),
+        fallback: () async {},
+      ),
+    );
+    await tester.pumpAndSettle();
+    tester.view.physicalSize = const Size(540, 621);
+    tester.view.viewPadding = const FakeViewPadding();
+    tester.view.padding = tester.view.viewPadding;
+    await tester.pumpAndSettle();
+    expect(find.text('Open profile'), findsOneWidget);
+    await messenger.handlePlatformMessage(
+      bridge.name,
+      const StandardMethodCodec().encodeMethodCall(
+        MethodCall('dismissed', {'id': id}),
+      ),
+      (_) {},
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Open profile'), findsNothing);
+    tester.view.physicalSize = const Size(669, 951);
+    tester.view.viewPadding = const FakeViewPadding(top: 82, bottom: 34);
+    tester.view.padding = tester.view.viewPadding;
+    restored.complete(true);
+    await tester.pumpAndSettle();
+    expect(revealed, isTrue);
     checkInbox();
     await tester.tap(find.text('All Activity'));
     await tester.pumpAndSettle();
