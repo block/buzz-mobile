@@ -2906,8 +2906,8 @@ void main() {
       expect(feed.activity.last.id, plain(0));
     });
 
-    test('a DM read that keeps failing holds back at most another limit of '
-        'DMs it left out only for the limit', () async {
+    test('a DM read that keeps failing keeps hidden only the DMs main would '
+        'keep, which return once room frees up', () async {
       String plain(int i) => 'dm-plain-${i.toString().padLeft(2, '0')}';
       final session = _RecordingSessionNotifier();
       for (var i = 0; i < 30; i++) {
@@ -2917,38 +2917,131 @@ void main() {
       }
       final container = await start(session);
 
-      // Thirty newer DM mentions fill the failed DM read's limit, so the
-      // plain DMs wait for room.
+      // Sixty newer DM mentions fill the failed DM read's limit twice over.
       session.failDmHistory = true;
-      final mentions = <String>[];
-      void mention(String id, int at) {
-        mentions.add(id);
-        session.seed(message(id, at, channel: 'dm-1'));
-      }
-
-      for (var i = 0; i < 30; i++) {
-        mention('dm-mention-a$i', 200 + i);
+      final mentions = [
+        for (var i = 0; i < 60; i++)
+          'dm-mention-${i.toString().padLeft(2, '0')}',
+      ];
+      for (var i = 0; i < 60; i++) {
+        session.seed(message(mentions[i], 200 + i, channel: 'dm-1'));
       }
       var feed = await refresh(container);
-      expect(feed.mentions, hasLength(30));
       expect(feed.activity, isEmpty);
-
-      // Thirty more leave them behind the twenty older mentions the mention
-      // read loads. Only the ten next in line are held back past the limit.
-      for (var i = 0; i < 30; i++) {
-        mention('dm-mention-b$i', 300 + i);
-      }
       feed = await refresh(container);
       expect(feed.activity, isEmpty);
 
-      // With every mention gone, only those ten come back.
+      // Main still counts the 30 plain DMs, so all of them come back.
       mentions.forEach(session.unseed);
       feed = await refresh(container);
       expect(feed.complete, isFalse);
       expect(feed.mentions, isEmpty);
       expect(feed.activity.map((item) => item.id), [
-        for (var i = 29; i >= 20; i--) plain(i),
+        for (var i = 29; i >= 0; i--) plain(i),
       ]);
+    });
+
+    test('a DM read whose refill keeps failing keeps no more rows than main '
+        'would as pages turn over', () async {
+      final session = _RecordingSessionNotifier();
+      for (var i = 0; i < 30; i++) {
+        session.seed(
+          message('old-$i', 100 + i, channel: 'dm-1', mention: false),
+        );
+      }
+      final container = await start(session);
+
+      // Each refresh brings 29 newer DMs and a quiet one, and the refill past
+      // the quiet one fails. Main keeps one row of the page before.
+      session.failPages = true;
+      var previous = 'old-29';
+      for (var round = 0; round < 3; round++) {
+        final at = 200 + round * 100;
+        session.seed(
+          message('r$round-quiet', at, channel: 'dm-1', quiet: true),
+        );
+        for (var i = 0; i < 29; i++) {
+          session.seed(
+            message('r$round-$i', at + 1 + i, channel: 'dm-1', mention: false),
+          );
+        }
+        final feed = await refresh(container);
+        expect(feed.complete, isFalse, reason: 'round $round');
+        expect(feed.activity.map((item) => item.id), [
+          for (var i = 28; i >= 0; i--) 'r$round-$i',
+          previous,
+        ], reason: 'round $round');
+        previous = 'r$round-28';
+      }
+    });
+
+    test('a mention read that keeps failing brings back no deleted row that '
+        'left main\'s set while hidden', () async {
+      final session = _RecordingSessionNotifier()
+        ..seed(message('old-0', 100, channel: 'channel-1'))
+        ..seed(message('old-1', 110, channel: 'channel-1'));
+      final container = await start(session);
+
+      // Forty-nine newer mentions and a quiet one; the refill past the quiet
+      // one fails.
+      session
+        ..seed(message('quiet-0', 300, channel: 'channel-1', quiet: true))
+        ..failPages = true;
+      for (var i = 0; i < 49; i++) {
+        session.seed(message('new-$i', 301 + i, channel: 'channel-1'));
+      }
+      var feed = await refresh(container);
+      expect(feed.complete, isFalse);
+
+      // The oldest is deleted unseen, and a newer one gives way to another
+      // quiet one.
+      session
+        ..unseed('old-0')
+        ..unseed('new-48')
+        ..seed(message('quiet-1', 349, channel: 'channel-1', quiet: true));
+      feed = await refresh(container);
+      expect(feed.complete, isFalse);
+      expect(feed.mentions.map((item) => item.id), isNot(contains('old-0')));
+    });
+
+    test('a hidden DM a websocket DM read returns proves the read passed an '
+        'older missing one', () async {
+      final session = _RecordingSessionNotifier();
+      for (var i = 0; i < 47; i++) {
+        session.seed(message('channel-$i', 200 + i, channel: 'channel-1'));
+      }
+      session
+        ..seed(message('dm-a', 100, channel: 'dm-1'))
+        ..seed(message('channel-c', 95, channel: 'channel-1'))
+        ..seed(message('dm-d', 90, channel: 'dm-1'))
+        ..seed(message('dm-e', 80, channel: 'dm-1'))
+        ..seed(message('dm-f', 70, channel: 'dm-1'));
+      final container = await start(session, dms: ['dm-1', 'dm-2']);
+
+      // HTTP and the mention read's fallback fail; the DM read returns 30
+      // newer DMs in another conversation, two of them mentions.
+      for (var i = 0; i < 30; i++) {
+        session.seed(
+          message('dm-b-$i', 300 + i, channel: 'dm-2', mention: i >= 28),
+        );
+      }
+      session
+        ..failNextQueryRelay = true
+        ..failNextMentionFetch = true;
+      var feed = await refresh(container);
+      expect(feed.complete, isFalse);
+
+      // A and one plain B are deleted unseen. The DM read now reaches D,
+      // which it returns past where A was.
+      session
+        ..unseed('dm-a')
+        ..unseed('dm-b-0')
+        ..failNextQueryRelay = true
+        ..failNextMentionFetch = true;
+      feed = await refresh(container);
+      expect(feed.complete, isFalse);
+      expect(feed.mentions.map((item) => item.id), contains('channel-c'));
+      expect(feed.mentions.map((item) => item.id), isNot(contains('dm-a')));
     });
 
     test('an approval or agent-activity read that fails keeps its own rows, '
