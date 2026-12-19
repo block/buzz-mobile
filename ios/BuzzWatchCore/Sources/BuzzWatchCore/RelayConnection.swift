@@ -14,6 +14,10 @@ public struct Filter: Sendable {
     public func tag(_ name: String, _ values: [String]) -> Filter { with("#\(name)", values) }
     public func authors(_ values: [String]) -> Filter { with("authors", values) }
     public func limit(_ count: Int) -> Filter { with("limit", count) }
+    public func ids(_ values: [String]) -> Filter { with("ids", values) }
+    public func before(_ event: NostrEvent) -> Filter {
+        with("until", event.createdAt).with("before_id", event.id)
+    }
     public func since(_ time: Int64) -> Filter { with("since", time) }
 
     private func with(_ name: String, _ value: any Sendable) -> Filter {
@@ -44,9 +48,9 @@ public actor RelayConnection {
     private var authenticated = false
     private var lost = false
     private var login: CheckedContinuation<Void, Error>?
-    private var pendingOK: [String: CheckedContinuation<Void, Error>] = [:]
+    private var pendingOK: [String: CheckedContinuation<String, Error>] = [:]
     private var subscriptions: [String: @Sendable (NostrEvent) -> Void] = [:]
-    private var ends: [String: CheckedContinuation<Void, Never>] = [:]
+    private var ends: [String: CheckedContinuation<Bool, Never>] = [:]
     private var counter = 0
 
     public init(relayURL: URL, key: WatchKey, session: URLSession = .shared, onLost: @escaping @Sendable (String) -> Void = { _ in }) {
@@ -97,28 +101,56 @@ public actor RelayConnection {
         return event.id
     }
 
+    public func react(_ emoji: String, to target: MessageTarget) async throws {
+        let event = key.sign(kind: 7, tags: target.reactionTags, content: emoji)
+        try await publish(event)
+    }
+
+    public func reply(_ text: String, to target: MessageTarget) async throws -> String {
+        try await sendMessage(channel: target.channel, text: text, extraTags: target.replyTags)
+    }
+
     public func publish(_ event: NostrEvent, timeout: TimeInterval = 15) async throws {
+        _ = try await publishResponse(event, timeout: timeout)
+    }
+
+    /// Open or create a DM using the same command as the phone, without sharing history.
+    public func openDirectMessage(peer: String) async throws -> String {
+        let command = key.sign(kind: 41010, tags: [["p", peer]], content: "")
+        return try Self.directChannelID(await publishResponse(command, timeout: 15))
+    }
+
+    static func directChannelID(_ message: String) throws -> String {
+        let prefix = "response:"
+        let json = message.hasPrefix(prefix) ? String(message.dropFirst(prefix.count)) : message
+        guard let object = try? JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any],
+              let id = object["channel_id"] as? String, !id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        else { throw RelayRefused(reason: "Missing direct conversation ID") }
+        return id
+    }
+
+    private func publishResponse(_ event: NostrEvent, timeout: TimeInterval) async throws -> String {
         let id = event.id
         // The same text sent twice within a second is the same event.
         if pendingOK[id] != nil { throw RelayRefused(reason: "already sending") }
         let deadline = Task { [weak self] in
             try? await Task.sleep(nanoseconds: UInt64(timeout * 1e9))
-            if !Task.isCancelled { await self?.settle(id, .failure(RelayRefused(reason: "the relay did not confirm in time"))) }
+            if !Task.isCancelled { await self?.settle(id, .failure(URLError(.timedOut))) }
         }
         defer { deadline.cancel() }
-        try await withCheckedThrowingContinuation { (waiting: CheckedContinuation<Void, Error>) in
+        return try await withCheckedThrowingContinuation { (waiting: CheckedContinuation<String, Error>) in
             pendingOK[id] = waiting
             do { try send("[\"EVENT\",\(event.json)]") } catch { settle(id, .failure(error)) }
         }
     }
 
     /// Live channel messages and activity signals from now on. Returns an id for `unsubscribe`.
-    public func subscribe(channel: String, onEvent: @escaping @Sendable (NostrEvent) -> Void) throws -> String {
+    public func subscribe(channel: String, since: Int64 = now(), onEvent: @escaping @Sendable (NostrEvent) -> Void) throws -> String {
         counter += 1
         let id = "watch-\(counter)"
         subscriptions[id] = onEvent
         // 20002 is the short-lived "working on it" signal agents send.
-        let filter = Filter(kinds: [9, 20002]).tag("h", [channel]).since(now())
+        let filter = Filter(kinds: [9, 40002, 45001, 45003, 20002]).tag("h", [channel]).since(since)
         try send("[\"REQ\",\(quote(id)),\(filter.json)]")
         return id
     }
@@ -130,6 +162,12 @@ public actor RelayConnection {
 
     /// What the relay holds for `filter` right now. Empty if it does not answer in time.
     public func query(_ filter: Filter, timeout: TimeInterval = 10) async -> [NostrEvent] {
+        (try? await completeQuery(filter, timeout: timeout)) ?? []
+    }
+
+    /// Only EOSE proves that an empty result is authoritative.
+    public func completeQuery(_ filter: Filter, timeout: TimeInterval = 10) async throws -> [NostrEvent] {
+        try Task.checkCancellation()
         counter += 1
         let id = "query-\(counter)"
         let found = Collected()
@@ -138,12 +176,13 @@ public actor RelayConnection {
             try? await Task.sleep(nanoseconds: UInt64(timeout * 1e9))
             if !Task.isCancelled { await self?.end(id) }
         }
-        await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
+        let complete = await withCheckedContinuation { (done: CheckedContinuation<Bool, Never>) in
             ends[id] = done
             do { try send("[\"REQ\",\(quote(id)),\(filter.json)]") } catch { end(id) }
         }
         deadline.cancel()
         unsubscribe(id)
+        guard complete else { throw URLError(.cannotLoadFromNetwork) }
         return found.events
     }
 
@@ -183,13 +222,13 @@ public actor RelayConnection {
                 }
                 login = nil
             } else {
-                settle(string(1), accepted ? .success(()) : .failure(RelayRefused(reason: "event refused: \(string(3))")))
+                settle(string(1), accepted ? .success(string(3)) : .failure(RelayRefused(reason: "event refused: \(string(3))")))
             }
         case "EVENT":
             guard frame.count > 2, let event = NostrEvent(json: frame[2]), verify(event) else { return }
             subscriptions[string(1)]?(event)
         case "EOSE":
-            end(string(1))
+            end(string(1), complete: true)
         case "CLOSED":
             subscriptions[string(1)] = nil
             end(string(1))
@@ -198,12 +237,12 @@ public actor RelayConnection {
         }
     }
 
-    private func settle(_ id: String, _ result: Result<Void, Error>) {
+    private func settle(_ id: String, _ result: Result<String, Error>) {
         pendingOK.removeValue(forKey: id)?.resume(with: result)
     }
 
-    private func end(_ id: String) {
-        ends.removeValue(forKey: id)?.resume()
+    private func end(_ id: String, complete: Bool = false) {
+        ends.removeValue(forKey: id)?.resume(returning: complete)
     }
 
     private func fail(_ reason: String) {
@@ -219,9 +258,9 @@ public actor RelayConnection {
         socket?.cancel(with: .goingAway, reason: nil)
         login?.resume(throwing: error)
         login = nil
-        for waiting in pendingOK.values { waiting.resume(throwing: error) }
+        for waiting in pendingOK.values { waiting.resume(throwing: URLError(.networkConnectionLost)) }
         pendingOK.removeAll()
-        for waiting in ends.values { waiting.resume() }
+        for waiting in ends.values { waiting.resume(returning: false) }
         ends.removeAll()
     }
 }
