@@ -130,7 +130,6 @@ extension _UnreadCatchUp on ChannelsNotifier {
       if (!setEquals(members, _carryMembers)) {
         _carryMembers = members;
         _carryRevision++;
-        _carryStarts.clear();
       }
       _discardedWhileMuted.removeWhere((id, _) => !members.contains(id));
       final channelById = {
@@ -256,7 +255,6 @@ extension _UnreadCatchUp on ChannelsNotifier {
       // Keep this response's deletion evidence independently of the bounded
       // cross-request tombstones: a large batch can evict its own early IDs.
       final batchDeletedIds = <String>{};
-      final deletionChannels = <String?>{};
       var appliedDeletion = false;
       final activityCandidates = <NostrEvent>[];
       // Deletions from before a channel's own window come only from
@@ -267,10 +265,6 @@ extension _UnreadCatchUp on ChannelsNotifier {
       final homeTargets = <String>{};
       for (final event in events) {
         final channelId = event.channelId;
-        if (event.kind == EventKind.deletion ||
-            event.kind == EventKind.nip29DeleteEvent) {
-          deletionChannels.add(channelId);
-        }
         if (channelId != null &&
             event.createdAt < (sinceByChannel[channelId] ?? 0) &&
             (event.kind == EventKind.deletion ||
@@ -325,7 +319,6 @@ extension _UnreadCatchUp on ChannelsNotifier {
       final quiet = _lifecycleRef.read(quietAgentMessagesProvider);
       final recordedAtByChannel = <String, int>{};
       final windowSizeByChannel = <String, int>{};
-      final tails = <String, ChannelPageCursor>{};
       final oldestQuietByChannel = <String, NostrEvent>{};
       for (final event in events) {
         if (!EventKind.channelMessageEventKinds.contains(event.kind)) continue;
@@ -337,10 +330,6 @@ extension _UnreadCatchUp on ChannelsNotifier {
         // Read posts say nothing about whether the window hides an older
         // unread one.
         if (readAt == null || event.createdAt > readAt) {
-          if (_discardedWhileMuted.containsKey(channelId) &&
-              !mutedChannelIds.contains(channelId)) {
-            tails[channelId] = _olderCursor(tails[channelId], event);
-          }
           windowSizeByChannel.update(
             channelId,
             (n) => n + 1,
@@ -423,21 +412,6 @@ extension _UnreadCatchUp on ChannelsNotifier {
                   _unreadCatchUpLimit) {
             _fullUnreadWindows.remove(id);
           }
-        }
-        // Only reuse a whole first page with no pending deletion evidence.
-        // A short incremental refresh cannot replace a known older cursor.
-        if (muted || complete || overflowed) _carryStarts.remove(id);
-        final tail = tails[id];
-        if (tail != null &&
-            !overflowed &&
-            windowFull &&
-            sinceByChannel[id]! <= baseline &&
-            !failedChannelIds.contains(id) &&
-            !deletionChannels.contains(null) &&
-            !deletionChannels.contains(id) &&
-            followRevision == _followRevision &&
-            _mutedSkips[id] == mutedSkipsAtStart[id]) {
-          _carryStarts[id] = (since: baseline, cursor: tail);
         }
         // A truncated muted page cannot prove an empty window after unmute.
         if (muted && windowFull) {

@@ -145,6 +145,7 @@ void main() {
     CarryoverSource source, {
     bool settled = true,
     ActivityMuteEdits? writer,
+    void Function()? onRead,
   }) {
     final client = BuzzV1Client(
       relayOrigin: Uri.parse(_relayUrl),
@@ -155,6 +156,7 @@ void main() {
     final gate = ValueNotifier(settled);
     final store = ActivityStore(
       read: client.activity,
+      onRead: onRead,
 
       // Each start reads what the last one saved.
       storage: storage = MemoryActivityStorage(storage.saved),
@@ -614,10 +616,8 @@ void main() {
   });
 
   test('mutes that moved are not sent again by the next start, and the '
-      'carryover runs from the saved list', () async {
-    relay
-      ..put(channelRow('general', at: 1, unread: true))
-      ..put(channelRow('quiet', at: 1));
+      'carryover sees the refreshed list in the read callback', () async {
+    relay.put(channelRow('quiet', at: 1));
     final source = _Source(mutes: {'quiet'}, channels: [unreadGeneral])
       ..confirmed = false;
     // The first start moves the mutes, then quits before carrying.
@@ -634,15 +634,24 @@ void main() {
     // The next start boots from the saved list, mutes moved, not carried.
     final saved = storage.saved!;
     expect(flags.flags!.mutesMoved, isTrue);
-    expect(saved.rows, hasLength(2));
+    expect(saved.rows, hasLength(1));
+    relay.put(channelRow('general', at: 2, unread: true));
     relay.requests.clear();
     source.confirmed = true;
-    final next = start(source);
+    late final _Run next;
+    late Future<void> migration;
+    next = start(
+      source,
+      onRead: () {
+        migration = next.carryover.run();
+      },
+    );
     await next.store.loaded;
-    expect(next.store.state.rows, hasLength(2));
+    expect(next.store.state.rows, hasLength(1));
     await next.carryover.run();
     expect(relay.requests, isEmpty, reason: 'the list has not answered');
-    await trigger(next);
+    await next.store.sync();
+    await migration;
     expect(relay.requests.first.url.queryParameters, contains('since'));
     expect(posts(), [
       [carry('general')],

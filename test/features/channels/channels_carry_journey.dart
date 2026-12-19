@@ -311,7 +311,7 @@ void _carryJourneys() {
           final pages = filters.where((f) => f['kinds']?.contains(9) == true);
           expect(
             filters.where((f) => f['kinds']?.contains(5) == true),
-            hasLength(mode == 'retry page' ? 1 : 0),
+            hasLength(1),
           );
           expect(pages.last['before_id'], isNotNull);
           if (mode == 'retry page') {
@@ -341,6 +341,7 @@ void _carryJourneys() {
             if (mode == 'retry page') _channel,
             if ([
               'retry',
+              'reconnect',
               'self',
               'deletions',
               'marked',
@@ -353,7 +354,7 @@ void _carryJourneys() {
       });
     });
   }
-  for (final mode in ['timeout', 'remute', 'read mention']) {
+  for (final mode in ['timeout', 'remute', 'in flight', 'read mention']) {
     test(
       'carry keeps resolved channels during a continuation ($mode)',
       () async {
@@ -434,9 +435,10 @@ void _carryJourneys() {
           final before = relay.queries.length;
           mutes.unmuteChannel(_channel);
           mutes.unmuteChannel(_added);
+          final response = mode == 'in flight' ? relay.holdQuery() : null;
           if (mode == 'timeout') {
             relay.failQuery((f) => f['before_id'] != null);
-          } else {
+          } else if (response == null) {
             auth.skip = 1;
             auth.hold = Completer<void>();
           }
@@ -444,6 +446,9 @@ void _carryJourneys() {
           async.elapse(const Duration(seconds: 1));
           if (mode == 'timeout') {
             expect(carry.evidenceReady, isFalse);
+          } else if (response != null) {
+            mutes.muteChannel(_added);
+            response.complete();
           } else {
             expect(auth.waiting, isTrue);
             if (mode == 'remute') {
@@ -462,7 +467,7 @@ void _carryJourneys() {
           expect(carry.evidenceReady, isTrue);
           final rows = carry.inputs().channels;
           expect(rows.firstWhere((c) => c.id == _channel).rowUnread, isTrue);
-          if (mode != 'remute') {
+          if (mode != 'remute' && mode != 'in flight') {
             expect(rows.firstWhere((c) => c.id == _added).rowUnread, isTrue);
           }
           final filters = relay.queries.skip(before).expand((batch) => batch);
@@ -476,7 +481,7 @@ void _carryJourneys() {
                     ? (mode == 'read mention' ? 1 : 0)
                     : (mode == 'timeout'
                           ? 2
-                          : mode == 'remute'
+                          : mode == 'remute' || mode == 'in flight'
                           ? 0
                           : 1),
               ),

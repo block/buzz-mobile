@@ -171,7 +171,6 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
   final _discardedWhileMuted = <String, int>{};
   int _carryRevision = 0;
   Set<String> _carryMembers = {};
-  final _carryStarts = <String, ({int since, ChannelPageCursor cursor})>{};
   Map<String, NostrEvent> _directoryMetas = const {};
   // The scope and read times of [_directoryMetas]; a switch resets them.
   final _savedDirectory = _SavedDirectory();
@@ -281,7 +280,6 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
       _hasAuthoritativeMemberships = false;
       _visibilityConfirmed = false;
       _discardedWhileMuted.clear();
-      _carryStarts.clear();
       _carryRevision++;
       _directoryMetas = const {};
       _savedDirectory.reset();

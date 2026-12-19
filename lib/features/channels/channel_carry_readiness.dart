@@ -14,7 +14,6 @@ extension ChannelCarryReadiness on ChannelsNotifier {
       _settledUnreadGeneration == _subscriptionVersion;
 
   void _noteDiscarded(NostrEvent event, String id) {
-    _carryStarts.remove(id);
     _discardedWhileMuted[id] = max(
       _discardedWhileMuted[id] ?? 0,
       event.createdAt,
@@ -69,8 +68,6 @@ class CarryHistoryReader {
       }
       final since = (state.effectiveTimestamp(id) ?? -1) + 1;
       if (since > through) continue;
-      final seen = recoveredHighlights(channel, state, observed[id]);
-      if (seen.rowUnread || seen.attention) continue;
       needed.add(id);
       final skip = home._mutedSkips[id];
       var window = _work[id];
@@ -78,15 +75,13 @@ class CarryHistoryReader {
           window.skip != skip ||
           window.since > since ||
           window.channel.isDm != channel.isDm) {
-        final start = home._carryStarts[id];
-        window = _work[id] = _CarryWindow(
-          channel,
-          since,
-          skip,
-          start != null && start.since <= since ? start.cursor : null,
-        );
+        window = _work[id] = _CarryWindow(channel, since, skip);
       }
-      if (window.needsPage(home, state)) pending[id] = window;
+      // A live positive can be deleted before cutoff. Keep the cursor.
+      final seen = recoveredHighlights(channel, state, observed[id]);
+      if (!seen.rowUnread && !seen.attention && window.needsPage(home, state)) {
+        pending[id] = window;
+      }
     }
     _work.removeWhere((id, _) => !needed.contains(id));
     if (pending.isEmpty) return true;
@@ -119,7 +114,7 @@ class CarryHistoryReader {
         final batch = Map.fromEntries(
           pending.entries.take(kMaxExplicitChannelValues ~/ 2),
         );
-        bool eligible() {
+        bool current() {
           if (!ref.mounted ||
               revision != home.carryRevision ||
               !home.unreadCatchUpSettled ||
@@ -128,6 +123,11 @@ class CarryHistoryReader {
                   SessionStatus.connected) {
             return false;
           }
+          return true;
+        }
+
+        bool eligible() {
+          if (!current()) return false;
           final muted = home._mutedChannelIds();
           return batch.entries.every(
             (e) =>
@@ -143,7 +143,12 @@ class CarryHistoryReader {
           optional: true,
           eligible: eligible,
         );
-        if (page == null || !eligible()) return;
+        if (page == null || !current()) return;
+        // A remute during the request invalidates only its own page.
+        final nowMuted = home._mutedChannelIds();
+        batch.removeWhere(
+          (id, w) => nowMuted.contains(id) || w.skip != home._mutedSkips[id],
+        );
         final groups = <String, List<NostrEvent>>{};
         for (final event in page) {
           final id = event.channelId;
@@ -174,15 +179,14 @@ ChannelPageCursor _olderCursor(ChannelPageCursor? current, NostrEvent event) =>
     : current;
 
 class _CarryWindow {
-  _CarryWindow(this.channel, this.since, this.skip, this.messages)
-    : deleting = messages == null;
+  _CarryWindow(this.channel, this.since, this.skip);
 
   final Channel channel;
   final int since;
   final int? skip;
   ChannelPageCursor? messages;
   ChannelPageCursor? deletions;
-  bool deleting;
+  bool deleting = true;
   bool exhausted = false;
   final deleted = <String>{};
   final events = <String, ObservedUnreadEvent>{};
