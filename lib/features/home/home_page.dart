@@ -86,6 +86,7 @@ part 'home_page/extension_room.dart';
 class HomePage extends HookConsumerWidget {
   const HomePage({
     required this.settingsPageBuilder,
+    this.presenceSettingsPageBuilder,
     required this.onAgents,
     required this.openBestieConversation,
     this.agentsTabBuilder,
@@ -96,6 +97,7 @@ class HomePage extends HookConsumerWidget {
   });
 
   final WidgetBuilder settingsPageBuilder;
+  final WidgetBuilder? presenceSettingsPageBuilder;
   final ValueChanged<BuildContext> onAgents;
 
   /// Builds the Agents tab with the shared header's [leading] and [actions],

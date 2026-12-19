@@ -3,17 +3,20 @@ part of '../home_page.dart';
 extension _HomeControls on HomePage {
   /// Settings rises from the bottom like Search, on an opaque page that keeps
   /// the platform's Back gestures.
-  Route<void> _settingsRoute(bool reducedMotion) => BottomUpPageRoute<void>(
-    // As a Material page route does, so screen readers announce the new
-    // screen.
-    builder: (context) => Semantics(
-      scopesRoute: true,
-      explicitChildNodes: true,
-      child: settingsPageBuilder(context),
-    ),
-    reducedMotion: reducedMotion,
-    platformBackGestures: true,
-  );
+  Route<void> _settingsRoute(bool reducedMotion, {bool openPresence = false}) =>
+      BottomUpPageRoute<void>(
+        // As a Material page route does, so screen readers announce the new
+        // screen.
+        builder: (context) => Semantics(
+          scopesRoute: true,
+          explicitChildNodes: true,
+          child: (openPresence
+              ? presenceSettingsPageBuilder ?? settingsPageBuilder
+              : settingsPageBuilder)(context),
+        ),
+        reducedMotion: reducedMotion,
+        platformBackGestures: true,
+      );
 
   ({
     Widget Function() profileButton,
@@ -57,7 +60,14 @@ extension _HomeControls on HomePage {
           materialIcon: BuzzIcons.user,
           semanticLabel: 'Your profile',
           onPressed: openSettings,
-          profileBuilder: (child) => _ProfileMenuData(child: child),
+          profileBuilder: (child) => _ProfileMenuData(
+            child: child,
+            openPresence: () => cover(
+              () => Navigator.of(
+                context,
+              ).push(_settingsRoute(reducedMotion, openPresence: true)),
+            ),
+          ),
         ),
       ],
     );
@@ -337,7 +347,8 @@ Widget _homeRail(
 }
 
 class _ProfileMenuData extends HookConsumerWidget {
-  const _ProfileMenuData({required this.child});
+  const _ProfileMenuData({required this.child, required this.openPresence});
+  final VoidCallback openPresence;
   final Widget Function(NavigationProfile) child;
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -390,6 +401,7 @@ class _ProfileMenuData extends HookConsumerWidget {
         'away' => context.appColors.warning,
         _ => context.buzz.statusOffline,
       }).toARGB32(),
+      openPresence: openPresence,
       appearance: null,
       avatar: useFuture(future, preserveState: false).data,
     ));
