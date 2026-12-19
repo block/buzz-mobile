@@ -136,9 +136,14 @@ class MePage extends HookConsumerWidget {
     // Rows read unread state themselves; keep it alive while Solo is shown.
     final unreadIds = ref.watch(meUnreadChannelIdsProvider);
     final busy = useState(false);
-    Future<void> perform(Future<void> Function() action) async {
-      if (busy.value) return;
-      busy.value = true;
+    final creatingWorkspace = useState(false);
+    Future<void> perform(
+      Future<void> Function() action, {
+      bool workspace = false,
+    }) async {
+      final pending = workspace ? creatingWorkspace : busy;
+      if (pending.value) return;
+      pending.value = true;
       try {
         await action();
       } catch (error) {
@@ -154,22 +159,29 @@ class MePage extends HookConsumerWidget {
           );
         }
       } finally {
-        if (context.mounted) busy.value = false;
+        if (context.mounted) pending.value = false;
       }
     }
 
-    // Desktop's unified workspaces are read-only on mobile.
+    // Unified workspaces require a separate write from legacy Solo projects.
     final unified = ref.watch(
       channelSectionsProvider.select((state) => !state.editable),
     );
-    final VoidCallback? newProject = busy.value || !groups.hasValue || unified
+    final canCreateShared = defaultTargetPlatform == TargetPlatform.android;
+    final VoidCallback? newProject =
+        busy.value ||
+            creatingWorkspace.value ||
+            !groups.hasValue ||
+            (unified && !canCreateShared)
         ? null
-        : () => perform(() async {
-            // The footer can hold this callback from before the unified
-            // record arrived.
-            if (!ref.read(channelSectionsProvider).editable) return;
-            await createMeProject(context, ref);
-          });
+        : () {
+            // A retained footer action may predate a layout change.
+            final shared = !ref.read(channelSectionsProvider).editable;
+            if (shared && !canCreateShared) return;
+            perform(() async {
+              await createMeProject(context, ref, shared: shared);
+            }, workspace: shared);
+          };
     final filter = context
         .dependOnInheritedWidgetOfExactType<FilteredSoloActions>();
     final id = filter?.workspaceId;
@@ -201,7 +213,14 @@ class MePage extends HookConsumerWidget {
         });
         return () => active = false;
       },
-      [newChatAction, newWorkspaceAction, busy.value, groups.hasValue, unified],
+      [
+        newChatAction,
+        newWorkspaceAction,
+        busy.value,
+        creatingWorkspace.value,
+        groups.hasValue,
+        unified,
+      ],
     );
 
     if (filter != null) return const SliverToBoxAdapter();
