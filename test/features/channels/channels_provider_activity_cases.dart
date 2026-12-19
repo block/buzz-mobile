@@ -210,6 +210,18 @@ void _threadActivityCases() {
     await tester.tap(find.text('Threads').last);
     await tester.pumpAndSettle();
     expect(find.text('The thread reply is here'), findsOneWidget);
+    // The viewer started this thread, so its row offers Unfollow.
+    await tester.longPress(find.byKey(ValueKey('inbox-row-$reply')));
+    await tester.pumpAndSettle();
+    expect(
+      find.descendant(
+        of: find.byType(BottomSheet),
+        matching: find.text('Unfollow thread'),
+      ),
+      findsOneWidget,
+    );
+    Navigator.of(tester.element(find.byType(BottomSheet))).pop();
+    await tester.pumpAndSettle();
     await tester.tap(find.byKey(ValueKey('inbox-row-$reply')));
     await tester.pumpAndSettle();
     // The row carries the reply and its thread into the conversation route.

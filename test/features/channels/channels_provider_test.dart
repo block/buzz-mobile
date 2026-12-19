@@ -5555,6 +5555,7 @@ NostrEvent _meta({
   bool unlisted = false,
   String? membershipAuthority,
   List<String> participants = const [],
+  List<String> labels = const [],
 }) => NostrEvent(
   id: eventId ?? 'meta-$id',
   pubkey: 'creator',
@@ -5567,6 +5568,7 @@ NostrEvent _meta({
     if (createdTag != null) ['created_at', createdTag],
     if (description != null) ['about', description],
     ['t', channelType],
+    for (final label in labels) ['t', label],
     [visibility == 'private' ? 'private' : 'public'],
     if (ttlSeconds != null) ['ttl', '$ttlSeconds'],
     if (archived) ['archived', 'true'],
