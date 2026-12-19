@@ -110,10 +110,15 @@ extension WorkspaceFilingSync on ChannelSectionsManager {
   }
 
   Future<void> _submitPending(String id, String? target, String token) {
+    final owner = _relaySession?.liveSubscriptionOwner;
     final next = _filing.then((_) async {
       await _journal;
       bool active() {
-        if (_disposed || !_servesThisCommunity) return false;
+        if (_disposed ||
+            !_servesThisCommunity ||
+            owner != _relaySession?.liveSubscriptionOwner) {
+          return false;
+        }
         final moves = _pending;
         return moves.containsKey(id) &&
             moves[id]['token'] == token &&
@@ -155,11 +160,13 @@ extension WorkspaceFilingSync on ChannelSectionsManager {
   }
 
   Future<void> createSharedWorkspace(String id, String name) {
+    final owner = _relaySession?.liveSubscriptionOwner;
     final next = _filing.then((_) async {
       bool active() =>
           !_disposed &&
           _remoteEnabled &&
           _relaySession != null &&
+          owner == _relaySession.liveSubscriptionOwner &&
           _servesThisCommunity &&
           _workspace != null;
       if (!active()) throw StateError('Connect to save your workspace.');
@@ -178,6 +185,7 @@ extension WorkspaceFilingSync on ChannelSectionsManager {
     final session = _relaySession!;
 
     Future<NostrEvent?> head(String coordinate) async {
+      if (!active()) throw StateError('Workspace change expired.');
       final events = await session.queryRelay([
         NostrFilter(
           kinds: const [EventKind.readState],
@@ -200,17 +208,25 @@ extension WorkspaceFilingSync on ChannelSectionsManager {
     }
 
     Future<({NostrEvent event, ChannelSectionStore team, MeGroups solo})>
-    snapshot() async {
+    snapshot({bool confirming = false}) async {
       final event = await head(workspaceCoordinate);
       if (event == null) throw StateError('Workspace layout is unavailable.');
-      _mergeWorkspace(event);
       if (_workspaceEventId != event.id) {
-        throw StateError('Workspaces changed. Try again.');
+        _mergeWorkspace(event);
+        if (_workspaceEventId != event.id) {
+          throw StateError('Workspaces changed. Try again.');
+        }
+        _onChanged();
       }
-      _onChanged();
       var team = const ChannelSectionStore();
       var solo = const MeGroups();
       if (_workspace!.importsLegacy) {
+        // Only the shared record can confirm a newly generated workspace ID.
+        // Import legacy rows for moves and when building a new write.
+        if (newName != null &&
+            (confirming || _workspace!.resolve(null).section(id) != null)) {
+          return (event: event, team: team, solo: solo);
+        }
         final community = Uri.parse(relayUrl).origin;
         final legacy = await Future.wait([
           head('channel-sections'),
@@ -282,14 +298,14 @@ extension WorkspaceFilingSync on ChannelSectionsManager {
       createdAt: max(currentUnixSeconds(), base.event.createdAt + 1),
       active: () => active() && _workspaceEventId == base.event.id,
     );
-    final confirmed = await snapshot();
+    final confirmed = await snapshot(confirming: true);
     final saved = effectiveWorkspaceLayout(
       unified: _workspace,
       team: confirmed.team,
       solo: confirmed.solo,
     );
     if (newName != null
-        ? saved.section(id)?.name != newName
+        ? saved.section(id) == null
         : saved.assignments[id] != target) {
       throw StateError('Workspace change was not confirmed. Try again.');
     }
