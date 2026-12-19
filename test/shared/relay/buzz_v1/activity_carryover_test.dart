@@ -14,7 +14,6 @@ import 'package:buzz/shared/relay/buzz_v1/activity_carryover.dart';
 import 'package:buzz/shared/relay/buzz_v1/activity_client.dart';
 import 'package:buzz/shared/relay/buzz_v1/activity_flags.dart';
 import 'package:buzz/shared/relay/buzz_v1/activity_store.dart';
-import 'package:buzz/shared/relay/buzz_v1/activity_transfers.dart';
 import 'package:buzz/shared/relay/relay_http_query_client.dart';
 import 'package:crypto/crypto.dart' show sha256;
 import 'package:fake_async/fake_async.dart';
@@ -164,17 +163,8 @@ void main() {
 
       random: _Fixed(0),
     );
-    final transfers = ActivityTransfers(
-      random: _Fixed(0),
-      client: () => client,
-      ready: () => gate.value && !store.paused && store.listLoaded,
-      refused: store.clear,
-      refresh: () {},
-    );
-    gate.addListener(transfers.pump);
-    addTearDown(transfers.dispose);
     final carryover = ActivityCarryover(
-      transfers: transfers,
+      send: (writes) async => (await client.readState(writes)).outcomes,
       store: store,
       source: source,
       settled: gate,
@@ -443,7 +433,7 @@ void main() {
       }
       unawaited(run.carryover.run());
       async.flushMicrotasks();
-      wait(async, const Duration(seconds: 16));
+      wait(async, const Duration(seconds: 24));
       expect(sent(), everyElement(carry('general')));
       expect(sent().length, greaterThan(4));
       expect(run.store.carried, isFalse);
@@ -884,6 +874,30 @@ void main() {
     },
   );
 
+  test(
+    'a durable unmute keeps the cutoff after the first plan save fails',
+    () async {
+      relay.put(channelRow('general', at: 1, unread: true));
+      flags.failSaves = (value) => value.journal.containsKey('plan');
+      final first = start(
+        _Source(mutes: {'general'}, channels: [unreadGeneral]),
+      );
+      await trigger(first);
+      expect(sent(), [mute('general')]);
+      expect(flags.flags!.journal, isNot(contains('plan')));
+      final edits = first.store.muteEdits!;
+      edits.record('general', false);
+      expect((await edits.firstSaved())?.value, isFalse);
+      first.carryover.dispose();
+      first.store.dispose();
+      flags.failSaves = null;
+      final next = start(_Source(mutes: {}, channels: [unreadGeneral]));
+      await trigger(next);
+      expect(sent(), [mute('general'), mute('general', muted: false)]);
+      expect(next.store.carried, isTrue);
+    },
+  );
+
   test('a saved edit keeps recording when the first plan save fails', () async {
     relay.put(channelRow('general', at: 1));
     flags.failSaves = (value) => value.journal.containsKey('plan');
@@ -994,8 +1008,9 @@ void main() {
       await pumpEventQueue();
       expect(flags.flags!.journal['plan'], [ids.last]);
       expect(posts(), hasLength(1));
-      run.settled.value = true;
       await pass;
+      run.settled.value = true;
+      await run.carryover.run();
       expect(posts().last, [carry(ids.last)]);
       expect(run.store.carried, isTrue);
     },

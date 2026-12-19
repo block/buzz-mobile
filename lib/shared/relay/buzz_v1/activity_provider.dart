@@ -31,7 +31,6 @@ import 'activity_flags.dart';
 import 'activity_mute_edits.dart';
 import 'activity_switch.dart';
 import 'activity_store.dart';
-import 'activity_transfers.dart';
 
 export 'activity_switch.dart';
 
@@ -154,7 +153,7 @@ class BuzzV1ActivityNotifier extends Notifier<ActivityState?> {
           http: RelayHttpQueryClient(
             // A request waiting on sign-in when the app leaves isn't sent.
             client: ref.read(hostedHttpClientFactoryProvider)(
-              canSend: () => !store.paused && retained(),
+              canSend: () => store.canSend && retained(),
               canPost: () =>
                   identical(binding._store, store) && binding.canTransfer,
             ),
@@ -181,7 +180,7 @@ class BuzzV1ActivityNotifier extends Notifier<ActivityState?> {
         binding._carry = ActivityCarryover(
           store: store,
           source: carrySource,
-          transfers: binding.transfers,
+          send: binding.transfer,
           onCompleted: changes?.close,
           settled: settled,
           random: random,
@@ -257,7 +256,7 @@ class BuzzV1ActivityNotifier extends Notifier<ActivityState?> {
       );
     }
     if (batch.isEmpty) return Future.value([]);
-    return _binding?.transfers.transfer(batch) ??
+    return _binding?.transfer(batch) ??
         Future.value(List.filled(batch.length, IntentOutcome.unknown));
   }
 }
@@ -337,6 +336,7 @@ class _ActivityBinding {
       _absent = true;
       return null;
     }
+    if (_store != null) return _store;
     final ({ActivityStore store, BuzzV1Client client}) opened;
     try {
       opened = connect();
@@ -353,7 +353,7 @@ class _ActivityBinding {
     _store = store;
     _client = client;
     store.addListener(() {
-      if (identical(_store, store)) onState(store.state);
+      if (!_hidden) onState(store.state);
     });
     onState(store.state);
     return store;
@@ -361,19 +361,7 @@ class _ActivityBinding {
 
   ActivityCarryover? _carry;
   VoidCallback? _closeChanges;
-  bool get canTransfer => sending && _store?.listLoaded == true && settled();
-  late final transfers = ActivityTransfers(
-    random: random,
-    client: () => _client,
-    ready: () => canTransfer,
-    refused: refused,
-    refresh: () => unawaited(sync()),
-  );
-
-  void listRead() => carryTrigger();
-
   void carryTrigger() {
-    transfers.pump();
     if (sending) unawaited(_carry?.run());
   }
 
@@ -388,19 +376,47 @@ class _ActivityBinding {
     _carry = null;
   }
 
-  void refused() {
-    _closePlan();
-    final store = _store;
-    _store = null;
-    _opening = null;
-    _client?.close();
-    _client = null;
-    store?.clear();
-    store?.dispose();
+  bool _hidden = false;
+  bool _fresh = false;
+  bool _posting = false;
+  bool get canTransfer => sending && _fresh && _store!.canSend && settled();
+
+  void listRead() {
+    _fresh = true;
+    if (_hidden) onState(_store!.state);
+    _hidden = false;
+    carryTrigger();
+  }
+
+  void refused(int status) {
+    _hidden = true;
+    _fresh = false;
     onState(null);
-    // Recheck once. Even if still advertised, wait for the next trigger
-    // before repeating the refused read.
-    if (sending) unawaited(_open());
+    if (status == 404 || status == 410) {
+      _opening = null;
+      if (sending) unawaited(_open());
+    }
+  }
+
+  /// The caller persists the plan and decides when to retry unknown outcomes.
+  Future<List<IntentOutcome>> transfer(List<ReadIntent> intents) async {
+    if (!_posting && canTransfer) {
+      _posting = true;
+      try {
+        final result = await _client!.readState(intents);
+        if (!_closed && result.outcomes.contains(IntentOutcome.applied)) {
+          unawaited(sync());
+        }
+        return result.outcomes;
+      } on BuzzV1Exception catch (error) {
+        if (!_closed) _store!.requestFailed(error);
+      } on Object catch (error) {
+        debugPrint('Activity transfer failed: ${error.runtimeType}');
+      } finally {
+        _posting = false;
+      }
+    }
+    return List.filled(intents.length, IntentOutcome.unknown);
   }
 
   /// The first read, unless the app started in the background: then the
@@ -413,7 +429,7 @@ class _ActivityBinding {
   /// discovery answers, and the store checks before each request.
   Future<void> sync() async {
     if (_closed || _absent || _background) return;
-    final store = _store ?? await _open();
+    final store = await _open();
     if (_closed || _background) return;
     await store?.sync();
   }
@@ -505,7 +521,6 @@ class _ActivityBinding {
     _closePlan();
     _store?.dispose();
     _client?.close();
-    transfers.dispose();
   }
 }
 

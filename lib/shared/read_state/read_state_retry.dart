@@ -42,6 +42,12 @@ extension ReadStateRetry on ReadStateManager {
       _snapshotComplete &&
       _newestSettledSnapshot > _staleThrough;
 
+  void _recordCompleteness(int read, bool complete) {
+    _snapshotComplete = complete;
+    if (complete && read > _staleThrough) _repairNeeded = false;
+    if (_repairNeeded && _snapshotRetryTimer == null) _scheduleSnapshotRetry();
+  }
+
   void _awaitLiveReady() {
     final wasCurrent = snapshotRead;
     _liveReady = false;
@@ -60,11 +66,11 @@ extension ReadStateRetry on ReadStateManager {
     if (_disposed ||
         !_remoteEnabled ||
         !_initialized ||
-        syncError == null ||
+        (syncError == null && !_repairNeeded) ||
         !_isConnected()) {
       return;
     }
-    if (!_lastSnapshotSucceeded) {
+    if (!_lastSnapshotSucceeded || _repairNeeded) {
       _snapshotRetryTimer?.cancel();
       _snapshotRetryTimer = null;
       // A successful read hands any unpublished marks to publication.

@@ -7,7 +7,6 @@ import 'package:flutter/foundation.dart';
 import 'activity_api.dart';
 import 'activity_backoff.dart';
 import 'activity_store.dart';
-import 'activity_transfers.dart';
 
 /// How a member channel the list shows looks under NIP-RS now.
 @immutable
@@ -160,7 +159,7 @@ enum _Stop {
 class ActivityCarryover {
   ActivityCarryover({
     required ActivityStore store,
-    required this.transfers,
+    required this.send,
     required CarryoverSource source,
     this.onCompleted,
     required ValueListenable<bool> settled,
@@ -169,12 +168,7 @@ class ActivityCarryover {
        _source = source,
        _settled = settled,
        _random = random ?? math.Random() {
-    _store.addListener(_accessChanged);
     _store.muteEdits?.addListener(_editAdded);
-  }
-
-  void _accessChanged() {
-    if (!_store.listLoaded) transfers.detachPlan();
   }
 
   void _editAdded() {
@@ -186,7 +180,7 @@ class ActivityCarryover {
   }
 
   final ActivityStore _store;
-  final ActivityTransfers transfers;
+  final Future<List<IntentOutcome>> Function(List<ReadIntent>) send;
   final VoidCallback? onCompleted;
   final CarryoverSource _source;
 
@@ -207,21 +201,27 @@ class ActivityCarryover {
   late final _pending = Map<String, bool>.from(_journal['pending'] ?? {});
   late final _known = Map<String, bool>.from(_journal['known'] ?? {});
   late Set<String>? _plan = _journal['plan'] == null
-      ? null
+      ? _store.muteEdits?.cutoff?.toSet()
       : Set<String>.from(_journal['plan']);
   late final _baseline = Set<String>.from(_journal['baseline'] ?? []);
-  Future<bool> _checkpoint() => _store.checkpoint(
-    jsonEncode({
-      'owned': _owned.toList(),
-      'done': _done.toList(),
-      'pending': _pending,
-      'known': _known,
-      if (_plan != null) ...{
-        'plan': _plan!.toList(),
-        'baseline': _baseline.toList(),
-      },
-    }),
-  );
+  bool _dirty = false;
+  Future<bool> _checkpoint() async {
+    _dirty = true;
+    final saved = await _store.checkpoint(
+      jsonEncode({
+        'owned': _owned.toList(),
+        'done': _done.toList(),
+        'pending': _pending,
+        'known': _known,
+        if (_plan != null) ...{
+          'plan': _plan!.toList(),
+          'baseline': _baseline.toList(),
+        },
+      }),
+    );
+    _dirty = !saved;
+    return saved;
+  }
 
   /// The mutes, once the carryover can run; null until then, and for good
   /// while the store's flags can't be read: they may say it has run.
@@ -282,6 +282,7 @@ class ActivityCarryover {
 
   /// One pass. Null when the carryover settled.
   Future<_Stop?> _move() async {
+    if (_dirty && !await _checkpoint()) return _Stop.unknown;
     if (_store.carried) return _drainEdits();
     if (_plan != null &&
         _store.listLoaded &&
@@ -312,30 +313,28 @@ class ActivityCarryover {
         if (!await _checkpoint()) return _Stop.unknown;
         if (_readyMutes == null) return _Stop.waiting;
         final writes = [
-          for (final e in _pending.entries)
+          for (final e in _pending.entries.take(activityMaxIntents))
             ReadIntent.setState(e.key, muted: e.value),
         ];
-        await transfers.transfer(
-          writes,
-          checkpoint: (outcomes) {
-            for (var i = 0; i < writes.length; i++) {
-              if (outcomes[i] == IntentOutcome.unknown) continue;
-              final id = writes[i].channelId;
-              final target = _pending.remove(id);
-              if (target == null) continue;
-              _known[id] = target;
-              if (outcomes[i] != IntentOutcome.applied) continue;
-              if (target) {
-                _owned.add(id);
-              } else {
-                _owned.remove(id);
-              }
-            }
-            return _checkpoint();
-          },
-        );
-        if (_closed) return _Stop.waiting;
-        if (_pending.isNotEmpty) return _Stop.waiting;
+        final outcomes = await send(writes);
+        if (_closed || !_store.listLoaded) return _Stop.waiting;
+        for (var i = 0; i < writes.length; i++) {
+          if (outcomes[i] == IntentOutcome.unknown) continue;
+          final id = writes[i].channelId;
+          final target = _pending.remove(id);
+          if (target == null) continue;
+          _known[id] = target;
+          if (outcomes[i] != IntentOutcome.applied) continue;
+          if (target) {
+            _owned.add(id);
+          } else {
+            _owned.remove(id);
+          }
+        }
+        if (!await _checkpoint() || outcomes.contains(IntentOutcome.unknown)) {
+          return _Stop.unknown;
+        }
+        if (_pending.isNotEmpty) continue;
         if (setEquals(muted, _source.muted()) &&
             !_store.mutesMoved &&
             !await _store.settleMutes()) {
@@ -349,7 +348,6 @@ class ActivityCarryover {
       }
       if (!_source.confirmed) return _Stop.waiting;
       if (!_evidenceReady()) return _Stop.evidence;
-      _store.muteEdits?.active = true;
       _baseline.addAll(muted);
       _plan = {
         for (final intent in carryIntents(
@@ -359,6 +357,9 @@ class ActivityCarryover {
         ))
           if (!_done.contains(intent.channelId)) intent.channelId,
       };
+      _store.muteEdits
+        ?..cutoff = _plan!.toList()
+        ..active = true;
     }
   }
 
@@ -366,24 +367,29 @@ class ActivityCarryover {
   /// writes and never cause a second scan of the old unread history.
   Future<_Stop?> _finishPlan() async {
     if (!await _checkpoint()) return _Stop.unknown;
-    if (_closed || _store.paused || !_settled.value) return _Stop.waiting;
+    _store.muteEdits?.cutoff = null;
     final remaining = _plan!;
-    if (remaining.isNotEmpty) {
-      final writes = [for (final id in remaining) ReadIntent.carryUnread(id)];
-      final outcomes = await transfers.transfer(
-        writes,
-        checkpoint: (answers) {
-          for (var i = 0; i < writes.length; i++) {
-            if (answers[i] != IntentOutcome.unknown) {
-              remaining.remove(writes[i].channelId);
-            }
-          }
-          return _checkpoint();
-        },
-      );
-      if (_closed || outcomes.contains(IntentOutcome.unknown)) {
+    while (remaining.isNotEmpty) {
+      if (_closed || _store.paused || !_settled.value || !_store.listLoaded) {
         return _Stop.waiting;
       }
+      final writes = [
+        for (final id in remaining.take(activityMaxIntents))
+          ReadIntent.carryUnread(id),
+      ];
+      final answers = await send(writes);
+      if (_closed || !_store.listLoaded) return _Stop.waiting;
+      for (var i = 0; i < writes.length; i++) {
+        if (answers[i] != IntentOutcome.unknown) {
+          remaining.remove(writes[i].channelId);
+        }
+      }
+      if (!await _checkpoint() || answers.contains(IntentOutcome.unknown)) {
+        return _Stop.unknown;
+      }
+    }
+    if (_closed || _store.paused || !_settled.value || !_store.listLoaded) {
+      return _Stop.waiting;
     }
     if (!await _store.settleCarryover()) return _Stop.unknown;
     onCompleted?.call();
@@ -403,14 +409,13 @@ class ActivityCarryover {
         break;
       }
       if (_closed || _store.paused || !_settled.value) return _Stop.waiting;
-      final outcome = await transfers.transfer(
-        [ReadIntent.setState(edit.key, muted: edit.value)],
-        checkpoint: (answers) async =>
-            answers.single == IntentOutcome.unknown ||
-            await edits.acknowledge(edit),
-      );
-      if (_closed || outcome.single == IntentOutcome.unknown) {
-        return _Stop.waiting;
+      final answer = await send([
+        ReadIntent.setState(edit.key, muted: edit.value),
+      ]);
+      if (_closed || !_store.listLoaded) return _Stop.waiting;
+      if (answer.single == IntentOutcome.unknown ||
+          !await edits.acknowledge(edit)) {
+        return _Stop.unknown;
       }
     }
 
@@ -434,8 +439,6 @@ class ActivityCarryover {
   }
 
   void dispose() {
-    _store.removeListener(_accessChanged);
-    transfers.detachPlan();
     _store.muteEdits?.removeListener(_editAdded);
     _closed = true;
     _waiting?.cancel();

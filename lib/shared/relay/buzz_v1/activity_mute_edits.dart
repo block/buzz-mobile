@@ -30,6 +30,12 @@ class ActivityMuteEdits extends ChangeNotifier {
     : _key = 'buzz-v1-mute-edits.v1:$scope' {
     try {
       for (final raw in _prefs.getStringList(_key) ?? const <String>[]) {
+        if (raw.startsWith(_cutoffKey)) {
+          cutoff = List<String>.from(
+            jsonDecode(raw.substring(_cutoffKey.length)) as List,
+          );
+          continue;
+        }
         final entry = Map<String, bool>.from(
           jsonDecode(raw) as Map,
         ).entries.single;
@@ -43,6 +49,10 @@ class ActivityMuteEdits extends ChangeNotifier {
   final SharedPreferences _prefs;
   final String _key;
   final _pending = <MapEntry<String, bool>>[];
+  // Until the first plan save succeeds, persist the frozen IDs in the
+  // same preference write as each later edit. The journal wins once saved.
+  static const _cutoffKey = 'cutoff:';
+  List<String>? cutoff;
   bool active = false;
   bool _readable = true;
   // Removing the final edit still leaves a write owed across community switches.
@@ -61,6 +71,7 @@ class ActivityMuteEdits extends ChangeNotifier {
   Future<bool> _save() {
     final revision = ++_revision;
     final snapshot = [
+      if (cutoff != null) _cutoffKey + jsonEncode(cutoff),
       for (final e in _pending) jsonEncode({e.key: e.value}),
     ];
     return _writes = _writes.then((_) async {

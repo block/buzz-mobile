@@ -88,6 +88,7 @@ class ReadStateManager {
   // the newest successful snapshot decrypted and decoded. One that didn't
   // holds state this device never loaded.
   bool _snapshotComplete = true;
+  bool _repairNeeded = false;
   // Activity needs EOSE and a new snapshot, even on the first subscription.
   // Ordinary override actions can still use a complete HTTP read.
   bool _liveReady = false;
@@ -283,12 +284,16 @@ class ReadStateManager {
   /// Whether the last full-state load succeeded, as override actions need.
   /// Deferred future groups leave it incomplete until they resolve.
   bool get _hasFullState =>
+      !_repairNeeded &&
       _lastSnapshotSucceeded &&
       _newestSettledSnapshot > _staleThrough &&
       _resolveDeferred();
 
   /// The live stream dropped: no read before its next ready is current.
-  void liveInterrupted() => _invalidateSnapshot(1 << 62);
+  void liveInterrupted() {
+    _awaitLiveReady();
+    _invalidateSnapshot(1 << 62);
+  }
 
   /// The merged stored frontier synced overrides use, 0 if absent: the
   /// retention floor decides message reads only, never override liveness.
@@ -459,7 +464,7 @@ class ReadStateManager {
       final newest = _settleSnapshot(read);
       final complete = _mergeEvents(events, decrypt: decrypt);
       if (newest) {
-        _snapshotComplete = complete;
+        _recordCompleteness(read, complete);
         if (!complete) onSnapshotChanged?.call();
         _dropAbsentPeerFollows(heads, _capacitySnapshot = events);
       }
@@ -478,9 +483,10 @@ class ReadStateManager {
         // have sent them is cancelled, and retire the read error this
         // success supersedes.
         if (_hasUnpublishedState()) _schedulePublish();
-        _snapshotRetryAttempt = 0;
+        if (!_repairNeeded) _snapshotRetryAttempt = 0;
         _snapshotRetryTimer?.cancel();
         _snapshotRetryTimer = null;
+        if (_repairNeeded) _scheduleSnapshotRetry();
         if (identical(syncError, _snapshotError)) syncError = null;
         _snapshotError = null;
       }
@@ -645,7 +651,11 @@ class ReadStateManager {
     if (!isAuthenticReadStateEvent(event, viewer: pubkey)) return;
     // A snapshot already in flight may predate this unreadable update.
     if (!_mergeEvents([event])) {
-      _invalidateSnapshot(_snapshotsStarted);
+      _repairNeeded = true;
+      _invalidateSnapshot(max(_staleThrough, _snapshotsStarted));
+      _scheduleSnapshotRetry();
+    } else if (_repairNeeded && _liveReady) {
+      unawaited(_requestSync());
     }
     _persistLocalState();
     _onChanged();
@@ -780,7 +790,7 @@ class ReadStateManager {
         final newest = _settleSnapshot(read);
         if (newest) {
           // This read was the retry the backoff timer was waiting to make.
-          _snapshotRetryAttempt = 0;
+          if (!_repairNeeded) _snapshotRetryAttempt = 0;
           _snapshotRetryTimer?.cancel();
           _snapshotRetryTimer = null;
           if (identical(syncError, _snapshotError)) syncError = null;
@@ -789,7 +799,7 @@ class ReadStateManager {
         snapshot = events;
         final complete = _mergeEvents(events, decrypt: decrypt);
         if (newest) {
-          _snapshotComplete = complete;
+          _recordCompleteness(read, complete);
           if (!complete) onSnapshotChanged?.call();
           _dropAbsentPeerFollows(heads, _capacitySnapshot = events);
         }
