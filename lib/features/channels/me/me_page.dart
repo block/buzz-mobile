@@ -168,19 +168,19 @@ class MePage extends HookConsumerWidget {
       channelSectionsProvider.select((state) => !state.editable),
     );
     final canCreateShared = defaultTargetPlatform == TargetPlatform.android;
+    final canCreateWorkspace = unified ? canCreateShared : groups.hasValue;
     final VoidCallback? newProject =
-        busy.value ||
-            creatingWorkspace.value ||
-            !groups.hasValue ||
-            (unified && !canCreateShared)
+        busy.value || creatingWorkspace.value || !canCreateWorkspace
         ? null
         : () {
             // A retained footer action may predate a layout change.
-            final shared = !ref.read(channelSectionsProvider).editable;
-            if (shared && !canCreateShared) return;
+            if (!canCreateShared &&
+                !ref.read(channelSectionsProvider).editable) {
+              return;
+            }
             perform(() async {
-              await createMeProject(context, ref, shared: shared);
-            }, workspace: shared);
+              await createMeProject(context, ref);
+            }, workspace: true);
           };
     final filter = context
         .dependOnInheritedWidgetOfExactType<FilteredSoloActions>();
@@ -192,7 +192,10 @@ class MePage extends HookConsumerWidget {
         : null;
     // Read when tapped, so a workspace change doesn't publish a new action.
     final projectRef = useRef(project)..value = project;
-    final VoidCallback? newChat = busy.value || !groups.hasValue
+    // Only legacy creation shares the Solo writer with New chat. The
+    // layout may have changed since the workspace editor opened.
+    final VoidCallback? newChat =
+        busy.value || !groups.hasValue || (!unified && creatingWorkspace.value)
         ? null
         : () => perform(
             () => _openMeChatDraft(

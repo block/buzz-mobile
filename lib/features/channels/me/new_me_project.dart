@@ -16,7 +16,6 @@ Future<String?> createMeProject(
   BuildContext context,
   WidgetRef ref, {
   String? channelId,
-  bool shared = false,
 }) async {
   const noun = 'workspace';
   final sync = ref.read(meSyncProvider);
@@ -24,6 +23,11 @@ Future<String?> createMeProject(
   // time, through a container that outlives this page.
   final container = ProviderScope.containerOf(context, listen: false);
   bool mayFile() => container.read(channelSectionsProvider).editable;
+  bool usesSharedLayout() =>
+      channelId == null &&
+      defaultTargetPlatform == TargetPlatform.android &&
+      !mayFile();
+  var shared = usesSharedLayout();
   var intent = MeProjectCreation.pending(sync, shared: shared);
   if (intent != null) {
     final reviewed = intent;
@@ -61,7 +65,10 @@ Future<String?> createMeProject(
   if (!context.mounted) return null;
   if (intent == null) {
     final name = await _name(context, 'New $noun', noun: noun);
-    if (name == null) return null;
+    if (name == null || !context.mounted) return null;
+    // Only a fresh, standalone name can follow a newly arrived shared
+    // layout. A resumed draft still belongs to its original journal.
+    shared = shared || usesSharedLayout();
     intent = MeProjectCreation(
       const Uuid().v4(),
       name,
