@@ -11,6 +11,12 @@ class _MessageList extends HookConsumerWidget {
   final List<TimelineMessage> allMessages;
   final String? initialMessageId;
   final String? initialThreadRootId;
+
+  /// The thread opener a Messages row landed on, while no later link has.
+  final String? threadOpenerId;
+
+  /// Whether that opener is this device's saved copy, read before the relay's.
+  final bool threadOpenerSaved;
   final ChannelMessageTarget? messageTarget;
   final ChannelMessageTarget? pendingTarget;
   final bool focusComposer;
@@ -54,6 +60,8 @@ class _MessageList extends HookConsumerWidget {
     required this.initialMessageId,
     this.focusComposer = false,
     required this.initialThreadRootId,
+    this.threadOpenerId,
+    this.threadOpenerSaved = false,
     this.messageTarget,
     this.pendingTarget,
     required this.initialThreadRouteBehavior,
@@ -164,9 +172,13 @@ class _MessageList extends HookConsumerWidget {
     final unreadBoundaryReachedOldestCount = useState(0);
     final hasUnreadDeepLink =
         initialMessageId != null || initialThreadRootId != null;
-    final dayTimestampByReversedIndex = <int, int>{};
-    final dayStartByReversedIndex = <int, int>{};
-    final dayHeaderTimestampByReversedIndex = <int, int>{};
+    final (
+      :dayTimestampByReversedIndex,
+      :dayStartByReversedIndex,
+      :dayHeaderTimestampByReversedIndex,
+    ) = _timelineDays(
+      displayEntries,
+    );
     // Added in the frame the keyboard changes it, so the timeline's bottom
     // stays on the dock while the Scaffold resizes.
     final safeBottom = clearsBottomSafeArea
@@ -188,37 +200,6 @@ class _MessageList extends HookConsumerWidget {
         );
     // A landscape keyboard can hide the header, leaving only the status bar.
     final headerYielded = FrostedScaffold.headerYieldedOf(context);
-    var currentDayTimestamp =
-        displayEntries.firstOrNull?.first.message.createdAt;
-    var currentDayStartIndex = displayEntries.isEmpty
-        ? -1
-        : displayEntries.length - 1;
-    for (
-      var chronologicalIndex = 0;
-      chronologicalIndex < displayEntries.length;
-      chronologicalIndex += 1
-    ) {
-      final message = displayEntries[chronologicalIndex].first.message;
-      // A membership group can span days; it sits under its first change's
-      // day, so the next row compares against that same change.
-      final previousMessage = chronologicalIndex > 0
-          ? displayEntries[chronologicalIndex - 1].first.message
-          : null;
-      final startsDay =
-          previousMessage == null ||
-          !isSameDay(previousMessage.createdAt, message.createdAt);
-      final reversedIndex = displayEntries.length - 1 - chronologicalIndex;
-      if (startsDay) {
-        currentDayTimestamp = message.createdAt;
-        currentDayStartIndex = reversedIndex;
-        dayHeaderTimestampByReversedIndex[reversedIndex] = message.createdAt;
-      }
-      final dayTimestamp = currentDayTimestamp;
-      if (dayTimestamp != null) {
-        dayTimestampByReversedIndex[reversedIndex] = dayTimestamp;
-        dayStartByReversedIndex[reversedIndex] = currentDayStartIndex;
-      }
-    }
     useEffect(
       () {
         if (!relayHistoryReady ||
@@ -787,6 +768,11 @@ class _MessageList extends HookConsumerWidget {
     // Pages and live posts move the target's index; re-place it until released.
     final target = (messageTarget, initialMessageId, initialThreadRootId);
     final initialTargetIndex = reversedIndexOf(initialMessageId);
+    final openerTint = _useOpenerHighlight(
+      context,
+      threadOpenerId,
+      ready: initialTargetIndex != null,
+    );
     useEffect(() {
       final placed = initialMessageAnchor.value;
       if (initialThreadRootId != null ||
@@ -1052,6 +1038,8 @@ class _MessageList extends HookConsumerWidget {
                     handoff.messageIds,
                     message.id,
                   );
+                  final isThreadOpener = message.id == threadOpenerId;
+                  final openerSaved = isThreadOpener && threadOpenerSaved;
                   final inputs = _rowInputs(entryGroup, [
                     chronIdx == 0,
                     index == 0,
@@ -1061,6 +1049,8 @@ class _MessageList extends HookConsumerWidget {
                     endsDay,
                     animate,
                     isHandoff,
+                    isThreadOpener,
+                    openerSaved,
                     threadWorking[message.id.toLowerCase()],
                     if (index == 0) ...[displayedTyping, workingAgents],
                   ]);
@@ -1124,9 +1114,14 @@ class _MessageList extends HookConsumerWidget {
                               showAuthor: showAuthor,
                               typingHandoff: isHandoff,
                               showAvatar: showAvatar && !joinsTyping,
-                              hasReplies: entry.summary != null,
+                              // An opener read by ID has no reply count yet.
+                              hasReplies:
+                                  entry.summary != null || isThreadOpener,
+                              highlight: isThreadOpener ? openerTint : null,
+                              headFromSavedPage: openerSaved,
                               replyFooter:
                                   entry.summary == null &&
+                                      !isThreadOpener &&
                                       !threadWorking.containsKey(
                                         message.id.toLowerCase(),
                                       )
@@ -1138,6 +1133,7 @@ class _MessageList extends HookConsumerWidget {
                                               .toLowerCase()] ??
                                           const [],
                                       message: message,
+                                      headFromSavedPage: openerSaved,
                                       readAllMessages: readAllMessages,
                                       channelId: channelId,
                                       currentPubkey: currentPubkey,
