@@ -675,6 +675,7 @@ void main() {
     );
     final container = ProviderContainer(
       overrides: [
+        _unsignedAdmits,
         relaySessionProvider.overrideWith(() => session),
         verifiedProfilesProvider.overrideWith(() => verified),
       ],
@@ -704,12 +705,90 @@ void main() {
     expect(cache.needsSeenTracking(loaded), isFalse);
   });
 
+  test('a preload of a profile that admission stores before its batch goes '
+      'out downloads nothing, and holds up no other avatar', () async {
+    final agent = 'e' * 64;
+    final other = 'f' * 64;
+    final session = _RecordingProfileSession(
+      result: Future.value([
+        _profileEvent(id: 'o', pubkey: other, createdAt: 1, name: 'Other'),
+      ]),
+    );
+    final container = ProviderContainer(
+      overrides: [
+        relaySessionProvider.overrideWith(() => session),
+        // Parses at once, so admission ends before the batch timer fires.
+        admittedProfileParserProvider.overrideWithValue(
+          (events) async => [for (final e in events) parseProfileEvent(e)],
+        ),
+        profileEventBatchParserProvider.overrideWithValue(
+          (events) async => [for (final e in events) parseProfileEvent(e)],
+        ),
+      ],
+    );
+    addTearDown(container.dispose);
+    final cache = container.read(userCacheProvider.notifier);
+
+    final preloaded = cache.preload([agent]);
+    expect(
+      await cache.admit([
+        _profileEvent(id: 'a', pubkey: agent, createdAt: 1, name: 'Helper'),
+      ]),
+      isTrue,
+    );
+    expect(await preloaded, isTrue);
+    await Future<void>.delayed(const Duration(milliseconds: 100));
+    expect(session.requestCount, 0);
+    expect(cache.state[agent]?.displayName, 'Helper');
+
+    expect(await cache.preload([other]), isTrue);
+    expect(session.requestCount, 1);
+    expect(cache.state[other]?.displayName, 'Other');
+  });
+
+  test('a preload queued behind a batch in flight, whose profiles admission '
+      'stores, finishes when that batch does', () async {
+    final agent = 'e' * 64;
+    final other = 'f' * 64;
+    final flight = Completer<List<NostrEvent>>();
+    final session = _RecordingProfileSession(result: flight.future);
+    final container = ProviderContainer(
+      overrides: [
+        _unsignedAdmits,
+        relaySessionProvider.overrideWith(() => session),
+        profileEventBatchParserProvider.overrideWithValue(
+          (events) async => [for (final e in events) parseProfileEvent(e)],
+        ),
+      ],
+    );
+    addTearDown(container.dispose);
+    final cache = container.read(userCacheProvider.notifier);
+
+    final first = cache.preload([other]);
+    await session.firstRequest.future;
+    // Queued while the first batch is out, then answered by admission.
+    final queued = cache.preload([agent]);
+    expect(
+      await cache.admit([
+        _profileEvent(id: 'a', pubkey: agent, createdAt: 1, name: 'Helper'),
+      ]),
+      isTrue,
+    );
+    flight.complete([
+      _profileEvent(id: 'o', pubkey: other, createdAt: 1, name: 'Other'),
+    ]);
+    expect(await first, isTrue);
+    expect(await queued.timeout(const Duration(seconds: 2)), isTrue);
+    expect(session.requestCount, 1);
+  });
+
   test('every name background reads cached stays marked for seen tracking, '
       'past the bound on absent answers', () async {
     String key(int i) => i.toRadixString(16).padLeft(64, '0');
     final verified = _TrackedVerified();
     final container = ProviderContainer(
       overrides: [
+        _unsignedAdmits,
         relaySessionProvider.overrideWith(_RecordingProfileSession.new),
         verifiedProfilesProvider.overrideWith(() => verified),
       ],
@@ -798,6 +877,7 @@ void main() {
   test('a malformed admitted profile leaves its peers stored', () async {
     final container = ProviderContainer(
       overrides: [
+        _unsignedAdmits,
         relaySessionProvider.overrideWith(_RecordingProfileSession.new),
       ],
     );
@@ -825,7 +905,10 @@ void main() {
   test('admitted profiles are stored and never asked for', () async {
     final session = _RecordingProfileSession();
     final container = ProviderContainer(
-      overrides: [relaySessionProvider.overrideWith(() => session)],
+      overrides: [
+        relaySessionProvider.overrideWith(() => session),
+        _unsignedAdmits,
+      ],
     );
     addTearDown(container.dispose);
     final cache = container.read(userCacheProvider.notifier);
@@ -1117,6 +1200,11 @@ void main() {
 }
 
 /// Completes once [key]'s profile is in the cache.
+/// Admits the unsigned profiles these tests build without checking them.
+final _unsignedAdmits = admittedProfileParserProvider.overrideWithValue(
+  parseProfileEventBatchSkippingMalformed,
+);
+
 Future<void> _untilCached(ProviderContainer container, String key) async {
   if (container.read(userCacheProvider).containsKey(key)) return;
   final cached = Completer<void>();

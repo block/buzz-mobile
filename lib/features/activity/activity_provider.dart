@@ -593,9 +593,6 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
     // Agents' messages an extension made quiet are dropped too, with no
     // paging past them; [inboxItemsProvider] applies the rule again as
     // agents become known.
-    final quiet = _quietTest();
-    bool dropped(NostrEvent event) =>
-        isQuietAgentMessage(event.tags) || quiet(event);
     final generation = _subscriptionGeneration;
     // What the feed showed, or let fall off ([_fellOff]), before this
     // read began, from earlier reads only.
@@ -616,9 +613,14 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
       known,
       generation,
     );
+    // Judged as the reads finish: a conversation an extension stopped naming
+    // meanwhile drops nothing; a read a newer one retired judges nothing.
+    final quiet = generation == _subscriptionGeneration
+        ? _quietTest()
+        : (NostrEvent _) => false;
     final events = [
       for (final event in [...fetched.events, ...refill.events])
-        if (!dropped(event)) event,
+        if (!isQuietAgentMessage(event.tags) && !quiet(event)) event,
     ];
 
     bool isFromOther(NostrEvent e) =>

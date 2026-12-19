@@ -32,7 +32,9 @@ final observedActivityItemsProvider = Provider<List<FeedItem>>((ref) {
 /// Conversation-grouped inbox rows derived from the raw feed. DM messages
 /// group by DM channel so one conversation renders as one row.
 final inboxItemsProvider = Provider<List<InboxItem>>((ref) {
-  final feed = ref.watch(activityProvider).value;
+  // Not the previous value while another account or community loads: its
+  // rows would be judged, and remembered as quiet, for the one loading.
+  final feed = ref.watch(activityProvider).asData?.value;
   final channelsNotifier = ref.read(channelsProvider.notifier);
   // A mute applies to DM traffic the feed already read, as the channel list
   // applies it to what it received; follows count only while it's muted, and
