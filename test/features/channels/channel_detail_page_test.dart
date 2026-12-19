@@ -21992,15 +21992,33 @@ void main() {
       expect(tooltip(), contains('in 1 minute.'));
     });
 
-    for (final participants in [
-      const ['self', 'alice'],
-      const ['self', 'alice', 'bob'],
+    for (final (participants, viaAvatar) in const [
+      (['self', 'alice'], false),
+      (['self', 'alice'], true),
+      (['self', 'alice', 'bob'], false),
     ]) {
       testWidgets(
-        'native DM title opens conversation details for ${participants.length} members',
+        'native DM title opens conversation details for ${participants.length} members (avatar $viaAvatar)',
         (tester) async {
           debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
           addTearDown(() => debugDefaultTargetPlatformOverride = null);
+          final platform = tester.binding.defaultBinaryMessenger;
+          const media = MethodChannel('buzz/media_upload');
+          platform.setMockMethodCallHandler(
+            media,
+            (call) async => call.method == 'clipboardHasImage' ? false : null,
+          );
+          platform.setMockMethodCallHandler(
+            SystemChannels.platform_views,
+            (_) async => null,
+          );
+          addTearDown(() {
+            platform.setMockMethodCallHandler(media, null);
+            platform.setMockMethodCallHandler(
+              SystemChannels.platform_views,
+              null,
+            );
+          });
           final dm = Channel(
             id: _channelId,
             name: 'DM',
@@ -22138,18 +22156,40 @@ void main() {
             );
             const profileBridge = MethodChannel('buzz/profile_sheet');
             final messenger = tester.binding.defaultBinaryMessenger;
-            messenger.setMockMethodCallHandler(
-              profileBridge,
-              (call) async =>
-                  call.method == 'prepare' || call.method == 'present'
-                  ? true
-                  : null,
-            );
+            final avatar = find.byKey(const ValueKey('dm-details-avatar'));
+            final origin = tester.getRect(avatar);
+            final calls = <String, Map>{};
+            var preparations = 0;
+            messenger.setMockMethodCallHandler(profileBridge, (call) async {
+              if (call.method != 'prepare' && call.method != 'present') {
+                return null;
+              }
+              if (call.method == 'prepare') preparations++;
+              calls[call.method] = call.arguments as Map;
+              return true;
+            });
             addTearDown(
               () => messenger.setMockMethodCallHandler(profileBridge, null),
             );
-            await tester.tap(viewProfile);
+            await tester.tap(viaAvatar ? avatar : viewProfile);
+            if (viaAvatar) await tester.tap(avatar);
+            // Image rasterization runs outside the fake widget-test clock.
+            for (var i = 0; i < 100 && !calls.containsKey('prepare'); i++) {
+              await tester.runAsync(
+                () => Future<void>.delayed(const Duration(milliseconds: 10)),
+              );
+              await tester.idle();
+            }
+            expect(calls['prepare']?['avatarImage'], isNotEmpty);
             await tester.pumpAndSettle();
+            expect(preparations, 1);
+            expect(calls['prepare']?['avatarOrigin'], [
+              origin.left,
+              origin.top,
+              origin.width,
+              origin.height,
+            ]);
+            expect(calls['present']?['avatarDestination'], hasLength(4));
             expect(
               tester
                   .widget<UserProfileSheet>(find.byType(UserProfileSheet))

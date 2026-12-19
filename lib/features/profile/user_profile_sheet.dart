@@ -29,6 +29,7 @@ import '../../shared/widgets/avatar_shape.dart';
 import '../../shared/widgets/avatar_image.dart';
 import '../../shared/verified_profiles/verified_profile_directory.dart';
 import '../../shared/widgets/modal_presentation.dart';
+import '../../shared/widgets/native_profile_sheet.dart';
 import '../../shared/widgets/progressive_animated_avatar.dart';
 import '../channels/channel.dart';
 import '../channels/channel_detail_page.dart';
@@ -55,6 +56,7 @@ part 'user_profile_sheet/status_ticker.dart';
 Future<void> showUserProfileSheet(
   BuildContext context,
   String? pubkey, {
+  ({Rect rect, GlobalKey key})? avatarOrigin,
   ProfileLead? initialPerson,
   bool initiallyExpanded = false,
   ProviderListenable<IdentityNames>? names,
@@ -87,6 +89,7 @@ Future<void> showUserProfileSheet(
       showRailCloseButton: true,
       detentCorners: true,
       nativeDuoProfile: true,
+      avatarOrigin: person == null ? avatarOrigin : null,
       // ProfileSheetLayout insets the scroll content and paints to every edge.
       padHorizontal: false,
       padBottom: defaultTargetPlatform == TargetPlatform.android,
@@ -282,7 +285,10 @@ class UserProfileSheet extends HookConsumerWidget {
     final photoTransform = useTransformationController(keys: [photoOpen.value]);
     final swipeStart = useRef<Offset?>(null);
     final pointers = useMemoized(() => <int>{}, [photoOpen.value]);
-    final portraitKey = useMemoized(GlobalKey.new);
+    final flight = NativeProfileSheet.maybeOf(context)?.avatarFlight;
+    useListenable(flight);
+    final localPortraitKey = useMemoized(GlobalKey.new);
+    final portraitKey = flight?.portraitKey ?? localPortraitKey;
 
     final isAgent = agentPresentation || profile?.isAgent == true;
     final copied = useState(false);
@@ -432,7 +438,11 @@ class UserProfileSheet extends HookConsumerWidget {
                   ? teamPortraitSize
                   : profilePortraitSize,
               child: Opacity(
-                opacity: hideHeaderPortrait.value && avatarUrl != null ? 0 : 1,
+                opacity:
+                    flight?.value == true ||
+                        (hideHeaderPortrait.value && avatarUrl != null)
+                    ? 0
+                    : 1,
                 child: Stack(
                   clipBehavior: Clip.none,
                   children: [

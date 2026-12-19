@@ -1,5 +1,15 @@
 part of 'channel_actions_sheet.dart';
 
+({Rect rect, GlobalKey key})? _visibleAvatarBounds(GlobalKey key) {
+  final context = key.currentContext;
+  if (context == null || MediaQuery.disableAnimationsOf(context)) return null;
+  final box = context.findRenderObject();
+  if (box is! RenderBox || !box.hasSize || !box.attached) return null;
+  final bounds = box.localToGlobal(Offset.zero) & box.size;
+  final screen = Offset.zero & MediaQuery.sizeOf(context);
+  return screen.intersect(bounds) == bounds ? (rect: bounds, key: key) : null;
+}
+
 class _ChannelDetailsHero extends StatelessWidget {
   const _ChannelDetailsHero({
     required this.channel,
@@ -7,6 +17,7 @@ class _ChannelDetailsHero extends StatelessWidget {
     required this.nameKey,
     required this.displayName,
     this.avatar,
+    this.onAvatarTap,
     this.onChannelTap,
   });
 
@@ -15,6 +26,7 @@ class _ChannelDetailsHero extends StatelessWidget {
   final GlobalKey nameKey;
   final String displayName;
   final Widget? avatar;
+  final VoidCallback? onAvatarTap;
 
   /// Opens a channel link in the description. Without it, as in the native
   /// iOS sheet's separate engine, the description stays plain text so its
@@ -33,21 +45,32 @@ class _ChannelDetailsHero extends StatelessWidget {
       ),
       child: Column(
         children: [
-          avatar ??
-              Container(
-                key: const ValueKey('channel-details-avatar'),
-                width: 80,
-                height: 80,
-                decoration: BoxDecoration(
-                  color: context.controlSurface,
-                  shape: BoxShape.circle,
-                ),
-                child: Icon(
-                  icon ?? _channelDetailsIcon(channel),
-                  size: 32,
-                  color: context.colors.onPrimaryContainer,
-                ),
+          if (onAvatarTap != null && avatar != null)
+            Semantics(
+              button: true,
+              label: 'View profile',
+              child: GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTap: onAvatarTap,
+                child: ExcludeSemantics(child: avatar),
               ),
+            )
+          else
+            avatar ??
+                Container(
+                  key: const ValueKey('channel-details-avatar'),
+                  width: 80,
+                  height: 80,
+                  decoration: BoxDecoration(
+                    color: context.controlSurface,
+                    shape: BoxShape.circle,
+                  ),
+                  child: Icon(
+                    icon ?? _channelDetailsIcon(channel),
+                    size: 32,
+                    color: context.colors.onPrimaryContainer,
+                  ),
+                ),
           const SizedBox(height: Grid.xxs),
           KeyedSubtree(
             key: const ValueKey('channel-details-name'),

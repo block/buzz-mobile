@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import '../theme/utility_surface_theme.dart';
 import 'profile_sheet_bottom_inset.dart';
@@ -34,12 +35,26 @@ Future<void>? dismissNativeProfilesForNavigation() {
   return Future.wait(sessions.map((s) => s.closed));
 }
 
+/// Hides the live portrait only while UIKit moves its snapshot into place.
+class ProfileAvatarFlight extends ValueNotifier<bool> {
+  ProfileAvatarFlight() : super(true);
+  final portraitKey = GlobalKey();
+
+  List<double>? get destination {
+    final box = portraitKey.currentContext?.findRenderObject();
+    if (box is! RenderBox || !box.attached || !box.hasSize) return null;
+    final rect = box.localToGlobal(Offset.zero) & box.size;
+    return [rect.left, rect.top, rect.width, rect.height];
+  }
+}
+
 class NativeProfileSheet extends InheritedWidget {
   const NativeProfileSheet({
     required this.id,
     required this.expanded,
     required this.offset,
     this.rosterKey,
+    this.avatarFlight,
     this.compactVisibility,
     this.focused = true,
     this.bottomInset = 0,
@@ -52,6 +67,7 @@ class NativeProfileSheet extends InheritedWidget {
   final double bottomInset;
   final int id;
   final GlobalKey? rosterKey;
+  final ProfileAvatarFlight? avatarFlight;
   final bool expanded;
   final ValueNotifier<double> offset;
 
@@ -122,6 +138,7 @@ class _ProfileRoute<T> extends PageRouteBuilder<T> {
 
 Future<T?> showNativeProfileSheet<T>({
   required BuildContext context,
+  ({Rect rect, GlobalKey key})? avatarOrigin,
   bool initiallyExpanded = false,
   bool centered = false,
   bool allowRailClose = false,
@@ -131,6 +148,7 @@ Future<T?> showNativeProfileSheet<T>({
 }) async {
   final navigator = Navigator.of(context, rootNavigator: true);
   final id = ++_nextId;
+  final flight = avatarOrigin == null ? null : ProfileAvatarFlight();
   final rosterKey = GlobalKey();
   final offset = ValueNotifier(0.0);
   final inRail = ValueNotifier(allowRailClose && initiallyInRail);
@@ -145,6 +163,7 @@ Future<T?> showNativeProfileSheet<T>({
       compactVisibility: compactVisibility,
       offset: offset,
       rosterKey: rosterKey,
+      avatarFlight: flight,
       child: Material(
         color: utilitySurfaceThemeData(
           Theme.of(routeContext),
@@ -212,9 +231,40 @@ Future<T?> showNativeProfileSheet<T>({
   var pushed = false;
   try {
     try {
+      final boundary = avatarOrigin?.key.currentContext?.findRenderObject();
+      Uint8List? artwork;
+      if (boundary is RenderRepaintBoundary && boundary.attached) {
+        try {
+          final image = await boundary.toImage(
+            pixelRatio: View.of(context).devicePixelRatio,
+          );
+          try {
+            artwork = (await image.toByteData(
+              format: ui.ImageByteFormat.png,
+            ))?.buffer.asUint8List();
+          } finally {
+            image.dispose();
+          }
+        } catch (_) {
+          // An unpainted avatar should never prevent profile presentation.
+        }
+        if (!context.mounted || !navigator.mounted || cancelled) return null;
+      }
       final response = await _channel.invokeMethod<Object>('prepare', {
+        'avatarImage': ?artwork,
         'id': id,
         'expanded': initiallyExpanded,
+        if (avatarOrigin != null) ...{
+          'avatarBackground': utilitySurfaceThemeData(
+            Theme.of(context),
+          ).scaffoldBackgroundColor.toARGB32(),
+          'avatarOrigin': [
+            avatarOrigin.rect.left,
+            avatarOrigin.rect.top,
+            avatarOrigin.rect.width,
+            avatarOrigin.rect.height,
+          ],
+        },
         if (centered) 'centered': true,
         if (allowRailClose) 'allowRailClose': true,
       });
@@ -247,11 +297,16 @@ Future<T?> showNativeProfileSheet<T>({
       try {
         if (ready) {
           shown =
-              await _channel.invokeMethod<bool>('present', {'id': id}) ?? false;
+              await _channel.invokeMethod<bool>('present', {
+                'id': id,
+                if (flight != null) 'avatarDestination': flight.destination,
+              }) ??
+              false;
         }
       } on PlatformException {
         // UIKit can reject presentation while another controller is transitioning.
       }
+      flight?.value = false;
       if (shown || !route.isActive) return await closed;
     }
   } finally {
@@ -286,6 +341,7 @@ Future<T?> showNativeProfileSheet<T>({
       _sessions.remove(id);
       restored.complete();
     }
+    flight?.dispose();
     compactVisibility.dispose();
     inRail.dispose();
     expanded.dispose();

@@ -30,6 +30,9 @@ class AvatarImage extends StatelessWidget {
   final Widget fallback;
   final bool isAgent;
 
+  /// Optional transition capture. Agent artwork travels without its backing.
+  final GlobalKey? captureKey;
+
   /// See [AvatarImageContent.fallbackWhileLoading].
   final bool fallbackWhileLoading;
 
@@ -43,6 +46,7 @@ class AvatarImage extends StatelessWidget {
     required this.fallback,
     this.backgroundColor,
     this.isAgent = false,
+    this.captureKey,
     this.fallbackWhileLoading = false,
     this.notificationSender,
   });
@@ -68,12 +72,14 @@ class AvatarImage extends StatelessWidget {
           ? Transform.scale(scale: animatedAvatarArtworkScale, child: content)
           : content,
     );
+    Widget capture(Widget child) => captureKey == null
+        ? child
+        : RepaintBoundary(key: captureKey, child: child);
+
     // CircleAvatar keeps its theme default when people have no background.
     if (!isAgent) {
-      return CircleAvatar(
-        radius: radius,
-        backgroundColor: color,
-        child: clipped,
+      return capture(
+        CircleAvatar(radius: radius, backgroundColor: color, child: clipped),
       );
     }
     return DecoratedBox(
@@ -81,7 +87,7 @@ class AvatarImage extends StatelessWidget {
         color: color,
         shape: avatarShape(isAgent: true),
       ),
-      child: clipped,
+      child: capture(clipped),
     );
   }
 }
