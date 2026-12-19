@@ -109,7 +109,7 @@ import 'compose_bar.dart';
 import 'composer_dock_size_reporter.dart';
 import 'date_formatters.dart';
 import 'day_divider.dart';
-import 'dm_channel_labels.dart';
+import 'conversation_header.dart';
 import 'ephemeral_channel_display.dart';
 import '../../shared/emoji/emoji_picker.dart';
 import 'ime_metrics_settle_observer.dart';
@@ -189,7 +189,7 @@ double _conversationHeaderHeight(
 }) => frostedAppBarHeight(
   context,
   titleContentHeight: titleContentHeight,
-  bottomHeight: conversationNavigationBottomPadding(context),
+  bottomHeight: _channelHeaderBottom(context),
   alignWithStatusRegion: true,
 );
 
@@ -569,8 +569,9 @@ class _ResolvedChannelDetailPage extends HookConsumerWidget {
         isConnectionInProgress &&
         !messagesNotifier.hasLoadedMessages &&
         !timeline.isShowingPreview;
-    final appBarTitleContentHeight =
-        defaultTargetPlatform == TargetPlatform.android
+    final appBarTitleContentHeight = usesPhoneConversationHeader(context)
+        ? phoneChatHeaderHeight
+        : defaultTargetPlatform == TargetPlatform.android
         ? max(
             48.0,
             _scaledTextHeight(context, context.textTheme.titleSmall!) + 8,
@@ -648,7 +649,7 @@ class _ResolvedChannelDetailPage extends HookConsumerWidget {
     final headerMembers = ref.watch(
       latestChannelMembersProvider(resolvedChannel.id),
     );
-    final dmHeader = _watchDmHeader(
+    final dmHeader = watchConversationHeader(
       ref,
       resolvedChannel,
       currentPubkey,
@@ -769,6 +770,7 @@ class _ResolvedChannelDetailPage extends HookConsumerWidget {
       context,
       ref,
       resolvedChannel: resolvedChannel,
+      isChat: personalChat || resolvedChannel.isDm || resolvedChannel.isSolo,
       stableStreamChrome: stableStreamChrome,
       messageActionBackdropActive: messageActionBackdropActive,
       dmHeader: dmHeader,

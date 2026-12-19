@@ -859,6 +859,13 @@ FutureProvider<ChannelDetails> _detailsFor(ProviderContainer container) =>
       _channelId,
     ));
 
+double _conversationSheetTop(WidgetTester tester) {
+  final sheet = find.byKey(const ValueKey('conversation-sheet'));
+  final clipper = tester.widget<ClipRRect>(sheet).clipper!;
+  return tester.getTopLeft(sheet).dy +
+      clipper.getClip(tester.getSize(sheet)).top;
+}
+
 void main() {
   group('Android thread Latest after metrics change', () {
     Future<void> openThread(WidgetTester tester) async {
@@ -1083,9 +1090,72 @@ void main() {
       lessThanOrEqualTo(390),
     );
   }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
+  testWidgets('phone lifts the title only for a single animated chat avatar', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(412, 800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    const poster = 'https://relay.example/media/poster.png';
+    const animated =
+        '$poster#buzz-anim=https%3A%2F%2Frelay.example%2Fmedia%2Favatar.png';
+    final client = http_testing.MockClient(
+      (_) async => http.Response.bytes(_transparentPng, 200),
+    );
+    addTearDown(client.close);
+    for (final (personalChat, url, lift) in [
+      (true, poster, 0.0),
+      (false, animated, 0.0),
+      (true, animated, 6.0),
+    ]) {
+      await tester.pumpWidget(
+        _buildTestable(
+          personalChat: personalChat,
+          messages: const [],
+          members: [
+            ChannelMember(
+              pubkey: 'alice',
+              role: 'bot',
+              joinedAt: DateTime(2025),
+            ),
+          ],
+          users: {
+            'alice': UserProfile(
+              pubkey: 'alice',
+              displayName: 'Alice',
+              avatarUrl: url,
+            ),
+          },
+          knownAgentPubkeys: const {'alice'},
+          mediaClient: client,
+        ),
+      );
+      await tester.pumpAndSettle();
+      final portrait = find.byKey(const ValueKey('dm-header-avatar'));
+      final title = find.byKey(const ValueKey('channel-header-text-stack'));
+      final name = find.byKey(const ValueKey('channel-header-name'));
+      expect(
+        tester.getBottomLeft(portrait).dy - tester.getTopLeft(title).dy,
+        closeTo(lift, 0.01),
+      );
+      expect(
+        _conversationSheetTop(tester) - tester.getBottomLeft(title).dy,
+        closeTo(Grid.twelve + lift, 0.01),
+      );
+      expect(
+        tester.getCenter(name).dx,
+        closeTo(tester.getCenter(portrait).dx, 0.01),
+      );
+      await tester.pumpWidget(const SizedBox());
+    }
+  });
+
   testWidgets('Solo and channel headers show bounded roster portraits', (
     tester,
   ) async {
+    tester.view.physicalSize = const Size(412, 800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
     for (final personalChat in [true, false]) {
       for (final count in [1, 3, 7]) {
         final members = [
@@ -1099,6 +1169,7 @@ void main() {
         await tester.pumpWidget(
           _buildTestable(
             personalChat: personalChat,
+            channel: _testChannel.copyWith(name: 'Team'),
             messages: const [],
             members: members,
             users: {
@@ -1135,10 +1206,18 @@ void main() {
           find.byKey(const ValueKey('channel-header-member-count')),
           findsNothing,
         );
-        expect(
-          find.byKey(const ValueKey('channel-header-name')),
-          findsOneWidget,
-        );
+        final name = find.byKey(const ValueKey('channel-header-name'));
+        expect(name, findsOneWidget);
+        if (portraits.length > 1) {
+          final chevron = find.descendant(
+            of: find.byKey(const ValueKey('channel-header-text-stack')),
+            matching: find.byIcon(BuzzIcons.chevronDown),
+          );
+          final label = tester
+              .getRect(name)
+              .expandToInclude(tester.getRect(chevron));
+          expect(label.center.dx, closeTo(tester.getCenter(header).dx, 0.01));
+        }
         await tester.pumpWidget(const SizedBox());
       }
     }
@@ -5375,9 +5454,7 @@ void main() {
       );
       final title = find.byKey(const ValueKey('thread-app-bar-title'));
       final channelName = find.byKey(const ValueKey('thread-app-bar-channel'));
-      var slackHidSubtitle = false;
-      // The band where both lines only just fit.
-      for (var scale = 1.30; scale <= 1.46; scale += 0.01) {
+      for (final scale in [1.0, 1.3, 2.0]) {
         await tester.pumpWidget(
           _buildTestable(
             messages: [root],
@@ -5395,28 +5472,17 @@ void main() {
         );
         await tester.pumpAndSettle();
         expect(tester.takeException(), isNull);
-        final room = tester
-            .renderObject<RenderBox>(
-              find
-                  .ancestor(of: title, matching: find.byType(LayoutBuilder))
-                  .first,
-            )
-            .constraints
-            .maxHeight;
-        final context = tester.element(title);
-        final scaler = MediaQuery.textScalerOf(context);
-        double lineHeight(TextStyle? style) =>
-            scaler.scale(style!.fontSize!) * (style.height ?? 1.2);
-        final lines =
-            lineHeight(context.textTheme.titleSmall) +
-            lineHeight(context.textTheme.bodySmall);
-        if (channelName.evaluate().isNotEmpty) {
-          expect(lines + Grid.half, lessThanOrEqualTo(room));
-        } else if (lines <= room) {
-          slackHidSubtitle = true;
+        expect(channelName, scale == 1 ? findsOneWidget : findsNothing);
+        final avatar = tester.getRect(
+          find.byKey(const ValueKey('dm-header-avatar')),
+        );
+        expect(avatar.bottom, lessThanOrEqualTo(tester.getTopLeft(title).dy));
+        expect(avatar.center.dx, closeTo(200, 0.01));
+        expect(tester.getCenter(title).dx, closeTo(200, 0.01));
+        if (scale == 1) {
+          expect(tester.getCenter(channelName).dx, closeTo(200, 0.01));
         }
       }
-      expect(slackHidSubtitle, isTrue);
     });
 
     testWidgets('a tall linked thread reply is read when the jump leaves it '
@@ -12442,17 +12508,7 @@ void main() {
         );
         expect(
           tester.getTopLeft(stickySurface).dy,
-          closeTo(
-            frostedAppBarHeight(
-                  tester.element(stickyHeader),
-                  bottomHeight: Grid.xxs,
-                  titleContentHeight: tester
-                      .widget<FrostedAppBar>(find.byType(FrostedAppBar).first)
-                      .titleContentHeight,
-                ) +
-                Grid.twelve,
-            1,
-          ),
+          closeTo(_conversationSheetTop(tester) + Grid.twelve, 1),
         );
         expect(
           find.descendant(
@@ -22293,13 +22349,23 @@ void main() {
           tester.view.devicePixelRatio = 1;
           addTearDown(tester.view.reset);
           final channel = _testChannel.copyWith(
-            name: 'a-very-long-channel-name-that-must-truncate',
+            name: platform == TargetPlatform.android
+                ? 'release-readiness'
+                : 'a-very-long-channel-name-that-must-truncate',
           );
 
           await tester.pumpWidget(
             _buildTestable(
               messages: const [],
               channel: channel,
+              members: [
+                for (final key in ['alice', 'bob', 'chris', 'dana'])
+                  ChannelMember(
+                    pubkey: key,
+                    role: 'member',
+                    joinedAt: DateTime(2025),
+                  ),
+              ],
               home: Builder(
                 builder: (context) => Scaffold(
                   body: TextButton(
@@ -22349,30 +22415,59 @@ void main() {
             return;
           }
 
-          final title = tester.renderObject<RenderParagraph>(
-            find.byKey(const ValueKey('channel-header-name')),
+          final button = find.byKey(
+            const ValueKey('channel-header-settings-trigger'),
           );
-          // The inline portrait leaves room for a truncating title on narrow screens.
-          expect(title.size.width, greaterThan(40));
+          final avatar = find.byKey(const ValueKey('dm-header-avatar'));
+          final name = find.byKey(const ValueKey('channel-header-name'));
           expect(
-            title.size.width,
-            lessThanOrEqualTo((320 - 24) * 0.85 * 2 / 3),
+            find.descendant(
+              of: avatar,
+              matching: find.byType(DmHeaderPortrait),
+            ),
+            findsNWidgets(4),
           );
-          final titleDidExceedMaxLines = title.didExceedMaxLines;
-          final pill = tester.getRect(
-            find.byKey(const ValueKey('channel-header-settings-trigger')),
-          );
-          expect(pill.left - tester.getRect(find.byTooltip('Back')).right, 16);
-          expect(pill.center.dy, tester.getCenter(find.byTooltip('Back')).dy);
+          // At 412 the full label fits beside Back only by moving off center.
+          for (final width in [320.0, 412.0, 480.0]) {
+            tester.view.physicalSize = Size(width, 800);
+            await tester.pumpAndSettle();
+            final title = tester.renderObject<RenderParagraph>(name);
+            expect(tester.getCenter(avatar).dx, closeTo(width / 2, 0.01));
+            final chevron = find.descendant(
+              of: button,
+              matching: find.byIcon(BuzzIcons.chevronDown),
+            );
+            final label = tester
+                .getRect(name)
+                .expandToInclude(tester.getRect(chevron));
+            expect(label.center.dx, closeTo(width / 2, 0.01));
+            expect(
+              tester.getTopLeft(name).dy,
+              closeTo(tester.getBottomLeft(avatar).dy, 0.01),
+            );
+            expect(
+              _conversationSheetTop(tester) - tester.getBottomLeft(name).dy,
+              closeTo(Grid.twelve, 0.01),
+            );
+            expect(title.didExceedMaxLines, width < 480);
+            expect(title.overflow, TextOverflow.ellipsis);
+            expect(title.size.width, greaterThan(40));
+            expect(tester.getSemantics(button).label, channel.name);
+            expect(
+              tester.getRect(button).left,
+              greaterThanOrEqualTo(
+                tester.getRect(find.byTooltip('Back')).right,
+              ),
+            );
+          }
           debugDefaultTargetPlatformOverride = previousPlatform;
-          expect(titleDidExceedMaxLines, isTrue);
           expect(tester.takeException(), isNull);
         },
       );
     }
 
     for (final isDm in [false, true]) {
-      testWidgets('Android inline title fits large text dm=$isDm', (
+      testWidgets('Android stacked title fits large text dm=$isDm', (
         tester,
       ) async {
         tester.view.physicalSize = const Size(320, 700);
@@ -22419,14 +22514,14 @@ void main() {
         final title = tester.getRect(
           find.byKey(ValueKey('$prefix-header-text-stack')),
         );
+        final avatar = tester.getRect(
+          find.byKey(const ValueKey('dm-header-avatar')),
+        );
+        expect(avatar.bottom, closeTo(title.top, 0.01));
+        expect(avatar.center.dx, closeTo(160, 0.01));
         expect(
-          tester
-                  .getRect(
-                    find.byKey(ValueKey('$prefix-header-settings-trigger')),
-                  )
-                  .left -
-              tester.getRect(find.byTooltip('Back')).right,
-          16,
+          tester.getCenter(find.byKey(ValueKey('$prefix-header-name'))).dx,
+          closeTo(160, 0.01),
         );
         expect(
           title.left,

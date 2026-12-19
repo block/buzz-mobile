@@ -6,19 +6,32 @@ FrostedAppBar _threadAppBar(
   Channel? channel,
   String? currentPubkey,
 ) {
-  final channelDisplayName = channel == null
-      ? ''
-      : channel.isDm
-      ? ref.watch(
-          identityNameSourcesProvider.select(
-            (names) => resolveDmChannelDisplayLabel(
-              channel,
-              currentPubkey: currentPubkey,
-              names: names,
-            ),
-          ),
+  final phone = usesPhoneConversationHeader(context);
+  final header = phone && channel != null
+      ? watchConversationHeader(
+          ref,
+          channel,
+          currentPubkey,
+          ref.watch(knownAgentPubkeysProvider),
+          soloMembers: ref.watch(latestChannelMembersProvider(channel.id)),
+          personalChat: channel.isSolo,
         )
-      : channel.name;
+      : null;
+  final channelDisplayName =
+      header?.label ??
+      (channel == null
+          ? ''
+          : channel.isDm
+          ? ref.watch<String>(
+              identityNameSourcesProvider.select(
+                (names) => resolveDmChannelDisplayLabel(
+                  channel,
+                  currentPubkey: currentPubkey,
+                  names: names,
+                ),
+              ),
+            )
+          : channel.name);
   // A thread that is the selected page of a split view has no Back: it
   // would only empty the pane.
   final implyLeading = ConversationPaneScope.showsBackOf(context);
@@ -67,6 +80,7 @@ FrostedAppBar _threadAppBar(
     alwaysFrosted: true,
     nativeViewSuppressed: messageActionBackdropActive,
     nativeTitle: 'Thread',
+    nativeTitleAvatars: header?.avatars ?? const [],
     nativeSubtitle: channelDisplayName,
     onNativeTitlePressed: onTitlePressed,
     nativeTitleAccessibilityLabel: titleLabel,
@@ -86,16 +100,28 @@ FrostedAppBar _threadAppBar(
     // Back, matching the native iOS header. Back returns to wherever the
     // thread was opened from; the title is the way into the conversation.
     centerTitle: true,
-    title: ConstrainedBox(
-      constraints: BoxConstraints(
-        maxWidth: conversationTitleMaxWidth(MediaQuery.sizeOf(context).width),
-      ),
-      child: _ThreadHeaderTitle(
-        subtitle: channelDisplayName,
-        label: titleLabel,
-        onTap: onTitlePressed,
-      ),
-    ),
+    titleContentHeight: phone ? phoneThreadHeaderHeight : 0,
+    title: header != null && onTitlePressed != null
+        ? PhoneConversationHeader(
+            avatars: header.avatars,
+            label: 'Thread',
+            prefix: 'thread',
+            subtitle: channelDisplayName,
+            onTap: onTitlePressed,
+            semanticLabel: titleLabel ?? 'Thread',
+          )
+        : ConstrainedBox(
+            constraints: BoxConstraints(
+              maxWidth: conversationTitleMaxWidth(
+                MediaQuery.sizeOf(context).width,
+              ),
+            ),
+            child: _ThreadHeaderTitle(
+              subtitle: channelDisplayName,
+              label: titleLabel,
+              onTap: onTitlePressed,
+            ),
+          ),
   );
 }
 
@@ -192,6 +218,9 @@ class _ThreadHeaderTitle extends StatelessWidget {
 
 double _threadHeaderHeight(BuildContext context) => frostedAppBarHeight(
   context,
+  titleContentHeight: usesPhoneConversationHeader(context)
+      ? phoneThreadHeaderHeight
+      : 0,
   bottomHeight: conversationNavigationBottomPadding(context),
   alignWithStatusRegion: true,
 );
