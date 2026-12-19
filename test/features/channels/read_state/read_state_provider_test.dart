@@ -612,11 +612,8 @@ void main() {
       await flushMicrotasks();
     }
 
-    // Another account's record says nothing about this one's state.
-    session.retained['read-state:theirs'] = garbled('theirs', pubkey: 'b' * 64);
-    await reread();
-    expect(container.read(nipRsSettledProvider), isTrue);
-
+    // Neither a foreign record nor a non-protocol slot blocks recovery.
+    session.retained['read-state:theirs'] = garbled('b' * 32, pubkey: 'b' * 64);
     session.retained['read-state:peer'] = garbled('peer');
     await reread();
     expect(container.read(nipRsSettledProvider), isTrue);
@@ -625,13 +622,21 @@ void main() {
     await reread();
     expect(container.read(nipRsSettledProvider), isFalse);
 
-    expect(
-      notifier.markContextUnread(otherChannelId, channelId: otherChannelId),
-      isFalse,
-    );
+    bool markUnread() =>
+        notifier.markContextUnread(otherChannelId, channelId: otherChannelId);
+    expect(markUnread(), isFalse);
+    final beforeRetry = session.fetchCount;
     session.retained[key] = published;
     session.deliver(published);
+    final lifecycle =
+        container.read(appLifecycleProvider.notifier) as _FakeAppLifecycle;
+    lifecycle.resume();
     await flushMicrotasks();
+    expect(state().syncFailed, isTrue);
+    expect(session.fetchCount, beforeRetry);
+    await notifier.retrySync();
+    await flushMicrotasks();
+    expect(state().syncFailed, isFalse);
     expect(container.read(nipRsSettledProvider), isTrue);
 
     for (final tag in ['read-state', readStateUnreadTag]) {
@@ -649,6 +654,7 @@ void main() {
       if (interrupted) session._open.single(RelaySubscriptionStatus.retrying);
       session.deliver(NostrEvent.fromJson(event.toMap()));
       expect(container.read(nipRsSettledProvider), isFalse, reason: tag);
+      expect(state().syncFailed, isTrue);
       final before = session.fetchCount;
       session.deliver(published);
       await flushMicrotasks();
@@ -662,10 +668,7 @@ void main() {
       }
       expect(container.read(nipRsSettledProvider), isTrue);
     }
-    expect(
-      notifier.markContextUnread(otherChannelId, channelId: otherChannelId),
-      isTrue,
-    );
+    expect(markUnread(), isTrue);
   });
 
   test('a legacy channel catch-up ends only a force it covers', () async {
@@ -978,6 +981,11 @@ class _FakeRelaySession extends RelaySessionNotifier {
 }
 
 class _FakeAppLifecycle extends AppLifecycleNotifier {
+  void resume() {
+    state = AppLifecycleState.inactive;
+    state = AppLifecycleState.resumed;
+  }
+
   @override
   AppLifecycleState build() => AppLifecycleState.resumed;
 }

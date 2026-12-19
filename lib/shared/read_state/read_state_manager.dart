@@ -84,7 +84,7 @@ class ReadStateManager {
   // Whether the newest snapshot read succeeded. A publish that skips its own
   // snapshot clears [syncError] only on this evidence.
   bool _lastSnapshotSucceeded = false;
-  final _unreadable = <String>{};
+  bool _unreadable = false;
   // Activity needs EOSE and a new snapshot, even on the first subscription.
   // Ordinary override actions can still use a complete HTTP read.
   bool _liveReady = false;
@@ -280,7 +280,7 @@ class ReadStateManager {
   /// Whether the last full-state load succeeded, as override actions need.
   /// Deferred future groups leave it incomplete until they resolve.
   bool get _hasFullState =>
-      _unreadable.isEmpty &&
+      !_unreadable &&
       _lastSnapshotSucceeded &&
       _newestSettledSnapshot > _staleThrough &&
       _resolveDeferred();
@@ -458,10 +458,8 @@ class ReadStateManager {
       final decrypt = await _crypto.prefetch(events);
       if (_disposed || !_servesThisCommunity) return false;
       final newest = _settleSnapshot(read);
-      _mergeSnapshot(read, events, decrypt, newest);
-      if (newest) {
-        _dropAbsentPeerFollows(heads, _capacitySnapshot = events);
-      }
+      _mergeSnapshot(read, events, decrypt);
+      if (newest) _dropAbsentPeerFollows(heads, _capacitySnapshot = events);
       _followsLoaded = true;
       _applySeedBaseline();
       _retryRefusedReadingClears();
@@ -497,11 +495,20 @@ class ReadStateManager {
     }
   }
 
-  Set<String> _mergeEvents(
-    List<NostrEvent> events, {
-    ReadStateDecrypt? decrypt,
-  }) {
-    final bad = <String>{};
+  /// Records snapshot read [read]'s outcome unless a newer read already
+  /// settled. Returns whether it was recorded.
+  bool _settleSnapshot(int read, {Object? error}) {
+    if (read < _newestSettledSnapshot) return false;
+    final wasCurrent = snapshotRead;
+    _newestSettledSnapshot = read;
+    _lastSnapshotSucceeded = error == null;
+    // A queued flush may start its next read before publication notifies.
+    if (wasCurrent && !snapshotRead && !_disposed) onSnapshotChanged?.call();
+    return true;
+  }
+
+  bool _mergeEvents(List<NostrEvent> events, {ReadStateDecrypt? decrypt}) {
+    var bad = false;
     if (!_servesThisCommunity) return bad;
     decrypt ??= _crypto.decrypt;
     for (final event in events) {
@@ -519,8 +526,7 @@ class ReadStateManager {
         blobMemo: _crypto.memoBlob,
       );
       if (decoded == null) {
-        final slot = mine ? _recordSlot(event) : null;
-        if (slot != null) bad.add(slot);
+        if (mine && _isRecord(event)) bad = true;
         continue;
       }
       if (_isPlausibleCreatedAt(event.createdAt)) {
@@ -644,7 +650,10 @@ class ReadStateManager {
   void _handleIncomingEvent(NostrEvent event) {
     if (_disposed || !_servesThisCommunity) return;
     if (!isAuthenticReadStateEvent(event, viewer: pubkey)) return;
-    _mergeLive(event);
+    if (_mergeEvents([event])) {
+      _invalidateSnapshot(max(_staleThrough, _snapshotsStarted));
+      _unreadable = true;
+    }
     _persistLocalState();
     _onChanged();
     // A merged peer group can change this device's canonical primary.
@@ -785,10 +794,8 @@ class ReadStateManager {
           _snapshotError = null;
         }
         snapshot = events;
-        _mergeSnapshot(read, events, decrypt, newest);
-        if (newest) {
-          _dropAbsentPeerFollows(heads, _capacitySnapshot = events);
-        }
+        _mergeSnapshot(read, events, decrypt);
+        if (newest) _dropAbsentPeerFollows(heads, _capacitySnapshot = events);
         _followsLoaded = recovered = true;
         _applySeedBaseline();
         _retryRefusedReadingClears();

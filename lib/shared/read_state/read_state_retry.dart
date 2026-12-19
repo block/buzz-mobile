@@ -39,33 +39,21 @@ extension ReadStateRetry on ReadStateManager {
   bool get snapshotRead =>
       _liveReady &&
       _lastSnapshotSucceeded &&
-      _unreadable.isEmpty &&
+      !_unreadable &&
       _newestSettledSnapshot > _staleThrough;
 
   void _mergeSnapshot(
     int read,
     List<NostrEvent> events,
     ReadStateDecrypt decrypt,
-    bool newest,
   ) {
     final bad = _mergeEvents(events, decrypt: decrypt);
-    if (!newest || read <= _staleThrough) return;
-    _unreadable
-      ..clear()
-      ..addAll(bad);
-    if (bad.isNotEmpty) onSnapshotChanged?.call();
+    if (read != _newestSettledSnapshot || read <= _staleThrough) return;
+    _unreadable = bad;
+    if (bad) onSnapshotChanged?.call();
   }
 
-  void _mergeLive(NostrEvent event) {
-    final bad = _mergeEvents([event]);
-    if (bad.isNotEmpty) {
-      _invalidateSnapshot(max(_staleThrough, _snapshotsStarted));
-      _unreadable.addAll(bad);
-    } else if (_liveReady && _unreadable.contains(_recordSlot(event))) {
-      // Only a subsequent snapshot can clear the affected slots.
-      unawaited(_requestSync());
-    }
-  }
+  bool get syncFailed => syncError != null || _unreadable;
 
   void _awaitLiveReady() {
     final wasCurrent = snapshotRead;
@@ -85,11 +73,11 @@ extension ReadStateRetry on ReadStateManager {
     if (_disposed ||
         !_remoteEnabled ||
         !_initialized ||
-        (syncError == null && _unreadable.isEmpty) ||
+        !syncFailed ||
         !_isConnected()) {
       return;
     }
-    if (!_lastSnapshotSucceeded || _unreadable.isNotEmpty) {
+    if (!_lastSnapshotSucceeded || _unreadable) {
       _snapshotRetryTimer?.cancel();
       _snapshotRetryTimer = null;
       // A successful read hands any unpublished marks to publication.
@@ -108,18 +96,6 @@ extension ReadStateRetry on ReadStateManager {
     }
     _remoteUnsupported = true;
     _applySeedBaseline();
-  }
-
-  /// Records snapshot read [read]'s outcome, a success or [error], unless a
-  /// newer read already settled.
-  bool _settleSnapshot(int read, {Object? error}) {
-    if (read < _newestSettledSnapshot) return false;
-    final wasCurrent = snapshotRead;
-    _newestSettledSnapshot = read;
-    _lastSnapshotSucceeded = error == null;
-    // A queued flush may start its next read before publication notifies.
-    if (wasCurrent && !snapshotRead && !_disposed) onSnapshotChanged?.call();
-    return true;
   }
 
   void _scheduleSnapshotRetry() {
@@ -253,10 +229,10 @@ extension ReadStateRetry on ReadStateManager {
 
 // Legacy read positions may decode with older IDs. Only protocol slots
 // can block a transfer when decoding fails.
-String? _recordSlot(NostrEvent event) {
+bool _isRecord(NostrEvent event) {
   if (!hasValidReadStateTags(event) && !hasValidUnreadStateTags(event)) {
-    return null;
+    return false;
   }
   final d = event.tags.firstWhere((t) => t.isNotEmpty && t.first == 'd')[1];
-  return RegExp(r'^[^:]+:[0-9a-f]{32}$').hasMatch(d) ? d : null;
+  return RegExp(r'^[^:]+:[0-9a-f]{32}$').hasMatch(d);
 }
