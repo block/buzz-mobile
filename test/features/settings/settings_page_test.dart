@@ -713,16 +713,38 @@ void main() {
         );
         await tester.pumpAndSettle();
 
+        void expectGroupColors(String key) {
+          final group = find.byKey(ValueKey(key));
+          final material = find
+              .descendant(of: group, matching: find.byType(Material))
+              .first;
+          final dark = brightness == Brightness.dark;
+          expect(
+            Theme.of(tester.element(group)).scaffoldBackgroundColor,
+            dark
+                ? darkColorScheme.surfaceContainer
+                : lightColorScheme.surfaceContainerHighest,
+          );
+          expect(
+            tester.widget<Material>(material).color,
+            dark
+                ? darkColorScheme.surfaceContainerHigh
+                : lightColorScheme.surface,
+          );
+        }
+
         expect(
           tester.widget<AppListCard>(find.byType(AppListCard).first).key,
           const ValueKey('status-identity-options'),
         );
+        expectGroupColors('status-identity-options');
         await tester.tap(find.text('Profile').first);
         await tester.pumpAndSettle();
         expect(find.text('Edit profile'), findsNothing);
         expect(find.text('Display name'), findsOneWidget);
         expect(find.text('Profile description'), findsOneWidget);
         expect(find.text('Edit photo'), findsOneWidget);
+        expectGroupColors('edit-profile-options');
         final optionCard = find.descendant(
           of: find.byKey(const ValueKey('edit-profile-options')),
           matching: find.byType(Material),

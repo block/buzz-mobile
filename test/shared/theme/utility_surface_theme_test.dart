@@ -8,6 +8,30 @@ void main() {
     expect(Radii.card, Radii.container);
   });
 
+  test('dark utility pages and nested groups use the active surface scale', () {
+    for (final scheme in [
+      darkColorScheme,
+      darkColorScheme.copyWith(
+        surfaceContainer: const Color(0xFF152031),
+        surfaceContainerHigh: const Color(0xFF263348),
+      ),
+    ]) {
+      final base = AppTheme.dark(colorScheme: scheme);
+      final page = utilitySurfaceThemeData(base);
+      expect(page.scaffoldBackgroundColor, scheme.surfaceContainer);
+      expect(page.colorScheme.surface, scheme.surfaceContainer);
+      expect(
+        page.colorScheme.surfaceContainerHighest,
+        scheme.surfaceContainerHigh,
+      );
+      expect(page.cardTheme.color, scheme.surfaceContainerHigh);
+      expect(utilitySurfaceThemeData(page), same(page));
+      final sheet = utilitySheetThemeData(page);
+      expect(sheet.colorScheme, page.colorScheme);
+      expect(utilitySurfaceThemeData(sheet), same(sheet));
+    }
+  });
+
   test(
     'dark sheets use raised groups even when opened from a utility page',
     () {
