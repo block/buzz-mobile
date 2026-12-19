@@ -436,8 +436,13 @@ SendMessage _sender(Ref ref, {bool personal = false, bool timeline = true}) {
       session: ref.read(relaySessionProvider.notifier),
       nsec: config.nsec,
     ),
-    fetchMembers: (channelId) =>
-        ref.read(channelMembersProvider(channelId).future),
+    fetchMembers: (channelId) {
+      final roster = channelMembersProvider(channelId);
+      // A saved send runs with no page open: an unwatched roster can be
+      // disposed mid-load and a listened one retries, so read it once.
+      if (timeline || ref.exists(roster)) return ref.read(roster.future);
+      return readChannelMembersOnce(ref, channelId);
+    },
     readUserCache: () => ref.read(userCacheProvider),
     readKnownAgentPubkeys: () => readSendAgentPubkeys(ref),
     addLocalMessage: (channelId, event) {

@@ -29,6 +29,8 @@ import '../../shared/reminders/reminder_service.dart';
 import 'channel_management_provider.dart';
 import 'me/me_page.dart';
 import 'channels_provider.dart';
+import 'forward/forward_sheet.dart';
+import 'pending_local_messages_provider.dart';
 import 'compose_bar.dart';
 import '../../shared/emoji/emoji_picker.dart';
 import 'reaction_row.dart';
@@ -102,6 +104,10 @@ Future<void> showMessageActions({
   // A new message can rebuild the long-pressed row away while the sheet is
   // up, so reactions go through the page rather than the row.
   final pageContainer = ProviderScope.containerOf(context, listen: false);
+  // Read now: the row's ref is gone once the row unmounts under the sheet.
+  final forwardable = !pageContainer
+      .read(pendingLocalMessagesProvider(channelId))
+      .containsKey(message.id);
   final pickerContext = Navigator.of(context).context;
   final stillCurrent = captureReactionCommunity(pageContainer);
   unawaited(HapticFeedback.mediumImpact());
@@ -214,6 +220,25 @@ Future<void> showMessageActions({
                             // Copy to clipboard
                             final data = ClipboardData(text: message.content);
                             Clipboard.setData(data);
+                          },
+                        ),
+                        ListTile(
+                          leading: const AppListRowIcon(BuzzIcons.arrowRight),
+                          title: const Text('Forward'),
+                          // Not yet accepted by the relay, so there is
+                          // nothing to forward.
+                          enabled: forwardable,
+                          onTap: () {
+                            if (!_selectMessageAction(sheetContext)) return;
+                            unawaited(
+                              showForwardSheet(
+                                pickerContext,
+                                pageContainer,
+                                channelId: channelId,
+                                message: message,
+                                stillCurrent: stillCurrent,
+                              ),
+                            );
                           },
                         ),
                         ListTile(
