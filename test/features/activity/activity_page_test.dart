@@ -1,3 +1,7 @@
+import 'package:buzz/features/channels/me/me_messages_provider.dart';
+import 'package:buzz/features/channels/channel_messages_provider.dart';
+import 'package:buzz/shared/activity/solo_preview_invalidations.dart';
+import 'package:flutter_hooks/flutter_hooks.dart';
 import 'package:buzz/features/activity/inbox_local_state_provider.dart';
 import 'package:buzz/features/activity/inbox_unread_provider.dart';
 import 'package:buzz/shared/read_state/thread_follows_format.dart';
@@ -154,6 +158,8 @@ void main() {
   };
 
   Future<Widget> buildTestable({
+    Provider<List<Channel>>? manualChannels,
+    bool Function()? blockOpen,
     bool withPane = false,
     HomeFeedResponse? feed,
     ActivityNotifier Function()? activityNotifier,
@@ -221,12 +227,24 @@ void main() {
                 tabReselection: tabReselection,
                 // As a top-level tab, Activity gets the shared header.
                 showClose: !tab,
+                manualChannels: manualChannels,
                 attentionGroups: groups,
                 senderFilter: senderFilter,
                 sortOrder: sortOrder,
                 segmentControl: segments,
                 typeFilter: typeFilter,
-                leading: tab
+                leading: blockOpen != null
+                    ? HookBuilder(
+                        builder: (context) {
+                          usePinPopGuard(
+                            context,
+                            () => false,
+                            lostWhenCovered: blockOpen,
+                          );
+                          return const SizedBox();
+                        },
+                      )
+                    : tab
                     ? const SizedBox.square(
                         key: ValueKey('tab-leading'),
                         dimension: 44,
@@ -242,6 +260,213 @@ void main() {
                     : const [],
               ),
       ),
+    );
+  }
+
+  for (final local in [false, true]) {
+    testWidgets(
+      'Solo Activity preserves ${local ? "shared reply" : "personal chat"} scope',
+      (tester) async {
+        final chat = Channel(
+          id: 'solo',
+          name: 'Trip planning',
+          channelType: 'stream',
+          visibility: 'private',
+          description: '',
+          createdBy: local ? 'owner' : 'me_pk',
+          createdAt: DateTime(2025),
+          memberCount: 2,
+          isMember: true,
+          labels: const ['buzz.solo'],
+        );
+        final manual = Provider<List<Channel>>(
+          (ref) =>
+              ref
+                  .watch(readStateProvider)
+                  .locallyForcedChannelIds
+                  .contains(chat.id)
+              ? [chat]
+              : [],
+        );
+        final id = 'a' * 64;
+        final key = local ? msgContextKey(id) : chat.id;
+        final type = ValueNotifier(InboxFilter.drafts);
+        addTearDown(type.dispose);
+        var blocked = true;
+        await tester.pumpWidget(
+          await buildTestable(
+            channels: [chat],
+            manualChannels: manual,
+            forced: {key: chat.id},
+            typeFilter: type,
+            blockOpen: () => blocked,
+            knownAgentPubkeys: const {'agent_pk'},
+            feed: HomeFeedResponse(
+              mentions: [],
+              needsAction: [],
+              activity: [],
+              agentActivity: [],
+            ),
+            overrides: [
+              relayConfigProvider.overrideWithBuild(
+                (ref, notifier) => RelayConfig(
+                  baseUrl: 'https://example.org',
+                  nsec: nostr.Nip19.encode(
+                    prefix: nostr.Nip19Prefix.nsec,
+                    data: '1' * 64,
+                  ),
+                ),
+              ),
+              myPubkeyProvider.overrideWithValue('me_pk'),
+            ],
+          ),
+        );
+        await tester.pumpAndSettle();
+        final scope = ProviderScope.containerOf(
+          tester.element(find.byType(ActivityPage)),
+        );
+        final reads =
+            scope.read(readStateProvider.notifier) as _FakeReadStateNotifier;
+        expect(scope.exists(meMessagesProvider(chat.id)), isFalse);
+        expect(scope.exists(channelMessagesProvider(chat.id)), isFalse);
+        type.value = InboxFilter.all;
+        await tester.pumpAndSettle();
+        expect(find.text('Trip planning'), findsOneWidget);
+        expect(scope.exists(channelMembersProvider(chat.id)), isFalse);
+        expect(scope.exists(meMessagesProvider(chat.id)), isFalse);
+        expect(scope.exists(channelMessagesProvider(chat.id)), isFalse);
+        final activity =
+            scope.read(activityProvider.notifier) as _FakeActivityNotifier;
+        activity.replace(
+          HomeFeedResponse(
+            mentions: [
+              FeedItem(
+                id: id,
+                kind: 9,
+                pubkey: 'agent_pk',
+                content: 'Packing list ready',
+                createdAt: now,
+                channelId: chat.id,
+                channelName: chat.name,
+                tags: local
+                    ? const [
+                        ['e', threadIdRoot1, '', 'root'],
+                        ['e', threadIdParentDashReply, '', 'reply'],
+                      ]
+                    : const [],
+                category: 'mention',
+              ),
+            ],
+            activity: [],
+            agentActivity: [],
+            needsAction: [],
+          ),
+        );
+        await tester.pumpAndSettle();
+        final row = find.byKey(ValueKey('inbox-row-$id'));
+        expect(row, findsOneWidget);
+        expect(find.text('Unread'), findsOneWidget);
+        expect(find.text('Scout'), findsOneWidget);
+        expect(find.text('Trip planning'), findsOneWidget);
+        expect(find.textContaining('Packing list ready'), findsOneWidget);
+        expect(
+          find.descendant(of: row, matching: find.byType(AvatarImage)),
+          findsOneWidget,
+        );
+        expect(find.text('Marked unread'), findsNothing);
+        expect(find.byTooltip('Mark read'), findsNothing);
+        expect(scope.exists(channelMembersProvider(chat.id)), isFalse);
+        await tester.tap(row);
+        await tester.pumpAndSettle();
+        expect(scope.read(readStateProvider).isForcedUnread(key), isTrue);
+        expect(find.byType(ChannelDetailPage), findsNothing);
+        expect(find.text(voiceNoteHeldNotice), findsOneWidget);
+        ScaffoldMessenger.of(tester.element(row)).removeCurrentSnackBar();
+        await tester.pumpAndSettle();
+        blocked = false;
+        Future<void> swipe() async {
+          await tester.drag(row, const Offset(-600, 0));
+          await tester.pumpAndSettle();
+        }
+
+        await swipe();
+        expect(find.text('Today'), findsOneWidget);
+        expect(find.text('Unread'), findsNothing);
+        if (!local) {
+          reads.rejectMark = true;
+          await swipe();
+          expect(
+            find.textContaining('Couldn’t mark this conversation unread'),
+            findsOneWidget,
+          );
+          reads.rejectMark = false;
+        }
+        if (local) {
+          await tester.longPress(row);
+          await tester.pumpAndSettle();
+          reads.markContextUnread(chat.id, channelId: chat.id);
+          await tester.pumpAndSettle();
+          await tester.tap(find.text('Mark unread'));
+          await tester.pumpAndSettle();
+          expect(scope.read(readStateProvider).forcedUnreadContexts, {
+            chat.id: chat.id,
+            key: chat.id,
+          });
+          reads.clearForcedUnread(chat.id);
+          await tester.pumpAndSettle();
+        } else {
+          await swipe();
+        }
+        expect(scope.read(readStateProvider).forcedUnreadContexts, {
+          key: chat.id,
+        });
+        expect(reads.lastRoot, local ? threadIdRoot1 : null);
+        expect(reads.lastCatchUp, isFalse);
+        expect(row, findsOneWidget);
+        await tester.tap(row);
+        await tester.pumpAndSettle();
+        final page = tester.widget<ChannelDetailPage>(
+          find.byType(ChannelDetailPage),
+        );
+        expect(page.channel.id, chat.id);
+        expect(page.initialMessageId, id);
+        expect(
+          page.initialThreadRootId,
+          local ? threadIdParentDashReply : null,
+        );
+        await tester.pageBack();
+        await tester.pumpAndSettle();
+        // A stale Activity item must never supply text after a correction.
+        if (!local) {
+          type.value = InboxFilter.drafts;
+          await tester.pumpAndSettle();
+        }
+        scope.read(soloPreviewInvalidationsProvider.notifier).add([id]);
+        await tester.pumpAndSettle();
+        reads.markContextUnread(key, channelId: chat.id);
+        type.value = InboxFilter.all;
+        await tester.pumpAndSettle();
+        expect(row, findsNothing);
+        expect(find.textContaining('Packing list ready'), findsNothing);
+        expect(find.text(chat.name), findsOneWidget);
+        if (local) {
+          await tester.tap(find.text(chat.name));
+          await tester.pumpAndSettle();
+          final destination = tester.widget<ChannelDetailPage>(
+            find.byType(ChannelDetailPage),
+          );
+          expect(destination.initialMessageId, id);
+          expect(destination.initialThreadRootId, threadIdParentDashReply);
+          expect(scope.read(readStateProvider).isForcedUnread(key), isTrue);
+          await tester.pageBack();
+          await tester.pumpAndSettle();
+        }
+        reads.markContextUnread(msgContextKey('other'), channelId: chat.id);
+        await tester.pumpAndSettle();
+        await tester.drag(find.text(chat.name), const Offset(-600, 0));
+        await tester.pumpAndSettle();
+        expect(scope.read(readStateProvider).forcedUnreadContexts, isEmpty);
+      },
     );
   }
 
@@ -2646,6 +2871,44 @@ class _RecordingUserCacheNotifier extends _FakeUserCacheNotifier {
 }
 
 class _FakeReadStateNotifier extends ReadStateNotifier {
+  bool rejectMark = false;
+  String? lastRoot;
+  bool? lastCatchUp;
+  @override
+  bool markContextUnread(
+    String contextId, {
+    required String channelId,
+    String? threadRootId,
+    bool channelCatchUp = false,
+  }) {
+    if (rejectMark) return false;
+    lastRoot = threadRootId;
+    lastCatchUp = channelCatchUp;
+    state = ReadStateState(
+      isReady: true,
+      pubkey: state.pubkey,
+      contexts: state.contexts,
+      version: state.version + 1,
+      forcedUnreadContexts: {
+        ...state.forcedUnreadContexts,
+        contextId: channelId,
+      },
+    );
+    return true;
+  }
+
+  @override
+  bool clearForcedUnread(String contextId) {
+    state = ReadStateState(
+      isReady: true,
+      pubkey: state.pubkey,
+      contexts: state.contexts,
+      version: state.version + 1,
+      forcedUnreadContexts: {...state.forcedUnreadContexts}..remove(contextId),
+    );
+    return true;
+  }
+
   final Map<String, int> _contexts;
   final Map<String, String> forced;
   _FakeReadStateNotifier(this._contexts, this.forced);

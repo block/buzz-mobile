@@ -19,6 +19,7 @@ class _InboxRow extends HookConsumerWidget {
   final String? currentPubkey;
   final bool chronological;
   final bool isDone;
+  final bool cachedIdentity;
   final bool? selected;
   final VoidCallback onTap;
   final VoidCallback onMarkRead;
@@ -32,6 +33,7 @@ class _InboxRow extends HookConsumerWidget {
     required this.currentPubkey,
     required this.chronological,
     required this.isDone,
+    required this.cachedIdentity,
     required this.selected,
     required this.onTap,
     required this.onMarkRead,
@@ -69,7 +71,15 @@ class _InboxRow extends HookConsumerWidget {
     // Rows compare names within their own channel, like the channel itself.
     final channelId = channel?.id ?? item.item.channelId;
     final Map<String, String> contextualLabels;
-    if (channelId == null) {
+    if (cachedIdentity) {
+      final names = ref
+          .watch(identityNameSourcesProvider)
+          .scope(relevantPubkeys);
+      contextualLabels = identityLabels(names, {
+        senderPubkey,
+        ...mentionPubkeys,
+      }, linkedPubkeys);
+    } else if (channelId == null) {
       // No channel: the row's own identities are the comparison context.
       final names = watchIdentityNames(ref, relevantPubkeys);
       requestLinkedProfiles(ref, linkedPubkeys);
@@ -92,7 +102,7 @@ class _InboxRow extends HookConsumerWidget {
         if (profiles[pubkey]?.displayName?.trim().isNotEmpty == true)
           pubkey: profiles[pubkey]!.displayName!.trim(),
     };
-    final knownAgentPubkeys = channel == null
+    final knownAgentPubkeys = cachedIdentity || channel == null
         ? ref.watch(knownAgentPubkeysProvider)
         : ref.watch(agentMentionPubkeysProvider(channel!.id));
     final isAgent =
