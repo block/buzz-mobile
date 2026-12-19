@@ -19,7 +19,6 @@ import '../relay_provider.dart';
 import '../relay_session.dart' show relaySessionProvider;
 import '../relay_session_types.dart' show SessionStatus;
 import 'activity_api.dart';
-import 'activity_backoff.dart';
 import 'activity_client.dart';
 import 'activity_store.dart';
 
@@ -146,7 +145,7 @@ class BuzzV1ActivityNotifier extends Notifier<ActivityState?> {
           http: RelayHttpQueryClient(
             // A request waiting on sign-in when the app leaves isn't sent.
             client: ref.read(hostedHttpClientFactoryProvider)(
-              canSend: () => !store.paused && retained(),
+              canSend: () => store.canSend && retained(),
               canPost: () =>
                   identical(binding._store, store) && binding.canTransfer,
             ),
@@ -169,10 +168,6 @@ class BuzzV1ActivityNotifier extends Notifier<ActivityState?> {
     );
     _binding = binding;
     ref.onDispose(binding.dispose);
-    ref.listen(nipRsSettledProvider, (_, ready) {
-      if (ready) binding.pump();
-    });
-
     if (!ref.read(appForegroundProvider)) binding.backgrounded();
     bool connectedNow() =>
         ref.read(relaySessionProvider).status == SessionStatus.connected;
@@ -201,7 +196,6 @@ class BuzzV1ActivityNotifier extends Notifier<ActivityState?> {
       (was, connected) {
         if (!connected || was == true) return;
         connections++;
-        binding.pump();
         hadConnected ? binding.reconnected() : binding.connected();
         hadConnected = true;
       },
@@ -304,6 +298,7 @@ class _ActivityBinding {
       _absent = true;
       return null;
     }
+    if (_store != null) return _store;
     final ({ActivityStore store, BuzzV1Client client}) opened;
     try {
       opened = connect();
@@ -320,104 +315,52 @@ class _ActivityBinding {
     _store = store;
     _client = client;
     store.addListener(() {
-      if (identical(_store, store)) onState(store.state);
+      if (!_hidden) onState(store.state);
     });
     onState(store.state);
     return store;
   }();
 
-  // The binding is scoped to the member and community. Rediscovery can
-  // replace the list and its client without discarding a pending transfer.
-  _Transfer? _pending;
+  bool _hidden = false;
   bool _fresh = false;
   bool _posting = false;
-  Timer? _retry;
-
-  bool get canTransfer => sending && _fresh && settled();
+  bool get canTransfer => sending && _fresh && _store!.canSend && settled();
 
   void listRead() {
     _fresh = true;
-    pump();
+    if (_hidden) onState(_store!.state);
+    _hidden = false;
   }
 
-  void refused() {
+  void refused(int status) {
+    _hidden = true;
     _fresh = false;
-    final store = _store;
-    _store = null;
-    _opening = null;
-    _client?.close();
-    _client = null;
-    store?.clear();
-    store?.dispose();
     onState(null);
-    // Recheck once. Even if still advertised, wait for the next trigger
-    // before repeating the refused read.
-    if (sending) unawaited(_open());
-  }
-
-  Future<List<IntentOutcome>> transfer(List<ReadIntent> intents) {
-    if (_pending != null) {
-      throw StateError('An unread transfer is already pending');
+    if (status == 404 || status == 410) {
+      _opening = null;
+      if (sending) unawaited(_open());
     }
-    final batch = _pending = _Transfer(intents);
-    pump();
-    return batch.done.future;
   }
 
-  void pump() {
-    final batch = _pending;
-    final client = _client;
-    if (batch == null ||
-        client == null ||
-        _posting ||
-        _retry != null ||
-        !canTransfer) {
-      return;
-    }
-    _posting = true;
-    unawaited(_send(client, batch));
-  }
-
-  Future<void> _send(BuzzV1Client client, _Transfer batch) async {
-    final positions = [
-      for (var i = 0; i < batch.answers.length; i++)
-        if (batch.answers[i] == IntentOutcome.unknown) i,
-    ];
-    Object? failure;
-    try {
-      final result = await client.readState([
-        for (final i in positions) batch.intents[i],
-      ]);
-      for (final (index, position) in positions.indexed) {
-        batch.answers[position] = result.outcomes[index];
+  /// The caller persists the plan and decides when to retry unknown outcomes.
+  Future<List<IntentOutcome>> transfer(List<ReadIntent> intents) async {
+    if (!_posting && canTransfer) {
+      _posting = true;
+      try {
+        final result = await _client!.readState(intents);
+        if (!_closed && result.outcomes.contains(IntentOutcome.applied)) {
+          unawaited(sync());
+        }
+        return result.outcomes;
+      } on BuzzV1Exception catch (error) {
+        if (!_closed) _store!.requestFailed(error);
+      } on Object catch (error) {
+        debugPrint('Activity transfer failed: ${error.runtimeType}');
+      } finally {
+        _posting = false;
       }
-    } on Object catch (error) {
-      failure = error;
-      debugPrint('buzz_v1 unread transfer failed: $error');
-    } finally {
-      _posting = false;
     }
-    if (_closed) return;
-    if (!batch.answers.contains(IntentOutcome.unknown)) {
-      _pending = null;
-      batch.finish();
-      if (batch.answers.contains(IntentOutcome.applied)) unawaited(sync());
-      return;
-    }
-    if (failure != null && !isTransientActivityFailure(failure)) {
-      if (identical(client, _client)) {
-        refused();
-      } else {
-        pump();
-      }
-      return;
-    }
-    // A relay may explicitly return retryable unknown in a 200. There is
-    // no retry limit: only unresolved operands are sent again.
-    _retry = Timer(activityRetryDelay(++batch.failures, random, failure), () {
-      _retry = null;
-      pump();
-    });
+    return List.filled(intents.length, IntentOutcome.unknown);
   }
 
   /// The first read, unless the app started in the background: then the
@@ -430,7 +373,7 @@ class _ActivityBinding {
   /// discovery answers, and the store checks before each request.
   Future<void> sync() async {
     if (_closed || _absent || _background) return;
-    final store = _store ?? await _open();
+    final store = await _open();
     if (_closed || _background) return;
     await store?.sync();
   }
@@ -521,19 +464,5 @@ class _ActivityBinding {
     _rediscover?.cancel();
     _store?.dispose();
     _client?.close();
-    _retry?.cancel();
-    _pending?.finish();
   }
-}
-
-class _Transfer {
-  _Transfer(List<ReadIntent> batch)
-    : intents = List.of(batch),
-      answers = List.filled(batch.length, IntentOutcome.unknown);
-  final List<ReadIntent> intents;
-  final List<IntentOutcome> answers;
-  final done = Completer<List<IntentOutcome>>();
-  int failures = 0;
-
-  void finish() => done.complete(List.of(answers));
 }

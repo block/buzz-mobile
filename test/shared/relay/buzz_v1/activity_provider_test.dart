@@ -130,6 +130,7 @@ void main() {
       ..listen(appLifecycleProvider, (_, _) {})
       ..listen(relaySessionProvider, (_, _) {})
       ..listen(buzzV1ActivityProvider, (_, _) {});
+    container.read(_settledProvider);
     return container;
   }
 
@@ -148,89 +149,63 @@ void main() {
     },
   );
 
-  for (final leave in [false, true]) {
-    test('held transfer after v1 disappears and returns (leave: $leave)', () {
-      fakeAsync((async) {
-        final container = start();
-        async.flushMicrotasks();
-        final activity = container.read(buzzV1ActivityProvider.notifier);
-        List<IntentOutcome>? result;
-        activity
-            .transferUnreads([const ReadIntent.carryUnread('general')])
-            .then((v) => result = v);
-        advertised = false;
-        relay.queued.add(http.Response('', 404));
-        activity.syncActivity();
-        async.flushMicrotasks();
-        expect(container.read(buzzV1ActivityProvider), isNull);
-        expect(saved, isEmpty);
-        expect(result, isNull);
-        if (leave) {
-          config.switchTo('https://other.example.org', nsec: other.nsec);
-          async.flushMicrotasks();
-          expect(result, [IntentOutcome.unknown]);
-        }
-        advertised = true;
-        settled.set(true);
-        session.set(SessionStatus.reconnecting);
-        session.set(SessionStatus.connected);
-        async.elapse(const Duration(seconds: 12));
-        if (!leave) {
-          expect(result, [IntentOutcome.applied]);
-          expect(relay.requests.take(4).map((r) => r.method), [
-            'GET',
-            'GET',
-            'GET',
-            'POST',
-          ]);
-        }
-        expect(relay.intents, hasLength(leave ? 0 : 1));
-      });
-    });
-  }
-
-  test('only unresolved transfers retry after four retryable answers', () {
-    fakeAsync((async) {
-      final container = start();
+  const one = [ReadIntent.carryUnread('general')];
+  test('refusal hides the list until a fresh delta even during discovery', () {
+    fakeAsync((a) {
+      final c = start();
       settled.set(true);
-      async.flushMicrotasks();
-      for (var i = 0; i < 4; i++) {
-        relay.queued.add(
-          http.Response(
-            jsonEncode({
-              'outcomes': [
-                if (i == 0) {'status': 'applied'},
-                {'status': 'unknown', 'retryable': true},
-              ],
-            }),
-            200,
-            headers: {'content-type': 'application/json'},
-          ),
-        );
-      }
-      const a = ReadIntent.carryUnread('one');
-      const b = ReadIntent.carryUnread('two');
-      List<IntentOutcome>? result;
-      container
-          .read(buzzV1ActivityProvider.notifier)
-          .transferUnreads([a, b])
-          .then((v) => result = v);
-      async.flushMicrotasks();
-      expect(result, isNull);
-      async.elapse(const Duration(seconds: 16));
-      expect(result, [IntentOutcome.applied, IntentOutcome.applied]);
-      expect(
-        [
-          for (final r in relay.requests)
-            if (r.method == 'POST') jsonDecode(r.body)['intents'],
-        ],
-        [
-          [a.toWire(), b.toWire()],
-          for (var i = 0; i < 4; i++) [b.toWire()],
-        ],
-      );
+      a.flushMicrotasks();
+      final reader = c.read(buzzV1ActivityProvider.notifier);
+      relay.queued.add(http.Response('bad', 200));
+      reader.transferUnreads(one);
+      a.flushMicrotasks();
+      expect(c.read(buzzV1ActivityProvider), isNotNull);
+      holdDiscovery = Completer();
+      relay.queued.add(http.Response('', 404));
+      reader.syncActivity();
+      a.flushMicrotasks();
+      expect(saved, isNotEmpty);
+      expect(c.read(buzzV1ActivityProvider), isNull);
+      session.set(SessionStatus.reconnecting);
+      session.set(SessionStatus.connected);
+      holdDiscovery!.complete();
+      a.elapse(const Duration(seconds: 11));
+      expect(c.read(buzzV1ActivityProvider)?.status, ActivityStatus.ready);
+      expect(relay.requests.last.url.queryParameters, contains('since'));
     });
   });
+
+  for (final post in [true, false]) {
+    test(
+      'share Retry-After across reads and transfers (POST first: $post)',
+      () {
+        fakeAsync((a) {
+          final c = start();
+          settled.set(true);
+          a.flushMicrotasks();
+          final reader = c.read(buzzV1ActivityProvider.notifier);
+          relay.queued.add(
+            http.Response('', 429, headers: {'retry-after': '30'}),
+          );
+          if (post) {
+            reader.transferUnreads(one);
+          } else {
+            reader.syncActivity();
+          }
+          a.flushMicrotasks();
+          final before = relay.requests.length;
+          reader.syncActivity();
+          reader.transferUnreads(one);
+          a.elapse(const Duration(seconds: 29));
+          expect(relay.requests, hasLength(before));
+          a.elapse(const Duration(seconds: 1));
+          reader.transferUnreads(one);
+          a.flushMicrotasks();
+          expect(relay.intents, hasLength(1));
+        });
+      },
+    );
+  }
 
   for (final timeout in [false, true]) {
     test('recheck transfer after sign-in (expired: $timeout)', () {
@@ -258,7 +233,8 @@ void main() {
         async.flushMicrotasks();
         expect(relay.intents, isEmpty);
         settled.set(true);
-        async.elapse(const Duration(seconds: 3));
+        activity.transferUnreads(one);
+        async.flushMicrotasks();
         expect(relay.intents, hasLength(1));
       });
     });
@@ -520,7 +496,7 @@ void main() {
     config.switchTo('https://relay.example.org', nsec: other.nsec);
     container.read(buzzV1ActivityProvider);
     await pumpEventQueue();
-    expect(container.read(buzzV1ActivityProvider)!.rows, isEmpty);
+    expect(container.read(buzzV1ActivityProvider), isNull);
     expect(
       saved[activityStorageKey(other.public, 'https://relay.example.org')],
       isNull,

@@ -636,11 +636,24 @@ void main() {
           ['t', tag],
         ],
       );
+      final interrupted = tag == readStateUnreadTag;
+      if (interrupted) session._open.single(RelaySubscriptionStatus.retrying);
       session.deliver(NostrEvent.fromJson(event.toMap()));
       expect(container.read(nipRsSettledProvider), isFalse, reason: tag);
-      await reread();
+      session.deliver(published);
+      await notifier.retrySync();
+      await flushMicrotasks();
+      expect(container.read(nipRsSettledProvider), !interrupted);
+      if (interrupted) {
+        session._open.single(RelaySubscriptionStatus.ready);
+        await flushMicrotasks();
+      }
       expect(container.read(nipRsSettledProvider), isTrue);
     }
+    expect(
+      notifier.markContextUnread(otherChannelId, channelId: otherChannelId),
+      isTrue,
+    );
   });
 
   test('a legacy channel catch-up ends only a force it covers', () async {

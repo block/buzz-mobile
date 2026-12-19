@@ -5,9 +5,9 @@ import 'dart:math' as math;
 import 'package:clock/clock.dart';
 import 'package:flutter/foundation.dart';
 
+import '../../hosted/builderlab_account.dart' show AccountFailure;
 import '../../hosted/hosted_relay_auth.dart' show HostedRequestExpired;
 import 'activity_api.dart';
-import 'activity_backoff.dart';
 import 'activity_client.dart';
 import 'activity_storage.dart';
 
@@ -42,6 +42,11 @@ const _maxSinceRows = 1000;
 /// The first-page fill stops after this many pages; a list this long is
 /// still useful, and `since` keeps what it holds current.
 const activityFillPages = 20;
+const _backoffBase = Duration(seconds: 1);
+const _backoffMax = Duration(minutes: 5);
+
+/// The longest `Retry-After` honoured, so a huge one can't overflow a timer.
+const _retryAfterMax = Duration(hours: 1);
 const _markerSaveInterval = Duration(days: 1);
 
 /// How long a fill stopped part way may be resumed; an older one starts
@@ -222,8 +227,8 @@ class _Paused implements Exception {
 class ActivityStore extends ChangeNotifier {
   ActivityStore({
     required ActivityRead read,
-    this.onRefused,
     this.onRead,
+    this.onRefused,
     required ActivityStorage storage,
     math.Random? random,
   }) : _read = read,
@@ -232,9 +237,40 @@ class ActivityStore extends ChangeNotifier {
     loaded = _load();
   }
 
-  /// Only a network answer can release transfers, never a saved marker.
   final VoidCallback? onRead;
-  final VoidCallback? onRefused;
+  final void Function(int)? onRefused;
+  DateTime? _blockedUntil;
+  bool get canSend =>
+      !paused &&
+      (_blockedUntil == null || !clock.now().isBefore(_blockedUntil!));
+
+  /// A relay wait applies to both routes, including requests awaiting auth.
+  void requestFailed(BuzzV1Exception error) {
+    if (error.status == 401 ||
+        error.status == 403 ||
+        error.status == 404 ||
+        error.status == 410) {
+      _epoch++;
+      _again = false;
+      _resume = null;
+      _retryTimer?.cancel();
+      onRefused?.call(error.status);
+    } else if (_transient(error) && error.retryAfter != null) {
+      final until = clock.now().add(
+        Duration(
+          milliseconds: math.min(
+            error.retryAfter!.inMilliseconds,
+            _retryAfterMax.inMilliseconds,
+          ),
+        ),
+      );
+      if (_blockedUntil == null || until.isAfter(_blockedUntil!)) {
+        _blockedUntil = until;
+      }
+      _armRetry();
+    }
+  }
+
   final ActivityRead _read;
   final ActivityStorage _storage;
   final math.Random _random;
@@ -397,7 +433,7 @@ class ActivityStore extends ChangeNotifier {
   /// paused is dropped unsent ([HostedRequestExpired]), and counts as paused
   /// too.
   Future<ActivityPage> _request({String? since, String? before}) async {
-    if (_paused) throw const _Paused();
+    if (!canSend) throw const _Paused();
     try {
       if (before == null) _readsStarted++;
       return await _readPage(since, before);
@@ -492,10 +528,36 @@ class ActivityStore extends ChangeNotifier {
 
   /// Exponential backoff with jitter, or the relay's `Retry-After` when
   /// that is longer.
-  Duration _retryDelay(Object error) =>
-      activityRetryDelay(_failures, _random, error);
+  Duration _retryDelay(Object error) {
+    final exponent = math.min(_failures - 1, 20);
+    final backoff = math.min(
+      _backoffMax.inMilliseconds,
+      _backoffBase.inMilliseconds * (1 << exponent),
+    );
+    final jittered = (backoff * (0.5 + _random.nextDouble() / 2)).round();
+    final asked = error is BuzzV1Exception
+        ? math.min(
+            error.retryAfter?.inMilliseconds ?? 0,
+            _retryAfterMax.inMilliseconds,
+          )
+        : 0;
+    return Duration(milliseconds: math.max(asked, jittered));
+  }
 
-  static bool _transient(Object error) => isTransientActivityFailure(error);
+  /// A failure that may clear by itself: the network, a timeout (including
+  /// 408), the relay busy (429) or failing (5xx), or sign-in that couldn't
+  /// reach its server. Any other refusal, an account signed out or denied,
+  /// or a malformed answer won't, so it waits for the next start, resume,
+  /// reconnect or join instead.
+  static bool _transient(Object error) => switch (error) {
+    BuzzV1Exception(:final status) =>
+      status == 408 || status == 429 || status >= 500,
+    AccountFailure.unavailable => true,
+    AccountFailure() || FormatException() => false,
+    // A request not asked for while paused: the fill resumes after it.
+    _Paused() => true,
+    _ => true,
+  };
 
   void _failed(Object error) {
     final known = _list.rows.isNotEmpty || _list.marker != null;
@@ -517,8 +579,14 @@ class ActivityStore extends ChangeNotifier {
   /// Reads again once [_retryAt] passes. While paused the wait is kept but
   /// no timer runs: [unpause] arms it for what is left.
   void _armRetry() {
-    final retryAt = _retryAt;
-    if (_paused || retryAt == null) return;
+    var retryAt = _retryAt;
+    if (!canSend &&
+        _blockedUntil != null &&
+        (retryAt == null || _blockedUntil!.isAfter(retryAt))) {
+      retryAt = _blockedUntil;
+    }
+    if (paused || retryAt == null) return;
+    _retryTimer?.cancel();
     _retryTimer = Timer(retryAt.difference(clock.now()), () {
       _retryAt = null;
       unawaited(sync());
@@ -539,6 +607,7 @@ class ActivityStore extends ChangeNotifier {
       _retryAt = null;
       _status = ActivityStatus.ready;
       if (changed || _markerDue) _persist(changes);
+      if (changed || before != _status) _state = null;
       onRead?.call();
       return changed || before != _status;
     } on Object catch (error) {
@@ -550,9 +619,7 @@ class ActivityStore extends ChangeNotifier {
       }
       debugPrint('buzz_v1 activity read failed: $error');
       _failed(error);
-      if (error case BuzzV1Exception(status: 401 || 403 || 404 || 410)) {
-        onRefused?.call();
-      }
+      if (error is BuzzV1Exception) requestFailed(error);
       _again = false;
       return before != _status;
     }
@@ -580,7 +647,7 @@ class ActivityStore extends ChangeNotifier {
   Future<void> sync() {
     final retryAt = _retryAt;
     final waiting = retryAt != null && clock.now().isBefore(retryAt);
-    if (_closed || _paused || waiting) return Future.value();
+    if (!canSend || waiting) return Future.value();
     if (_reading case final reading?) {
       _again = true;
       return reading;
