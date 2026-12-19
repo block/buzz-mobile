@@ -18,10 +18,10 @@ import 'package:flutter/material.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/rendering.dart';
-import 'package:flutter/physics.dart';
 import 'package:flutter_hooks/flutter_hooks.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:gpt_markdown/gpt_markdown.dart';
+import 'package:gpt_markdown/plusparse/scanner.dart' show isHeading;
 import 'package:buzz/shared/theme/buzz_icons.dart';
 import 'package:open_filex/open_filex.dart';
 import 'package:path_provider/path_provider.dart';
@@ -262,19 +262,17 @@ class MessageContent extends HookConsumerWidget {
       mentionNames,
       signedMentionPubkeys,
     );
-    Widget body(String source, {bool details = false, bool last = true}) =>
-        HookConsumer(
-          builder: (context, ref, _) => _body(
-            context,
-            ref,
-            source,
-            signedMentionPubkeys,
-            resolvedMentionNames,
-            mentionBindings,
-            details: details,
-            last: last,
-          ),
-        );
+    Widget body(String source, {bool details = false}) => HookConsumer(
+      builder: (context, ref, _) => _body(
+        context,
+        ref,
+        source,
+        signedMentionPubkeys,
+        resolvedMentionNames,
+        mentionBindings,
+        details: details,
+      ),
+    );
     final id = detailsId;
     if (id != null && bubble && isDetailsMessage(tags)) {
       return ConstrainedBox(
@@ -302,9 +300,7 @@ class MessageContent extends HookConsumerWidget {
                 id: id,
                 content: content,
                 initiallyOpen: openDetails,
-                style: baseStyle ?? chatBodyTextStyle,
-                builder: (source, {required last}) =>
-                    body(source, details: true, last: last),
+                builder: (text) => body(text, details: true),
               ),
             ),
           ),
@@ -322,9 +318,7 @@ class MessageContent extends HookConsumerWidget {
     Map<String, String> resolvedMentionNames,
     Map<String, Set<String>> mentionBindings, {
     bool details = false,
-    bool last = true,
   }) {
-    final edited = this.edited && last;
     final markdownTheme = GptMarkdownTheme.of(context);
     final resolvedChatColors = ChatColors.of(context);
     // The fallback palette is newly allocated; keep the nested theme stable so

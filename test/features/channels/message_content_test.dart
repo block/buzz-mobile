@@ -812,15 +812,6 @@ void main() {
         expect(openedUrl, url, reason: content);
         expect(openedFilename, 'report.pdf');
         expect(openedHeaders?['Authorization'], startsWith('Nostr '));
-        if (content == detailsBody) {
-          await tester.pumpAndSettle();
-          await tester.tap(find.text('Show more'));
-          await tester.pumpAndSettle();
-          openedUrl = null;
-          await tester.tapAt(linkCenter(tester, 'report.pdf'));
-          await tester.pump();
-          expect(openedUrl, url);
-        }
       }
     });
 

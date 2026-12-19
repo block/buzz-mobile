@@ -4,13 +4,31 @@ bool isDetailsMessage(List<List<String>> tags) => tags.any(
   (tag) => tag.length >= 2 && tag.first == 'audience' && tag[1] == 'details',
 );
 
-const _briefLines = 4;
-final _detailsSpring = SpringDescription.withDampingRatio(
-  mass: 1,
-  stiffness: 380,
-  ratio: .8,
-);
-final _leadingHeading = RegExp(r'^#{1,6}[ \t]+[^\n]+\n\s*');
+// Decided: show the heading and whole opening paragraph, as on desktop.
+// The send tool already limits that brief to 50 words.
+// The splitter looks ahead from every blank line. Bound that work even
+// for messages with thousands of empty lines between a caption and a photo.
+String? _detailsBrief(String content) {
+  final source = content.trim();
+  final lines = LineSplitter.split(source);
+  var blanks = 0;
+  for (final line in lines) {
+    blanks = line.trim().isEmpty ? blanks + 1 : 0;
+    if (blanks > 64) return null;
+  }
+  if (!MarkdownDefinitions.collect(source).isEmpty) return null;
+  final first = lines.firstOrNull;
+  if (first == null) return null;
+  final heading = isHeading(first) != null;
+  final body = heading ? source.substring(first.length) : source;
+  final blocks = splitStreamSegments(body);
+  if (blocks.length < 2) return null;
+  if (blocks.first.startsWith('<!--') &&
+      Plusparse.parse(blocks.first).children.isEmpty) {
+    return null;
+  }
+  return heading ? '$first\n\n${blocks.first}' : blocks.first;
+}
 
 class _DetailsBody extends HookWidget {
   const _DetailsBody({
@@ -19,7 +37,6 @@ class _DetailsBody extends HookWidget {
     required this.ink,
     required this.content,
     required this.initiallyOpen,
-    required this.style,
     required this.builder,
   });
 
@@ -27,11 +44,11 @@ class _DetailsBody extends HookWidget {
   final Color ink;
   final String content;
   final bool initiallyOpen;
-  final TextStyle style;
-  final Widget Function(String, {required bool last}) builder;
+  final Widget Function(String) builder;
 
   @override
   Widget build(BuildContext context) {
+    final brief = useMemoized(() => _detailsBrief(content), [content]);
     final storage = PageStorage.maybeOf(context);
     final key = ('message-details', id);
     final choice = useState<bool?>(
@@ -40,324 +57,71 @@ class _DetailsBody extends HookWidget {
     final opened = useRef(initiallyOpen);
     opened.value |= initiallyOpen;
     final expanded = choice.value ?? opened.value;
-    final clippedLabel = useState<String?>(null);
-    // Use Markdown's block boundaries so blank lines inside code, lists and
-    // math stay in the same block. A heading sits above the four-line limit.
-    final parts = useMemoized(() {
-      final source = content.trim();
-      // Reference links and footnotes have document scope. Keep their
-      // definitions and uses in the same Markdown parser.
-      if (!MarkdownDefinitions.collect(source).isEmpty) {
-        return (
-          heading: null as String?,
-          opening: source,
-          peek: null as String?,
-          tail: '',
-        );
-      }
-      final heading = _leadingHeading.firstMatch(source);
-      final blocks = splitStreamSegments(source.substring(heading?.end ?? 0));
-      // Leave a trailing gallery intact and defer loading it until opened.
-      final next = blocks.elementAtOrNull(1);
-      final peek = next != null && !next.trimLeft().startsWith('![')
-          ? next
-          : null;
-      return (
-        heading: heading?.group(0)?.trimRight(),
-        opening: blocks.firstOrNull ?? '',
-        peek: peek,
-        tail: blocks.skip(peek == null ? 1 : 2).join('\n\n'),
-      );
-    }, [content]);
-    final more = parts.peek != null || parts.tail.isNotEmpty;
-    final painter = TextPainter(
-      text: TextSpan(text: 'M', style: style),
-      textScaler: MediaQuery.textScalerOf(context),
-      textDirection: Directionality.of(context),
-    );
-    final line = painter.preferredLineHeight;
-    final gap = blockGap(context, GptMarkdownConfig(style: style));
-    painter.dispose();
-    void report(String? value) {
-      if (context.mounted && clippedLabel.value != value) {
-        clippedLabel.value = value;
-      }
-    }
 
-    final reduced = reduceMotionOf(context);
-    // An unbounded controller lets both ends of the spring settle naturally.
-    final vsync = useSingleTickerProvider();
-    final spring = useMemoized(
-      () => AnimationController.unbounded(vsync: vsync),
-    );
-    useEffect(() => spring.dispose, [spring]);
-    // Start at the saved position, including when the sender profile resolves
-    // after the first frame. Only a tap should start motion.
-    useEffect(() {
-      if (reduced || !spring.isAnimating) spring.value = expanded ? 1 : 0;
-      return null;
-    }, [expanded, reduced]);
-
+    final duration = reduceMotionOf(context)
+        ? Duration.zero
+        : const Duration(milliseconds: 200);
     void toggle() {
-      final next = !expanded;
-      if (!reduced) {
-        spring.animateWith(
-          SpringSimulation(
-            _detailsSpring,
-            spring.value,
-            next ? 1 : 0,
-            spring.velocity,
-            snapToEnd: true,
-          ),
-        );
-      }
-      choice.value = next;
-      storage?.writeState(context, next, identifier: key);
+      choice.value = !expanded;
+      storage?.writeState(context, !expanded, identifier: key);
     }
 
-    // Keep the opening and the next real Markdown block mounted at the same
-    // width. Only the mask moves. Later blocks can stay lazy while folded.
-    final heading = parts.heading == null
-        ? null
-        : builder(parts.heading!, last: false);
-    final clipped = !expanded && clippedLabel.value != null;
-    final opening = ExcludeFocus(
-      excluding: clipped,
-      child: Semantics(
-        label: clipped ? clippedLabel.value : null,
-        child: ExcludeSemantics(
-          excluding: clipped,
-          child: builder(parts.opening, last: !more),
-        ),
-      ),
+    final current = SizedBox(
+      width: brief == null ? null : double.infinity,
+      child: builder(expanded || brief == null ? content : brief),
     );
-    final peek = parts.peek == null
-        ? null
-        : builder(parts.peek!, last: parts.tail.isEmpty);
-    final tail = parts.tail.isEmpty ? null : builder(parts.tail, last: true);
-    return AnimatedBuilder(
-      animation: spring,
-      builder: (context, _) {
-        final progress = spring.value;
-        final edgeOpacity = peek != null ? progress.clamp(0.0, 1.0) : 1.0;
-        return Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            if (heading != null)
-              Padding(
-                padding: EdgeInsets.only(bottom: gap),
-                child: heading,
-              ),
-            ShaderMask(
-              key: const ValueKey('details-fade'),
-              blendMode: BlendMode.dstIn,
-              shaderCallback: (rect) => LinearGradient(
-                begin: Alignment.topCenter,
-                end: Alignment.bottomCenter,
-                stops: [1 - line / math.max(line, rect.height), 1],
-                colors: [
-                  Colors.black,
-                  Colors.black.withValues(alpha: edgeOpacity),
-                ],
-              ).createShader(rect),
-              child: ClipRect(
-                key: const ValueKey('message-text-bubble-0'),
-                child: _DetailsHeight(
-                  progress: progress,
-                  line: line,
-                  gap: gap,
-                  report: report,
-                  source: parts.opening,
-                  previewLine: peek != null,
-                  children: [
-                    opening,
-                    if (peek != null)
-                      ExcludeFocus(
-                        excluding: !expanded,
-                        child: ExcludeSemantics(
-                          excluding: !expanded,
-                          child: IgnorePointer(
-                            ignoring: !expanded,
-                            child: peek,
-                          ),
-                        ),
-                      ),
-                    if (tail != null && (expanded || spring.isAnimating))
-                      ExcludeFocus(
-                        excluding: !expanded,
-                        child: ExcludeSemantics(
-                          excluding: !expanded,
-                          child: tail,
-                        ),
-                      ),
-                  ],
-                ),
-              ),
-            ),
-            if (more || clippedLabel.value != null)
-              MergeSemantics(
-                child: Semantics(
-                  expanded: expanded,
-                  child: SizedBox(
-                    width: double.infinity,
-                    child: TextButton(
-                      style: TextButton.styleFrom(
-                        foregroundColor: ink,
-                        alignment: Alignment.bottomCenter,
-                        padding: const EdgeInsets.only(
-                          bottom: Grid.xs - messageBubbleVerticalInset,
-                        ),
-                      ),
-                      onPressed: toggle,
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Flexible(
-                            child: Text(expanded ? 'Show less' : 'Show more'),
-                          ),
-                          const SizedBox(width: Grid.half),
-                          Transform.rotate(
-                            key: const ValueKey('details-expand-arrow'),
-                            angle: math.pi * spring.value,
-                            child: const Icon(
-                              BuzzIcons.chevronDown,
-                              size: Grid.xs,
-                            ),
-                          ),
-                        ],
-                      ),
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        if (duration == Duration.zero)
+          KeyedSubtree(
+            key: const ValueKey('message-text-bubble-0'),
+            child: current,
+          )
+        else
+          AnimatedSize(
+            key: const ValueKey('message-text-bubble-0'),
+            alignment: Alignment.topLeft,
+            duration: duration,
+            curve: Curves.easeOut,
+            child: current,
+          ),
+        if (brief != null)
+          MergeSemantics(
+            child: Semantics(
+              expanded: expanded,
+              child: SizedBox(
+                width: double.infinity,
+                child: TextButton(
+                  style: TextButton.styleFrom(
+                    foregroundColor: ink,
+                    alignment: Alignment.bottomCenter,
+                    padding: const EdgeInsets.only(
+                      bottom: Grid.xs - messageBubbleVerticalInset,
                     ),
+                  ),
+                  onPressed: toggle,
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Flexible(
+                        child: Text(expanded ? 'Show less' : 'Show more'),
+                      ),
+                      const SizedBox(width: Grid.half),
+                      AnimatedRotation(
+                        key: const ValueKey('details-expand-arrow'),
+                        turns: expanded ? .5 : 0,
+                        duration: duration,
+                        child: const Icon(BuzzIcons.chevronDown, size: Grid.xs),
+                      ),
+                    ],
                   ),
                 ),
               ),
-          ],
-        );
-      },
+            ),
+          ),
+      ],
     );
-  }
-}
-
-// The blocks always lay out at full size. The parent ClipRect sees only
-// the spring's visible height, including overshoot in either direction.
-class _DetailsHeight extends MultiChildRenderObjectWidget {
-  const _DetailsHeight({
-    required this.progress,
-    required this.line,
-    required this.gap,
-    required this.report,
-    required this.source,
-    required this.previewLine,
-    required super.children,
-  });
-  final double progress;
-  final double line;
-  final double gap;
-  final ValueChanged<String?> report;
-  final String source;
-  final bool previewLine;
-
-  @override
-  _RenderDetailsHeight createRenderObject(BuildContext context) =>
-      _RenderDetailsHeight(this, Directionality.of(context));
-
-  @override
-  void updateRenderObject(
-    BuildContext context,
-    _RenderDetailsHeight renderObject,
-  ) {
-    renderObject
-      ..textDirection = Directionality.of(context)
-      ..configuration = this;
-  }
-}
-
-class _RenderDetailsHeight extends RenderFlex {
-  _RenderDetailsHeight(this._configuration, TextDirection direction)
-    : super(
-        direction: Axis.vertical,
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.start,
-        textDirection: direction,
-        spacing: _configuration.gap,
-      );
-
-  _DetailsHeight _configuration;
-  set configuration(_DetailsHeight value) {
-    spacing = value.gap;
-    if (value.source != _configuration.source ||
-        value.previewLine != _configuration.previewLine ||
-        value.progress != _configuration.progress ||
-        value.line != _configuration.line) {
-      markNeedsLayout();
-    }
-    _configuration = value;
-  }
-
-  RenderBox? _lastOpening;
-  Size? _lastSize;
-  double? _lastLine;
-  String? _lastSource;
-
-  // A clipped paragraph normally contributes its entire semantics label.
-  // Read the actual line boundaries, including wrapping at the current scale.
-  String _visibleLabel(double limit) {
-    final labels = <String>[];
-    void visit(RenderObject node) {
-      if (node is RenderParagraph) {
-        final top = node.localToGlobal(Offset.zero, ancestor: this).dy;
-        if (top >= limit) return;
-        final text = node.text.toPlainText(includeSemanticsLabels: false);
-        if (top + node.size.height <= limit + 1) {
-          labels.add(text);
-        } else {
-          final y = limit - top - 1;
-          final end = math.max(
-            node.getPositionForOffset(Offset(0, y)).offset,
-            node.getPositionForOffset(Offset(node.size.width, y)).offset,
-          );
-          if (end > 0) {
-            labels.add(text.substring(0, math.min(end, text.length)));
-          }
-        }
-        return;
-      }
-      node.visitChildren(visit);
-    }
-
-    visit(firstChild!);
-    return labels.join('\n').trimRight();
-  }
-
-  @override
-  void performLayout() {
-    super.performLayout();
-    final line = _configuration.line;
-    final limit = line * _briefLines;
-    final first = firstChild!.size.height;
-    final exceeds = first > limit + 1;
-    if (_lastOpening != firstChild ||
-        _lastSize != firstChild!.size ||
-        _lastLine != line ||
-        _lastSource != _configuration.source) {
-      _lastOpening = firstChild;
-      _lastSize = firstChild!.size;
-      _lastLine = line;
-      _lastSource = _configuration.source;
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (attached && firstChild != null) {
-          _configuration.report(exceeds ? _visibleLabel(limit) : null);
-        }
-      });
-    }
-    if (childCount == 1 && !exceeds) return;
-    // Never skip the middle of a long opening paragraph to show the next
-    // block. Fade the line that physically follows the fourth instead.
-    final brief = exceeds ? limit : first;
-    final closed = _configuration.previewLine
-        ? math.min(size.height, brief + (exceeds ? 0 : spacing) + line)
-        : brief;
-    final visible = closed + (size.height - closed) * _configuration.progress;
-    size = constraints.constrain(Size(size.width, math.max(0, visible)));
   }
 }
