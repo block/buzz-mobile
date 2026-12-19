@@ -70,7 +70,6 @@ void main() {
       await settle(storage);
       final requests = <String?>[];
       ActivityStore reader(ActivityStorage db) => ActivityStore(
-        write: (_) => throw StateError('unexpected write'),
         storage: db,
         read: ({since, before}) async {
           requests.add(since);

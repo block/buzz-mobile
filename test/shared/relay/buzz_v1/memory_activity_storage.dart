@@ -1,8 +1,7 @@
 import 'package:buzz/shared/relay/buzz_v1/activity_store.dart';
 
 /// A saved list kept in memory, loaded as soon as asked, for tests that
-/// don't exercise the file itself. A clear still runs once closed, as the
-/// file's does.
+/// don't exercise the file itself.
 class MemoryActivityStorage implements ActivityStorage {
   MemoryActivityStorage([this.saved]);
 
@@ -25,7 +24,9 @@ class MemoryActivityStorage implements ActivityStorage {
   }
 
   @override
-  void clear() => saved = null;
+  void clear() {
+    if (!closed) saved = null;
+  }
 
   @override
   void close() => closed = true;

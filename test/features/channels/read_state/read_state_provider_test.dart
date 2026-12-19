@@ -30,13 +30,14 @@ void main() {
   late ProviderContainer container;
   late _FakeRelayConfig config;
   late _FakeRelaySession session;
+  late nostr.Keys viewer;
 
   Future<ReadStateNotifier> pumpNotifier({
     bool refuseLive = false,
     bool readyOnSubscribe = true,
     Map<String, Object> Function(String pubkey)? stored,
   }) async {
-    final keys = nostr.Keys.generate();
+    final keys = viewer = nostr.Keys.generate();
     SharedPreferences.setMockInitialValues(stored?.call(keys.public) ?? {});
     final prefs = await SharedPreferences.getInstance();
     final nsec = keys.nsec;
@@ -623,6 +624,23 @@ void main() {
     session.retained.remove('read-state:peer');
     await reread();
     expect(container.read(nipRsSettledProvider), isTrue);
+
+    for (final tag in ['read-state', readStateUnreadTag]) {
+      final event = nostr.Event.from(
+        kind: 30078,
+        secretKey: viewer.secret,
+        content: 'not a ciphertext',
+        createdAt: now + 1,
+        tags: [
+          ['d', '$tag:${'a' * 32}'],
+          ['t', tag],
+        ],
+      );
+      session.deliver(NostrEvent.fromJson(event.toMap()));
+      expect(container.read(nipRsSettledProvider), isFalse, reason: tag);
+      await reread();
+      expect(container.read(nipRsSettledProvider), isTrue);
+    }
   });
 
   test('a legacy channel catch-up ends only a force it covers', () async {
@@ -812,6 +830,7 @@ class _FakeRelaySession extends RelaySessionNotifier {
   void Function(String)? closeLive;
   int fetchCount = 0;
   int subscribeCount = 0;
+  late void Function(NostrEvent) deliver;
   int liveSubscriptions = 0;
 
   final List<void Function(RelaySubscriptionStatus)> _open = [];
@@ -900,6 +919,7 @@ class _FakeRelaySession extends RelaySessionNotifier {
       throw StateError('subscription cap');
     }
     final unsubscribe = await subscribe(filter, onEvent, onClosed: onClosed);
+    deliver = onEvent;
     _open.add(onStatusChanged);
     if (readyOnSubscribe) onStatusChanged(RelaySubscriptionStatus.ready);
     closeLive = (reason) {

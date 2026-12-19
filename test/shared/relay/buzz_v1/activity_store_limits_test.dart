@@ -27,7 +27,6 @@ void main() {
         final delta = request == 'since';
         final store = ActivityStore(
           storage: storage,
-          write: (_) => throw StateError('Unexpected read-state write'),
           read: ({since, before}) async {
             if ((since != null && !delta) ||
                 (before != null && request == 'before reset')) {

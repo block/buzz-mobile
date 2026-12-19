@@ -643,7 +643,10 @@ class ReadStateManager {
   void _handleIncomingEvent(NostrEvent event) {
     if (_disposed || !_servesThisCommunity) return;
     if (!isAuthenticReadStateEvent(event, viewer: pubkey)) return;
-    _mergeEvents([event]);
+    // A snapshot already in flight may predate this unreadable update.
+    if (!_mergeEvents([event])) {
+      _invalidateSnapshot(_snapshotsStarted);
+    }
     _persistLocalState();
     _onChanged();
     // A merged peer group can change this device's canonical primary.

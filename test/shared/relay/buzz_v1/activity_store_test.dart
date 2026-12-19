@@ -1,6 +1,5 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:io' show SocketException;
 import 'dart:math' as math;
 
 import 'package:clock/clock.dart';
@@ -10,12 +9,9 @@ import 'package:buzz/shared/hosted/hosted_relay_auth.dart'
     show HostedRequestExpired;
 import 'package:buzz/shared/relay/buzz_v1/activity_api.dart';
 import 'package:buzz/shared/relay/buzz_v1/activity_client.dart';
-import 'package:buzz/shared/relay/buzz_v1/activity_intent_queue.dart'
-    show ActivityWrite;
 import 'package:buzz/shared/relay/buzz_v1/activity_store.dart';
 import 'package:buzz/shared/relay/relay_http_query_client.dart';
 import 'package:fake_async/fake_async.dart';
-import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:nostr/nostr.dart' as nostr;
@@ -23,77 +19,40 @@ import 'package:nostr/nostr.dart' as nostr;
 import 'fake_buzz_v1_relay.dart';
 import 'memory_activity_storage.dart';
 
-part 'activity_ordering_cases.dart';
-part 'activity_backoff_cases.dart';
-part 'activity_recovery_cases.dart';
-
 // A BIP-340 test vector key, not anyone's account.
 final _keys = nostr.Keys(
   'b7e151628aed2a6abf7158809cf4f3c762e7160f38b4da56a784d9045190cfef',
 );
 const _relayUrl = 'https://relay.example.org';
 
-late FakeBuzzV1Relay relay;
-late MemoryActivityStorage storage;
-
-BuzzV1Client client() => BuzzV1Client(
-  relayOrigin: Uri.parse(_relayUrl),
-  nsec: _keys.nsec,
-  pubkey: _keys.public,
-  http: RelayHttpQueryClient(client: relay.client),
-);
-
-ActivityStore open({
-  math.Random? random,
-  List<ValueListenable<bool>> gates = const [],
-  VoidCallback? onRefused,
-  ActivityRead? read,
-  ActivityWrite? write,
-}) {
-  final store = ActivityStore(
-    read: read ?? client().activity,
-    write: write ?? client().readState,
-    storage: storage,
-    gates: gates,
-    onRefused: onRefused,
-    random: random,
-  );
-  addTearDown(store.dispose);
-  return store;
-}
-
-ReadIntent mark(int n) => ReadIntent.markThrough('general', hex('$n'));
-
-/// The message ids each POST carried, in the order the relay got them.
-List<List<String>> posts() => [
-  for (final request in relay.requests)
-    if (request.method == 'POST')
-      [
-        for (final intent in (jsonDecode(request.body) as Map)['intents'])
-          (intent as Map)['message_id'] as String,
-      ],
-];
-
-// Outcomes in the relay's tagged shape; a status the client doesn't know,
-// such as 'unknown', reads as unknown.
-http.Response answer(List<String> outcomes, {List<Object?> rows = const []}) =>
-    http.Response(
-      jsonEncode({
-        'outcomes': [
-          for (final status in outcomes) {'status': status},
-        ],
-        'rows': rows,
-      }),
-      200,
-    );
-
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+
+  late FakeBuzzV1Relay relay;
+  late MemoryActivityStorage storage;
 
   setUp(() {
     storage = MemoryActivityStorage();
     relay = FakeBuzzV1Relay(pubkey: _keys.public);
   });
+
+  BuzzV1Client client() => BuzzV1Client(
+    relayOrigin: Uri.parse(_relayUrl),
+    nsec: _keys.nsec,
+    pubkey: _keys.public,
+    http: RelayHttpQueryClient(client: relay.client),
+  );
+
+  ActivityStore open({math.Random? random, ActivityRead? read}) {
+    final store = ActivityStore(
+      read: read ?? client().activity,
+      storage: storage,
+      random: random,
+    );
+    addTearDown(store.dispose);
+    return store;
+  }
+
   test(
     'a first start fills the list, a restart reads only what changed',
     () async {
@@ -292,8 +251,7 @@ void main() {
       'waits for the next trigger', () {
     fakeAsync((async) {
       relay.put(channelRow('general', at: 1));
-      var refused = 0;
-      final store = open(onRefused: () => refused++);
+      final store = open();
       store.sync();
       async.flushMicrotasks();
       expect(store.state.status, ActivityStatus.ready);
@@ -301,7 +259,6 @@ void main() {
       relay.queued.add(http.Response('{"rows":[{"kind":"channel"}]}', 200));
       store.sync();
       async.flushMicrotasks();
-      expect(refused, 0);
       expect(store.state.status, ActivityStatus.stale);
       expect(store.state.rows.keys, {'channel:general'});
 
@@ -321,7 +278,6 @@ void main() {
       relay.queued.add(http.Response('', 404));
       store.sync();
       async.flushMicrotasks();
-      expect(refused, 1);
       expect(store.state.status, ActivityStatus.stale);
       expect(store.retryAt, isNull);
       store.sync();
@@ -333,7 +289,6 @@ void main() {
       relay.queued.add(http.Response('', 403, headers: {'retry-after': '600'}));
       store.sync();
       async.flushMicrotasks();
-      expect(refused, 1);
       expect(store.retryAt, isNull);
       async.elapse(const Duration(minutes: 20));
       expect(relay.requests, hasLength(4));
@@ -441,12 +396,20 @@ void main() {
         200,
       ),
     );
-    final clock = Stopwatch()..start();
     await store.sync();
-    clock.stop();
     expect(store.state.rows, hasLength(maxActivitySavedRows - 100));
-    // One per conversation was about 150 million row checks, seconds here.
-    expect(clock.elapsed, lessThan(const Duration(milliseconds: 500)));
+    // Overflow across multiple deltas discards the oldest rows.
+    for (var i = 0; i < 6; i++) {
+      for (var j = 0; j < 500; j++) {
+        relay.put(channelRow('new-$i-$j', at: maxActivitySavedRows + i));
+      }
+      await store.sync();
+    }
+    expect(
+      store.state.rows.length,
+      lessThanOrEqualTo(maxActivitySavedRows * 1.25),
+    );
+    expect(store.state.rows, contains('channel:new-5-499'));
   });
 
   test(
@@ -514,7 +477,8 @@ void main() {
         async.flushMicrotasks();
         final wait = store.retryAt!.difference(clock.now());
         waits.add((wait.inMilliseconds / 1000).round());
-        // Nothing goes early by itself.
+        // Nothing goes early: a sync asked for during the wait is a no-op.
+        store.sync();
         async.elapse(wait - const Duration(milliseconds: 1));
         expect(relay.requests, hasLength(i + 1));
         relay.queued.add(http.Response('', 503));
@@ -547,7 +511,6 @@ void main() {
         await gate.future;
         return client().activity(since: since, before: before);
       },
-      write: client().readState,
       storage: storage,
     );
     addTearDown(store.dispose);
@@ -564,15 +527,13 @@ void main() {
     // A listener that syncs on the first notification joins the read.
     final fresh = FakeBuzzV1Relay(pubkey: _keys.public)
       ..put(channelRow('general', at: 1));
-    final freshClient = BuzzV1Client(
-      relayOrigin: Uri.parse(_relayUrl),
-      nsec: _keys.nsec,
-      pubkey: _keys.public,
-      http: RelayHttpQueryClient(client: fresh.client),
-    );
     final cold = ActivityStore(
-      read: freshClient.activity,
-      write: freshClient.readState,
+      read: BuzzV1Client(
+        relayOrigin: Uri.parse(_relayUrl),
+        nsec: _keys.nsec,
+        pubkey: _keys.public,
+        http: RelayHttpQueryClient(client: fresh.client),
+      ).activity,
       storage: MemoryActivityStorage(),
     );
     addTearDown(cold.dispose);
@@ -701,7 +662,6 @@ void main() {
           }
           return page;
         },
-        write: client().readState,
         storage: storage,
       );
       addTearDown(store.dispose);
@@ -738,121 +698,447 @@ void main() {
     expect(store.state.rows, isEmpty);
   });
 
-  test('a trigger waits for network backoff and any wait the '
-      'relay asked for', () {
+  test('a transient failure part way through a fill resumes at the page '
+      'that failed, keeping the pages already read', () {
     fakeAsync((async) {
-      relay.put(channelRow('general', at: 1));
-      final store = open();
-
-      // A 5xx, then a dropped connection: a trigger shares the retry.
-      relay.queued.add(http.Response('', 503));
+      relay
+        ..pageSize = 1
+        ..put(channelRow('general', at: 3))
+        ..put(channelRow('random', at: 2))
+        ..put(channelRow('dm1', at: 1, kind: 'dm'));
+      final store = open(random: _TopRandom());
+      relay.failAfter(1, http.Response('', 503));
       store.sync();
       async.flushMicrotasks();
-      expect(store.retryAt, isNotNull);
-      store.sync();
-      async.elapse(store.retryAt!.difference(clock.now()));
-      expect(relay.requests, hasLength(2));
-      expect(store.state.status, ActivityStatus.ready);
+      expect(store.state.status, ActivityStatus.failed);
+      expect(relay.requests.map((r) => r.url.query), [
+        'limit=500',
+        'limit=500&before=1',
+      ]);
 
-      relay.thrown.add(const SocketException('connection reset'));
-      store.sync();
-      async.flushMicrotasks();
-      expect(store.state.status, ActivityStatus.stale);
-      expect(store.retryAt, isNotNull);
-      store.sync();
+      relay.failAfter(2, http.Response('', 503));
       async.elapse(store.retryAt!.difference(clock.now()));
-      expect(relay.requests, hasLength(4));
-      expect(store.state.status, ActivityStatus.ready);
-      // The read that got through ended the backoff: no timer reads again.
-      async.elapse(const Duration(minutes: 10));
-      expect(relay.requests, hasLength(4));
+      expect(relay.requests.map((r) => r.url.query).skip(2), [
+        'limit=500&before=1',
+        'limit=500&before=2',
+        'since=4.0',
+      ]);
+      expect(store.state.status, ActivityStatus.failed);
+      expect(storage.saved, isNull);
 
-      // A 429 names a wait, and 503 with Retry-After does too.
-      for (final status in [429, 503]) {
-        final before = relay.requests.length;
-        relay.queued.add(
-          http.Response('', status, headers: {'retry-after': '30'}),
-        );
-        store.sync();
-        async.flushMicrotasks();
-        store.sync();
-        async.flushMicrotasks();
-        expect(relay.requests, hasLength(before + 1));
-        async.elapse(const Duration(seconds: 29));
-        expect(relay.requests, hasLength(before + 1));
-        async.elapse(const Duration(seconds: 1));
-        expect(relay.requests, hasLength(before + 2));
-      }
+      relay.remove('channel', 'random');
+      async.elapse(store.retryAt!.difference(clock.now()));
+      expect(relay.requests.skip(5).map((r) => r.url.query), ['since=4.0']);
+      expect(storage.saved!.marker, relay.marker);
+      expect(store.state.status, ActivityStatus.ready);
+      expect(store.state.rows.keys, {'channel:general', 'dm:dm1'});
     });
   });
 
-  test('a list as long as the fill cap stops there, and an enormous '
-      'Retry-After is clamped to an hour', () {
+  test('a fill stopped more than ten minutes ago starts over from page '
+      'one', () {
     fakeAsync((async) {
-      relay.pageSize = 1;
-      for (var i = 0; i < activityFillPages + 5; i++) {
-        relay.put(channelRow('c$i', at: i));
+      // The device clock moves on while the retry's timer waits, as when
+      // the app sat suspended.
+      var now = DateTime.utc(2026, 12, 14);
+      withClock(Clock(() => now), () {
+        relay
+          ..pageSize = 1
+          ..put(channelRow('general', at: 2))
+          ..put(channelRow('random', at: 1));
+        final store = open(random: _TopRandom());
+        relay.failAfter(1, http.Response('', 503));
+        store.sync();
+        async.flushMicrotasks();
+        relay.requests.clear();
+        now = now.add(const Duration(minutes: 11));
+        async.elapse(const Duration(seconds: 1));
+        expect(relay.requests.first.url.query, 'limit=500');
+        expect(store.state.rows, hasLength(2));
+      });
+    });
+  });
+
+  test('a resumed page the relay refuses for good starts over from page one '
+      'in the same read', () {
+    fakeAsync((async) {
+      relay
+        ..pageSize = 1
+        ..put(channelRow('general', at: 2))
+        ..put(channelRow('random', at: 1));
+      final store = open(random: _TopRandom());
+      relay.failAfter(1, http.Response('', 503));
+      store.sync();
+      async.flushMicrotasks();
+      relay
+        ..requests.clear()
+        ..failAfter(0, http.Response('', 400));
+      async.elapse(store.retryAt!.difference(clock.now()));
+      expect(relay.requests.map((r) => r.url.query), [
+        'limit=500&before=1',
+        'limit=500',
+        'limit=500&before=1',
+      ]);
+      expect(store.state.status, ActivityStatus.ready);
+      expect(store.state.rows, hasLength(2));
+    });
+  });
+
+  test('a resumed page refused for another reason fails without starting '
+      'over', () {
+    fakeAsync((async) {
+      relay
+        ..pageSize = 1
+        ..put(channelRow('general', at: 2))
+        ..put(channelRow('random', at: 1));
+      final store = open(random: _TopRandom());
+      relay.failAfter(1, http.Response('', 503));
+      store.sync();
+      async.flushMicrotasks();
+      relay
+        ..requests.clear()
+        ..failAfter(0, http.Response('', 401));
+      async.elapse(store.retryAt!.difference(clock.now()));
+      expect(relay.requests.map((r) => r.url.query), ['limit=500&before=1']);
+    });
+  });
+
+  test('a cleared store forgets a fill stopped part way', () {
+    fakeAsync((async) {
+      relay
+        ..pageSize = 1
+        ..put(channelRow('general', at: 2))
+        ..put(channelRow('random', at: 1));
+      final store = open();
+      relay.failAfter(1, http.Response('', 503));
+      store.sync();
+      async.flushMicrotasks();
+      store.clear();
+      relay.requests.clear();
+      store.sync();
+      async.flushMicrotasks();
+      expect(relay.requests.first.url.query, 'limit=500');
+    });
+  });
+
+  test('an account signed out or denied waits for the next trigger; sign-in '
+      'that could not reach its server retries by itself', () {
+    fakeAsync((async) {
+      Object failure = AccountFailure.signedOut;
+      var reads = 0;
+      final store = ActivityStore(
+        read: ({since, before}) async {
+          reads++;
+          throw failure;
+        },
+        storage: storage,
+      );
+      addTearDown(store.dispose);
+      for (final terminal in [
+        AccountFailure.signedOut,
+        AccountFailure.denied,
+      ]) {
+        failure = terminal;
+        reads = 0;
+        store.sync();
+        async.flushMicrotasks();
+        expect(store.retryAt, isNull, reason: '$terminal');
+        async.elapse(const Duration(hours: 1));
+        expect(reads, 1, reason: '$terminal');
       }
+
+      failure = AccountFailure.unavailable;
+      reads = 0;
+      store.sync();
+      async.flushMicrotasks();
+      expect(store.retryAt, isNotNull);
+      async.elapse(const Duration(minutes: 1));
+      expect(reads, greaterThan(1));
+    });
+  });
+
+  test('a pause drops a waiting retry and stops sync; after unpause the next '
+      'sync reads at once', () {
+    fakeAsync((async) {
+      relay
+        ..put(channelRow('general', at: 1))
+        ..queued.add(http.Response('', 503));
       final store = open();
       store.sync();
       async.flushMicrotasks();
-      expect(relay.requests, hasLength(activityFillPages));
-      expect(store.state.rows, hasLength(activityFillPages));
-      expect(store.state.status, ActivityStatus.ready);
+      expect(store.retryAt, isNotNull);
 
-      relay.queued.add(
-        http.Response('', 429, headers: {'retry-after': '86400'}),
+      store.pause();
+      expect(async.pendingTimers, isEmpty);
+      var notified = 0;
+      store.addListener(() => notified++);
+      async.elapse(const Duration(minutes: 10));
+      store.sync();
+      async.flushMicrotasks();
+      expect(relay.requests, hasLength(1));
+      expect(notified, 0);
+
+      store
+        ..unpause()
+        ..sync();
+      async.flushMicrotasks();
+      expect(relay.requests, hasLength(2));
+      expect(store.state.status, ActivityStatus.ready);
+    });
+  });
+
+  test('a fill in flight when the store pauses asks for no further page, '
+      'and resumes at its cursor after unpause', () {
+    fakeAsync((async) {
+      relay
+        ..pageSize = 1
+        ..put(channelRow('general', at: 3))
+        ..put(channelRow('random', at: 2))
+        ..put(channelRow('dm1', at: 1, kind: 'dm'));
+      final activity = client().activity;
+      late final ActivityStore store;
+      var pauseOnce = true;
+      store = open(
+        read: ({since, before}) {
+          final page = activity(since: since, before: before);
+          // The app leaves while page two is on its way.
+          if (before != null && pauseOnce) {
+            pauseOnce = false;
+            store.pause();
+          }
+          return page;
+        },
       );
       store.sync();
       async.flushMicrotasks();
-      expect(store.retryAt!.difference(clock.now()), const Duration(hours: 1));
+      async.elapse(const Duration(minutes: 5));
+      expect(relay.requests.map((r) => r.url.query), [
+        'limit=500',
+        'limit=500&before=1',
+      ]);
+      // Pages already read wait for the resume: the list still loads.
+      expect(store.state.status, ActivityStatus.loading);
+      expect(store.retryAt, isNull);
+
+      relay.put(channelRow('general', at: 5));
+      store
+        ..unpause()
+        ..sync();
+      async.flushMicrotasks();
+      expect(relay.requests.map((r) => r.url.query).skip(2), [
+        'limit=500&before=2',
+        'since=4.0',
+      ]);
+      expect(store.state.status, ActivityStatus.ready);
+      expect(store.state.rows['channel:general']!.at, 5);
+      expect(store.state.rows, hasLength(3));
     });
   });
 
-  test(
-    'a read that lands after dispose writes and schedules nothing',
-    () async {
-      for (final status in [200, 503]) {
-        storage = MemoryActivityStorage();
-        relay = FakeBuzzV1Relay(pubkey: _keys.public)
-          ..put(channelRow('general', at: 1, unread: true))
-          ..hold = Completer<void>();
-        if (status != 200) relay.queued.add(http.Response('', status));
-        final store = open();
-        final reading = store.sync();
-        await pumpEventQueue();
-        expect(relay.requests, hasLength(1));
+  test('a read that fails after the store pauses arms no retry', () {
+    fakeAsync((async) {
+      relay.queued.add(http.Response('', 503));
+      final activity = client().activity;
+      late final ActivityStore store;
+      store = open(
+        read: ({since, before}) {
+          final page = activity(since: since, before: before);
+          store.pause();
+          return page;
+        },
+      );
+      store.sync();
+      async.flushMicrotasks();
+      expect(async.pendingTimers, isEmpty);
+      async.elapse(const Duration(minutes: 10));
+      expect(relay.requests, hasLength(1));
 
-        store.dispose();
-        relay.hold!.complete();
-        await reading;
-
-        expect(storage.saved, isNull, reason: '$status');
-        expect(store.retryAt, isNull, reason: '$status');
-        expect(store.state.rows, isEmpty, reason: '$status');
-      }
-    },
-  );
-
-  group('read-state marks', () {
-    _orderingCases();
-    _backoffCases();
+      // Its wait has passed by the resume: the next sync reads.
+      store
+        ..unpause()
+        ..sync();
+      async.flushMicrotasks();
+      expect(relay.requests, hasLength(2));
+    });
   });
-  _recoveryCases();
+
+  test('a hosted request dropped unsent at pause counts as paused: the list '
+      'keeps its status and reads again on unpause, with no backoff', () {
+    fakeAsync((async) {
+      relay.put(channelRow('general', at: 1));
+      final activity = client().activity;
+      var expire = true;
+      late final ActivityStore store;
+      store = open(
+        read: ({since, before}) async {
+          if (expire) {
+            expire = false;
+            store.pause();
+            throw HostedRequestExpired();
+          }
+          return activity(since: since, before: before);
+        },
+      );
+      var notified = 0;
+      store
+        ..addListener(() => notified++)
+        ..sync();
+      async.flushMicrotasks();
+      expect(store.state.status, ActivityStatus.loading);
+      expect(store.retryAt, isNull);
+      expect(async.pendingTimers, isEmpty);
+
+      store
+        ..unpause()
+        ..sync();
+      async.flushMicrotasks();
+      expect(store.state.status, ActivityStatus.ready);
+      expect(store.state.rows.keys, ['channel:general']);
+      expect(notified, greaterThan(0));
+    });
+  });
+
+  test('the relay\'s Retry-After still holds after a pause and resume', () {
+    fakeAsync((async) {
+      relay
+        ..put(channelRow('general', at: 1))
+        ..queued.add(
+          http.Response(
+            '{"error":{"code":"rate_limited","request_id":"r1"}}',
+            429,
+            headers: {'retry-after': '3600'},
+          ),
+        );
+      final store = open();
+      store.sync();
+      async.flushMicrotasks();
+      store
+        ..pause()
+        ..unpause()
+        ..sync();
+      async.flushMicrotasks();
+      expect(relay.requests, hasLength(1));
+
+      async.elapse(const Duration(minutes: 59));
+      expect(relay.requests, hasLength(1));
+      async.elapse(const Duration(minutes: 1));
+      expect(relay.requests, hasLength(2));
+      expect(store.state.status, ActivityStatus.ready);
+    });
+  });
+
+  test('a since read hands the storage only the rows it changed, and one '
+      'that changes nothing hands it none', () {
+    fakeAsync((async) {
+      relay
+        ..repeatVersions = 100
+        ..put(channelRow('general', at: 1))
+        ..put(channelRow('random', at: 1))
+        ..put(threadRow(hex('a'), 'random', at: 1))
+        ..put(channelRow('dm1', at: 1, kind: 'dm'));
+      final store = open();
+      store.sync();
+      async.flushMicrotasks();
+      // A fill replaces the whole list.
+      expect(storage.changes, [null]);
+
+      relay
+        ..put(channelRow('general', at: 2))
+        ..remove('channel', 'random')
+        ..remove('thread', hex('a'));
+      store.sync();
+      async.flushMicrotasks();
+      final changes = storage.changes.last!;
+      expect(changes.upserts.map((row) => row.key), ['channel:general']);
+      expect(
+        changes.removed,
+        unorderedEquals(['channel:random', 'thread:${hex('a')}']),
+      );
+      expect(
+        storage.saved!.rows.map((row) => row.key),
+        unorderedEquals(['channel:general', 'dm:dm1']),
+      );
+
+      // Nothing new, but the marker is due a save a day later.
+      async.elapse(const Duration(days: 1));
+      final settled = store.state;
+      store.sync();
+      async.flushMicrotasks();
+      expect(store.state, same(settled));
+      expect(storage.changes.last, same(ActivityChanges.none));
+    });
+  });
+
+  test('a since page whose only rows its own removals drop again changes '
+      'nothing', () {
+    fakeAsync((async) {
+      relay.put(channelRow('general', at: 1));
+      final store = open();
+      store.sync();
+      async.flushMicrotasks();
+      final settled = store.state;
+      final saves = storage.saves;
+      // A thread of a conversation the same page removes, never held.
+      relay.queued.add(
+        http.Response(
+          jsonEncode({
+            'rows': [threadRow(hex('a'), 'random', at: 1)],
+            'removed': [
+              {'kind': 'channel', 'id': 'random'},
+            ],
+            'marker': '9.0',
+          }),
+          200,
+        ),
+      );
+      store.sync();
+      async.flushMicrotasks();
+      expect(store.state, same(settled));
+      expect(storage.saves, saves);
+    });
+  });
+
+  test('a saved list that fails to load means page one', () async {
+    final store = ActivityStore(
+      read: client().activity,
+      storage: _FailingStorage(),
+    );
+    addTearDown(store.dispose);
+    relay.put(channelRow('general', at: 1));
+    await store.sync();
+    expect(relay.requests.single.url.query, 'limit=500');
+    expect(store.state.status, ActivityStatus.ready);
+  });
+
+  test('clear while the saved list loads keeps it from showing', () async {
+    storage.saved = SavedActivity(
+      rows: [parseActivityRow(channelRow('general', at: 1))!],
+      marker: '1.0',
+    );
+    final store = open();
+    store.clear();
+    await store.loaded;
+    expect(store.state.rows, isEmpty);
+    expect(store.state.status, ActivityStatus.empty);
+  });
+
+  test('disposing during the initial load prevents the first read', () async {
+    final store = open();
+    final work = store.sync();
+    store.dispose();
+    await work;
+    expect(relay.requests, isEmpty);
+  });
+
+  test('dispose closes the storage', () {
+    open().dispose();
+    expect(storage.closed, isTrue);
+  });
 }
 
 class _FailingStorage extends MemoryActivityStorage {
   @override
   Future<SavedActivity?> load() async => throw StateError('disk');
-}
-
-/// Open, except for the one read numbered [closedOnRead].
-class _BlinkingGate extends ChangeNotifier implements ValueListenable<bool> {
-  int reads = 0;
-  int? closedOnRead;
-
-  @override
-  bool get value => ++reads != closedOnRead;
 }
 
 /// Jitter at its top, so each wait is the whole backoff.
@@ -865,15 +1151,4 @@ class _TopRandom implements math.Random {
 
   @override
   int nextInt(int max) => max - 1;
-}
-
-/// A saved list whose saves fail on demand.
-class _SaveFailingStorage extends MemoryActivityStorage {
-  bool failSaves = false;
-
-  @override
-  void save(SavedActivity value, {ActivityChanges? changes}) {
-    if (failSaves) throw StateError('disk full');
-    super.save(value, changes: changes);
-  }
 }

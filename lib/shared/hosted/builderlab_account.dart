@@ -461,8 +461,12 @@ class BuilderlabAccountClient {
   ///
   /// [signer] is the key a community is asking for, when that may not be the
   /// active member's: a bad reply is then reported only while reports name it.
-  Future<Map<String, dynamic>> currentIdentity({String? signer}) =>
-      post('/v1/buzz/nostr-identities/current', {}, signer: signer);
+  Future<Map<String, dynamic>> currentIdentity({String? signer}) => _post(
+    '/v1/buzz/nostr-identities/current',
+    {},
+    expectedLogin: relayLogin,
+    signer: signer,
+  );
 
   /// Saves a successfully admitted destination to the same account, even if
   /// another session operation was queued before this request runs.
@@ -470,9 +474,12 @@ class BuilderlabAccountClient {
     String relay, {
     required String expectedSubject,
   }) async {
-    final result = await _post('/v1/buzz/known-communities/add', {
-      'community_url': relay,
-    }, expectedSubject: expectedSubject);
+    final result = await _post(
+      '/v1/buzz/known-communities/add',
+      {'community_url': relay},
+      expectedLogin: null,
+      expectedSubject: expectedSubject,
+    );
     if (result['error'] != null) throw AccountFailure.rejected;
   }
 
@@ -499,11 +506,18 @@ class BuilderlabAccountClient {
     Map<String, dynamic> body, {
     String? expectedSubject,
     String? signer,
-  }) => _post(path, body, expectedSubject: expectedSubject, signer: signer);
+  }) => _post(
+    path,
+    body,
+    expectedLogin: null,
+    expectedSubject: expectedSubject,
+    signer: signer,
+  );
 
   Future<Map<String, dynamic>> _post(
     String path,
     Map<String, dynamic> body, {
+    required int? expectedLogin,
     String? signingKey,
     String? signer,
     String? expectedSubject,
@@ -516,19 +530,14 @@ class BuilderlabAccountClient {
         'not an allowed Builderlab route',
       );
     }
-    // A restore or sign-in ahead of this request may replace the credential.
-    final requestedLogin =
-        path == '/v1/buzz/nostr-identities/current' ||
-            path == '/v1/buzz/identity/assertions'
-        ? relayLogin
-        : null;
     // Only the session snapshot waits in the queue. The request itself runs
     // outside it, so a slow call (an agent listing) never delays a relay's
     // sign-in assertion queued behind it.
     return _serial(() async {
       final credential = _credential;
       if (credential == null) throw AccountFailure.signedOut;
-      if (requestedLogin != null && requestedLogin != relayLogin) {
+      // A restore can replace credentials even for the same subject.
+      if (expectedLogin != null && expectedLogin != relayLogin) {
         throw AccountFailure.denied;
       }
       _share();
@@ -579,6 +588,7 @@ class BuilderlabAccountClient {
       '/v1/buzz/identity/assertions',
       {'relay_url': relay, 'nostr_pubkey': pubkey},
       signingKey: nsec,
+      expectedLogin: relayLogin,
       expectedSubject: expectedSubject,
     );
     if (session != null && identical(session, account)) {

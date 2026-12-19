@@ -1,4 +1,3 @@
-import 'dart:async';
 import 'dart:convert';
 
 import 'package:buzz/shared/crypto/event_signing.dart';
@@ -33,18 +32,6 @@ class FakeBuzzV1Relay {
 
   /// Responses sent instead of the next requests' answers, oldest first.
   final queued = <http.Response>[];
-
-  /// Responses sent instead of the next writes' answers, oldest first, so
-  /// a list read between them gets the relay's own answer.
-  final queuedWrites = <http.Response>[];
-
-  /// Errors thrown instead of the next requests' answers, as a dropped
-  /// connection does, oldest first and before [queued].
-  final thrown = <Object>[];
-
-  /// While set, every request waits for it after it is recorded: a slow
-  /// relay, or a client closed while its request is in flight.
-  Completer<void>? hold;
   final _failAt = <int, http.Response>{};
   final requests = <http.Request>[];
   final authEventIds = <String>[];
@@ -77,8 +64,6 @@ class FakeBuzzV1Relay {
 
   Future<http.Response> _handle(http.Request request) async {
     requests.add(request);
-    await hold?.future;
-    if (thrown.isNotEmpty) throw thrown.removeAt(0);
     if (!_authorized(request)) {
       refusedAuth++;
       return _json(401, {
@@ -86,9 +71,6 @@ class FakeBuzzV1Relay {
       });
     }
     if (queued.isNotEmpty) return queued.removeAt(0);
-    if (request.method == 'POST' && queuedWrites.isNotEmpty) {
-      return queuedWrites.removeAt(0);
-    }
     if (_failAt.remove(requests.length - 1) case final response?) {
       return response;
     }
