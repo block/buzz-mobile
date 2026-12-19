@@ -1,4 +1,6 @@
 import 'dart:async';
+import 'package:buzz/shared/theme/theme_provider.dart' show savedPrefsProvider;
+import 'package:hooks_riverpod/hooks_riverpod.dart' show ProviderContainer;
 
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:buzz/shared/relay/buzz_v1/activity_mute_edits.dart';
@@ -99,6 +101,25 @@ typedef _Run = ({
   ValueNotifier<bool> settled,
 });
 
+class _EditPrefs extends Fake implements SharedPreferences {
+  List<String> saved = [];
+  bool failRemoval = true;
+  final failed = Completer<void>();
+
+  @override
+  List<String>? getStringList(String key) => saved;
+
+  @override
+  Future<bool> setStringList(String key, List<String> value) async {
+    if (failRemoval && value.isEmpty) {
+      if (!failed.isCompleted) failed.complete();
+      return false;
+    }
+    saved = List.of(value);
+    return true;
+  }
+}
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
@@ -121,7 +142,11 @@ void main() {
 
   /// One start: a store over the saved record, waiting for its carryover as
   /// the app's does, and the carryover over it.
-  _Run start(CarryoverSource source, {bool settled = true}) {
+  _Run start(
+    CarryoverSource source, {
+    bool settled = true,
+    ActivityMuteEdits? writer,
+  }) {
     final client = BuzzV1Client(
       relayOrigin: Uri.parse(_relayUrl),
       nsec: _keys.nsec,
@@ -135,7 +160,7 @@ void main() {
       // Each start reads what the last one saved.
       storage: storage = MemoryActivityStorage(storage.saved),
       flags: flags,
-      muteEdits: ActivityMuteEdits(prefs, 'scope'),
+      muteEdits: writer ?? ActivityMuteEdits(prefs, 'scope'),
       gates: [gate],
       random: _Fixed(0),
     );
@@ -936,6 +961,66 @@ void main() {
       expect(persisted?.value, isTrue);
     },
   );
+
+  test('a saved edit keeps recording when the first plan save fails', () async {
+    relay.put(channelRow('general', at: 1));
+    flags.failSaves = (value) => value.journal.containsKey('plan');
+    final source = _Source(mutes: {});
+    final first = start(source);
+    await trigger(first);
+    expect(first.store.carried, isFalse);
+    expect(flags.flags!.journal, isNot(contains('plan')));
+    final edits = first.store.muteEdits!;
+    edits.record('general', true);
+    expect((await edits.firstSaved())?.value, isTrue);
+    first.carryover.dispose();
+    first.store.dispose();
+    expect(sent(), isEmpty);
+
+    // The user unmutes before the reader reconnects to rebuild the plan.
+    final container = ProviderContainer(
+      overrides: [savedPrefsProvider.overrideWithValue(prefs)],
+    );
+    addTearDown(container.dispose);
+    final writer = container.read(activityMuteEditsProvider('scope'));
+    writer.record('general', false);
+    flags.failSaves = null;
+    final next = start(_Source(mutes: {}), writer: writer);
+    await trigger(next);
+    expect(sent(), [mute('general'), mute('general', muted: false)]);
+    expect(next.store.carried, isTrue);
+    expect(writer.hasWork, isFalse);
+    expect(ActivityMuteEdits(prefs, 'scope').hasWork, isFalse);
+  });
+
+  test('returning retries the final mute save without replaying it', () async {
+    prefs = _EditPrefs();
+    final disk = prefs as _EditPrefs;
+    final writer = ActivityMuteEdits(prefs, 'scope');
+    relay.put(channelRow('general', at: 1));
+    final first = start(_Source(mutes: {}), writer: writer);
+    await trigger(first);
+    writer.record('general', true);
+    await disk.failed.future;
+    await pumpEventQueue();
+    expect(sent(), [mute('general')]);
+    expect(disk.saved, isNotEmpty);
+    first.carryover.dispose();
+    first.store.dispose();
+
+    disk.failRemoval = false;
+    final next = start(_Source(mutes: {}), writer: writer);
+    await trigger(next);
+    expect(disk.saved, isEmpty);
+    expect(writer.hasWork, isFalse);
+    next.carryover.dispose();
+    next.store.dispose();
+
+    // A later desktop unmute must survive a cold start.
+    relay.put(channelRow('general', at: 2));
+    await trigger(start(_Source(mutes: {})));
+    expect(sent(), [mute('general')]);
+  });
 
   test('opposite edits survive a switch during the final save', () async {
     relay.put(channelRow('general', at: 1));

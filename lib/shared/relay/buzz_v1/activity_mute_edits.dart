@@ -16,9 +16,13 @@ final activityMuteEditsProvider = Provider.family<ActivityMuteEdits, String>((
 ) {
   final prefs = ref.read(savedPrefsProvider);
   final flags = PrefsActivityFlagStorage(prefs, key).load();
-  return ActivityMuteEdits(prefs, key)
-    ..active =
-        flags != null && (flags.carried || flags.journal.containsKey('plan'));
+  final edits = ActivityMuteEdits(prefs, key);
+  // An edit can reach disk before the first plan save. Keep recording
+  // opposite taps even before the reader reconnects to rebuild that plan.
+  edits.active =
+      edits.hasWork ||
+      (flags != null && (flags.carried || flags.journal.containsKey('plan')));
+  return edits;
 });
 
 class ActivityMuteEdits extends ChangeNotifier {
@@ -41,7 +45,10 @@ class ActivityMuteEdits extends ChangeNotifier {
   final _pending = <MapEntry<String, bool>>[];
   bool active = false;
   bool _readable = true;
-  bool get hasWork => !_readable || _pending.isNotEmpty;
+  // Removing the final edit still leaves a write owed across community switches.
+  int _revision = 0;
+  int _saved = 0;
+  bool get hasWork => !_readable || _pending.isNotEmpty || _saved != _revision;
   Future<bool> _writes = Future.value(true);
 
   void record(String id, bool muted) {
@@ -52,12 +59,15 @@ class ActivityMuteEdits extends ChangeNotifier {
   }
 
   Future<bool> _save() {
+    final revision = ++_revision;
     final snapshot = [
       for (final e in _pending) jsonEncode({e.key: e.value}),
     ];
     return _writes = _writes.then((_) async {
       try {
-        return await _prefs.setStringList(_key, snapshot);
+        if (!await _prefs.setStringList(_key, snapshot)) return false;
+        _saved = revision;
+        return true;
       } on Object {
         return false;
       }
@@ -65,10 +75,11 @@ class ActivityMuteEdits extends ChangeNotifier {
   }
 
   Future<MapEntry<String, bool>?> firstSaved() async {
-    if (!_readable || _pending.isEmpty) return null;
-    final first = _pending.first;
-    if (!await _writes && !await _save()) return null;
-    return first;
+    if (!_readable) return null;
+    while (_saved != _revision) {
+      if (!await _writes && !await _save()) return null;
+    }
+    return _pending.firstOrNull;
   }
 
   Future<bool> acknowledge(MapEntry<String, bool> edit) async {

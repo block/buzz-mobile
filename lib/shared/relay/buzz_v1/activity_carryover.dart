@@ -391,7 +391,10 @@ class ActivityCarryover {
         return _Stop.waiting;
       }
       final edit = await edits.firstSaved();
-      if (edit == null) return _Stop.unknown;
+      if (edit == null) {
+        if (edits.hasWork) return _Stop.unknown;
+        break;
+      }
       if (_closed || _store.paused || !_settled.value) return _Stop.waiting;
       final outcome = await _store.carry(
         [ReadIntent.setState(edit.key, muted: edit.value)],
