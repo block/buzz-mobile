@@ -40,6 +40,7 @@ import 'package:shared_preferences_platform_interface/shared_preferences_platfor
 import 'package:buzz/shared/read_state/read_state_storage.dart';
 import 'package:buzz/shared/read_state/read_state_format.dart';
 import 'package:buzz/features/home/home_page.dart';
+import 'package:buzz/features/home/messages_navigation_bar.dart';
 import 'package:buzz/shared/widgets/app_route_observer.dart';
 import 'package:buzz/features/pairing/pairing_provider.dart';
 import 'package:buzz/shared/community/paired_community_landing.dart';
@@ -160,7 +161,7 @@ void main() {
   });
   late SharedPreferences emptyPrefs;
   setUp(() async {
-    SharedPreferences.setMockInitialValues({});
+    SharedPreferences.setMockInitialValues({'inbox.optionsTip.v2': true});
     emptyPrefs = await SharedPreferences.getInstance();
   });
   Widget buildTestable({
@@ -190,8 +191,6 @@ void main() {
       settingsPageBuilder: _buildSettingsPage,
       communityInvitePageBuilder: (_) =>
           const Scaffold(body: Text('Invite destination')),
-      communityAppearancePageBuilder: (_) =>
-          const Scaffold(body: Text('Appearance destination')),
       onSettingsTransitionProgress: onSettingsTransitionProgress ?? (_) {},
       soloSliver: soloSliver,
       onSearch: onSearch,
@@ -947,22 +946,55 @@ void main() {
       await pumpAccount([team]);
       final onAll = header();
       expect(find.text('still-team'), findsOneWidget);
-      // The native glass chip is a platform view; press it as UIKit would.
-      tester
-          .widget<IosGlassNavigationButton>(
-            find.byWidgetPredicate(
-              (w) => w is IosGlassNavigationButton && w.label == 'Unreads',
-            ),
-          )
-          .onPressed!();
+      final pill = find.byKey(const ValueKey('filter-selection'));
+      final fill =
+          tester
+                  .widget<DecoratedBox>(
+                    find
+                        .descendant(
+                          of: pill,
+                          matching: find.byType(DecoratedBox),
+                        )
+                        .first,
+                  )
+                  .decoration
+              as ShapeDecoration;
+      expect(fill.color!.a, 1);
+      expect(
+        DefaultTextStyle.of(
+          tester.element(find.text('Unreads')),
+        ).style.fontSize,
+        17,
+      );
+      expect(
+        DefaultTextStyle.of(
+          tester.element(find.text('Unreads')),
+        ).style.fontWeight,
+        FontWeight.w500,
+      );
+      final start = tester.getRect(pill);
+      expect(start.left, Grid.gutter);
+      expect(find.text('Favorites'), findsNothing);
+      await tester.tap(find.text('Unreads'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 140));
+      final middle = tester.getRect(pill);
+      await tester.pumpAndSettle();
+      final end = tester.getRect(pill);
+      expect(
+        middle.left,
+        closeTo(
+          start.left + (end.left - start.left) * Curves.easeOut.transform(.5),
+          .1,
+        ),
+      );
+      expect(end.left, greaterThan(start.left));
       await tester.pumpAndSettle();
       expect(find.text('still-team'), findsNothing);
       expect(find.text("You're all caught up"), findsOneWidget);
       expect(header(), onAll);
 
-      // An account with no chats lays out the same. A scroll there
-      // collapses the title and carries the chips up under it, and both
-      // settle back where they started.
+      // On a short list the chips follow the drag under the fixed toolbar.
       await pumpAccount(const []);
       expect(find.text('still-team'), findsNothing);
       expect(header(), onAll);
@@ -973,7 +1005,7 @@ void main() {
       await drag.moveBy(const Offset(0, -40));
       await tester.pump();
       final [movedTitle, movedBar] = header();
-      expect(movedTitle.height, lessThan(onAll[0].height));
+      expect(movedTitle, onAll[0]);
       expect(movedBar.top, lessThan(onAll[1].top));
       await drag.up();
       await tester.pumpAndSettle();
@@ -984,9 +1016,8 @@ void main() {
 
   for (final platform in [TargetPlatform.iOS, TargetPlatform.android]) {
     testWidgets(
-      'the chips sit evenly between the title and the list on ${platform.name}',
+      'Messages spacing from filter chips to the first section on ${platform.name}',
       (tester) async {
-        debugDefaultTargetPlatformOverride = platform;
         tester.view.devicePixelRatio = 1;
         tester.view.physicalSize = const Size(402, 874);
         addTearDown(tester.view.reset);
@@ -1046,24 +1077,42 @@ void main() {
           find
               .descendant(
                 of: find.byWidgetPredicate((w) => w is FilterChipBar),
-                matching: find.byType(
-                  platform == TargetPlatform.iOS
-                      ? IosGlassNavigationButton
-                      : FilterChip,
-                ),
+                matching: platform == TargetPlatform.iOS
+                    ? find.byKey(const ValueKey('filter-selection'))
+                    : find.byType(FilterChip),
               )
               .first,
         );
-        // The chips are in the header, and the list follows them with no
-        // gap left from the search field it used to hold. The label's line
-        // box carries Grid.half above its capitals.
-        final belowChips = heading.top + Grid.half - chip.bottom;
-        // Android draws the title in Flutter: the chips sit as far below it
-        // as the list sits below them. iOS's native title and glass chips
-        // are checked by screenshot.
-        if (platform == TargetPlatform.android) {
+        if (platform == TargetPlatform.iOS) {
+          final paintedBottom = chip.bottom;
+          expect(heading.top - paintedBottom, Grid.inventorySectionTopInset);
+          // On either Duo display the first channel and heading share the chip gutter.
+          tester.view.viewPadding = const FakeViewPadding(right: 76);
+          for (final size in [const Size(951, 669), const Size(466, 678)]) {
+            tester.view.physicalSize = size;
+            await tester.pumpAndSettle();
+            final filter = tester.getRect(
+              find.byKey(const ValueKey('filter-selection')),
+            );
+            final section = tester.getRect(find.text('Team'));
+            expect(
+              section.top - filter.bottom,
+              closeTo(Grid.inventorySectionTopInset, .01),
+            );
+            expect(section.left, filter.left);
+            expect(
+              tester
+                  .getRect(find.byKey(const ValueKey('channel-icon-gap-team')))
+                  .left,
+              filter.left,
+            );
+          }
+        } else {
           final title = tester.getRect(find.text('Messages').first);
-          expect(belowChips, chip.top - title.bottom);
+          expect(
+            heading.top + Grid.half - chip.bottom,
+            chip.top - title.bottom,
+          );
         }
         // On both, the list starts below the see-through header, which
         // takes taps.
@@ -1073,8 +1122,8 @@ void main() {
             tester.getRect(find.byType(FrostedAppBar)).bottom,
           ),
         );
-        debugDefaultTargetPlatformOverride = null;
       },
+      variant: TargetPlatformVariant.only(platform),
     );
   }
 
@@ -2783,6 +2832,7 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
+    expect(find.byType(BeeRefreshIndicator), findsNothing);
     final before = soloReads;
 
     await tester.timedDrag(
@@ -2872,6 +2922,75 @@ void main() {
     expect(appBar.frosted, isTrue);
   });
 
+  testWidgets(
+    'iPhone Messages pins controls and scrolls filters with the list',
+    (tester) async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+      tester.view.physicalSize = const Size(390, 420);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      final channels = List.generate(
+        35,
+        (i) => Channel(
+          id: 'scroll-$i',
+          name: 'scroll-$i',
+          channelType: 'stream',
+          visibility: 'open',
+          description: '',
+          createdBy: 'abc',
+          createdAt: DateTime.now(),
+          memberCount: 2,
+          isMember: true,
+          lastMessageAt: DateTime.now(),
+        ),
+      );
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(
+        'messages-display.v1:reverse',
+        '{"mode":"all","count":0}',
+      );
+      await tester.pumpWidget(
+        buildTestable(
+          messages: true,
+          prefs: prefs,
+          overrides: [
+            mobileSectionOrderKeyProvider.overrideWithValue('reverse'),
+            channelsProvider.overrideWith(() => _FakeNotifier(channels)),
+          ],
+        ),
+      );
+      await tester.pumpAndSettle();
+      final position = tester
+          .state<ScrollableState>(
+            find
+                .descendant(
+                  of: find.byType(CustomScrollView),
+                  matching: find.byType(Scrollable),
+                )
+                .first,
+          )
+          .position;
+      final toolbar = find.byType(FrostedAppBar).first;
+      final start = tester.getRect(toolbar);
+      Future<void> scroll(double offset) async {
+        position.jumpTo(offset);
+        await tester.pumpAndSettle();
+      }
+
+      expect(position.maxScrollExtent, greaterThan(400));
+      await scroll(400);
+      expect(tester.getRect(toolbar), start);
+      expect(find.text('Unreads').hitTestable(), findsNothing);
+      await scroll(240);
+      expect(tester.getRect(toolbar), start);
+      expect(find.text('Unreads').hitTestable(), findsNothing);
+      await scroll(0);
+      expect(find.text('Unreads').hitTestable(), findsOneWidget);
+      debugDefaultTargetPlatformOverride = null;
+    },
+  );
+
   testWidgets('Home keeps its header fade after returning from search', (
     tester,
   ) async {
@@ -2917,16 +3036,18 @@ void main() {
       (w) => w is NavigationBackdrop && w.fade,
     );
     expect(scrolledUnder(), isFalse);
-    // Keep the inline search field reachable with the header scrolled.
+    // Enter Search with the list already scrolled.
     position.jumpTo(24);
     await tester.pumpAndSettle();
     // Content scrolled under the header fades out toward the top.
     expect(scrolledUnder(), isTrue);
     expect(find.descendant(of: header, matching: headerFade), findsOneWidget);
     final offset = position.pixels;
-    await tester.tap(find.byTooltip('Search').hitTestable().first);
+    tester
+        .widget<MessagesNavigationBar>(find.byType(MessagesNavigationBar))
+        .selectTab(MobileTab.search);
     await tester.pumpAndSettle();
-    await tester.tap(find.byKey(const Key('search-close')));
+    WidgetHelpers.selectMessagesTab(tester);
     await tester.pumpAndSettle();
     expect(position.pixels, offset);
     expect(scrolledUnder(), isTrue);
@@ -2942,7 +3063,7 @@ void main() {
     final firstChannel = order.indexOf('general');
     expect(firstChannel, isNot(-1));
     expect(order.indexOf('Messages'), inInclusiveRange(0, firstChannel - 1));
-    expect(order.indexOf('Favorites'), inInclusiveRange(0, firstChannel - 1));
+    expect(order.indexOf('Unreads'), inInclusiveRange(0, firstChannel - 1));
   });
 
   for (final routeKind in ['material', 'custom']) {
@@ -3598,11 +3719,11 @@ void main() {
       expect(find.byType(BuzzSheetHeader), findsNothing);
       expect(find.text('Community settings'), findsOneWidget);
       expect(find.text('Invite'), findsOneWidget);
-      expect(find.text('Appearance'), findsOneWidget);
+      expect(find.text('Appearance'), findsNothing);
       expect(find.text('Remove community'), findsNothing);
 
       expect(
-        tester.getTopLeft(find.text('Appearance')).dy,
+        tester.getTopLeft(find.text('Invite')).dy,
         lessThan(tester.getTopLeft(find.text('Switch Community')).dy),
       );
       if (Platform.environment['COMMUNITY_SCREENSHOTS'] case final directory?) {
@@ -3619,20 +3740,6 @@ void main() {
           image.dispose();
         });
       }
-      await tester.tap(find.text('Appearance'));
-      await tester.pumpAndSettle();
-      expect(find.text('Appearance destination'), findsOneWidget);
-      expect(find.text('Community settings'), findsNothing);
-      Navigator.of(tester.element(find.text('Appearance destination'))).pop();
-      await tester.pumpAndSettle();
-      await tester.tap(
-        find.byWidgetPredicate(
-          (widget) =>
-              widget is Semantics &&
-              widget.properties.label == 'Community settings',
-        ),
-      );
-      await tester.pumpAndSettle();
       await tester.tap(find.text('Invite'));
       await tester.pumpAndSettle();
       expect(find.text('Invite destination'), findsOneWidget);
@@ -3680,13 +3787,13 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      final appearanceBefore = tester.getRect(find.text('Appearance'));
+      final switchBefore = tester.getRect(find.text('Switch Community'));
       expect(find.text('Invite'), findsNothing);
       ready.complete(role);
       await tester.pumpAndSettle();
       expect(find.text('Invite'), findsNothing);
-      expect(tester.getRect(find.text('Appearance')), appearanceBefore);
-      Navigator.of(tester.element(find.text('Appearance'))).pop();
+      expect(tester.getRect(find.text('Switch Community')), switchBefore);
+      Navigator.of(tester.element(find.text('Switch Community'))).pop();
       await tester.pumpAndSettle();
       await tester.tap(
         find.byWidgetPredicate(
@@ -3873,11 +3980,16 @@ void main() {
         expect(find.byType(BottomSheet), findsNothing);
         openMenu();
         await tester.pumpAndSettle();
-        await tester.tap(find.text('Appearance'));
+        await tester.tap(find.byKey(const Key('community-menu-switch')));
         await tester.pumpAndSettle();
-        expect(find.text('Appearance destination'), findsOneWidget);
+        expect(
+          find.byKey(const Key('community-switcher-page')),
+          findsOneWidget,
+        );
         expect(dialog, findsNothing);
-        Navigator.of(tester.element(find.text('Appearance destination'))).pop();
+        Navigator.of(
+          tester.element(find.byKey(const Key('community-switcher-page'))),
+        ).pop();
         await tester.pumpAndSettle();
         expect(tester.takeException(), isNull);
       }
@@ -3916,7 +4028,7 @@ void main() {
     );
     await tester.pumpAndSettle();
     expect(find.text('Invite'), findsNothing);
-    expect(find.text('Appearance'), findsOneWidget);
+    expect(find.text('Appearance'), findsNothing);
     await tester.tap(find.byKey(const Key('community-menu-switch')));
     await tester.pumpAndSettle();
     expect(find.byKey(const Key('community-switcher-sheet')), findsNothing);
@@ -3979,7 +4091,7 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    expect(find.text('Community settings'), findsOneWidget);
+    expect(find.text('Community settings'), findsNothing);
     expect(find.text('Switch communities'), findsNothing);
     expect(find.text('Edit'), findsNothing);
     expect(find.byKey(const Key('community-switcher-options')), findsNothing);
