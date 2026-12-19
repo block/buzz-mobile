@@ -619,10 +619,19 @@ void main() {
 
     session.retained['read-state:peer'] = garbled('peer');
     await reread();
+    expect(container.read(nipRsSettledProvider), isTrue);
+    final key = published.tags.singleWhere((t) => t.first == 'd')[1];
+    session.retained[key] = garbled(key.split(':').last);
+    await reread();
     expect(container.read(nipRsSettledProvider), isFalse);
 
-    session.retained.remove('read-state:peer');
-    await reread();
+    expect(
+      notifier.markContextUnread(otherChannelId, channelId: otherChannelId),
+      isFalse,
+    );
+    session.retained[key] = published;
+    session.deliver(published);
+    await flushMicrotasks();
     expect(container.read(nipRsSettledProvider), isTrue);
 
     for (final tag in ['read-state', readStateUnreadTag]) {
@@ -640,7 +649,10 @@ void main() {
       if (interrupted) session._open.single(RelaySubscriptionStatus.retrying);
       session.deliver(NostrEvent.fromJson(event.toMap()));
       expect(container.read(nipRsSettledProvider), isFalse, reason: tag);
+      final before = session.fetchCount;
       session.deliver(published);
+      await flushMicrotasks();
+      expect(session.fetchCount, before);
       await notifier.retrySync();
       await flushMicrotasks();
       expect(container.read(nipRsSettledProvider), !interrupted);

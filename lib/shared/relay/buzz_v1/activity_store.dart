@@ -253,9 +253,16 @@ class ActivityStore extends ChangeNotifier {
       _epoch++;
       _again = false;
       _resume = null;
+      _retryAt = null;
       _retryTimer?.cancel();
       onRefused?.call(error.status);
-    } else if (_transient(error) && error.retryAfter != null) {
+    } else {
+      _respectWait(error);
+    }
+  }
+
+  void _respectWait(BuzzV1Exception error) {
+    if (_transient(error) && error.retryAfter != null) {
       final until = clock.now().add(
         Duration(
           milliseconds: math.min(
@@ -267,7 +274,6 @@ class ActivityStore extends ChangeNotifier {
       if (_blockedUntil == null || until.isAfter(_blockedUntil!)) {
         _blockedUntil = until;
       }
-      _armRetry();
     }
   }
 
@@ -579,12 +585,7 @@ class ActivityStore extends ChangeNotifier {
   /// Reads again once [_retryAt] passes. While paused the wait is kept but
   /// no timer runs: [unpause] arms it for what is left.
   void _armRetry() {
-    var retryAt = _retryAt;
-    if (!canSend &&
-        _blockedUntil != null &&
-        (retryAt == null || _blockedUntil!.isAfter(retryAt))) {
-      retryAt = _blockedUntil;
-    }
+    final retryAt = _retryAt;
     if (paused || retryAt == null) return;
     _retryTimer?.cancel();
     _retryTimer = Timer(retryAt.difference(clock.now()), () {
@@ -611,9 +612,13 @@ class ActivityStore extends ChangeNotifier {
       onRead?.call();
       return changed || before != _status;
     } on Object catch (error) {
-      if (dropped()) return false;
+      if (dropped()) {
+        if (!_closed && error is BuzzV1Exception) _respectWait(error);
+        return false;
+      }
       if (error is _Paused) {
-        // The state stays as it was: a fill not finished still loads.
+        // A simultaneous write may have blocked a later page during auth.
+        if (!paused && !canSend) _deferRead();
         _again = false;
         return false;
       }
@@ -642,12 +647,21 @@ class ActivityStore extends ChangeNotifier {
     } while (_again && !_closed && !_paused);
   }
 
+  void _deferRead() {
+    _retryAt = _blockedUntil;
+    _armRetry();
+  }
+
   /// Reads `since` (or page one with no marker). Concurrent calls share one
   /// read, plus one more after it when asked meanwhile. Waits out a backoff.
   Future<void> sync() {
     final retryAt = _retryAt;
     final waiting = retryAt != null && clock.now().isBefore(retryAt);
-    if (!canSend || waiting) return Future.value();
+    if (paused || waiting) return Future.value();
+    if (!canSend) {
+      _deferRead();
+      return Future.value();
+    }
     if (_reading case final reading?) {
       _again = true;
       return reading;

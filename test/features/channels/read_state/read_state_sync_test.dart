@@ -23,17 +23,6 @@ part 'read_state_sync_devices.dart';
 part 'read_state_sync_live.dart';
 part 'read_state_sync_expiry.dart';
 
-/// Two installations of one identity against one in-memory relay: the NIP-RS
-/// Buzz profile's synced mark read, whole-channel mark unread and thread
-/// follows. Each device gets its own storage scope through its own relay URL.
-void main() {
-  final fixture = _SyncFixture();
-  setUp(fixture.reset);
-  fixture.devicesTests();
-  fixture.liveTests();
-  fixture.expiryTests();
-}
-
 class _SyncFixture {
   final channel = 'chan-1';
   final root = 'a' * 64;
@@ -131,7 +120,300 @@ class _SyncFixture {
   String journalKeyOf(SharedPreferences prefs) => prefs.getKeys().singleWhere(
     (key) => key.startsWith('buzz.nip-rs.journal.v1:'),
   );
+}
 
+/// Two installations of one identity against one in-memory relay: the NIP-RS
+/// Buzz profile's synced mark read, whole-channel mark unread and thread
+/// follows. Each device gets its own storage scope through its own relay URL.
+void main() {
+  final fixture = _SyncFixture();
+  setUp(fixture.reset);
+  // Keep the viewport journal cases together before cross-device sync.
+  final localDevice = fixture.localDevice;
+  final channel = fixture.channel;
+  test(
+    'viewport marks save without rewriting the journal and survive restart',
+    () async {
+      final store = await fixture.recordJournalWrites();
+      var prefs = fixture.prefs;
+      final clock = fixture.clock;
+      final phone = localDevice(prefs);
+      await pumpEventQueue();
+      final journalKey = prefs.getKeys().singleWhere(
+        (key) => key.startsWith('buzz.nip-rs.journal.v1:'),
+      );
+      final sideKey = journalKey.replaceFirst('.v1:', '.v1.reads:');
+      final journalBefore = prefs.getString(journalKey);
+      var fullWrites = 0;
+      store.onJournal = (raw) async {
+        if (raw.startsWith('{"v":')) fullWrites++;
+      };
+      final marks = {
+        channel: clock,
+        for (final index in [1, 2, 3]) msgContextKey('message-$index'): clock,
+      };
+      for (final MapEntry(:key, :value) in marks.entries) {
+        phone.markContextRead(key, value, fromReadingDwell: true);
+        await pumpEventQueue();
+      }
+      // Reopen from the persistent store rather than the SharedPreferences cache.
+      SharedPreferences.resetStatic();
+      prefs = await SharedPreferences.getInstance();
+      final reopened = localDevice(prefs);
+      expect(fullWrites, 0);
+      expect(prefs.getString(journalKey), journalBefore);
+      expect(reopened.effectiveContexts, marks);
+
+      expect(
+        localDevice(prefs, relayUrl: 'https://other.example').effectiveContexts,
+        isEmpty,
+      );
+      expect(
+        localDevice(prefs, identity: nostr.Keys.generate()).effectiveContexts,
+        isEmpty,
+      );
+      await pumpEventQueue();
+
+      final side = prefs.getString(sideKey)!;
+      store.fail = true;
+      await reopened.flush(foldViewportReads: true);
+      await prefs.reload();
+      expect(prefs.getString(journalKey), journalBefore);
+      expect(prefs.getString(sideKey), side);
+
+      store.fail = false;
+      final writesBeforeRetry = fullWrites;
+      final retryMark = msgContextKey('after-failed-fold');
+      marks[retryMark] = clock + 1;
+      // A reads-only save on this same writer must retry the failed full save.
+      reopened.markContextRead(retryMark, clock + 1, fromReadingDwell: true);
+      await pumpEventQueue();
+      expect(fullWrites, writesBeforeRetry + 1);
+      expect(prefs.getString(sideKey), isNull);
+      final folded = prefs.getString(journalKey);
+      final foldedGeneration = (jsonDecode(folded!) as Map)['readsGen'] as int;
+      expect(
+        foldedGeneration,
+        greaterThan((jsonDecode(side) as Map)['gen'] as int),
+      );
+      expect((jsonDecode(folded) as Map)['local'], {channel: clock});
+
+      // A kill after the full save can leave a stale side record behind.
+      // Inject an unrelated frontier to make a mismatched replay observable.
+      for (final leftover in [
+        jsonEncode({
+          'gen': foldedGeneration - 1,
+          'reads': {'stale': clock},
+        }),
+        '{"gen":',
+        side,
+        jsonEncode({
+          'gen': foldedGeneration,
+          'reads': {channel: clock - 1},
+        }),
+      ]) {
+        await prefs.setString(sideKey, leftover);
+        SharedPreferences.resetStatic();
+        prefs = await SharedPreferences.getInstance();
+        final recovered = localDevice(prefs);
+        expect(recovered.effectiveContexts, marks);
+        await recovered.flush(foldViewportReads: true);
+        expect(prefs.getString(sideKey), isNull);
+      }
+    },
+  );
+
+  test(
+    'a fenced viewport save hands off its unsaved read to the new writer',
+    () async {
+      await fixture.recordJournalWrites();
+      var prefs = fixture.prefs;
+      final clock = fixture.clock;
+      final phone = localDevice(prefs);
+      await pumpEventQueue();
+
+      phone.markContextRead(channel, clock, fromReadingDwell: true);
+      phone.dispose(flushPending: false);
+      final successor = localDevice(prefs);
+      expect(successor.getEffectiveTimestamp(channel), clock);
+      await pumpEventQueue();
+
+      SharedPreferences.resetStatic();
+      prefs = await SharedPreferences.getInstance();
+      expect(localDevice(prefs).getEffectiveTimestamp(channel), clock);
+    },
+  );
+
+  test(
+    'an open session folds a viewport record that exceeds its cap',
+    () async {
+      await fixture.recordJournalWrites();
+      var prefs = fixture.prefs;
+      final clock = fixture.clock;
+      final phone = localDevice(prefs);
+      await pumpEventQueue();
+
+      for (var i = 0; i < 512; i++) {
+        phone.markContextRead(
+          msgContextKey('mark-$i'),
+          clock,
+          fromReadingDwell: true,
+        );
+      }
+      await pumpEventQueue();
+      expect(prefs.getKeys().any((key) => key.contains('.v1.reads:')), isTrue);
+      phone.markContextRead(
+        msgContextKey('overflow'),
+        clock,
+        fromReadingDwell: true,
+      );
+      await pumpEventQueue();
+      expect(prefs.getKeys().any((key) => key.contains('.v1.reads:')), isFalse);
+      SharedPreferences.resetStatic();
+      prefs = await SharedPreferences.getInstance();
+      expect(localDevice(prefs).effectiveContexts, hasLength(513));
+    },
+  );
+
+  test(
+    'publish waits for a pending viewport write and skips idle saves',
+    () async {
+      final store = await fixture.recordJournalWrites();
+      final phone = await fixture.device('phone');
+      await pumpEventQueue();
+      final writing = Completer<void>();
+      final release = Completer<void>();
+      addTearDown(() {
+        if (!release.isCompleted) release.complete();
+      });
+      var fullWrites = 0;
+      store.onJournal = (raw) async {
+        final record = jsonDecode(raw) as Map;
+        if (record.containsKey('v')) fullWrites++;
+        if (record['reads'] case final Map reads
+            when reads[channel] == fixture.clock && !writing.isCompleted) {
+          writing.complete();
+          await release.future;
+        }
+      };
+      final fetchesBefore = fixture.relay.fetches;
+      phone.markContextRead(channel, fixture.clock, fromReadingDwell: true);
+      final publishing = phone.flush();
+      await writing.future.timeout(const Duration(seconds: 2));
+      expect(fixture.relay.fetches, fetchesBefore);
+      expect(fixture.relay.retained, isEmpty);
+      expect(fullWrites, 0);
+
+      release.complete();
+      await publishing;
+      expect(fixture.readStateBlobs(), [
+        {channel: fixture.clock},
+      ]);
+      final writesAfterPublish = fullWrites;
+      await phone.flush();
+      expect(fullWrites, writesAfterPublish);
+    },
+  );
+
+  test(
+    'a side record left from before a rollback never matches a later save',
+    () async {
+      final store = await fixture.recordJournalWrites();
+      localDevice(fixture.prefs).markContextRead(channel, fixture.clock);
+      await pumpEventQueue();
+      final journalKey = fixture.journalKeyOf(fixture.prefs);
+      final sideKey = journalKey.replaceFirst('.v1:', '.v1.reads:');
+      // What an older build leaves: a journal without `readsGen`, beside the
+      // newer build's unfolded generation-1 read.
+      final legacy = jsonDecode(fixture.prefs.getString(journalKey)!) as Map;
+      legacy.remove('readsGen');
+      await fixture.prefs.setString(journalKey, jsonEncode(legacy));
+      await fixture.prefs.setString(
+        sideKey,
+        jsonEncode({
+          'gen': 1,
+          'reads': {channel: fixture.clock + 60},
+        }),
+      );
+      store.failRemove = true;
+      await fixture.reopenPrefs();
+      final upgraded = localDevice(fixture.prefs);
+      expect(upgraded.getEffectiveTimestamp(channel), fixture.clock);
+      await pumpEventQueue();
+      upgraded.dispose(flushPending: false);
+
+      await fixture.reopenPrefs();
+      expect(fixture.prefs.getString(sideKey), isNotNull);
+      expect(
+        (jsonDecode(fixture.prefs.getString(journalKey)!) as Map)['readsGen'],
+        isNot(1),
+      );
+      expect(
+        localDevice(fixture.prefs).getEffectiveTimestamp(channel),
+        fixture.clock,
+      );
+    },
+  );
+
+  test('pause saves viewport reads before a slow relay answers', () async {
+    await fixture.recordJournalWrites();
+    final phone = await fixture.device('phone');
+    await pumpEventQueue();
+    final reply = msgContextKey('reply');
+    phone.markContextRead(channel, fixture.clock, fromReadingDwell: true);
+    phone.markContextRead(reply, fixture.clock, fromReadingDwell: true);
+    await pumpEventQueue();
+    final snapshot = Completer<void>();
+    addTearDown(() {
+      if (!snapshot.isCompleted) snapshot.complete();
+    });
+    fixture.relay.hold = snapshot.future;
+
+    final pausing = phone.flush(foldViewportReads: true);
+    await pumpEventQueue();
+    await fixture.reopenPrefs();
+    final journalKey = fixture.journalKeyOf(fixture.prefs);
+    final observed =
+        (jsonDecode(fixture.prefs.getString(journalKey)!) as Map)['observed']
+            as Map;
+    expect(observed, containsPair(channel, fixture.clock));
+    expect(observed, containsPair(reply, fixture.clock));
+    expect(
+      fixture.prefs.getString(journalKey.replaceFirst('.v1:', '.v1.reads:')),
+      isNull,
+    );
+
+    snapshot.complete();
+    await pausing;
+  });
+
+  test('pause retries a failed viewport fold', () async {
+    final store = await fixture.recordJournalWrites();
+    final phone = localDevice(fixture.prefs);
+    await pumpEventQueue();
+    phone.markContextRead(channel, fixture.clock, fromReadingDwell: true);
+    await pumpEventQueue();
+    store.fail = true;
+    store.onJournal = (raw) async {
+      if (raw.startsWith('{"v":')) store.fail = false;
+    };
+
+    await phone.flush(foldViewportReads: true);
+    await fixture.reopenPrefs();
+    final journal =
+        jsonDecode(
+              fixture.prefs.getString(fixture.journalKeyOf(fixture.prefs))!,
+            )
+            as Map;
+    expect(journal['observed'], containsPair(channel, fixture.clock));
+  });
+
+  fixture.devicesTests();
+  fixture.liveTests();
+  fixture.expiryTests();
+}
+
+extension on _SyncFixture {
   /// [from]'s own unread record, as it last published it.
   Map<String, int> ownUnread(ReadStateManager from) {
     final journal = ReadStateStorage(prefs).readJournal(
