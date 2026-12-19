@@ -2924,76 +2924,75 @@ void main() {
     expect(appBar.frosted, isTrue);
   });
 
-  for (final platform in [TargetPlatform.iOS, TargetPlatform.android]) {
-    testWidgets(
-      '$platform phone Messages pins controls and scrolls filters with the list',
-      (tester) async {
-        debugDefaultTargetPlatformOverride = platform;
-        addTearDown(() => debugDefaultTargetPlatformOverride = null);
-        tester.view.physicalSize = const Size(390, 420);
-        tester.view.devicePixelRatio = 1;
-        addTearDown(tester.view.reset);
-        final channels = List.generate(
-          35,
-          (i) => Channel(
-            id: 'scroll-$i',
-            name: 'scroll-$i',
-            channelType: 'stream',
-            visibility: 'open',
-            description: '',
-            createdBy: 'abc',
-            createdAt: DateTime.now(),
-            memberCount: 2,
-            isMember: true,
-            lastMessageAt: DateTime.now(),
-          ),
-        );
-        final prefs = await SharedPreferences.getInstance();
-        await prefs.setString(
-          'messages-display.v1:reverse',
-          '{"mode":"all","count":0}',
-        );
-        await tester.pumpWidget(
-          buildTestable(
-            messages: true,
-            prefs: prefs,
-            overrides: [
-              mobileSectionOrderKeyProvider.overrideWithValue('reverse'),
-              channelsProvider.overrideWith(() => _FakeNotifier(channels)),
-            ],
-          ),
-        );
+  testWidgets(
+    'Phone Messages pins controls and scrolls filters with the list',
+    (tester) async {
+      tester.view.physicalSize = const Size(390, 420);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      final channels = List.generate(
+        35,
+        (i) => Channel(
+          id: 'scroll-$i',
+          name: 'scroll-$i',
+          channelType: 'stream',
+          visibility: 'open',
+          description: '',
+          createdBy: 'abc',
+          createdAt: DateTime.now(),
+          memberCount: 2,
+          isMember: true,
+          lastMessageAt: DateTime.now(),
+        ),
+      );
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(
+        'messages-display.v1:reverse',
+        '{"mode":"all","count":0}',
+      );
+      await tester.pumpWidget(
+        buildTestable(
+          messages: true,
+          prefs: prefs,
+          overrides: [
+            mobileSectionOrderKeyProvider.overrideWithValue('reverse'),
+            channelsProvider.overrideWith(() => _FakeNotifier(channels)),
+          ],
+        ),
+      );
+      await tester.pumpAndSettle();
+      final position = tester
+          .state<ScrollableState>(
+            find
+                .descendant(
+                  of: find.byType(CustomScrollView),
+                  matching: find.byType(Scrollable),
+                )
+                .first,
+          )
+          .position;
+      final toolbar = find.byType(FrostedAppBar).first;
+      final start = tester.getRect(toolbar);
+      Future<void> scroll(double offset) async {
+        position.jumpTo(offset);
         await tester.pumpAndSettle();
-        final position = tester
-            .state<ScrollableState>(
-              find
-                  .descendant(
-                    of: find.byType(CustomScrollView),
-                    matching: find.byType(Scrollable),
-                  )
-                  .first,
-            )
-            .position;
-        final toolbar = find.byType(FrostedAppBar).first;
-        final start = tester.getRect(toolbar);
-        Future<void> scroll(double offset) async {
-          position.jumpTo(offset);
-          await tester.pumpAndSettle();
-        }
+      }
 
-        expect(position.maxScrollExtent, greaterThan(400));
-        await scroll(400);
-        expect(tester.getRect(toolbar), start);
-        expect(find.text('Unreads').hitTestable(), findsNothing);
-        await scroll(240);
-        expect(tester.getRect(toolbar), start);
-        expect(find.text('Unreads').hitTestable(), findsNothing);
-        await scroll(0);
-        expect(find.text('Unreads').hitTestable(), findsOneWidget);
-        debugDefaultTargetPlatformOverride = null;
-      },
-    );
-  }
+      expect(position.maxScrollExtent, greaterThan(400));
+      await scroll(400);
+      expect(tester.getRect(toolbar), start);
+      expect(find.text('Unreads').hitTestable(), findsNothing);
+      await scroll(240);
+      expect(tester.getRect(toolbar), start);
+      expect(find.text('Unreads').hitTestable(), findsNothing);
+      await scroll(0);
+      expect(find.text('Unreads').hitTestable(), findsOneWidget);
+    },
+    variant: TargetPlatformVariant({
+      TargetPlatform.iOS,
+      TargetPlatform.android,
+    }),
+  );
 
   testWidgets('Home keeps its header fade after returning from search', (
     tester,

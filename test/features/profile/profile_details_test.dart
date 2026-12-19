@@ -111,119 +111,115 @@ void main() {
       }
     }
   }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
-  testWidgets(
-    'Mobile updates About in place when directory data arrives',
-    (tester) async {
-      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+  final phones = TargetPlatformVariant({
+    TargetPlatform.iOS,
+    TargetPlatform.android,
+  });
+  testWidgets('About updates in place when directory data arrives', (
+    tester,
+  ) async {
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      SystemChannels.platform_views,
+      (_) async => null,
+    );
+    addTearDown(
+      () => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
         SystemChannels.platform_views,
-        (_) async => null,
-      );
-      addTearDown(
-        () => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
-          SystemChannels.platform_views,
-          null,
-        ),
-      );
-      for (final use24HourClock in [false, true]) {
-        for (final city in [null, 'Remote, US', 'London, GB', null]) {
-          final mapped = city == 'London, GB';
-          final details = ProfileDetails(
-            city: city,
-            timeZone: 'Europe/London',
-            personal: [
-              if (city != null) ...[
-                (label: 'Email', value: 'alex@example.org'),
-                (label: 'Pronouns', value: 'they/them'),
-              ],
+        null,
+      ),
+    );
+    for (final use24HourClock in [false, true]) {
+      for (final city in [null, 'Remote, US', 'London, GB', null]) {
+        final mapped = city == 'London, GB';
+        final details = ProfileDetails(
+          city: city,
+          timeZone: 'Europe/London',
+          personal: [
+            if (city != null) ...[
+              (label: 'Email', value: 'alex@example.org'),
+              (label: 'Pronouns', value: 'they/them'),
             ],
-            team: [if (city != null) (label: 'Team', value: 'Design')],
-          );
-          await tester.pumpWidget(
-            ProviderScope(
-              child: MaterialApp(
-                home: Scaffold(
-                  body: MediaQuery(
-                    data: MediaQueryData(alwaysUse24HourFormat: use24HourClock),
-                    child: SingleChildScrollView(
-                      child: Column(
-                        children: [
-                          ProfileHeaderClock(
-                            city: city,
-                            zoneName: details.timeZone,
-                          ),
-                          ProfileDetailsCards(
-                            about: 'Bio',
-                            avatarUrl: null,
-                            username: 'alex',
-                            ldap: 'alex',
-                            details: details,
-                          ),
-                        ],
-                      ),
+          ],
+          team: [if (city != null) (label: 'Team', value: 'Design')],
+        );
+        await tester.pumpWidget(
+          ProviderScope(
+            child: MaterialApp(
+              home: Scaffold(
+                body: MediaQuery(
+                  data: MediaQueryData(alwaysUse24HourFormat: use24HourClock),
+                  child: SingleChildScrollView(
+                    child: Column(
+                      children: [
+                        ProfileHeaderClock(
+                          city: city,
+                          zoneName: details.timeZone,
+                        ),
+                        ProfileDetailsCards(
+                          about: 'Bio',
+                          avatarUrl: null,
+                          username: 'alex',
+                          ldap: 'alex',
+                          details: details,
+                        ),
+                      ],
                     ),
                   ),
                 ),
               ),
             ),
-          );
-          await tester.pump();
-          expect(find.text('About'), findsOneWidget);
-          expect(find.text('Contact'), findsNothing);
-          expect(find.text('Pronouns'), findsNothing);
-          expect(find.text('alex'), findsOneWidget);
+          ),
+        );
+        await tester.pump();
+        expect(find.text('About'), findsOneWidget);
+        expect(find.text('Contact'), findsNothing);
+        expect(find.text('Pronouns'), findsNothing);
+        expect(find.text('alex'), findsOneWidget);
+        expect(
+          find.text('alex@example.org'),
+          city == null ? findsNothing : findsOneWidget,
+        );
+        expect(find.text('Team'), city == null ? findsNothing : findsOneWidget);
+        expect(
+          find.text('Office Location'),
+          mapped ? findsOneWidget : findsNothing,
+        );
+        expect(
+          find.byType(UiKitView),
+          mapped && defaultTargetPlatform == TargetPlatform.iOS
+              ? findsOneWidget
+              : findsNothing,
+        );
+        expect(
+          find.byIcon(BuzzIcons.world),
+          mapped ? findsNothing : findsOneWidget,
+        );
+        expect(
+          find.byIcon(BuzzIcons.clock),
+          mapped ? findsNothing : findsOneWidget,
+        );
+        final clocks = find.textContaining(RegExp(r'\d{1,2}:\d{2}'));
+        expect(clocks, findsNWidgets(2));
+        for (final label in tester.widgetList<Text>(clocks)) {
+          expect(RegExp('AM|PM').hasMatch(label.data!), !use24HourClock);
+        }
+        final dividers = find.byType(Divider);
+        expect(dividers, findsNWidgets(city != null && !mapped ? 4 : 2));
+        for (final divider in dividers.evaluate()) {
           expect(
-            find.text('alex@example.org'),
-            city == null ? findsNothing : findsOneWidget,
+            tester.getTopLeft(find.byWidget(divider.widget)).dx,
+            tester.getTopLeft(find.text('alex')).dx,
           );
+        }
+        if (city != null && !mapped) {
           expect(
-            find.text('Team'),
-            city == null ? findsNothing : findsOneWidget,
+            tester.getTopLeft(find.text('they/them')).dy,
+            greaterThan(tester.getTopLeft(clocks.last).dy),
           );
-          expect(
-            find.text('Office Location'),
-            mapped ? findsOneWidget : findsNothing,
-          );
-          expect(
-            find.byType(UiKitView),
-            mapped && defaultTargetPlatform == TargetPlatform.iOS
-                ? findsOneWidget
-                : findsNothing,
-          );
-          expect(
-            find.byIcon(BuzzIcons.world),
-            mapped ? findsNothing : findsOneWidget,
-          );
-          expect(
-            find.byIcon(BuzzIcons.clock),
-            mapped ? findsNothing : findsOneWidget,
-          );
-          final clocks = find.textContaining(RegExp(r'\d{1,2}:\d{2}'));
-          expect(clocks, findsNWidgets(2));
-          for (final label in tester.widgetList<Text>(clocks)) {
-            expect(RegExp('AM|PM').hasMatch(label.data!), !use24HourClock);
-          }
-          final dividers = find.byType(Divider);
-          expect(dividers, findsNWidgets(city != null && !mapped ? 4 : 2));
-          for (final divider in dividers.evaluate()) {
-            expect(
-              tester.getTopLeft(find.byWidget(divider.widget)).dx,
-              tester.getTopLeft(find.text('alex')).dx,
-            );
-          }
-          if (city != null && !mapped) {
-            expect(
-              tester.getTopLeft(find.text('they/them')).dy,
-              greaterThan(tester.getTopLeft(clocks.last).dy),
-            );
-          }
         }
       }
-    },
-    variant: TargetPlatformVariant(<TargetPlatform>{
-      TargetPlatform.iOS,
-      TargetPlatform.android,
-    }),
-  );
+    }
+  }, variant: phones);
 
   testWidgets('iOS globe tracks appearance and lets the profile scroll', (
     tester,
