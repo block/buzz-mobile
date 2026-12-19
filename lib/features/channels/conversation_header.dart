@@ -1,9 +1,12 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter_hooks/flutter_hooks.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 
 import '../../shared/identity_names/identity_names_provider.dart';
+import '../../shared/mentions/agent_identity_provider.dart';
 import '../../shared/profile/user_cache_provider.dart';
+import '../../shared/theme/app_theme.dart';
 import '../../shared/theme/buzz_icons.dart';
 import '../../shared/theme/grid.dart';
 import '../../shared/widgets/dm_header_portrait.dart';
@@ -55,11 +58,14 @@ class PhoneConversationHeader extends StatelessWidget {
     );
     final thread = subtitle != null;
     final scaler = MediaQuery.textScalerOf(context);
+    // Let the portraits scale down first. Reserve a small portrait and
+    // one extra grid step for taller fallback glyphs.
+    const textRoom = phoneThreadHeaderHeight - Grid.lg - 2 * Grid.half;
     final showSubtitle =
         thread &&
         subtitle!.isNotEmpty &&
         scaler.scale(14) * _phoneTitleHeight / 14 + scaler.scale(12) * 1.25 <=
-            38;
+            textRoom;
     const chevronSize = 14.0;
     final badgeWidth = badge == null ? 0.0 : Grid.xs;
     // Follow the character's lift without moving the sheet or the tap target.
@@ -80,6 +86,7 @@ class PhoneConversationHeader extends StatelessWidget {
         Flexible(
           child: Text(
             label,
+            semanticsLabel: semanticLabel == label ? null : semanticLabel,
             key: ValueKey(
               thread ? 'thread-app-bar-title' : '$prefix-header-name',
             ),
@@ -93,40 +100,36 @@ class PhoneConversationHeader extends StatelessWidget {
         const Icon(BuzzIcons.chevronDown, size: chevronSize),
       ],
     );
-    final button = Semantics(
-      button: true,
-      label: semanticLabel,
-      excludeSemantics: true,
+    final button = InkWell(
+      key: ValueKey(
+        thread
+            ? 'thread-app-bar-title-button'
+            : '$prefix-header-settings-trigger',
+      ),
       onTap: onTap,
-      child: InkWell(
-        key: ValueKey(
-          thread
-              ? 'thread-app-bar-title-button'
-              : '$prefix-header-settings-trigger',
-        ),
-        onTap: onTap,
-        borderRadius: BorderRadius.circular(16),
-        child: SizedBox(
-          height: thread ? phoneThreadHeaderHeight : phoneChatHeaderHeight,
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Flexible(
-                child: FittedBox(
-                  fit: BoxFit.scaleDown,
-                  child: _PhonePortraits(avatars),
-                ),
+      borderRadius: BorderRadius.circular(Radii.row),
+      child: SizedBox(
+        height: thread ? phoneThreadHeaderHeight : phoneChatHeaderHeight,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Flexible(
+              child: FittedBox(
+                fit: BoxFit.scaleDown,
+                child: ExcludeSemantics(child: _PhonePortraits(avatars)),
               ),
-              if (thread) const SizedBox(height: Grid.half),
-              if (liftTitle)
-                Transform.translate(
-                  offset: DmHeaderPortrait.standaloneArtworkOffset,
-                  child: title,
-                )
-              else
-                title,
-              if (showSubtitle)
-                Text(
+            ),
+            if (thread) const SizedBox(height: Grid.half),
+            if (liftTitle)
+              Transform.translate(
+                offset: DmHeaderPortrait.standaloneArtworkOffset,
+                child: title,
+              )
+            else
+              title,
+            if (showSubtitle)
+              ExcludeSemantics(
+                child: Text(
                   subtitle!,
                   key: const ValueKey('thread-app-bar-channel'),
                   maxLines: 1,
@@ -137,14 +140,21 @@ class PhoneConversationHeader extends StatelessWidget {
                     color: theme.colorScheme.onSurfaceVariant,
                   ),
                 ),
-            ],
-          ),
+              ),
+          ],
         ),
       ),
     );
     // A full-width title gets equal margins from FrostedAppBar, even
     // with Back on only one side. Keep the tap target around the content.
-    return Center(child: button);
+    return Center(
+      child: Semantics(
+        button: true,
+        child: thread
+            ? button
+            : Tooltip(message: 'Open conversation details', child: button),
+      ),
+    );
   }
 }
 
@@ -191,33 +201,76 @@ class _PhonePortraits extends StatelessWidget {
   }
 }
 
-// Both renderers subscribe to the same conversation identities.
-({String label, List<IosNavigationAction> avatars}) watchConversationHeader(
+@visibleForTesting
+VoidCallback? debugOnSelectHeaderPortraits;
+
+// Keep only the first four distinct portraits in membership order. A DM
+// gets its order from the participants, but bot roles from the roster.
+Map<String, bool> _selectHeaderPortraits(
+  List<String>? participants,
+  List<ChannelMember>? roster,
+  String? currentPubkey,
+  bool personalChat,
+) {
+  assert(() {
+    debugOnSelectHeaderPortraits?.call();
+    return true;
+  }());
+  final current = currentPubkey?.toLowerCase();
+  final portraits = <String, bool>{};
+  final dm = participants != null;
+  final keys =
+      participants ??
+      roster?.map((member) => member.pubkey) ??
+      const <String>[];
+  var includesSelf = false;
+  for (final raw in keys) {
+    final key = raw.toLowerCase();
+    if ((dm || personalChat) && key == current) {
+      includesSelf = true;
+      continue;
+    }
+    portraits[key] = false;
+    if (portraits.length == 4) break;
+  }
+  if (portraits.isEmpty && current != null && (personalChat || includesSelf)) {
+    portraits[current] = false;
+  }
+  for (final member in roster ?? const <ChannelMember>[]) {
+    if (!member.isBot) continue;
+    final key = member.pubkey.toLowerCase();
+    if (portraits.containsKey(key)) portraits[key] = true;
+  }
+  return portraits;
+}
+
+// Only roster inputs invalidate the selection. Profile and agent changes
+// can update a displayed identity without searching the membership again.
+({String label, List<IosNavigationAction> avatars}) useConversationHeader(
   WidgetRef ref,
   Channel channel,
-  String? currentPubkey,
-  Set<String> agentPubkeys, {
-  List<ChannelMember>? soloMembers,
+  String? currentPubkey, {
+  Set<String>? agentPubkeys,
   bool personalChat = false,
 }) {
-  final normalizedCurrent = currentPubkey?.toLowerCase();
-  final members = !channel.isDm
-      ? (soloMembers?.map((member) => member.pubkey) ??
-            (personalChat ? [?currentPubkey] : const <String>[]))
-      : channel.participantPubkeys;
-  final normalized = members.map((key) => key.toLowerCase()).toSet().toList();
-  final others = normalized.where((key) => key != normalizedCurrent).toList();
-  final portraits =
-      (channel.isDm || personalChat
-              ? (others.isEmpty ? normalized : others)
-              : normalized)
-          .take(4)
-          .toList();
-  if (personalChat && portraits.isEmpty && normalizedCurrent != null) {
-    portraits.add(normalizedCurrent);
-  }
+  final roster = ref.watch(latestChannelMembersProvider(channel.id));
+  final participants = channel.isDm ? channel.participantPubkeys : null;
+  final portraits = useMemoized(
+    () => _selectHeaderPortraits(
+      participants,
+      roster,
+      currentPubkey,
+      personalChat,
+    ),
+    [participants, roster, currentPubkey, personalChat],
+  );
   final avatars = <IosNavigationAction>[];
-  for (final key in portraits) {
+  for (final MapEntry(key: key, value: bot) in portraits.entries) {
+    final knownAgent =
+        agentPubkeys?.contains(key) ??
+        ref.watch<bool>(
+          knownAgentPubkeysProvider.select((agents) => agents.contains(key)),
+        );
     final person = ref.watch(userCacheProvider.select((users) => users[key]));
     if (person == null) ref.read(userCacheProvider.notifier).preload([key]);
     avatars.add(
@@ -227,14 +280,7 @@ class _PhonePortraits extends StatelessWidget {
         avatarInitial:
             person?.initial ?? (key.isEmpty ? '?' : key[0].toUpperCase()),
         imageUrl: person?.avatarUrl,
-        avatarIsAgent:
-            agentPubkeys.contains(key) ||
-            (person?.isAgent ?? false) ||
-            (soloMembers?.any(
-                  (member) =>
-                      member.pubkey.toLowerCase() == key && member.isBot,
-                ) ??
-                false),
+        avatarIsAgent: bot || knownAgent || (person?.isAgent ?? false),
       ),
     );
   }

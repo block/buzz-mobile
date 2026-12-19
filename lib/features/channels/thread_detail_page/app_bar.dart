@@ -7,31 +7,19 @@ FrostedAppBar _threadAppBar(
   String? currentPubkey,
 ) {
   final phone = usesPhoneConversationHeader(context);
-  final header = phone && channel != null
-      ? watchConversationHeader(
-          ref,
-          channel,
-          currentPubkey,
-          ref.watch(knownAgentPubkeysProvider),
-          soloMembers: ref.watch(latestChannelMembersProvider(channel.id)),
-          personalChat: channel.isSolo,
+  final channelDisplayName = channel == null
+      ? ''
+      : !phone && channel.isDm
+      ? ref.watch(
+          identityNameSourcesProvider.select(
+            (names) => resolveDmChannelDisplayLabel(
+              channel,
+              currentPubkey: currentPubkey,
+              names: names,
+            ),
+          ),
         )
-      : null;
-  final channelDisplayName =
-      header?.label ??
-      (channel == null
-          ? ''
-          : channel.isDm
-          ? ref.watch<String>(
-              identityNameSourcesProvider.select(
-                (names) => resolveDmChannelDisplayLabel(
-                  channel,
-                  currentPubkey: currentPubkey,
-                  names: names,
-                ),
-              ),
-            )
-          : channel.name);
+      : channel.name;
   // A thread that is the selected page of a split view has no Back: it
   // would only empty the pane.
   final implyLeading = ConversationPaneScope.showsBackOf(context);
@@ -69,6 +57,33 @@ FrostedAppBar _threadAppBar(
       ? null
       : 'Thread, open $channelDisplayName';
 
+  // Own roster and profile subscriptions in the title. Reply and typing
+  // updates rebuild the page without rebuilding an unchanged header.
+  final phoneTitle = useMemoized(
+    () => phone && channel != null && onTitlePressed != null
+        ? HookConsumer(
+            builder: (context, ref, _) {
+              final header = useConversationHeader(
+                ref,
+                channel,
+                currentPubkey,
+                personalChat: channel.isSolo,
+              );
+              return PhoneConversationHeader(
+                avatars: header.avatars,
+                label: 'Thread',
+                prefix: 'thread',
+                subtitle: header.label,
+                onTap: onTitlePressed,
+                semanticLabel: header.label.isEmpty
+                    ? 'Thread'
+                    : 'Thread, open ${header.label}',
+              );
+            },
+          )
+        : null,
+    [phone, channel, currentPubkey],
+  );
   return FrostedAppBar(
     horizontalInset: Theme.of(context).platform == TargetPlatform.android
         ? Grid.gutter
@@ -80,7 +95,7 @@ FrostedAppBar _threadAppBar(
     alwaysFrosted: true,
     nativeViewSuppressed: messageActionBackdropActive,
     nativeTitle: 'Thread',
-    nativeTitleAvatars: header?.avatars ?? const [],
+    stackedTitle: phoneTitle != null,
     nativeSubtitle: channelDisplayName,
     onNativeTitlePressed: onTitlePressed,
     nativeTitleAccessibilityLabel: titleLabel,
@@ -101,27 +116,20 @@ FrostedAppBar _threadAppBar(
     // thread was opened from; the title is the way into the conversation.
     centerTitle: true,
     titleContentHeight: phone ? phoneThreadHeaderHeight : 0,
-    title: header != null && onTitlePressed != null
-        ? PhoneConversationHeader(
-            avatars: header.avatars,
-            label: 'Thread',
-            prefix: 'thread',
-            subtitle: channelDisplayName,
-            onTap: onTitlePressed,
-            semanticLabel: titleLabel ?? 'Thread',
-          )
-        : ConstrainedBox(
-            constraints: BoxConstraints(
-              maxWidth: conversationTitleMaxWidth(
-                MediaQuery.sizeOf(context).width,
-              ),
-            ),
-            child: _ThreadHeaderTitle(
-              subtitle: channelDisplayName,
-              label: titleLabel,
-              onTap: onTitlePressed,
+    title:
+        phoneTitle ??
+        ConstrainedBox(
+          constraints: BoxConstraints(
+            maxWidth: conversationTitleMaxWidth(
+              MediaQuery.sizeOf(context).width,
             ),
           ),
+          child: _ThreadHeaderTitle(
+            subtitle: channelDisplayName,
+            label: titleLabel,
+            onTap: onTitlePressed,
+          ),
+        ),
   );
 }
 

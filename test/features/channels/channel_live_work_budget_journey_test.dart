@@ -9,6 +9,7 @@ import 'package:buzz/features/channels/message_content/linked_message_author.dar
 import 'package:buzz/features/channels/channel_timeline_projection.dart';
 import 'package:buzz/features/channels/channels_provider.dart';
 import 'package:buzz/features/channels/compose_bar.dart';
+import 'package:buzz/features/channels/conversation_header.dart';
 import 'package:buzz/features/channels/text_outbox_provider.dart';
 import 'package:buzz/features/channels/text_outbox_rows.dart';
 import 'package:buzz/features/channels/thread_detail_page.dart';
@@ -1006,9 +1007,19 @@ void main() {
     // at tap time and opens the thread; live replies then fold directly into
     // the open thread with zero additional relay queries and one publication
     // per burst (zero for a replay).
+    var portraitSelections = 0;
+    final previousSelection = debugOnSelectHeaderPortraits;
+    addTearDown(() => debugOnSelectHeaderPortraits = previousSelection);
+    debugOnSelectHeaderPortraits = () {
+      portraitSelections++;
+      previousSelection?.call();
+    };
     await tester.tap(find.text('14 replies'));
     await tester.pumpAndSettle();
     expect(find.byType(ThreadDetailPage), findsOneWidget);
+
+    expect(portraitSelections, greaterThan(0));
+    portraitSelections = 0;
 
     final threadArgs = ThreadRepliesArgs(
       channelId: _channelId,
@@ -1043,6 +1054,11 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('open-thread-reply-5'), findsOneWidget);
+    expect(
+      portraitSelections,
+      0,
+      reason: 'live replies must reuse the roster selection',
+    );
     expect(
       liveReplyPublications,
       1,
