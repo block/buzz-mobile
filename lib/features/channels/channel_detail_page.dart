@@ -649,15 +649,11 @@ class _ResolvedChannelDetailPage extends HookConsumerWidget {
       });
     }, [channel.id, readStateReady, openReadActive, openReadTimestamp]);
 
-    final headerMembers = ref.watch(
-      latestChannelMembersProvider(resolvedChannel.id),
-    );
-    final dmHeader = watchConversationHeader(
+    final dmHeader = useConversationHeader(
       ref,
       resolvedChannel,
       currentPubkey,
-      agentPubkeys,
-      soloMembers: headerMembers,
+      agentPubkeys: agentPubkeys,
       personalChat: personalChat,
     );
     // Picker changes rebuild the conversation while its modal route is open.

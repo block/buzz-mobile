@@ -42,8 +42,7 @@ import '../../shared/profile/user_cache_provider.dart';
 import '../../shared/profile/user_profile.dart';
 import 'channel.dart';
 import 'conversation_header.dart';
-import 'channel_management_provider.dart'
-    show currentPubkeyProvider, latestChannelMembersProvider;
+import 'channel_management_provider.dart' show currentPubkeyProvider;
 import 'channel_identity_names_provider.dart';
 import 'channel_link_navigation.dart';
 import 'package:buzz/shared/channels/open_channel_routes.dart';

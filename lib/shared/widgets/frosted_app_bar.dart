@@ -284,6 +284,9 @@ class FrostedAppBar extends StatelessWidget {
 
   /// Portraits floating above a DM title; empty for ordinary channel headers.
   final List<IosNavigationAction> nativeTitleAvatars;
+
+  /// A Flutter title that manages its own portraits above the label.
+  final bool stackedTitle;
   final double? nativeTitleMaxWidth;
   final Color? nativeTitlePresenceColor;
 
@@ -338,6 +341,7 @@ class FrostedAppBar extends StatelessWidget {
     this.nativeEphemeralLabel,
     this.nativeTitleAvatar,
     this.nativeTitleAvatars = const [],
+    this.stackedTitle = false,
     this.nativeTitleMaxWidth,
     this.nativeTitlePresenceColor,
     this.nativeTitleRefreshing = false,
@@ -927,6 +931,7 @@ class FrostedAppBar extends StatelessWidget {
                 0.0,
                 MediaQuery.sizeOf(context).width - portraitHeader.right,
               ));
+    final hasPortraits = stackedTitle || nativeTitleAvatars.isNotEmpty;
     final titleRow = SizedBox(
       height: barContentHeight,
       child: Padding(
@@ -941,7 +946,7 @@ class FrostedAppBar extends StatelessWidget {
                 ? (MediaQuery.sizeOf(context).width - portraitHeader.right) / 2
                 : 0,
             leading: effectiveLeading,
-            topAlignedActions: nativeTitleAvatars.isNotEmpty,
+            topAlignedActions: hasPortraits,
             title: title == null
                 ? null
                 : Semantics(
@@ -963,7 +968,7 @@ class FrostedAppBar extends StatelessWidget {
                                           ? iosGlassChannelHeaderTitleSpacing
                                           : defaultTargetPlatform ==
                                                     TargetPlatform.android &&
-                                                nativeTitleAvatars.isNotEmpty
+                                                hasPortraits
                                           ? 16
                                           : 0
                                     : horizontalInset < Grid.gutter
@@ -1048,8 +1053,7 @@ class FrostedAppBar extends StatelessWidget {
       child: content,
     );
 
-    if (defaultTargetPlatform == TargetPlatform.android &&
-        nativeTitleAvatars.isNotEmpty) {
+    if (defaultTargetPlatform == TargetPlatform.android && hasPortraits) {
       return Positioned(
         top: 0,
         left: 0,

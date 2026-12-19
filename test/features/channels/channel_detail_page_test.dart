@@ -5398,9 +5398,20 @@ void main() {
         createdAt: 1000,
       );
 
+      var agents = <String>{};
       await tester.pumpWidget(
         _buildTestable(
           messages: [root],
+          members: [
+            ChannelMember(
+              pubkey: 'bob',
+              role: 'member',
+              joinedAt: DateTime(2025),
+            ),
+          ],
+          extraOverrides: [
+            knownAgentPubkeysProvider.overrideWith((_) => agents),
+          ],
           threadReplies: const {threadIdRoot: []},
           home: ThreadDetailPage(
             threadHead: formatTimeline([root]).single,
@@ -5434,6 +5445,27 @@ void main() {
       expect(data.hasAction(ui.SemanticsAction.tap), isTrue);
       expect(find.bySemanticsLabel('general'), findsNothing);
       semantics.dispose();
+
+      // Directory updates affect only the portraits whose identities changed.
+      final container = ProviderScope.containerOf(tester.element(title));
+      final portrait = find.descendant(
+        of: find.byKey(const ValueKey('dm-header-avatar')),
+        matching: find.byType(DmHeaderPortrait),
+      );
+      final original = tester.widget<DmHeaderPortrait>(portrait);
+      expect(original.isAgent, isFalse);
+      final list = find.byKey(const ValueKey('thread-message-list'));
+      final originalList = tester.widget(list);
+      agents = {'unrelated'};
+      container.invalidate(knownAgentPubkeysProvider);
+      await tester.pumpAndSettle();
+      expect(tester.widget(portrait), same(original));
+      expect(tester.widget(list), same(originalList));
+      agents = {'unrelated', 'bob'};
+      container.invalidate(knownAgentPubkeysProvider);
+      await tester.pumpAndSettle();
+      expect(tester.widget<DmHeaderPortrait>(portrait).isAgent, isTrue);
+      expect(tester.widget(list), same(originalList));
 
       await tester.tap(channelName);
       await tester.pumpAndSettle();
@@ -5473,15 +5505,23 @@ void main() {
         );
         await tester.pumpAndSettle();
         expect(tester.takeException(), isNull);
-        expect(channelName, scale == 1 ? findsOneWidget : findsNothing);
+        expect(channelName, scale <= 1.3 ? findsOneWidget : findsNothing);
         final avatar = tester.getRect(
           find.byKey(const ValueKey('dm-header-avatar')),
         );
         expect(avatar.bottom, lessThanOrEqualTo(tester.getTopLeft(title).dy));
         expect(avatar.center.dx, closeTo(200, 0.01));
         expect(tester.getCenter(title).dx, closeTo(200, 0.01));
-        if (scale == 1) {
+        if (scale <= 1.3) {
           expect(tester.getCenter(channelName).dx, closeTo(200, 0.01));
+          expect(
+            tester.getBottomLeft(title).dy,
+            lessThanOrEqualTo(tester.getTopLeft(channelName).dy),
+          );
+          expect(
+            tester.getBottomLeft(channelName).dy,
+            lessThanOrEqualTo(_conversationSheetTop(tester)),
+          );
         }
       }
     });
@@ -21968,6 +22008,9 @@ void main() {
     testWidgets('a stream header badge follows retention changes', (
       tester,
     ) async {
+      tester.view.physicalSize = const Size(400, 800);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
       Channel stream({int? ttlSeconds, DateTime? deadline}) => Channel(
         id: _channelId,
         name: 'general',
@@ -21999,6 +22042,24 @@ void main() {
           )
           .message;
       expect(tooltip(), contains('after 1 hour of inactivity'));
+      final button = find.byKey(
+        const ValueKey('channel-header-settings-trigger'),
+      );
+      final name = find.byKey(const ValueKey('channel-header-name'));
+      const hint = 'Open conversation details';
+      await tester.longPress(name);
+      await tester.pumpAndSettle();
+      expect(find.text(hint), findsOneWidget);
+      expect(find.byType(ChannelDetailsPage), findsNothing);
+      Focus.of(tester.element(name)).requestFocus();
+      await tester.pumpAndSettle();
+      final data = tester.getSemantics(button).getSemanticsData();
+      expect(data.flagsCollection.isButton, isTrue);
+      expect(data.flagsCollection.isFocused, ui.Tristate.isTrue);
+      expect(data.hasAction(ui.SemanticsAction.tap), isTrue);
+      expect(data.tooltip, hint);
+      expect(data.label, contains('general'));
+      expect(data.label, contains(tooltip()!));
 
       final container = ProviderScope.containerOf(
         tester.element(find.byType(ChannelDetailPage)),
@@ -22007,6 +22068,7 @@ void main() {
       container.invalidate(_detailsFor(container));
       await tester.pumpAndSettle();
       expect(tooltip(), contains('Cleanup is due now'));
+      expect(tester.getSemantics(button).label, contains(tooltip()!));
 
       current = stream();
       container.invalidate(_detailsFor(container));
@@ -22537,9 +22599,12 @@ void main() {
           ),
         );
         expect(tester.takeException(), isNull);
-        await tester.tap(
-          find.byKey(ValueKey('$prefix-header-settings-trigger')),
+        final button = find.byKey(ValueKey('$prefix-header-settings-trigger'));
+        expect(
+          tester.getSemantics(button).tooltip,
+          'Open conversation details',
         );
+        await tester.tap(button);
         await tester.pumpAndSettle();
         expect(find.byType(ChannelDetailsPage), findsOneWidget);
         expect(tester.takeException(), isNull);
