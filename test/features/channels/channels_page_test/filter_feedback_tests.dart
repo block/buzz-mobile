@@ -374,7 +374,11 @@ class _FilterJourneyRelay extends _ReconnectingRelaySession {
   }) async => [];
 
   @override
-  Future<List<NostrEvent>> fetchReadStateSnapshot({
+  Future<ReadStateRead> fetchReadStateSnapshot({
     Duration timeout = const Duration(seconds: 8),
-  }) async => [];
+    ReadStateCursor? after,
+    void Function()? onCompleteQuery,
+  }) async => (events: await _fakeSnapshotEvents(), cursor: null, delta: false);
+
+  Future<List<NostrEvent>> _fakeSnapshotEvents() async => [];
 }
