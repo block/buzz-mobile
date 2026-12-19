@@ -3,11 +3,7 @@ import 'dart:convert';
 import 'dart:math' show max;
 
 import 'package:buzz/app.dart';
-import 'package:buzz/features/channels/channels_provider.dart';
-import 'package:buzz/features/channels/channel_mutes/channel_mutes_provider.dart';
-import 'package:buzz/shared/mentions/reader_mentions.dart';
 import 'package:buzz/features/activity/activity_provider.dart';
-import 'package:buzz/features/activity/inbox_item.dart';
 import 'package:clock/clock.dart' as fake;
 import 'package:buzz/features/channels/mentions/mentionable_groups_provider.dart';
 import 'package:buzz/shared/relay/relay.dart';
@@ -810,8 +806,7 @@ void main() {
 
     // While the app is closed, messages mention the group. On the next launch
     // the relay's document arrives only after the first catch-up has read the
-    // channels; the mentions still earn attention then, the one in quiet too,
-    // though it is older than the newest mentions Activity reads.
+    // channels; the mentions Activity then reads earn attention.
     await app.quit();
     // Many mentions of eng in random, and one in a channel nothing else
     // mentions a group in.
@@ -854,7 +849,6 @@ void main() {
     relayInfo.complete();
     await app.settle(_listReads);
     expect(random(), 'Needs your attention');
-    expect(app.badges['quiet'], 'Needs your attention');
 
     // The restored draft's group key and its person are both in the open
     // composer, and only real keys were ever asked for as authors.
@@ -1853,9 +1847,11 @@ void main() {
 
   // Whether the relay reads the mentions of the phone's groups (NIP-11
   // `live_mentions.reader_groups`) decides how the phone asks for its
-  // mentions. With it, one filter returns them from every channel, joined or
-  // not, live and as history, and the phone keeps no roster of its groups.
-  // Without it, every read is main's: `#p` alone, no marker.
+  // mentions. With it, Activity's own live subscription and history read use
+  // the relay's filter in place of `#p` alone, which returns them from every
+  // channel, joined or not, and a live one reads Activity again, as a `p`
+  // mention does; the phone keeps no roster of its groups. Without it, every
+  // read is main's: `#p` alone, no marker.
   for (final readerGroups in [true, false]) {
     testWidgets('a group-only mention ${readerGroups ? 'is' : 'is not'} a '
         'mention where the relay ${readerGroups ? 'does' : 'does not'} read '
@@ -1888,16 +1884,6 @@ void main() {
         ],
         beforeLaunch: (app) {
           app.relay.readerGroups.add(_eng);
-          // The plain `#p` request is refused; the mentions filter is a
-          // request of its own, and opens all the same.
-          if (readerGroups) {
-            app.relay.refuseReq(
-              (filter) =>
-                  (filter['kinds'] as List?)?.contains(43001) == true &&
-                  filter['#t'] == null,
-              'restricted: not now',
-            );
-          }
           app.relay.seed([
             app.relay.sign(
               kind: 39000,
@@ -1957,82 +1943,6 @@ void main() {
       );
       expect(app.badges.keys.where((name) => name.contains('launch')), isEmpty);
 
-      if (readerGroups) {
-        // The relay ends the live mentions after admitting them (the switch
-        // turned off and on, say): the phone opens them again after a
-        // backoff, so a later mention from a channel it is not in still
-        // reaches Activity without a refresh of its own.
-        bool marked(Map<String, dynamic> filter) =>
-            (filter['#t'] as List?)?.contains('buzz:mentions') == true;
-        int liveReqs() => app.relay.reqs
-            .where(
-              (req) =>
-                  req.skip(2).any((f) => marked(f as Map<String, dynamic>)),
-            )
-            .length;
-        final before = liveReqs();
-        app.relay.closeLive(marked, 'unsupported: live mentions are off');
-        await app.settle(const Duration(seconds: 8));
-        expect(liveReqs(), before + 1);
-        app.relay.deliver(
-          _groupMention(app.relay, launch, 'after reopening', avery, tick()),
-        );
-        await app.settle();
-
-        // A live mention, then a history read from a replica that has not
-        // seen it: Activity keeps the live one.
-        final container = ProviderScope.containerOf(
-          tester.element(find.byType(App)),
-          listen: false,
-        );
-        List<String> shownMentions() => [
-          for (final row in container.read(inboxItemsProvider))
-            for (final item in row.groupItems)
-              if (item.category == 'mention') item.content,
-        ];
-        app.relay.lagReplica();
-        app.relay.deliver(
-          _groupMention(app.relay, launch, 'during lag', avery, tick()),
-        );
-        // One more, deleted before the replica catches up: no history read
-        // will ever return it.
-        final deleted = _groupMention(
-          app.relay,
-          launch,
-          'deleted later',
-          avery,
-          tick(),
-        );
-        app.relay.deliver(deleted);
-        await app.settle();
-        expect(
-          shownMentions(),
-          containsAll(['@eng during lag', '@eng deleted later']),
-        );
-        app.relay.stored.remove(deleted);
-        app.relay.catchUpReplica();
-        // A few complete reads that cover its time and leave it out, and
-        // Activity lets it go; the one they return stays.
-        for (var i = 0; i < 3; i++) {
-          await container.read(activityProvider.notifier).refresh();
-          await app.settle();
-        }
-        expect(shownMentions(), contains('@eng during lag'));
-        expect(shownMentions(), isNot(contains('@eng deleted later')));
-
-        // The relay drops one from live delivery without a word, and the
-        // first foreground check of the mentions' history reads a replica
-        // that has not seen it: the next check finds it.
-        app.relay.lagReplica();
-        app.relay.seed([
-          _groupMention(app.relay, launch, 'dropped live', avery, tick()),
-        ]);
-        await app.settle(const Duration(minutes: 2, seconds: 10));
-        expect(shownMentions(), isNot(contains('@eng dropped live')));
-        app.relay.catchUpReplica();
-        await app.settle(const Duration(minutes: 2));
-      }
-
       // Left: the relay no longer returns the group's mentions.
       app.relay.readerGroups.remove(_eng);
       app.relay.deliver(
@@ -2062,9 +1972,6 @@ void main() {
                 '@eng behind quiet',
                 '@eng live general note',
                 '@eng live launch note',
-                '@eng after reopening',
-                '@eng during lag',
-                '@eng dropped live',
               }
             : isEmpty,
       );
@@ -2079,9 +1986,28 @@ void main() {
       ];
       bool marked(Map<dynamic, dynamic> filter) =>
           (filter['#t'] as List?)?.contains('buzz:mentions') == true;
+      // Activity's own live subscription and history read of mentions of
+      // the phone: by `#p` alone (main), or with the pair in its place.
+      bool addressed(Map<dynamic, dynamic> filter) =>
+          filter['#p'] is List &&
+          (filter['#p'] as List).contains(app.relay.pubkey) &&
+          ((filter['kinds'] as List?)?.contains(40002) ?? false);
+      final mentionReads = filters.where(addressed).toList();
+      expect(mentionReads, isNotEmpty);
+      // Once the relay's document is read, the live subscription is the
+      // pair; before, as on main, `#p` alone.
+      final liveMentionReqs = [
+        for (final req in app.relay.reqs)
+          for (final filter in req.skip(2).whereType<Map>())
+            if (addressed(filter) &&
+                ((filter['kinds'] as List?)?.contains(9) ?? false))
+              filter,
+      ];
+      expect(liveMentionReqs, isNotEmpty);
+      expect(marked(liveMentionReqs.last), readerGroups);
+      expect(mentionReads.any(marked), readerGroups);
       if (readerGroups) {
-        // One history read and one live subscription, each with the pair
-        // for exactly the phone, and no group named.
+        // Each with the pair for exactly the phone, and no group named.
         final pairs = filters.where(marked).toList();
         expect(pairs, isNotEmpty);
         for (final filter in pairs) {
@@ -2107,17 +2033,7 @@ void main() {
           reason: 'history',
         );
       } else {
-        // Main's reads: the mentions of the phone by `#p` alone.
         expect(filters.where(marked), isEmpty);
-        expect(
-          filters.where(
-            (filter) =>
-                filter['#p'] is List &&
-                (filter['#p'] as List).contains(app.relay.pubkey) &&
-                (filter['kinds'] as List?)?.contains(40002) == true,
-          ),
-          isNotEmpty,
-        );
       }
       // No group is ever named, by `#g` or `#h`, nor its roster read.
       expect(filters.where((f) => f['#g'] != null), isEmpty);
@@ -2143,183 +2059,6 @@ void main() {
       await app.quit();
     });
   }
-
-  // The relay's verdict is kept with the message: once the bounded set of
-  // what it returned has moved past a group mention, the mention still
-  // counts, in a channel muted after that too.
-  testWidgets('a kept group mention stays a mention after the relay’s '
-      'newer mentions crowd it out and its channel is muted', (tester) async {
-    final relayKeys = nostr.Keys.generate();
-    final avery = nostr.Keys.generate();
-    const elsewhere = 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee';
-    // A DM with Avery.
-    const dm = 'ffffffff-ffff-4fff-8fff-ffffffffffff';
-    var clock = DateTime.now().millisecondsSinceEpoch ~/ 1000;
-    int tick() =>
-        clock = max(clock + 1, fake.clock.now().millisecondsSinceEpoch ~/ 1000);
-    final app = await AppJourney.start(
-      tester,
-      channels: {_general: 'general', _random: 'random'},
-      overrides: [
-        relayDocumentOverride(
-          () => Future.value(
-            RelayInformation(
-              self: relayKeys.public,
-              extensions: const {
-                'buzz-mentionable-groups',
-                'buzz-live-mentions',
-              },
-              readerGroupMentions: readerGroupMentions,
-            ),
-          ),
-        ),
-      ],
-      beforeLaunch: (app) {
-        app.relay.readerGroups.add(_eng);
-        app.relay.seed([
-          app.relay.sign(
-            kind: 39002,
-            tags: [
-              ['d', dm],
-              ['p', app.relay.pubkey],
-              ['p', avery.public],
-            ],
-          ),
-          app.relay.sign(
-            kind: 39000,
-            tags: [
-              ['d', dm],
-              ['name', 'avery'],
-              ['t', 'dm'],
-              ['private'],
-              ['p', app.relay.pubkey],
-              ['p', avery.public],
-            ],
-          ),
-        ]);
-      },
-    );
-    final container = ProviderScope.containerOf(
-      tester.element(find.byType(App)),
-      listen: false,
-    );
-    await app.openTab('Messages');
-    await app.settle();
-    final mention = _groupMention(app.relay, _random, 'crowded', avery, tick());
-    app.relay.deliver(mention);
-    await app.settle();
-    expect(app.badges['random'], 'Needs your attention');
-    // And a DM that names only the group, left unread.
-    final dmMention = _groupMention(app.relay, dm, 'in our DM', avery, tick());
-    app.relay.deliver(dmMention);
-    await app.settle();
-
-    // More of the relay's mentions than the set keeps, from a channel the
-    // phone is not in.
-    // The relay holds them too, so Activity's newest mentions are theirs.
-    final crowd = [
-      for (var i = 0; i <= maxReaderMentions; i++)
-        _groupMention(app.relay, elsewhere, 'elsewhere $i', avery, tick()),
-    ];
-    app.relay.seed(crowd);
-    container.read(readerMentionsProvider.notifier).add(crowd);
-    await container.read(activityProvider.notifier).refresh();
-    await app.settle();
-    expect(
-      container.read(readerMentionsProvider).contains(mention.id),
-      isFalse,
-    );
-    // Activity still lists it under Mentions, by the channel's kept verdict.
-    final row = container
-        .read(inboxItemsProvider)
-        .firstWhere((row) => row.item.id == mention.id);
-    expect(matchesInboxFilter(row, InboxFilter.mention), isTrue);
-    // The DM too, though DM history reads it as activity.
-    final dmRow = container
-        .read(inboxItemsProvider)
-        .firstWhere(
-          (row) => row.groupItems.any((item) => item.id == dmMention.id),
-        );
-    expect(
-      dmRow.groupItems.firstWhere((item) => item.id == dmMention.id).category,
-      'mention',
-    );
-
-    // Muting judges the channel's kept messages again.
-    container.read(channelMutesProvider.notifier).muteChannel(_random);
-    await app.settle();
-    expect(app.badges['random'], 'Needs your attention');
-    // The muted channel still counts it: a mention gets through a mute.
-    expect(
-      container
-          .read(channelsProvider.notifier)
-          .observedUnreadEventsByChannel[_random]
-          ?.containsKey(mention.id),
-      isTrue,
-    );
-    // And reading it takes its own mark, as a mention does, not the
-    // channel's catch-up.
-    expect(
-      container
-          .read(channelsProvider.notifier)
-          .readerMentioned(_random, mention.id),
-      isTrue,
-    );
-    await app.quit();
-  });
-
-  // A burst of live mentions in one relay flush is kept, and published, once
-  // (the live-path rule: per flush, not per event).
-  testWidgets('a burst of live mentions publishes the relay’s mentions once', (
-    tester,
-  ) async {
-    final relayKeys = nostr.Keys.generate();
-    final avery = nostr.Keys.generate();
-    const elsewhere = 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee';
-    var clock = DateTime.now().millisecondsSinceEpoch ~/ 1000;
-    int tick() =>
-        clock = max(clock + 1, fake.clock.now().millisecondsSinceEpoch ~/ 1000);
-    final app = await AppJourney.start(
-      tester,
-      channels: {_general: 'general'},
-      overrides: [
-        relayDocumentOverride(
-          () => Future.value(
-            RelayInformation(
-              self: relayKeys.public,
-              extensions: const {
-                'buzz-mentionable-groups',
-                'buzz-live-mentions',
-              },
-              readerGroupMentions: readerGroupMentions,
-            ),
-          ),
-        ),
-      ],
-      beforeLaunch: (app) => app.relay.readerGroups.add(_eng),
-    );
-    final container = ProviderScope.containerOf(
-      tester.element(find.byType(App)),
-      listen: false,
-    );
-    await app.openTab('Messages');
-    await app.settle();
-    var published = 0;
-    final listening = container.listen(
-      readerMentionsProvider,
-      (_, _) => published++,
-    );
-    for (var i = 0; i < 20; i++) {
-      app.relay.deliver(
-        _groupMention(app.relay, elsewhere, 'burst $i', avery, tick()),
-      );
-    }
-    await app.settle();
-    expect(container.read(readerMentionsProvider).length, 20);
-    expect(published, 1);
-    listening.close();
-    await app.quit();
-  });
 
   // A failed read of the community's groups is said in the picker, with a
   // Retry, rather than shown as a community with no groups.
@@ -2392,149 +2131,6 @@ void main() {
     expect(app.sees('Could not load groups.'), isFalse);
     await app.quit();
   });
-
-  // The mention category has two sources, the `#p` read and the relay's
-  // mentions filter, and each owns its own window: one whose read loaded
-  // replaces its rows, one whose read failed keeps exactly the rows it showed
-  // (past where its own read got, when only a later page failed), and
-  // neither is trimmed by the other's rows or a shared cap.
-  const pings = ['@me ping 0', '@me ping 1', '@me ping 2'];
-  final groups = [for (var i = 0; i < 46; i++) '@eng group $i'];
-  for (final (name, failing, expected) in [
-    (
-      'both sources load',
-      <String>{},
-      {...groups, '@me ping new', ...pings.take(2)},
-    ),
-    (
-      'the mentions read fails',
-      {'reader'},
-      {...groups, '@eng group 46', '@me ping new', ...pings},
-    ),
-    ('the `#p` read fails', {'direct'}, {...groups, '@me ping new', ...pings}),
-    ('both fail', {'reader', 'direct'}, {...groups, '@eng group 46', ...pings}),
-    (
-      'only the mentions read’s page past quiet posts fails',
-      {'refill'},
-      {...groups, '@me ping new', ...pings.take(2)},
-    ),
-  ]) {
-    testWidgets('each mention source keeps its own window when $name', (
-      tester,
-    ) async {
-      final relayKeys = nostr.Keys.generate();
-      final avery = nostr.Keys.generate();
-      const launch = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd';
-      final clock = DateTime.now().millisecondsSinceEpoch ~/ 1000;
-      late NostrEvent ping2;
-      late NostrEvent group46;
-      NostrEvent ping(FakeRelay relay, String text, int at) => relay.sign(
-        kind: EventKind.streamMessage,
-        content: '@me $text',
-        createdAt: at,
-        author: avery,
-        tags: [
-          ['h', launch],
-          ['p', relay.pubkey],
-        ],
-      );
-      final app = await AppJourney.start(
-        tester,
-        channels: {_general: 'general'},
-        overrides: [
-          relayDocumentOverride(
-            () => Future.value(
-              RelayInformation(
-                self: relayKeys.public,
-                extensions: const {
-                  'buzz-mentionable-groups',
-                  'buzz-live-mentions',
-                },
-                readerGroupMentions: readerGroupMentions,
-              ),
-            ),
-          ),
-        ],
-        beforeLaunch: (app) {
-          app.relay.readerGroups.add(_eng);
-          ping2 = ping(app.relay, 'ping 2', clock - 4998);
-          group46 = _groupMention(
-            app.relay,
-            launch,
-            'group 46',
-            avery,
-            clock - 4000 + 46,
-          );
-          app.relay.seed([
-            ping(app.relay, 'ping 0', clock - 5000),
-            ping(app.relay, 'ping 1', clock - 4999),
-            ping2,
-            for (var i = 0; i < 46; i++)
-              _groupMention(
-                app.relay,
-                launch,
-                'group $i',
-                avery,
-                clock - 4000 + i,
-              ),
-            group46,
-            // The newest is quiet, so the mentions read pages past it.
-            app.relay.sign(
-              kind: EventKind.streamMessage,
-              content: '@eng agents only',
-              createdAt: clock - 100,
-              author: avery,
-              tags: [
-                ['h', launch],
-                ['g', _eng],
-                ['audience', 'agents'],
-              ],
-            ),
-          ]);
-        },
-      );
-      final container = ProviderScope.containerOf(
-        tester.element(find.byType(App)),
-        listen: false,
-      );
-      await app.openTab('Activity');
-      await app.settle();
-      Set<String> mentions() => {
-        for (final row in container.read(inboxItemsProvider))
-          for (final item in row.groupItems)
-            if (item.category == 'mention') item.content,
-      };
-      expect(mentions(), {...groups, '@eng group 46', ...pings});
-
-      // Since: the newest group mention and a ping are deleted, and a new
-      // ping arrives.
-      app.relay.stored
-        ..remove(group46)
-        ..remove(ping2);
-      app.relay.seed([ping(app.relay, 'ping new', clock - 50)]);
-      bool marked(Map<String, dynamic> f) =>
-          (f['#t'] as List?)?.contains('buzz:mentions') == true;
-      final matchers = <String, bool Function(Map<String, dynamic>)>{
-        'reader': (f) => marked(f) && f['before_id'] == null,
-        'refill': (f) => marked(f) && f['before_id'] != null,
-        'direct': (f) =>
-            !marked(f) &&
-            f['#p'] != null &&
-            (f['kinds'] as List?)?.contains(40002) == true &&
-            f['before_id'] == null,
-      };
-      for (final source in failing) {
-        app.relay
-          ..failQuery(matchers[source]!)
-          ..refuseReq(matchers[source]!, 'restricted: not now');
-      }
-      await container.read(activityProvider.notifier).refresh();
-      await app.settle();
-      expect(container.read(activityProvider).value?.complete, failing.isEmpty);
-      expect(mentions(), expected);
-      await app.quit();
-    });
-  }
 }
 
 /// A message from [author] in [channel] that names only eng.

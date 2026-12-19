@@ -44,10 +44,7 @@ const readingDwell = Duration(milliseconds: 300);
 /// thread, and [isRootThread] when its head is the thread root rather than a
 /// nested reply. Set [flat] for a channel timeline that shows replies inline,
 /// as a Solo chat does, so its newest reply is the bottom. [now] is the current Unix time in seconds; it defaults to
-/// the clock. [readerMentioned] says whether the relay returned a message as
-/// a mention of the reader, which its own tags may not say (a group
-/// mention). The result
-/// maps each read-state context to its new time.
+/// the clock. The result maps each read-state context to its new time.
 Map<String, int> readingMarks({
   required ReadStateState readState,
   required String channelId,
@@ -61,7 +58,6 @@ Map<String, int> readingMarks({
   bool flat = false,
   int? now,
   void Function(String scope)? onCatchUp,
-  bool Function(String messageId)? readerMentioned,
 }) {
   final marks = <String, int>{};
   int? markerOf(String contextId) =>
@@ -76,13 +72,7 @@ Map<String, int> readingMarks({
     final ordinary = readByChannelCatchUp(
       isDm: isDm,
       isReply: message.parentId != null || _isBroadcast(message),
-      highPriority:
-          self == null ||
-          isHighPriorityEvent(
-            message.tags,
-            self,
-            returnedAsMention: readerMentioned?.call(message.id) ?? false,
-          ),
+      highPriority: self == null || isHighPriorityEvent(message.tags, self),
     );
     final readAt = maxReadAt([
       markerOf(contextId),

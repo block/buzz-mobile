@@ -794,8 +794,6 @@ class _ThreadDetailView extends HookConsumerWidget {
         threadRootId: queryRootId,
         isRootThread: threadHead.parentId == null,
         onCatchUp: endCatchUp,
-        readerMentioned: (id) =>
-            ref.read(channelsProvider.notifier).readerMentioned(channelId, id),
       );
       final notifier = ref.read(readStateProvider.notifier);
       for (final mark in marks.entries) {

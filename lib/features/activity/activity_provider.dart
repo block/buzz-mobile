@@ -18,7 +18,6 @@ import 'dm_resurface.dart';
 import '../../shared/activity/feed_item.dart';
 import 'inbox_item.dart';
 
-part 'activity_feed_merge.dart';
 part 'activity_reader_mentions.dart';
 
 typedef DmResurfaceAction = Future<String> Function(List<String> pubkeys);
@@ -65,20 +64,7 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
   /// null when even its first page failed.
   final _failedCategories = Expando<Map<String, _Cursor?>>();
 
-  /// For each feed this notifier read, which of its mention rows each of the
-  /// mention category's two sources gave: the `#p` read and the relay's
-  /// mentions filter ([_readerSource]). Each owns its own window.
-  final _mentionSources = Expando<({Set<String> direct, Set<String> reader})>();
-
   void Function()? _unsubscribeAddressed;
-  void Function()? _unsubscribeReaderMentions;
-  Timer? _readerMentionsRetry;
-  int _readerMentionsAttempts = 0;
-  final List<NostrEvent> _pendingReaderMentions = [];
-  final Map<String, NostrEvent> _liveReaderMentions = {};
-  Timer? _readerMentionsCheck;
-  final Map<String, int> _liveReaderMentionMisses = {};
-  bool _readerMentionsFlushScheduled = false;
   final List<void Function()> _unsubscribeDms = [];
   final List<void Function()> _unsubscribeHiddenDms = [];
   Timer? _liveRefreshTimer;
@@ -98,8 +84,8 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
   @override
   Future<HomeFeedResponse> build() async {
     ref.watch(relayConfigProvider);
-    // A relay that reads the mentions of the reader's groups reads them with
-    // its own filter (see [_fetch]); its document arriving reads again.
+    // Where the relay reads the mentions of the reader's groups, mentions are
+    // read and followed with its filter (see [_mentionsFilter]).
     ref.watch(readerGroupMentionsProvider);
     final currentPubkey = ref.watch(myPubkeyProvider)?.toLowerCase();
     // A changed DM list refreshes this account's feed. Never turn a
@@ -129,8 +115,6 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
     if (_dmResurfaceScope != currentScope) {
       _dmResurfaceScope = currentScope;
       _pendingDmResurfaceRetry.clear();
-      _liveReaderMentions.clear();
-      _liveReaderMentionMisses.clear();
     }
     _clearLiveSubscriptions();
     ref.onDispose(() {
@@ -166,18 +150,22 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
     if (myPk == null || generation != _subscriptionGeneration) return;
 
     final session = ref.read(relaySessionProvider.notifier);
-    // On its own: neither waits for, nor is skipped by, the requests below.
-    unawaited(_startReaderMentions(session, generation, myPk, since));
     try {
       final unsubscribeAddressed = await session.subscribe(
-        NostrFilter(
-          kinds: _addressedKinds,
-          tags: {
-            '#p': [myPk],
-          },
-          since: since,
-          limit: 100,
-        ),
+        _mentionsFilter(
+              myPk,
+              kinds: _addressedKinds,
+              limit: 100,
+              since: since,
+            ) ??
+            NostrFilter(
+              kinds: _addressedKinds,
+              tags: {
+                '#p': [myPk],
+              },
+              since: since,
+              limit: 100,
+            ),
         (event) => _handleAddressedLiveEvent(event, generation),
       );
       if (generation != _subscriptionGeneration) {
@@ -504,7 +492,6 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
     _refreshQueued = false;
     _unsubscribeAddressed?.call();
     _unsubscribeAddressed = null;
-    _clearReaderMentions();
     for (final unsubscribe in _unsubscribeDms) {
       unsubscribe();
     }
@@ -565,13 +552,26 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
 
     final filters = <NostrFilter>[
       // Mentions of me on user-visible channel content.
-      NostrFilter(
-        kinds: const [9, 40002, 1, 45001, 45003],
-        tags: {
-          '#p': [myPk],
-        },
-        limit: 50,
-      ),
+      _mentionsFilter(
+            myPk,
+            kinds: const [9, 40002, 1, 45001, 45003],
+            limit: 50,
+            // The relay resolves groups over the window it is given, so a
+            // history read carries one: thirty days of mentions.
+            since:
+                clock
+                    .now()
+                    .subtract(const Duration(days: 30))
+                    .millisecondsSinceEpoch ~/
+                1000,
+          ) ??
+          NostrFilter(
+            kinds: const [9, 40002, 1, 45001, 45003],
+            tags: {
+              '#p': [myPk],
+            },
+            limit: 50,
+          ),
       // Workflow approvals addressed to me.
       NostrFilter(
         kinds: const [46010, 46011, 46012],
@@ -613,17 +613,19 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
     bool dropped(NostrEvent event) =>
         isQuietAgentMessage(event.tags) || quiet(event);
     final generation = _subscriptionGeneration;
-    // Where the relay reads the mentions of the reader's groups, they are
-    // read too (see [_readReaderMentions]).
-    final (fetched, readerRead) = await (
-      _queryWithWebSocketFallback(session, filters, generation),
-      _readReaderMentions(session, myPk, generation, dropped),
-    ).wait;
+    // The relay's mentions filter returns only mentions of the reader, its
+    // groups' too, so what it returns is read apart from the other sources:
+    // [marked] holds those events, whatever their own tags say.
+    final marked = <String>{};
+    final fetched = _isMarked(filters.first)
+        ? await _queryMentionsApart(session, filters, generation, marked)
+        : await _queryWithWebSocketFallback(session, filters, generation);
     final refill = await _refillPastQuiet(
       session,
       filters,
       fetched,
       generation,
+      marked: marked,
     );
     final events = [
       for (final event in [...fetched.events, ...refill.events])
@@ -660,22 +662,15 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
       ),
       'needs_action',
     );
-    final directMentions = [
-      for (final event in events)
-        if (mentionKinds.contains(event.kind) &&
-            isAddressedToMe(event) &&
-            isFromOther(event))
-          event,
-    ];
-    add(directMentions, 'mention');
-    final readerMentions = [
-      for (final event in [
-        ...readerRead.events,
-        ..._liveReaderMentions.values.where((event) => !dropped(event)),
-      ])
-        if (isFromOther(event)) event,
-    ];
-    add(readerMentions, 'mention');
+    add(
+      events.where(
+        (event) =>
+            mentionKinds.contains(event.kind) &&
+            (isAddressedToMe(event) || marked.contains(event.id)) &&
+            isFromOther(event),
+      ),
+      'mention',
+    );
     add(
       events.where(
         (event) =>
@@ -713,19 +708,13 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
         for (final i in items)
           if (i.category == 'agent_activity') i,
       ],
-      complete:
-          fetched.failed.isEmpty && refill.failed.isEmpty && !readerRead.failed,
+      complete: fetched.failed.isEmpty && refill.failed.isEmpty,
     );
     _failedCategories[response] = {
-      if (readerRead.failed) _readerSource: readerRead.cursor,
       for (final index in fetched.failed) sourceCategories[index]: null,
       for (final MapEntry(key: index, value: cursor) in refill.failed.entries)
         sourceCategories[index]: cursor,
     };
-    _mentionSources[response] = (
-      direct: {for (final event in directMentions) event.id},
-      reader: {for (final event in readerMentions) event.id},
-    );
     _requestUnknownSenders(
       response,
       ref.read(quietAgentMessagesProvider),
@@ -740,6 +729,49 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
     final channelTypes = _channelTypes(ref.read(channelsProvider));
     return (event) =>
         classifier.isQuiet(event, channelType: channelTypes[event.channelId]);
+  }
+
+  /// [next], with [shown]'s rows for each source that failed to load in
+  /// [next]: one that loaded is replaced, even when it is empty now. A failed
+  /// source keeps every row [next] loaded for it first, then [shown]'s rows
+  /// past what its own query read: older than its last page that loaded, so a
+  /// row gone from that part isn't brought back, or any row when even its
+  /// first page failed. Rows other queries loaded into the same category
+  /// (a DM that mentions the reader) say nothing about where that query
+  /// stopped. It keeps no more rows than the larger of its two reads showed,
+  /// so failing again and again never grows it. The result reports the read
+  /// incomplete.
+  HomeFeedResponse _keepFailed(HomeFeedResponse shown, HomeFeedResponse next) {
+    final failed = _failedCategories[next];
+    if (next.complete || failed == null) return next;
+    final loadedIds = {for (final item in next.all) item.id};
+    List<FeedItem> rows(HomeFeedResponse feed, String category) => [
+      for (final item in feed.all)
+        if (item.category == category) item,
+    ]..sort(_feedOrder);
+    List<FeedItem> of(String category) {
+      final loaded = rows(next, category);
+      if (!failed.containsKey(category)) return loaded;
+      final read = failed[category];
+      final before = rows(shown, category);
+      return [
+        ...loaded,
+        for (final item in before)
+          if (!loadedIds.contains(item.id) &&
+              (read == null || read.precedes(item)))
+            item,
+      ].take(max(before.length, loaded.length)).toList()..sort(_feedOrder);
+    }
+
+    final kept = HomeFeedResponse(
+      mentions: of('mention'),
+      needsAction: of('needs_action'),
+      activity: of('activity'),
+      agentActivity: of('agent_activity'),
+      complete: false,
+    );
+    _failedCategories[kept] = failed;
+    return kept;
   }
 
   /// Newest first, ties by ascending id, as the relay pages.
@@ -795,8 +827,9 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
     RelaySessionNotifier session,
     List<NostrFilter> filters,
     ({List<NostrEvent> events, Set<int> failed}) fetched,
-    int generation,
-  ) async {
+    int generation, {
+    Set<String>? marked,
+  }) async {
     const maxPages = 3;
     final found = <NostrEvent>[];
     final failed = <int, _Cursor>{};
@@ -805,11 +838,19 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
       final seen = <String>{};
       // Only the retained window is marked seen: matches past the cap came
       // from overlapping sources and may still belong on a later page.
-      List<NostrEvent> window(Iterable<NostrEvent> events) {
+      // The relay's mentions filter matches what it returned: its first page
+      // as read apart ([marked]), and each page read past it.
+      final isMarked = _isMarked(filter);
+      List<NostrEvent> window(
+        Iterable<NostrEvent> events, {
+        bool page = false,
+      }) {
         final ids = <String>{};
         final kept = _relayOrder([
           for (final event in events)
-            if (_matchesFilter(filter, event) &&
+            if ((isMarked
+                    ? page || marked!.contains(event.id)
+                    : _matchesFilter(filter, event)) &&
                 !seen.contains(event.id) &&
                 ids.add(event.id))
               event,
@@ -839,7 +880,8 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
           failed[index] = (createdAt: last.createdAt, id: last.id);
           break;
         }
-        page = window(next.events);
+        page = window(next.events, page: true);
+        if (isMarked) marked!.addAll(page.map((event) => event.id));
         final kept = page
             .where((e) => !isQuietAgentMessage(e.tags))
             .take(filter.limit - visible)
@@ -860,9 +902,6 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
 
   static bool _matchesFilter(NostrFilter filter, NostrEvent event) {
     if (!filter.kinds.contains(event.kind)) return false;
-    // The relay's mentions filter: its markers and `#p` are the relay's to
-    // judge, and everything it returned matched them.
-    if (filter.tags['#t']?.contains('buzz:mentions') ?? false) return true;
     for (final MapEntry(:key, :value) in filter.tags.entries) {
       final name = key.startsWith('#') ? key.substring(1) : key;
       if (!event.tags.any(
@@ -982,15 +1021,9 @@ final observedActivityItemsProvider = Provider<List<FeedItem>>((ref) {
   final channels =
       ref.watch(channelsProvider).asData?.value ?? const <Channel>[];
   final myPk = ref.watch(myPubkeyProvider);
-  // What the relay returned as a mention of the reader is one, a message that
-  // names only a group the reader is in too.
-  // Judged by the channel list, whose kept verdict outlives the bounded set
-  // of the relay's mentions. A new verdict for one of these events
-  // republishes the list (see `_noteReaderMentions`); a mention elsewhere
-  // changes nothing here.
-  final notifier = ref.read(channelsProvider.notifier);
   return [
-    for (final event in notifier.observedActivityEvents(channels))
+    for (final event
+        in ref.read(channelsProvider.notifier).observedActivityEvents(channels))
       FeedItem(
         id: event.id,
         kind: event.kind,
@@ -1000,11 +1033,7 @@ final observedActivityItemsProvider = Provider<List<FeedItem>>((ref) {
         channelId: event.channelId,
         channelName: '',
         tags: event.tags,
-        category:
-            myPk != null &&
-                (tagsAddress(event.tags, myPk) ||
-                    (event.channelId != null &&
-                        notifier.readerMentioned(event.channelId!, event.id)))
+        category: myPk != null && tagsAddress(event.tags, myPk)
             ? 'mention'
             : 'activity',
       ),
@@ -1043,22 +1072,13 @@ final inboxItemsProvider = Provider<List<InboxItem>>((ref) {
 
   final byId = <String, FeedItem>{
     for (final item in ref.watch(observedActivityItemsProvider)) item.id: item,
+    // The addressed feed owns category precedence for overlapping events.
+    // The channel list applies live deletions; the feed does not see them.
+    for (final item in feed?.all ?? const <FeedItem>[])
+      if (!quieted(item) &&
+          !channelsNotifier.isUnreadDeleted(item.id, channelId: item.channelId))
+        item.id: item,
   };
-  // The channel list applies live deletions; the feed does not see them.
-  // Where both have an event the feed's item stands, unless it would lower
-  // the category: DM history reads a DM that names only a group the reader
-  // is in as activity, which the channel list knows is a mention.
-  for (final item in feed?.all ?? const <FeedItem>[]) {
-    if (quieted(item) ||
-        channelsNotifier.isUnreadDeleted(item.id, channelId: item.channelId)) {
-      continue;
-    }
-    final kept = byId[item.id];
-    if (kept == null ||
-        categoryPriority(item.category) <= categoryPriority(kept.category)) {
-      byId[item.id] = item;
-    }
-  }
   return _inboxRows(ref, byId.values);
 });
 

@@ -1,6 +1,3 @@
-import 'dart:collection';
-
-import 'package:flutter/foundation.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 
 import '../relay/relay.dart';
@@ -46,61 +43,3 @@ extension ReaderGroupMentionsFilter on ReaderGroupMentions {
     until: until,
   );
 }
-
-/// The events the relay returned through [readerGroupMentionsProvider]'s
-/// filter, newest kept: each one mentions the reader, whether or not its own
-/// tags say so (a group-only mention names no one). Channel unread, Activity
-/// and the read actions judge a message a mention when its tags address the
-/// reader or it is here, so none of them needs the reader's groups.
-@immutable
-class ReaderMentions {
-  const ReaderMentions._(this._events);
-
-  static const empty = ReaderMentions._({});
-
-  final Map<String, NostrEvent> _events;
-
-  /// Whether the relay returned the event [id] as a mention of the reader.
-  bool contains(String id) => _events.containsKey(id);
-
-  Iterable<NostrEvent> get events => _events.values;
-
-  int get length => _events.length;
-}
-
-/// Most events [ReaderMentions] keeps: a few Activity pages. The oldest go
-/// first; an evicted one is judged by its tags again, as main does.
-const maxReaderMentions = 500;
-
-class ReaderMentionsNotifier extends Notifier<ReaderMentions> {
-  @override
-  ReaderMentions build() {
-    // One community's or identity's mentions never stand for another's.
-    ref.watch(relayConfigProvider.select((config) => config.baseUrl));
-    ref.watch(myPubkeyProvider);
-    return ReaderMentions.empty;
-  }
-
-  /// Keeps [events], which the relay returned through the mentions filter.
-  /// Publishes only when one is new, so a read that returns what is known
-  /// rebuilds nothing. Bounded by [maxReaderMentions].
-  void add(Iterable<NostrEvent> events) {
-    LinkedHashMap<String, NostrEvent>? next;
-    for (final event in events) {
-      if (state.contains(event.id) || next?.containsKey(event.id) == true) {
-        continue;
-      }
-      (next ??= LinkedHashMap.of(state._events))[event.id] = event;
-    }
-    if (next == null) return;
-    while (next.length > maxReaderMentions) {
-      next.remove(next.keys.first);
-    }
-    state = ReaderMentions._(next);
-  }
-}
-
-final readerMentionsProvider =
-    NotifierProvider<ReaderMentionsNotifier, ReaderMentions>(
-      ReaderMentionsNotifier.new,
-    );

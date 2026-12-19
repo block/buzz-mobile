@@ -112,9 +112,7 @@ extension _ChannelsNotifierLiveSubscriptions on ChannelsNotifier {
     fence.ensureCurrent();
     _unreadCatchUp = _catchUpUnreadEvents(channels, fence, subscriptionVersion);
     _notifyUnreadReadinessChanged();
-    unawaited(
-      _unreadCatchUp.then((_) => _confirmReaderMentions(subscriptionVersion)),
-    );
+    unawaited(_unreadCatchUp);
   }
 
   /// Subscribes one live chunk. Returns false when the sync should stop.

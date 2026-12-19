@@ -18,7 +18,6 @@ import 'package:buzz/features/channels/thread_replies_provider.dart';
 import 'package:buzz/features/channels/timeline_message.dart';
 import 'package:buzz/features/home/catch_up_feed.dart';
 import 'package:buzz/shared/identity_names/identity_names.dart';
-import 'package:buzz/shared/mentions/reader_mentions.dart';
 import 'package:buzz/shared/relay/relay_author_provider.dart';
 import 'package:clock/clock.dart' as fake;
 import 'package:buzz/shared/identity_names/identity_names_provider.dart';
@@ -68,13 +67,14 @@ typedef _BurstCase = ({
 });
 
 void main() {
-  // The relay's mentions filter (NIP-11 `live_mentions.reader_groups`): a
-  // live burst is kept and published once, a burst from a channel the phone
-  // is not in republishes neither the channel list nor its observed Activity,
-  // and costs one history read; the foreground safety net reads the
-  // mentions' history once every two minutes, and nothing more.
-  testWidgets('reader mentions: a live burst publishes once and the safety '
-      'net reads once per two minutes', (tester) async {
+  // The relay's mentions filter (NIP-11 `live_mentions.reader_groups`) in
+  // place of Activity's `#p` subscription: a live burst of group mentions
+  // from a channel the phone is not in republishes neither the channel list
+  // nor its observed Activity, and costs one debounced history read, as a
+  // burst of `p` mentions does. Nothing reads on a timer.
+  testWidgets('reader mentions: a live burst costs one Activity read', (
+    tester,
+  ) async {
     const eng = '22222222-2222-4222-8222-222222222222';
     const elsewhere = 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee';
     final avery = nostr.Keys.generate();
@@ -106,11 +106,9 @@ void main() {
       tester.element(find.byType(App)),
       listen: false,
     );
-    var mentions = 0;
     var channels = 0;
     var observed = 0;
     final subs = [
-      container.listen(readerMentionsProvider, (_, _) => mentions++),
       container.listen(channelsProvider, (_, _) => channels++),
       container.listen(observedActivityItemsProvider, (_, _) => observed++),
     ];
@@ -138,17 +136,13 @@ void main() {
       );
     }
     await app.settle(const Duration(seconds: 1));
-    expect(container.read(readerMentionsProvider).length, 12);
-    expect(mentions, 1);
     expect(channels, 0);
     expect(observed, 0);
     expect(pairReads(), readsBefore + 1, reason: 'one history read');
 
-    // Quiet, in the foreground: one safety-net read per two minutes.
-    final quietFrom = pairReads();
-    await app.settle(const Duration(minutes: 6, seconds: 10));
-    expect(pairReads(), quietFrom + 3);
-    expect(mentions, 1);
+    // Quiet: no read on a timer.
+    await app.settle(const Duration(minutes: 6));
+    expect(pairReads(), readsBefore + 1);
     for (final sub in subs) {
       sub.close();
     }

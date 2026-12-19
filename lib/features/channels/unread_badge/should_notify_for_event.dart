@@ -1,13 +1,9 @@
 import '../../../shared/mentions/mention_tags.dart';
 import '../../../shared/relay/nostr_models.dart';
 
-/// [returnedAsMention]: the relay returned [event] through its mentions
-/// filter, so it mentions the viewer though its tags may not say so (it names
-/// only a group the viewer is in).
 bool shouldNotifyForEvent(
   NostrEvent event,
   String myPubkey, {
-  bool returnedAsMention = false,
   Set<String> participatedRootIds = const {},
   Set<String> followedRootIds = const {},
   Set<String> authoredRootIds = const {},
@@ -27,7 +23,7 @@ bool shouldNotifyForEvent(
     }
   }
 
-  if (returnedAsMention || tagsAddress(event.tags, myPubkey)) return true;
+  if (tagsAddress(event.tags, myPubkey)) return true;
 
   // A thread keeps its own mute: a reply in one of the viewer's threads gets
   // through a muted channel, as on the relay, unless the thread is muted.

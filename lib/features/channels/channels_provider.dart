@@ -9,8 +9,6 @@ import 'package:hooks_riverpod/hooks_riverpod.dart';
 
 import '../../shared/activity/thread_participation.dart';
 import '../../shared/crypto/event_signing.dart';
-import '../../shared/mentions/mention_tags.dart' show tagsAddress;
-import '../../shared/mentions/reader_mentions.dart';
 import '../../shared/relay/relay.dart';
 import '../../shared/channels/channel_list_snapshot.dart';
 import '../../shared/channels/open_channel_directory_storage.dart';
@@ -49,7 +47,6 @@ part 'channels_provider_lifecycle.dart';
 part 'channel_list_changes.dart';
 part 'channels_provider_joins.dart';
 part 'channel_thread_follows.dart';
-part 'channel_reader_mentions.dart';
 part 'channel_latest_activity.dart';
 part 'channel_quiet_agents.dart';
 
@@ -636,7 +633,6 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
           !shouldNotifyForEvent(
             event,
             myPk,
-            returnedAsMention: _readerMentioned(event.id),
             mutedChannelIds: mutedChannelIds,
             channelId: channelId,
           )) {
@@ -947,7 +943,6 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
         shouldNotifyForEvent(
           event,
           myPk,
-          returnedAsMention: _readerMentioned(event.id),
           participatedRootIds: _participatedRootIds,
           followedRootIds: _followedRootIds(),
           authoredRootIds: _authoredRootIds,
