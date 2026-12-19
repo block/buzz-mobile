@@ -27,14 +27,14 @@ struct BuzzVerifiedNameExportTests {
     #expect(named.authorityConfirmedAtMilliseconds == 1_797_350_680_123)
     #expect(named.subjects == [
       .init(pubkey: sender, confirmedAtMilliseconds: 1_797_350_680_124,
-        evidence: .head(id: firstID, createdAt: 1_700_000_001, displayName: "José Example")),
+        evidence: .head(id: firstID, createdAt: 1_700_000_001, name: "José Example")),
       .init(pubkey: String(repeating: "b", count: 64), confirmedAtMilliseconds: 1_797_350_680_125,
         evidence: .absent),
     ])
     #expect(signerOnly.authority == signer && signerOnly.subjects.isEmpty)
     #expect(withdrawn.subjects == [
       .init(pubkey: sender, confirmedAtMilliseconds: 1_797_350_680_126,
-        evidence: .head(id: secondID, createdAt: 1_700_000_002, displayName: nil)),
+        evidence: .head(id: secondID, createdAt: 1_700_000_002, name: nil)),
     ])
     #expect(disabled.authority == nil && disabled.subjects.isEmpty)
     #expect(disabled.authorityConfirmedAtMilliseconds == 1_797_350_680_127)
@@ -81,6 +81,9 @@ struct BuzzVerifiedNameExportTests {
       ("authorityConfirmedAt", NSNumber(value: UInt64.max)),
       ("disabled", NSNumber(value: 0)),
       ("disabled", true),
+      ("fullNames", NSNumber(value: 1)),
+      ("fullNames", "true"),
+      ("fullNames", NSNull()),
       ("heads", nil),
       ("absent", [["pubkey": String(repeating: "b", count: 64), "confirmedAt": false]]),
     ]
@@ -129,7 +132,7 @@ struct BuzzVerifiedNameExportTests {
     let malformedID = try #require(malformed["id"] as? String)
     let parsed = try #require(BuzzVerifiedNameExport(arguments: replacingHead(in: base, with: malformed)))
     #expect(parsed.subjects.first?.evidence == .head(id: malformedID, createdAt: 1_700_000_003,
-      displayName: nil))
+      name: nil))
 
     let wrongKind = try signedMap(tags: tags, kind: 0)
     let noAddress = try signedMap(tags: tags.filter { $0.first != "d" })
@@ -138,6 +141,31 @@ struct BuzzVerifiedNameExportTests {
     for event in [wrongKind, noAddress, oversized, overTagBudget] {
       #expect(BuzzVerifiedNameExport(arguments: replacingHead(in: base, with: event)) == nil)
     }
+  }
+
+  @Test("The name choice picks a signed head's full name, falling back to its display name")
+  func nameChoice() throws {
+    let base = try capturedFrames()[0]
+    let tags = try #require(try eventMap(base)["tags"] as? [[String]])
+    let full = try signedMap(tags: tags + [["full_name", "José María Example"]])
+    let badFull = try signedMap(tags: tags + [["full_name", " José"]])
+    let plain = try signedMap(tags: tags)
+    func name(_ event: [String: Any], fullNames: Bool?) throws -> String? {
+      var wire = replacingHead(in: base, with: event)
+      wire["fullNames"] = fullNames
+      let frame = try #require(BuzzVerifiedNameExport(arguments: wire))
+      guard case .head(_, _, let name) = try #require(frame.subjects.first?.evidence)
+      else { Issue.record("Expected a head"); return nil }
+      return name
+    }
+    #expect(try name(full, fullNames: true) == "José María Example")
+    #expect(try name(full, fullNames: false) == "José Example")
+    #expect(try name(full, fullNames: nil) == "José Example",
+      "A frame from a build before the setting asks for display names")
+    #expect(try name(plain, fullNames: true) == "José Example")
+    // As in the app, an invalid full name makes the head unusable in either form.
+    #expect(try name(badFull, fullNames: true) == nil)
+    #expect(try name(badFull, fullNames: false) == nil)
   }
 
   private func capturedFrames() throws -> [[String: Any]] {
@@ -184,6 +212,7 @@ struct BuzzVerifiedNameExportTests {
       "authority": "79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
       "authorityConfirmedAt": 1797350680123,
       "disabled": false,
+      "fullNames": false,
       "heads": [
         {
           "event": {
@@ -223,6 +252,7 @@ struct BuzzVerifiedNameExportTests {
       "authority": "79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
       "authorityConfirmedAt": 1797350680123,
       "disabled": false,
+      "fullNames": false,
       "heads": [],
       "absent": []
     },
@@ -236,6 +266,7 @@ struct BuzzVerifiedNameExportTests {
       "authority": "79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
       "authorityConfirmedAt": 1797350680123,
       "disabled": false,
+      "fullNames": false,
       "heads": [
         {
           "event": {
@@ -266,6 +297,7 @@ struct BuzzVerifiedNameExportTests {
       "authority": null,
       "authorityConfirmedAt": 1797350680127,
       "disabled": true,
+      "fullNames": false,
       "heads": [],
       "absent": []
     }

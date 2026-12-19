@@ -139,9 +139,11 @@ struct BuzzVerifiedNameSnapshot: Codable {
       if let old, time <= old.confirmedAtMilliseconds {
         // Unchanged frames and authority-only refreshes may carry the same
         // evidence, but can neither refresh it nor restore a hidden label.
+        // They can change its form: a changed "Show people by" choice comes
+        // as the same evidence, and the name is from the same signed head.
         guard time == old.confirmedAtMilliseconds, old.head == head,
           oldLabel?.confirmedAtMilliseconds == time else { return (fence, nil) }
-        return (fence, oldLabel)
+        return (fence, Label(name: name, confirmedAtMilliseconds: time))
       }
       return (fence, Label(name: name, confirmedAtMilliseconds: time))
     }

@@ -8,6 +8,7 @@ import 'package:hooks_riverpod/hooks_riverpod.dart';
 import '../community/community.dart';
 import '../community/community_provider.dart';
 import '../relay/relay_provider.dart';
+import '../settings/name_preference.dart';
 import '../verified_profiles/verified_profile_directory.dart';
 import 'push_bridge.dart';
 
@@ -25,13 +26,16 @@ const verifiedNamesPushRenewal = Duration(hours: 1);
 
 /// One write to the notification extension: [export], confirmed for the
 /// community [communityId] at [relayUrl], signed in as [account] under the
-/// extension's [notificationSessionId]. It carries no key, so it can go to a
-/// worker isolate.
+/// extension's [notificationSessionId]. [fullNames] is the device's "Show
+/// people by" choice ([showFullNamesProvider]): the extension shows each
+/// head's full name, falling back to its display name, when it is true. It
+/// carries no key, so it can go to a worker isolate.
 typedef VerifiedNamesPushRequest = ({
   String communityId,
   String relayUrl,
   String account,
   String notificationSessionId,
+  bool fullNames,
   VerifiedProfileExport export,
 });
 
@@ -52,6 +56,7 @@ Map<String, Object?> verifiedNamesPushPayload(
   'authority': request.export.authority,
   'authorityConfirmedAt': request.export.authorityConfirmedAt,
   'disabled': request.export.disabled,
+  'fullNames': request.fullNames,
   'heads': [
     for (final confirmation in request.export.confirmations)
       if (confirmation.head case final head?)
@@ -93,6 +98,7 @@ String verifiedNamesPushFingerprint(VerifiedNamesPushRequest request) {
       request.notificationSessionId,
       request.relayUrl,
       request.account,
+      request.fullNames,
       export.discoveryOrigin,
       export.authority,
     ]),
@@ -377,6 +383,7 @@ final verifiedNamesPushExportProvider = Provider<void>((ref) {
         relayUrl: current.community.relayUrl,
         account: current.account,
         notificationSessionId: current.session,
+        fullNames: ref.read(showFullNamesProvider),
         export: export,
       );
 
@@ -635,6 +642,10 @@ final verifiedNamesPushExportProvider = Provider<void>((ref) {
     bind();
     schedule();
   }
+
+  // The same heads in the other form: the fingerprint carries the choice,
+  // so the next share re-sends them once.
+  ref.listen(showFullNamesProvider, (_, _) => schedule());
 
   bind();
 

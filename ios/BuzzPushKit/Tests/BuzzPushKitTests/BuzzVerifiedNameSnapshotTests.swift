@@ -63,6 +63,43 @@ struct BuzzVerifiedNameSnapshotTests {
     #expect(try Data(contentsOf: required) == requiredBefore)
   }
 
+  @Test("A changed name choice re-labels the same evidence without renewing it")
+  func nameChoice() throws {
+    let fixture = try Fixture()
+    defer { fixture.remove() }
+    let primary = fixture.primary
+    let signer = try Fixture.Signer(1)
+    let from = Fixture.sender(0)
+    let hidden = Fixture.sender(1)
+    let head = try signer.head(subject: from, name: "Alice", fullName: "Alice Example",
+      seconds: 100)
+    let hiddenHead = try signer.head(subject: hidden, name: "Bob", fullName: "Bob Example",
+      seconds: 100)
+    func send(fullNames: Bool) throws {
+      try fixture.commit(try fixture.frame(primary, signer, found: 20,
+        heads: [(head, 10), (hiddenHead, 10)], fullNames: fullNames))
+    }
+    try send(fullNames: false)
+    #expect(try fixture.label(from, scope: primary)?.name == "Alice")
+    try send(fullNames: true)
+    let full = try fixture.label(from, scope: primary)
+    #expect(full?.name == "Alice Example")
+    #expect(full?.confirmedAtMilliseconds == 10, "The same confirmation, not a renewal")
+    #expect(try fixture.label(from, scope: fixture.sibling) == nil, "Only this sign-in")
+    try send(fullNames: false)
+    #expect(try fixture.label(from, scope: primary)?.name == "Alice")
+
+    // A newer absence hides Bob; the same older head in the other form can't
+    // bring him back.
+    try fixture.commit(try fixture.frame(primary, signer, found: 21,
+      heads: [(head, 10)], absent: [(hidden, 30)]))
+    #expect(try fixture.label(hidden, scope: primary) == nil)
+    try fixture.commit(try fixture.frame(primary, signer, found: 22,
+      heads: [(head, 10), (hiddenHead, 10)], fullNames: true))
+    #expect(try fixture.label(hidden, scope: primary) == nil)
+    #expect(try fixture.label(from, scope: primary)?.name == "Alice Example")
+  }
+
   @Test("Empty frames, absence and signed negative heads preserve replay fences")
   func termsOfRevocation() throws {
     let fixture = try Fixture()
@@ -511,10 +548,13 @@ struct BuzzVerifiedNameSnapshotTests {
         key = VerifiedNostrEvent.hex(try NostrSchnorr.publicKey(secret: secret))
       }
 
-      func head(subject: String, name: String?, seconds: Int) throws -> [String: Any] {
+      func head(subject: String, name: String?, fullName: String? = nil, seconds: Int) throws
+        -> [String: Any]
+      {
         let tags = [["d", subject], ["p", subject]] + (name.map { name in
           [["active", "true"], ["display_name", name], ["username", "example"],
            ["issuer_label", "Example Org"], ["verified_at", "1"]]
+            + (fullName.map { [["full_name", $0]] } ?? [])
         } ?? [["active", "false"]])
         let encoded = try VerifiedNostrEvent.canonicalSerialization(pubkey: key,
           createdAt: seconds, kind: 30382, tags: tags, content: "")
@@ -564,13 +604,13 @@ struct BuzzVerifiedNameSnapshotTests {
 
     func arguments(
       _ scope: BuzzNotificationCacheScope, _ signer: Signer?, found: Int64,
-      heads: [([String: Any], Int64)] = [], absent: [(String, Int64)] = []
+      heads: [([String: Any], Int64)] = [], absent: [(String, Int64)] = [], fullNames: Bool = false
     ) -> [String: Any] {
       [
         "section": "verifiedNames", "communityId": scope.communityID, "relayUrl": scope.relayOrigin,
         "account": scope.account, "notificationSessionId": scope.sessionID,
         "discoveryOrigin": scope.relayOrigin, "authority": signer.map { $0.key as Any } ?? NSNull(),
-        "disabled": signer == nil, "authorityConfirmedAt": found,
+        "disabled": signer == nil, "fullNames": fullNames, "authorityConfirmedAt": found,
         "heads": heads.map { ["event": $0.0, "confirmedAt": $0.1] },
         "absent": absent.map { ["pubkey": $0.0, "confirmedAt": $0.1] },
       ]
@@ -578,9 +618,10 @@ struct BuzzVerifiedNameSnapshotTests {
 
     func frame(
       _ scope: BuzzNotificationCacheScope, _ signer: Signer?, found: Int64,
-      heads: [([String: Any], Int64)] = [], absent: [(String, Int64)] = []
+      heads: [([String: Any], Int64)] = [], absent: [(String, Int64)] = [], fullNames: Bool = false
     ) throws -> BuzzVerifiedNameExport {
-      let wire = arguments(scope, signer, found: found, heads: heads, absent: absent)
+      let wire = arguments(scope, signer, found: found, heads: heads, absent: absent,
+        fullNames: fullNames)
       return try #require(BuzzVerifiedNameExport(arguments: wire))
     }
 

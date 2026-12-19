@@ -8,6 +8,7 @@ import 'package:buzz/shared/push/verified_names_push_export.dart';
 import 'package:buzz/shared/relay/nip11_document.dart';
 import 'package:buzz/shared/relay/nostr_models.dart';
 import 'package:buzz/shared/relay/relay_provider.dart';
+import 'package:buzz/shared/settings/name_preference.dart';
 import 'package:buzz/shared/verified_profiles/verified_profile.dart';
 import 'package:buzz/shared/verified_profiles/verified_profile_directory.dart';
 import 'package:buzz/shared/verified_profiles/verified_profile_discovery_fetch.dart';
@@ -19,6 +20,12 @@ import 'package:hooks_riverpod/hooks_riverpod.dart';
 
 import '../../helpers/fake_relay.dart';
 import '../verified_profiles/verified_profile_fixture.dart';
+
+/// The "Show people by" choice without device storage.
+class _Choice extends ShowFullNames {
+  @override
+  Future<void> select(bool full) async => state = full;
+}
 
 class _Harness {
   _Harness(
@@ -39,6 +46,7 @@ class _Harness {
       overrides: [
         ...relay.overrides,
         activeCommunityProvider.overrideWith((ref) async => active),
+        showFullNamesProvider.overrideWith(_Choice.new),
         verifiedProfileDiscoveryFetchProvider.overrideWith(
           (ref) => () async {
             discoveryReads++;
@@ -143,6 +151,7 @@ void main() {
       relayUrl: 'https://relay.test',
       account: 'f' * 64,
       notificationSessionId: 'session-1',
+      fullNames: true,
       export: const VerifiedProfileExport.disabled(
         discoveryOrigin: 'https://relay.test',
         authorityConfirmedAt: 1797300000000,
@@ -159,6 +168,7 @@ void main() {
       'authority': null,
       'authorityConfirmedAt': 1797300000000,
       'disabled': true,
+      'fullNames': true,
       'heads': <Object>[],
       'absent': <Object>[],
     });
@@ -215,13 +225,14 @@ void main() {
       ),
     ];
     VerifiedNamesPushRequest requestFor(
-      String session,
+      (String, bool) sign,
       VerifiedProfileExport value,
     ) => (
       communityId: 'community-1',
       relayUrl: 'https://relay.test',
       account: 'f' * 64,
-      notificationSessionId: session,
+      notificationSessionId: sign.$1,
+      fullNames: sign.$2,
       export: value,
     );
     // The extension measures each name's age from its own confirmation, and
@@ -238,18 +249,23 @@ void main() {
     });
     final cases = [
       for (final session in ['session-1', 'session-2'])
-        for (final value in exports)
-          (
-            payload: jsonEncode(
-              verifiedNamesPushPayload(requestFor(session, value)),
+        for (final fullNames in [false, true])
+          for (final value in exports)
+            (
+              payload: jsonEncode(
+                verifiedNamesPushPayload(
+                  requestFor((session, fullNames), value),
+                ),
+              ),
+              timeless: timeless(
+                verifiedNamesPushPayload(
+                  requestFor((session, fullNames), value),
+                ),
+              ),
+              fingerprint: verifiedNamesPushFingerprint(
+                requestFor((session, fullNames), value),
+              ),
             ),
-            timeless: timeless(
-              verifiedNamesPushPayload(requestFor(session, value)),
-            ),
-            fingerprint: verifiedNamesPushFingerprint(
-              requestFor(session, value),
-            ),
-          ),
     ];
     for (final a in cases) {
       for (final b in cases) {
@@ -294,6 +310,41 @@ void main() {
     final absent = (payload['absent']! as List).single as Map;
     expect(absent['pubkey'], subjectB);
     expect(absent['confirmedAt'], isA<int>());
+  });
+
+  _exportTest('a changed name choice re-sends the same heads once', (h) {
+    h.relay.seed([
+      signedProjection(profileTags(subjectA, fullName: 'Ada Lovelace King')),
+    ]);
+    h.start([subjectA, subjectB]);
+    h.settle(verifiedNamesPushExportDebounce);
+    final first = h.sent.single;
+    expect(first['fullNames'], isFalse);
+    final choice = h.container.read(showFullNamesProvider.notifier);
+
+    choice.select(true);
+    h.settle(verifiedNamesPushExportDebounce);
+    expect(h.sent, hasLength(2));
+    final full = h.sent.last;
+    expect(full['fullNames'], isTrue);
+    expect(full['heads'], first['heads'], reason: 'the same heads and times');
+    expect(full['absent'], first['absent']);
+    expect(h.discoveryReads, 1, reason: 'nothing was reread');
+
+    h.settle(const Duration(minutes: 1));
+    expect(h.sent, hasLength(2), reason: 'it goes once');
+
+    // A choice changed and changed back before the next share is no news.
+    choice.select(false);
+    choice.select(true);
+    h.settle(verifiedNamesPushExportDebounce);
+    expect(h.sent, hasLength(2));
+
+    choice.select(false);
+    h.settle(verifiedNamesPushExportDebounce);
+    expect(h.sent, hasLength(3));
+    expect(h.sent.last['fullNames'], isFalse);
+    expect(h.sent.last['heads'], first['heads']);
   });
 
   _exportTest('a reread renews names only once they are an hour newer', (h) {

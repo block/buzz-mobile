@@ -43,9 +43,10 @@ struct BuzzVerifiedNameExport: Sendable {
   struct Subject: Equatable, Sendable {
     enum Evidence: Equatable, Sendable {
       case absent
-      /// An authentic withdrawal or malformed replacement has no display name
-      /// but retains its event identity and position in the relay's order.
-      case head(id: String, createdAt: Int, displayName: String?)
+      /// An authentic withdrawal or malformed replacement has no name but
+      /// retains its event identity and position in the relay's order. The
+      /// name is the form the frame asked for (see `fullNames`).
+      case head(id: String, createdAt: Int, name: String?)
     }
 
     let pubkey: String
@@ -88,6 +89,7 @@ struct BuzzVerifiedNameExport: Sendable {
       let authorityConfirmedAt = Self.integer(arguments["authorityConfirmedAt"]),
       let rawDisabled = arguments["disabled"] as? NSNumber,
       CFGetTypeID(rawDisabled) == CFBooleanGetTypeID(),
+      let fullNames = Self.flag(arguments["fullNames"]),
       let heads = arguments["heads"] as? NSArray, heads.count <= Self.maximumSubjects,
       let absent = arguments["absent"] as? NSArray,
       absent.count <= Self.maximumSubjects - heads.count
@@ -134,7 +136,7 @@ struct BuzzVerifiedNameExport: Sendable {
       subjects.append(
         Subject(pubkey: address[1], confirmedAtMilliseconds: confirmedAt,
           evidence: .head(id: event.id, createdAt: event.createdAt,
-            displayName: Self.label(in: event, subject: address[1]))))
+            name: Self.label(in: event, subject: address[1], fullNames: fullNames))))
     }
     for raw in absent {
       guard let fields = raw as? NSDictionary,
@@ -163,6 +165,15 @@ struct BuzzVerifiedNameExport: Sendable {
     else { return false }
     let port = relay.port ?? 443
     return (1...65_535).contains(port) && (claimed.port ?? 443) == port
+  }
+
+  /// The app's "Show people by" choice. A frame without it, from a build that
+  /// predates the setting, asks for display names; any other type is malformed.
+  private static func flag(_ raw: Any?) -> Bool? {
+    guard let raw else { return false }
+    guard let number = raw as? NSNumber, CFGetTypeID(number) == CFBooleanGetTypeID()
+    else { return nil }
+    return number.boolValue
   }
 
   private static func integer(_ raw: Any?) -> Int64? {
@@ -209,7 +220,12 @@ struct BuzzVerifiedNameExport: Sendable {
       tags: tags, content: content, sig: sig)
   }
 
-  private static func label(in head: VerifiedNostrEvent, subject: String) -> String? {
+  /// The head's display name, or its full name when `fullNames` and it has
+  /// one, as the app's chats show it. Both are validated either way, so the
+  /// choice never changes which heads are eligible.
+  private static func label(in head: VerifiedNostrEvent, subject: String, fullNames: Bool)
+    -> String?
+  {
     guard head.content.isEmpty, [7, 8].contains(head.tags.count) else { return nil }
     let required: Set<String> = [
       "d", "p", "active", "display_name", "username", "issuer_label", "verified_at",
@@ -228,7 +244,7 @@ struct BuzzVerifiedNameExport: Sendable {
       let rawTime = tags["verified_at"], rawTime.utf8.allSatisfy({ (48...57).contains($0) }),
       let time = Int(rawTime), time <= head.createdAt
     else { return nil }
-    return name
+    return fullNames ? tags["full_name"] ?? name : name
   }
 
   private static func isLowerHex(_ value: String, length: Int) -> Bool {
