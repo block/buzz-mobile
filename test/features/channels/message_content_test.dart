@@ -1461,81 +1461,72 @@ void main() {
       });
 
       for (final preview in [false, true]) {
-        testWidgets('relay navigation from ${preview ? 'preview' : 'message'}', (
-          tester,
-        ) async {
-          const channel = '580ca78b-9dae-46f3-8854-bd671853ba32';
-          final id = 'a' * 64;
-          final root = 'b' * 64;
-          const origin = 'https://relay.example:8443';
-          const path = '/open/channel/$channel';
-          final message =
-              '$origin/open/message?channel=$channel&id=$id&thread=$root';
-          const foreign = 'https://relay.example$path';
-          final malformed = '$message&id=$root';
-          final content =
-              '[reply]($message) $origin$path [other]($foreign) [invalid]($malformed)';
-          final launcher = _FakeUrlLauncher();
-          void onChannel(String id) =>
-              fail('Relay links need dispatcher recovery');
-          final widget = preview
-              ? MessagePreview(
-                  content: content,
-                  openLinks: true,
-                  maxLines: 5,
-                  onChannelTap: onChannel,
-                )
-              : MessageContent(content: content, onChannelTap: onChannel);
-          await tester.pumpWidget(
-            _testable(
-              widget,
-              overrides: [
-                relayConfigProvider.overrideWith(
-                  () => _FixedRelayConfig(
-                    const RelayConfig(baseUrl: 'wss://relay.example:8443'),
-                  ),
+        testWidgets(
+          'relay navigation from ${preview ? 'preview' : 'message'}',
+          (tester) async {
+            const channel = '580ca78b-9dae-46f3-8854-bd671853ba32';
+            final id = 'a' * 64;
+            final root = 'b' * 64;
+            const origin = 'https://relay.example:8443';
+            const path = '/open/channel/$channel';
+            final message = '$origin/open/message?channel=$channel&id=$id';
+            final browser = {
+              'foreign': 'https://other.example:8443$path',
+              'port': 'https://relay.example$path',
+              'invalid': '$message&id=$root',
+              'unsupported': '$origin/open/profile/$id',
+            };
+            final launcher = _FakeUrlLauncher();
+            String? opened;
+            void onChannel(String id) => opened = id;
+            final cases = {
+              ...browser,
+              '$origin$path': '$origin$path',
+              'message': message,
+              'reply': '$message&thread=$root',
+            };
+            for (final MapEntry(key: label, value: url) in cases.entries) {
+              final content = label == url ? url : '[$label]($url)';
+              final widget = preview
+                  ? MessagePreview(
+                      content: content,
+                      openLinks: true,
+                      onChannelTap: onChannel,
+                    )
+                  : MessageContent(content: content, onChannelTap: onChannel);
+              await tester.pumpWidget(
+                _testable(
+                  widget,
+                  overrides: [
+                    relayConfigProvider.overrideWith(
+                      () => _FixedRelayConfig(
+                        const RelayConfig(baseUrl: 'wss://relay.example:8443'),
+                      ),
+                    ),
+                  ],
                 ),
-              ],
-            ),
-          );
-          final container = ProviderScope.containerOf(
-            tester.element(find.byWidget(widget)),
-          );
-          for (final label in [
-            'other',
-            'invalid',
-            '$origin$path',
-            'reply',
-            '$origin$path',
-            'reply',
-          ]) {
-            await tester.tapAt(linkCenter(tester, label));
-            await tester.pump();
-          }
-          expect(launcher.launched, [foreign, malformed]);
-          expect(
-            container.read(pendingDeepLinkProvider),
-            const ChannelDeepLink(channelId: channel),
-          );
-          container.read(pendingDeepLinkProvider.notifier).consume();
-          expect(
-            container.read(pendingDeepLinkProvider),
-            MessageDeepLink(
-              channelId: channel,
-              messageId: id,
-              threadRootId: root,
-            ),
-          );
-          container.read(pendingDeepLinkProvider.notifier).consume();
-          expect(container.read(pendingDeepLinkProvider), isNull);
-
-          await tester.tapAt(linkCenter(tester, '$origin$path'));
-          await tester.pump();
-          expect(
-            container.read(pendingDeepLinkProvider),
-            const ChannelDeepLink(channelId: channel),
-          );
-        });
+              );
+              await tester.tapAt(linkCenter(tester, label));
+              await tester.pump();
+              if (label == 'message' || label == 'reply') {
+                final container = ProviderScope.containerOf(
+                  tester.element(find.byWidget(widget)),
+                );
+                expect(
+                  container.read(pendingDeepLinkProvider),
+                  MessageDeepLink(
+                    channelId: channel,
+                    messageId: id,
+                    threadRootId: label == 'reply' ? root : null,
+                  ),
+                );
+                container.read(pendingDeepLinkProvider.notifier).consume();
+              }
+            }
+            expect(launcher.launched, browser.values.toList());
+            expect(opened, channel);
+          },
+        );
       }
 
       testWidgets('renders and routes a buzz message link', (tester) async {
