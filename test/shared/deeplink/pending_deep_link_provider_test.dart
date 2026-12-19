@@ -32,6 +32,27 @@ void main() {
     expect(messages, isNotEmpty);
   });
 
+  test('equal external links keep their order around repeated taps', () {
+    final container = ProviderContainer();
+    addTearDown(container.dispose);
+    final notifier = container.read(pendingDeepLinkProvider.notifier);
+    final uri = Uri.parse(
+      'buzz://channel/580ca78b-9dae-46f3-8854-bd671853ba32',
+    );
+    final tap = parseChannelDeepLink(uri)!;
+    notifier.open(uri);
+    notifier.openRelayTap(tap);
+    notifier.open(uri);
+    expect(container.read(pendingDeepLinkProvider), isNot(same(tap)));
+    notifier.consume();
+    expect(container.read(pendingDeepLinkProvider), same(tap));
+    notifier.openRelayTap(parseChannelDeepLink(uri)!);
+    notifier.consume();
+    expect(container.read(pendingDeepLinkProvider), tap);
+    notifier.consume();
+    expect(container.read(pendingDeepLinkProvider), isNull);
+  });
+
   test('parks and consumes a native notification message link', () async {
     final container = ProviderContainer();
     addTearDown(container.dispose);

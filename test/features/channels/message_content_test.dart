@@ -1501,7 +1501,14 @@ void main() {
           final container = ProviderScope.containerOf(
             tester.element(find.byWidget(widget)),
           );
-          for (final label in ['other', 'invalid', '$origin$path', 'reply']) {
+          for (final label in [
+            'other',
+            'invalid',
+            '$origin$path',
+            'reply',
+            '$origin$path',
+            'reply',
+          ]) {
             await tester.tapAt(linkCenter(tester, label));
             await tester.pump();
           }
@@ -1518,6 +1525,15 @@ void main() {
               messageId: id,
               threadRootId: root,
             ),
+          );
+          container.read(pendingDeepLinkProvider.notifier).consume();
+          expect(container.read(pendingDeepLinkProvider), isNull);
+
+          await tester.tapAt(linkCenter(tester, '$origin$path'));
+          await tester.pump();
+          expect(
+            container.read(pendingDeepLinkProvider),
+            const ChannelDeepLink(channelId: channel),
           );
         });
       }

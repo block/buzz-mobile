@@ -25,18 +25,19 @@ bool _openRelayLink(WidgetRef ref, Uri uri) {
     path: message ? '' : uri.path.substring('/open/channel'.length),
     query: uri.hasQuery ? uri.query : null,
   );
+  final BuzzDeepLink? link;
   try {
-    if (parseMessageDeepLink(target) == null &&
-        parseChannelDeepLink(target) == null) {
-      return false;
-    }
+    link = message
+        ? parseMessageDeepLink(target)
+        : parseChannelDeepLink(target);
+    if (link == null) return false;
   } on FormatException {
     // Invalid UTF-8 in a path segment or query parameter.
     return false;
   }
   // Match the browser handoff: the dispatcher refreshes stale memberships
   // and retries unlisted channels when the session reconnects.
-  ref.read(pendingDeepLinkProvider.notifier).open(target);
+  ref.read(pendingDeepLinkProvider.notifier).openRelayTap(link);
   return true;
 }
 
