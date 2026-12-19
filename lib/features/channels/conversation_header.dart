@@ -1,3 +1,4 @@
+import 'package:buzz/shared/widgets/android_foldable.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
@@ -17,7 +18,9 @@ import 'dm_channel_labels.dart';
 bool usesPhoneConversationHeader(BuildContext context) {
   if (defaultTargetPlatform != TargetPlatform.android) return false;
   final size = ProfileWorkspace.windowSizeOf(context);
-  return size.width < 600 && size.height > size.width;
+  return size.width < 600 &&
+      size.height > size.width &&
+      !AndroidFoldable.compactOf(context);
 }
 
 const _phoneTitleHeight = 18.0;

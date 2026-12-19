@@ -1,3 +1,4 @@
+import 'package:buzz/shared/widgets/android_foldable.dart';
 import 'text_outbox_provider.dart';
 import 'text_outbox_rows.dart';
 import 'message_author_visibility.dart';

@@ -11,6 +11,7 @@ FrostedAppBar _threadAppBar(
   final header =
       channel != null &&
           (phone ||
+              AndroidFoldable.compactOf(context) ||
               (defaultTargetPlatform == TargetPlatform.android &&
                   ConversationPaneScope.maybeOf(context) != null &&
                   usesConversationPanes(

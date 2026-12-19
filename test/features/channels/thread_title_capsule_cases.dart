@@ -1,6 +1,49 @@
 part of 'channel_detail_page_test.dart';
 
 void threadTitleCapsuleTests() {
+  testWidgets(
+    'Fold cover keeps chat and thread portraits beside the title and Back returns to the thread',
+    (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(400, 866);
+      addTearDown(tester.view.reset);
+      final root = _textMsg(id: 'cover-root', pubkey: 'alice', content: 'Root');
+      final timeline = formatTimeline([root]);
+      await tester.pumpWidget(
+        AndroidFoldable(
+          child: _buildTestable(
+            messages: [root],
+            home: ThreadDetailPage(
+              threadHead: timeline.single,
+              allMessages: timeline,
+              channelId: _testChannel.id,
+              currentPubkey: 'self',
+              isMember: true,
+              isArchived: false,
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      void expectInline(String key) {
+        final title = tester.getRect(find.byKey(ValueKey(key)));
+        final avatar = tester.getRect(find.byType(DmHeaderPortrait).first);
+        expect(avatar.right, lessThan(title.left));
+        expect(avatar.top, lessThan(title.center.dy));
+        expect(avatar.bottom, greaterThan(title.center.dy));
+      }
+
+      expectInline('thread-app-bar-title');
+      await tester.tap(find.byType(DmHeaderPortrait).first);
+      await tester.pumpAndSettle();
+      expectInline('channel-header-name');
+      await tester.tap(find.byTooltip('Back'));
+      await tester.pumpAndSettle();
+      expectInline('thread-app-bar-title');
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.android),
+  );
+
   testWidgets('Fold title lifts only for a single animated chat avatar', (
     tester,
   ) async {
