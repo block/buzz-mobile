@@ -5,7 +5,7 @@ part of 'channel_actions_sheet.dart';
   String? imageUrl,
 ) {
   final context = key.currentContext;
-  if (context == null || MediaQuery.disableAnimationsOf(context)) return null;
+  if (context == null || reduceMotionOf(context)) return null;
   final box = context.findRenderObject();
   if (box is! RenderBox || !box.hasSize || !box.attached) return null;
   final bounds = box.localToGlobal(Offset.zero) & box.size;
