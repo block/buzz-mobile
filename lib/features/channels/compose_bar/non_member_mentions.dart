@@ -114,6 +114,11 @@ class _NonMemberMentionScan {
   /// ([checkReach]).
   final Map<String, Set<String>> groupMembers;
 
+  /// The members of the picked groups who are agents, by the signal a channel
+  /// member's mention candidate uses ([memberMentionCandidate]): inviting adds
+  /// them as `bot`, beside agents named directly, and the people as `member`.
+  final Set<String> groupAgents;
+
   /// The sender, whom the relay leaves out when it expands a group to its
   /// members: the sender counts toward the limit only when named directly.
   final String? sender;
@@ -127,6 +132,7 @@ class _NonMemberMentionScan {
     required this.isDm,
     this.groupsOutside = const [],
     this.groupMembers = const {},
+    this.groupAgents = const {},
   });
 
   /// Throws [MentionTagException] when the people [outgoing] notifies, its
@@ -245,23 +251,34 @@ Future<_NonMemberMentionScan> _scanNonMemberMentions(
     for (final group in groupPicks)
       ref.listenManual(channelMembersProvider(group.groupId!), (_, _) {}),
   ];
-  final List<Set<String>> rosters;
+  final List<List<ChannelMember>> groupRosters;
   try {
-    rosters = await Future.wait([
+    groupRosters = await Future.wait([
       for (final group in groupPicks)
-        ref
-            .read(channelMembersProvider(group.groupId!).future)
-            .then(
-              (members) => {
-                for (final member in members) member.pubkey.toLowerCase(),
-              },
-            ),
+        ref.read(channelMembersProvider(group.groupId!).future),
     ]);
   } finally {
     for (final hold in holds) {
       hold.close();
     }
   }
+  final rosters = [
+    for (final roster in groupRosters)
+      {for (final member in roster) member.pubkey.toLowerCase()},
+  ];
+  // Who of them is an agent, as for a channel member's mention candidate.
+  final userCache = ref.read(userCacheProvider);
+  final agentOwners = ref.read(agentOwnersProvider).asData?.value ?? const {};
+  final groupAgents = {
+    for (final roster in groupRosters)
+      for (final member in roster)
+        if (memberMentionCandidate(
+          member,
+          userCache: userCache,
+          ownerByAgentPubkey: agentOwners,
+        ).isAgent)
+          member.pubkey.toLowerCase(),
+  };
   for (final (i, group) in groupPicks.indexed) {
     if (rosters[i].isEmpty &&
         ref.read(relaySessionProvider).status != SessionStatus.connected) {
@@ -391,6 +408,7 @@ Future<_NonMemberMentionScan> _scanNonMemberMentions(
     isDm: channel.isDm,
     groupsOutside: groupsOutside,
     groupMembers: groupMembers,
+    groupAgents: groupAgents,
   );
 }
 
@@ -561,15 +579,21 @@ class _OutgoingMentions {
     final outcome = await _addMentionedNonMembers(
       channelActions,
       channelId: scan.channelId,
-      agentPubkeys: [
+      // Each once, however many of the groups (or mentions) name them; a
+      // group's agents join the agents, its people the people.
+      agentPubkeys: {
         for (final candidate in _invited)
           if (candidate.isAgent) candidate.pubkey.toLowerCase(),
-      ],
-      // Each person once, however many of the groups (or mentions) name them.
+        for (final members in _invitedGroupMembers.values)
+          for (final pubkey in members)
+            if (scan.groupAgents.contains(pubkey)) pubkey,
+      }.toList(),
       humanPubkeys: {
         for (final candidate in _invited)
           if (!candidate.isAgent) candidate.pubkey.toLowerCase(),
-        for (final members in _invitedGroupMembers.values) ...members,
+        for (final members in _invitedGroupMembers.values)
+          for (final pubkey in members)
+            if (!scan.groupAgents.contains(pubkey)) pubkey,
       }.toList(),
       canAddMembers: scan.canAddMembers,
     );

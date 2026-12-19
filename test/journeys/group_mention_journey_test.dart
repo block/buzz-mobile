@@ -1775,6 +1775,66 @@ void main() {
     await app.quit();
   });
 
+  // Inviting a group's members outside the channel adds each as main adds
+  // someone named directly: an agent with the `bot` role, a person as a
+  // member, each once.
+  testWidgets('Invite adds a group’s outside agent as a bot and its outside '
+      'person as a member', (tester) async {
+    final run = await startInEng(tester);
+    final app = run.app;
+    final scout = nostr.Keys.generate();
+    // The roster: the phone, Avery (a person) and Scout (an agent), neither
+    // of the others in general.
+    app.relay.stored.removeWhere(
+      (event) => event.kind == 39002 && event.getTagValue('d') == _eng,
+    );
+    app.relay.seed([
+      app.relay.sign(
+        kind: 39002,
+        author: run.relayKeys,
+        createdAt: run.clock + 1,
+        tags: [
+          ['d', _eng],
+          ['t', 'group'],
+          ['p', app.relay.pubkey],
+          ['p', run.avery.public, '', 'member'],
+          ['p', scout.public, '', 'bot'],
+        ],
+      ),
+    ]);
+    await app.openTab('Messages');
+    await app.tapText('general');
+    await tester.tap(find.text('Message'));
+    await app.settle(const Duration(seconds: 1));
+    final composer = find.byType(TextField);
+    final popover = find.byKey(const ValueKey('mention-suggestions-popover'));
+    await tester.enterText(composer, '@en');
+    await app.settle(const Duration(seconds: 1));
+    await tester.tap(find.descendant(of: popover, matching: find.text('eng')));
+    await app.settle(const Duration(seconds: 1));
+    await tester.enterText(
+      composer,
+      '${tester.widget<TextField>(composer).controller!.text}standup',
+    );
+    await app.settle(const Duration(seconds: 1));
+    await tester.tap(find.byIcon(BuzzIcons.arrowUp));
+    await app.settle();
+    app.expectSees(['2 members of @eng']);
+    await app.tapText('Invite');
+    await app.settle(const Duration(seconds: 2));
+    final adds = {
+      for (final event in app.relay.published)
+        if (event.kind == 9000)
+          event.getTagValue('p'): event.getTagValue('role'),
+    };
+    expect(adds, {scout.public: 'bot', run.avery.public: 'member'});
+    expect(
+      app.relay.published.where((event) => event.kind == 9000),
+      hasLength(2),
+    );
+    await app.quit();
+  });
+
   // The check a send makes of its groups runs once for two taps.
   testWidgets('a second tap on Send, while the groups are being read for the '
       'first, reads nothing more', (tester) async {
