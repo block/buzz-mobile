@@ -1654,6 +1654,45 @@ void main() {
       tester.getTopLeft(agentRow).dy,
       lessThan(tester.getTopLeft(nextRow).dy),
     );
+
+    // Touch the second unread row late in the collapse. Cross drag slop
+    // on either side of the time the first gap would otherwise close.
+    for (final (delay, cancel) in [
+      (Duration.zero, false),
+      (const Duration(milliseconds: 300), false),
+      (const Duration(milliseconds: 300), true),
+    ]) {
+      final start = tester.getTopLeft(nextRow).dy;
+      final height = tester.getSize(agentRow).height;
+      await tester.drag(agentRow, const Offset(-150, 0));
+      for (var frame = 0; frame < 60; frame++) {
+        await tester.pump(const Duration(milliseconds: 16));
+        if (start - tester.getTopLeft(nextRow).dy > height * .8) break;
+      }
+      final heldY = tester.getTopLeft(nextRow).dy;
+      expect(start - heldY, inExclusiveRange(height * .8, height));
+      final lower = await tester.startGesture(tester.getCenter(nextRow));
+      await tester.pump(delay);
+      expect(tester.getTopLeft(nextRow).dy, closeTo(heldY, .1));
+      if (cancel) {
+        await lower.cancel();
+      } else {
+        await lower.moveBy(const Offset(-150, 0));
+        await tester.pumpAndSettle();
+        expect(tester.getTopLeft(nextRow).dy, closeTo(heldY, .1));
+        await lower.up();
+      }
+      await tester.pumpAndSettle();
+      expect(_unreadRow('ag1'), findsNothing);
+      expect(_unreadRow('a1'), cancel ? findsOneWidget : findsNothing);
+
+      for (final row in [agentRow, if (!cancel) nextRow]) {
+        await tester.drag(row, const Offset(-150, 0));
+        await tester.pumpAndSettle();
+      }
+      expect(_unreadRow('ag1'), findsOneWidget);
+      expect(_unreadRow('a1'), findsOneWidget);
+    }
   });
 
   testWidgets(

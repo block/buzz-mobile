@@ -145,6 +145,10 @@ class InboxReadSwipe extends HookWidget {
       ),
     );
     if (android && radius != null && group != null) {
+      void claimDrag() {
+        ownsDrag.value = group.begin(id, position, section, reducedMotion);
+      }
+
       void cancelDrag() {
         if (!ownsDrag.value) return;
         ownsDrag.value = false;
@@ -166,13 +170,13 @@ class InboxReadSwipe extends HookWidget {
             key: ValueKey(id),
             behavior: HitTestBehavior.opaque,
             dragStartBehavior: DragStartBehavior.down,
+            // An exit can finish and regroup the feed before the drag
+            // crosses touch slop. Hold it from down, even for a slow start.
+            onHorizontalDragDown: (_) {
+              if (group.exiting != null) claimDrag();
+            },
             onHorizontalDragStart: (event) {
-              ownsDrag.value = group.begin(
-                id,
-                position,
-                section,
-                reducedMotion,
-              );
+              if (!ownsDrag.value) claimDrag();
               if (!ownsDrag.value) return;
               start.value = event.globalPosition.dx;
               gestureRead.value = onAction;
@@ -209,17 +213,13 @@ class InboxReadSwipe extends HookWidget {
                   gap,
                   reveal,
                 ) = useListenableSelector(group.frames, () {
-                  final active = group.id == id;
+                  final motion = group.motionFor(id);
                   return (
-                    active,
-                    active ? group.offset : group.pullAt(position, section),
+                    motion != null,
+                    motion?.offset ?? group.pullAt(position, section),
                     group.cornersAt(position, section, radius),
-                    active ? group.gap.value : 0.0,
-                    !active
-                        ? 0.0
-                        : group.detached
-                        ? 1.0
-                        : (group.travel / MagneticStack.detach).clamp(0.0, 1.0),
+                    motion?.gap ?? 0.0,
+                    motion?.reveal ?? 0.0,
                   );
                 });
                 // Dim only the contents of the pulled row. Its surface stays

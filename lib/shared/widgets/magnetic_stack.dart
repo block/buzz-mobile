@@ -52,6 +52,8 @@ MagneticStack useMagneticStack() {
   return stack;
 }
 
+typedef SwipeMotion = ({double offset, double gap, double reveal});
+
 /// One drag for the entire feed, including the manual unread section.
 /// Distances and velocities are positive toward the leading edge.
 class MagneticStack extends ChangeNotifier {
@@ -110,6 +112,21 @@ class MagneticStack extends ChangeNotifier {
   }
 
   double get offset => _settling ? active.value : _dragOffset + active.value;
+
+  // A second drag reuses the same controllers. Freeze the departing row
+  // at its current translation and height until that drag ends.
+  SwipeMotion? _heldExit;
+  SwipeMotion get _motion => (
+    offset: offset,
+    gap: gap.value,
+    reveal: detached ? 1.0 : (travel / detach).clamp(0.0, 1.0),
+  );
+
+  SwipeMotion? motionFor(String key) {
+    if (id == key) return _motion;
+    return exiting?.id == key ? _heldExit : null;
+  }
+
   // Every row samples the same spring, attenuated by its distance.
   double pullAt(int position, String rowSection) {
     final distance = (position - index).abs();
@@ -181,6 +198,7 @@ class MagneticStack extends ChangeNotifier {
     if (id != null && !_settling) return false;
     if (exiting?.id == key) return false;
     _gesture++;
+    if (exiting != null) _heldExit = _motion;
     if (_settling) _resetMotion();
     _corners.value = 1;
     _opening = false;
@@ -283,6 +301,7 @@ class MagneticStack extends ChangeNotifier {
     _settling = true;
     // Keep a prior exit in its original section until the new finger
     // lifts. Regrouping sooner can unmount the row under that finger.
+    _heldExit = null;
     final nextExit = dismiss && !_reduced ? (id: id!, section: section!) : null;
     if (exiting != nextExit) {
       exiting = nextExit;
