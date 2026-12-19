@@ -95,7 +95,8 @@ class MagneticStack extends ChangeNotifier {
   final AnimationController _corners;
   late final frames = Listenable.merge([this, active, adjacent, gap, _corners]);
   String? id;
-  String? exitingId;
+  ({String id, String section})? exiting;
+  int _gesture = 0;
   String? section;
   int index = -1;
   double travel = 0;
@@ -169,8 +170,18 @@ class MagneticStack extends ChangeNotifier {
       ? adjacent.value
       : math.min(travel, detach) * follow + adjacent.value;
 
-  void begin(String key, int position, String rowSection, bool reduced) {
-    if (id != null) return;
+  void _resetMotion() {
+    detached = _settling = false;
+    travel = active.value = adjacent.value = gap.value = 0;
+  }
+
+  bool begin(String key, int position, String rowSection, bool reduced) {
+    // A second finger cannot steal a live drag. A new drag can interrupt
+    // the previous release, whose action has already run.
+    if (id != null && !_settling) return false;
+    if (exiting?.id == key) return false;
+    _gesture++;
+    if (_settling) _resetMotion();
     _corners.value = 1;
     _opening = false;
     _lastTime = null;
@@ -179,13 +190,17 @@ class MagneticStack extends ChangeNotifier {
     id = key;
     _reduced = reduced;
     notifyListeners();
+    return true;
   }
 
   void cancelRemovedRow(String key) {
     // Hook cleanup can run during layout or as the whole feed is disposed.
     // An interrupted swipe must never change the item's read state.
+    final gesture = _gesture;
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (_alive && id == key && !_settling) release(0, 0, null);
+      if (_alive && gesture == _gesture && id == key && !_settling) {
+        release(0, 0, null);
+      }
     });
   }
 
@@ -258,6 +273,7 @@ class MagneticStack extends ChangeNotifier {
     bool staysInPlace = false,
   }) async {
     if (_settling) return;
+    final gesture = _gesture;
     final commit =
         action != null &&
         (detached ? velocity > -flick : travel > 0 && velocity >= flick);
@@ -265,15 +281,15 @@ class MagneticStack extends ChangeNotifier {
     final dismiss = commit && !staysInPlace;
     if (!dismiss || !_opening) _transitionCorners(dismiss);
     _settling = true;
-    // The row may be recycled while the springs run. Commit on release,
-    // leaving the animation responsible only for presentation.
-    if (commit) {
-      if (dismiss && !_reduced) {
-        exitingId = id;
-        notifyListeners();
-      }
-      action();
+    // Keep a prior exit in its original section until the new finger
+    // lifts. Regrouping sooner can unmount the row under that finger.
+    final nextExit = dismiss && !_reduced ? (id: id!, section: section!) : null;
+    if (exiting != nextExit) {
+      exiting = nextExit;
+      notifyListeners();
     }
+    // The row may be recycled while the springs run. Commit on release.
+    if (commit) action();
     _move(
       adjacent,
       n,
@@ -296,19 +312,20 @@ class MagneticStack extends ChangeNotifier {
             ? Tolerance(distance: width * .08, velocity: double.infinity)
             : null,
       ).orCancel;
+      if (!_alive || gesture != _gesture) return;
       if (dismiss) {
         _transitionCorners(false);
         await _move(gap, 0, 1, 0, exit).orCancel;
       }
-      if (!_alive) return;
-      exitingId = id = null;
+      if (!_alive || gesture != _gesture) return;
+      exiting = null;
+      id = null;
       index = -1;
       section = null;
-      detached = _settling = false;
-      travel = active.value = adjacent.value = gap.value = 0;
+      _resetMotion();
       notifyListeners();
     } on TickerCanceled {
-      // The feed was disposed.
+      // The feed was disposed or a new drag interrupted the animation.
     }
   }
 

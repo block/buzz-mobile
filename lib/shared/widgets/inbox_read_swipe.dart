@@ -167,11 +167,15 @@ class InboxReadSwipe extends HookWidget {
             behavior: HitTestBehavior.opaque,
             dragStartBehavior: DragStartBehavior.down,
             onHorizontalDragStart: (event) {
-              ownsDrag.value = group.id == null;
+              ownsDrag.value = group.begin(
+                id,
+                position,
+                section,
+                reducedMotion,
+              );
               if (!ownsDrag.value) return;
               start.value = event.globalPosition.dx;
               gestureRead.value = onAction;
-              group.begin(id, position, section, reducedMotion);
             },
             onHorizontalDragUpdate: (event) {
               if (ownsDrag.value && group.id == id) {

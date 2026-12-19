@@ -1608,24 +1608,52 @@ void main() {
     expect(tester.getRect(dot).left, greaterThan(tester.getRect(time).right));
     final nextRow = find.byKey(const ValueKey('inbox-row-a1'));
     final top = tester.getTopLeft(nextRow).dy;
-    // A chronological read change never moves the other rows.
-    await tester.drag(
-      find.byKey(const ValueKey('inbox-row-ag1')),
-      const Offset(-150, 0),
-    );
+    final agentRow = find.byKey(const ValueKey('inbox-row-ag1'));
+    await tester.drag(agentRow, const Offset(-150, 0));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 32));
+    expect(_unreadRow('ag1'), findsOneWidget);
+    // Grab the next row during the return spring and hold it until the
+    // first release would have finished. Its cleanup must not end this drag.
+    final second = await tester.startGesture(tester.getCenter(nextRow));
+    await second.moveBy(const Offset(-150, 0));
+    await tester.pumpAndSettle();
+    expect(dot, findsOneWidget);
+    await second.up();
+    await tester.pumpAndSettle();
+    expect(_unreadRow('ag1'), findsOneWidget);
+    expect(dot, findsNothing);
+    expect(time, findsOneWidget);
+
+    // Let a full return spring run. The next row must never jump.
+    await tester.drag(agentRow, const Offset(-150, 0));
     for (var frame = 0; frame < 40; frame++) {
       await tester.pump(const Duration(milliseconds: 16));
       expect(tester.getTopLeft(nextRow).dy, closeTo(top, .1));
     }
     await tester.pumpAndSettle();
-    expect(_unreadRow('ag1'), findsOneWidget);
-    await tester.drag(
-      find.byKey(const ValueKey('inbox-row-a1')),
-      const Offset(-500, 0),
-    );
+    expect(_unreadRow('ag1'), findsNothing);
+
+    // Reopening the older row would put it above the newer row in
+    // Unread first. Keep the newer row mounted under the second finger.
+    view.value = ActivitySort.unreadFirst;
     await tester.pumpAndSettle();
-    expect(dot, findsNothing);
-    expect(time, findsOneWidget);
+    await tester.drag(nextRow, const Offset(-150, 0));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 32));
+    final acrossSections = await tester.startGesture(
+      tester.getCenter(agentRow),
+    );
+    await acrossSections.moveBy(const Offset(-150, 0));
+    await tester.pumpAndSettle();
+    await acrossSections.up();
+    await tester.pumpAndSettle();
+    expect(_unreadRow('a1'), findsOneWidget);
+    expect(_unreadRow('ag1'), findsOneWidget);
+    expect(
+      tester.getTopLeft(agentRow).dy,
+      lessThan(tester.getTopLeft(nextRow).dy),
+    );
   });
 
   testWidgets(

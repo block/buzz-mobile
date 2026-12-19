@@ -13,7 +13,7 @@ void main() {
     (tester) async {
       final rows = ValueNotifier(['first', 'moving', 'last']);
       addTearDown(rows.dispose);
-      var actions = 0;
+      final actions = <String>[];
       await tester.pumpWidget(
         MaterialApp(
           theme: AppTheme.light(),
@@ -38,7 +38,7 @@ void main() {
                             index == items.length - 1,
                           ),
                           segmentColor: Colors.white,
-                          onAction: () => actions++,
+                          onAction: () => actions.add(id),
                           child: SizedBox(
                             key: ValueKey('content-$id'),
                             height: 80,
@@ -63,7 +63,7 @@ void main() {
       await drag.up();
       await tester.pumpAndSettle();
       expect(tester.getTopLeft(moving).dx, origin);
-      expect(actions, 0);
+      expect(actions, isEmpty);
       final next = await tester.startGesture(tester.getCenter(moving));
       await next.moveBy(const Offset(-50, 0));
       await tester.pump();
@@ -74,7 +74,7 @@ void main() {
       expect(tester.getTopLeft(moving).dx, closeTo(origin - 100, .1));
       await next.cancel();
       await tester.pumpAndSettle();
-      expect(actions, 0);
+      expect(actions, isEmpty);
 
       // Scrolling an accepted swipe out of the sliver cannot undo the mark.
       final accepted = await tester.startGesture(tester.getCenter(moving));
@@ -83,9 +83,16 @@ void main() {
       await accepted.up();
       rows.value = ['last'];
       await tester.pump();
-      expect(actions, 1);
+      expect(actions, ['moving']);
+      // The manual unread row has disappeared, but its exit is still running.
+      final last = find.byKey(const ValueKey('content-last'));
+      final followUp = await tester.startGesture(tester.getCenter(last));
+      await followUp.moveBy(const Offset(-100, 0));
       await tester.pumpAndSettle();
-      expect(actions, 1);
+      expect(tester.getTopLeft(last).dx, closeTo(origin - 100, .1));
+      await followUp.up();
+      await tester.pumpAndSettle();
+      expect(actions, ['moving', 'last']);
     },
     variant: TargetPlatformVariant.only(TargetPlatform.android),
   );
