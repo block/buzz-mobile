@@ -143,16 +143,13 @@ class _MessageList extends HookConsumerWidget {
     final latestEntryId = entries.isEmpty ? null : entries.last.message.id;
     final previousLatestEntryId = useRef<String?>(null);
     final observedLocalSendIds = useRef(localSendAnimations.keys.toSet());
-    final didJumpToInitialMessage = useRef(false);
-    // The target's last placed index. Releasing also ends a pending jump.
-    final initialMessageAnchor = useRef<int?>(null);
-    final initialMessagePlacement = useRef(0);
-    useEffect(() {
-      didJumpToInitialMessage.value = false;
-      initialMessageAnchor.value = null;
-      initialMessagePlacement.value++;
-      return null;
-    }, [messageTarget]);
+    final (
+      didJump: didJumpToInitialMessage,
+      anchor: initialMessageAnchor,
+      placement: initialMessagePlacement,
+    ) = _useInitialMessageRefs(
+      messageTarget,
+    );
     final isUnreadNavigationDismissed = useState(false);
     final detachedWhileUnreadShown = useRef(false);
     final oldestUnreadMessageId = useState<String?>(null);
@@ -179,13 +176,17 @@ class _MessageList extends HookConsumerWidget {
       return (dock?.value ?? 0.0) + safeArea;
     }
 
-    Widget withTimelineInset(Widget Function(double bottom) builder) =>
-        HookBuilder(
-          builder: (_) {
-            useListenable(composerDockHeight);
-            return builder(timelineBottomInset());
-          },
-        );
+    Widget withTimelineInset(
+      Widget Function(double bottom) builder, {
+      _Landing? landing,
+    }) => HookBuilder(
+      builder: (_) {
+        useListenable(composerDockHeight);
+        final child = builder(timelineBottomInset());
+        if (landing == null) return child;
+        return LandingHighlightScope(tint: landing.tint, child: child);
+      },
+    );
     // A landscape keyboard can hide the header, leaving only the status bar.
     final headerYielded = FrostedScaffold.headerYieldedOf(context);
     var currentDayTimestamp =
@@ -783,37 +784,29 @@ class _MessageList extends HookConsumerWidget {
     }, [itemScrollController]);
 
     _useInitialThreadRoute(context, ref);
-
-    // Pages and live posts move the target's index; re-place it until released.
-    final target = (messageTarget, initialMessageId, initialThreadRootId);
-    final initialTargetIndex = reversedIndexOf(initialMessageId);
-    useEffect(() {
-      final placed = initialMessageAnchor.value;
-      if (initialThreadRootId != null ||
-          initialTargetIndex == null ||
-          (didJumpToInitialMessage.value &&
-              (placed == null || placed == initialTargetIndex))) {
-        return null;
-      }
-      final placement = ++initialMessagePlacement.value;
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (placement != initialMessagePlacement.value ||
-            !context.mounted ||
-            !itemScrollController.isAttached ||
-            (didJumpToInitialMessage.value &&
-                initialMessageAnchor.value == null)) {
-          return;
-        }
-        didJumpToInitialMessage.value = true;
-        initialMessageAnchor.value = initialTargetIndex;
-        followsLatest.value = false;
-        hasUserScrolled.value = false;
-        isAtLatest.value = false;
-        itemScrollController.jumpTo(index: initialTargetIndex, alignment: 0.35);
+    final hasLoader = isLoadingOlder.value || showLoadEarlier.value;
+    final hasEndSlot = hasLoader || initialMessageId != null;
+    final landing = _useInitialMessageLanding(
+      context,
+      target: (messageTarget, initialMessageId, initialThreadRootId),
+      messageId: initialMessageId,
+      index: reversedIndexOf(initialMessageId),
+      itemCount: displayEntries.length,
+      opensThread: initialThreadRootId != null,
+      controller: itemScrollController,
+      positions: itemPositionsListener,
+      didJump: didJumpToInitialMessage,
+      anchor: initialMessageAnchor,
+      placement: initialMessagePlacement,
+      onPlaced: () {
+        followsLatest.value = hasUserScrolled.value = isAtLatest.value = false;
         markTargetPlaced();
-      });
-      return null;
-    }, [target, initialTargetIndex]);
+      },
+      viewportHeight: () => timelineViewportHeight.value,
+      headerHeight: () => headerHeight.value,
+      bottomInset: timelineBottomInset,
+      headerYielded: headerYielded,
+    );
 
     useEffect(() {
       final previous = previousLatestEntryId.value;
@@ -969,6 +962,7 @@ class _MessageList extends HookConsumerWidget {
             child: withTimelineInset(
               (bottom) => ScrollablePositionedList.builder(
                 key: const ValueKey('channel-message-list'),
+                physics: landing.physics,
                 // Rows are keyed by message id; no id can equal the loader's key.
                 itemKeyBuilder: (index) {
                   final chron = displayEntries.length - 1 - index;
@@ -980,9 +974,7 @@ class _MessageList extends HookConsumerWidget {
                 },
                 findItemIndex: (key) {
                   if (key == const ValueKey<int>(0)) {
-                    return isLoadingOlder.value || showLoadEarlier.value
-                        ? displayEntries.length
-                        : null;
+                    return hasEndSlot ? displayEntries.length : null;
                   }
                   final chron = key is ValueKey<String>
                       ? slotIndexById[key.value]
@@ -1003,11 +995,11 @@ class _MessageList extends HookConsumerWidget {
                   ),
                   bottom: bottom,
                 ),
-                itemCount:
-                    displayEntries.length +
-                    (isLoadingOlder.value || showLoadEarlier.value ? 1 : 0),
+                itemCount: displayEntries.length + (hasEndSlot ? 1 : 0),
+                semanticChildCount: displayEntries.length + (hasLoader ? 1 : 0),
                 itemBuilder: (context, index) {
                   if (index >= displayEntries.length && !isLoadingOlder.value) {
+                    if (!showLoadEarlier.value) return const SizedBox.shrink();
                     return _LoadEarlierButton(
                       onPressed: () {
                         showLoadEarlier.value = false;
@@ -1052,6 +1044,9 @@ class _MessageList extends HookConsumerWidget {
                     handoff.messageIds,
                     message.id,
                   );
+                  final highlighted = entryGroup.any(
+                    (e) => e.message.id == landing.highlightedMessageId,
+                  );
                   final inputs = _rowInputs(entryGroup, [
                     chronIdx == 0,
                     index == 0,
@@ -1062,6 +1057,7 @@ class _MessageList extends HookConsumerWidget {
                     animate,
                     isHandoff,
                     threadWorking[message.id.toLowerCase()],
+                    highlighted,
                     if (index == 0) ...[displayedTyping, workingAgents],
                   ]);
                   if (rowCache.reuse(message, inputs) case final row?) {
@@ -1100,60 +1096,61 @@ class _MessageList extends HookConsumerWidget {
                               stickyDayTimestamp: stickyDayTimestamp,
                               scrollVisible: dateScrollActivity,
                             ),
-                          if (message.isSystem)
-                            _SystemMessageRow(
-                              message: message,
-                              startsDay: showDayDivider,
-                              endsDay: endsDay,
-                              groupedMessages: entryGroup.length > 1
-                                  ? entryGroup
-                                        .map((entry) => entry.message)
-                                        .toList()
-                                  : null,
-                              channelId: channelId,
-                              currentPubkey: currentPubkey,
-                              huddleEndedAt: entry.huddleEndedAt,
-                              isMember: isMember,
-                              isArchived: isArchived,
-                            )
-                          else ...[
-                            _MessageBubble(
-                              message: message,
-                              startsDay: showDayDivider,
-                              endsDay: endsDay,
-                              showAuthor: showAuthor,
-                              typingHandoff: isHandoff,
-                              showAvatar: showAvatar && !joinsTyping,
-                              hasReplies: entry.summary != null,
-                              replyFooter:
-                                  entry.summary == null &&
-                                      !threadWorking.containsKey(
-                                        message.id.toLowerCase(),
-                                      )
-                                  ? null
-                                  : _ThreadSummaryRow(
-                                      summary: entry.summary,
-                                      working:
-                                          threadWorking[message.id
-                                              .toLowerCase()] ??
-                                          const [],
-                                      message: message,
-                                      readAllMessages: readAllMessages,
-                                      channelId: channelId,
-                                      currentPubkey: currentPubkey,
-                                      isMember: isMember,
-                                      isArchived: isArchived,
-                                    ),
-                              channelNames: channelNamesMap,
-                              currentChannelId: channelId,
-                              currentPubkey: currentPubkey,
-                              readAllMessages: readAllMessages,
-                              isMember: isMember,
-                              isArchived: isArchived,
-                              composerFocusNode: composerFocusNode,
-                              restoreComposerFocus: restoreComposerFocus,
-                            ),
-                          ],
+                          LandingHighlight(
+                            highlighted: highlighted,
+                            child: message.isSystem
+                                ? _SystemMessageRow(
+                                    message: message,
+                                    startsDay: showDayDivider,
+                                    endsDay: endsDay,
+                                    groupedMessages: entryGroup.length > 1
+                                        ? entryGroup
+                                              .map((entry) => entry.message)
+                                              .toList()
+                                        : null,
+                                    channelId: channelId,
+                                    currentPubkey: currentPubkey,
+                                    huddleEndedAt: entry.huddleEndedAt,
+                                    isMember: isMember,
+                                    isArchived: isArchived,
+                                  )
+                                : _MessageBubble(
+                                    message: message,
+                                    startsDay: showDayDivider,
+                                    endsDay: endsDay,
+                                    showAuthor: showAuthor,
+                                    typingHandoff: isHandoff,
+                                    showAvatar: showAvatar && !joinsTyping,
+                                    hasReplies: entry.summary != null,
+                                    replyFooter:
+                                        entry.summary == null &&
+                                            !threadWorking.containsKey(
+                                              message.id.toLowerCase(),
+                                            )
+                                        ? null
+                                        : _ThreadSummaryRow(
+                                            summary: entry.summary,
+                                            working:
+                                                threadWorking[message.id
+                                                    .toLowerCase()] ??
+                                                const [],
+                                            message: message,
+                                            readAllMessages: readAllMessages,
+                                            channelId: channelId,
+                                            currentPubkey: currentPubkey,
+                                            isMember: isMember,
+                                            isArchived: isArchived,
+                                          ),
+                                    channelNames: channelNamesMap,
+                                    currentChannelId: channelId,
+                                    currentPubkey: currentPubkey,
+                                    readAllMessages: readAllMessages,
+                                    isMember: isMember,
+                                    isArchived: isArchived,
+                                    composerFocusNode: composerFocusNode,
+                                    restoreComposerFocus: restoreComposerFocus,
+                                  ),
+                          ),
                           if (index == 0) ?typingRow.row,
                         ],
                       ),
@@ -1162,6 +1159,7 @@ class _MessageList extends HookConsumerWidget {
                   return rowCache.keep(message, inputs, row);
                 },
               ),
+              landing: landing,
             ),
           ),
         ),
