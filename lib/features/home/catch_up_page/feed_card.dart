@@ -531,9 +531,15 @@ class _FeedCard extends HookConsumerWidget {
           senderTitle: directMessage
               ? item.source
               : mentionAuthor != null
-              ? openOnStack
-                    ? '$mentionAuthor mentioned you'
-                    : '$mentionAuthor mentioned you in'
+              ? (viewer == null || tagsAddress(item.tags, viewer))
+                    ? (openOnStack
+                          ? '$mentionAuthor mentioned you'
+                          : '$mentionAuthor mentioned you in')
+                    // Before the channel name, the comma keeps the group
+                    // from reading as the channel.
+                    : (openOnStack
+                          ? mentionTitle(mentionAuthor, direct: false)
+                          : "$mentionAuthor mentioned a group you're in, in")
               : null,
           source: switch ((threadCard, openOnStack)) {
             (true, true) => 'Thread reply',
