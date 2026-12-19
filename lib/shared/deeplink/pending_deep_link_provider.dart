@@ -6,6 +6,8 @@ import 'package:flutter/foundation.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 
 import 'deep_link.dart';
+import '../auth/auth_provider.dart';
+import '../hosted/builderlab_build.dart';
 import '../community/community_provider.dart';
 import '../push/push_bridge.dart';
 
@@ -25,6 +27,7 @@ class PendingDeepLinkNotifier extends Notifier<BuzzDeepLink?> {
   static Stream<Uri>? debugUriStreamOverride;
 
   StreamSubscription<Uri>? _subscription;
+  ProviderSubscription<AsyncValue<AuthState>>? _auth;
   final Queue<BuzzDeepLink> _waiting = Queue<BuzzDeepLink>();
   VoidCallback? _pushNotificationListener;
 
@@ -36,8 +39,21 @@ class PendingDeepLinkNotifier extends Notifier<BuzzDeepLink?> {
   @override
   BuzzDeepLink? build() {
     _waiting.clear();
+    _auth = null;
     final stream = debugUriStreamOverride ?? AppLinks().uriLinkStream;
-    _subscription = stream.listen(open);
+    _subscription = stream.listen((uri) {
+      if (defaultTargetPlatform == TargetPlatform.iOS &&
+          uri.scheme == 'https' &&
+          uri.path.startsWith('/open/')) {
+        openUniversalLink(
+          uri,
+          distribution: BuilderlabBuild.distribution,
+          domains: BuilderlabBuild.relayDomains,
+        );
+        return;
+      }
+      open(uri);
+    });
     _pushNotificationListener = () {
       final link = pendingPushNotificationLink.value;
       if (link != null) _enqueue(link);
@@ -54,6 +70,28 @@ class PendingDeepLinkNotifier extends Notifier<BuzzDeepLink?> {
     return pendingPushNotificationLink.value;
   }
 
+  void openUniversalLink(
+    Uri uri, {
+    required BuilderlabDistribution? distribution,
+    required List<String> domains,
+  }) {
+    final link = parseUniversalLink(
+      uri,
+      distribution: distribution,
+      domains: domains,
+    );
+    if (link == null) return;
+    // Only web links need session restoration. Watch it through sign-out
+    // so a cold tap cannot survive into a later sign-in.
+    final auth = _auth ??= ref.listen(authProvider, (_, next) {
+      if (_signedOut(next)) _discardUniversalLinks();
+    });
+    if (!_signedOut(auth.read())) _enqueue(link);
+  }
+
+  bool _signedOut(AsyncValue<AuthState> auth) =>
+      auth.hasError || auth.value?.status == AuthStatus.unauthenticated;
+
   /// Parse and park an incoming URI. Unsupported links are ignored loudly.
   void open(Uri uri) {
     final link = parseBuzzDeepLink(uri);
@@ -63,6 +101,12 @@ class PendingDeepLinkNotifier extends Notifier<BuzzDeepLink?> {
       return;
     }
     _enqueue(link);
+  }
+
+  /// Cold-start activities can arrive before session restoration completes.
+  void _discardUniversalLinks() {
+    _waiting.removeWhere((link) => link.universalHost != null);
+    if (state?.universalHost != null) consume();
   }
 
   /// Acknowledge the current link and expose the next queued link, if any.
@@ -100,6 +144,9 @@ class PendingDeepLinkNotifier extends Notifier<BuzzDeepLink?> {
   }
 
   void _enqueue(BuzzDeepLink link) {
+    // An uncached conversation can wait indefinitely for its relay.
+    // A later user action takes precedence over that pending web link.
+    if (link.universalHost == null) _discardUniversalLinks();
     if (state == null) {
       state = link;
     } else {
