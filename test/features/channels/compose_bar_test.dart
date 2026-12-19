@@ -1,3 +1,4 @@
+import 'package:buzz/shared/settings/name_preference.dart';
 import 'package:buzz/features/channels/message_content.dart';
 import 'package:buzz/features/channels/message_mention_pill.dart';
 import 'package:buzz/features/channels/voice_note_composer_recorder.dart';

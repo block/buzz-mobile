@@ -178,13 +178,21 @@ class VerifiedProfilesNotifier extends Notifier<Map<String, VerifiedProfile>> {
     ], authority);
   }
 
+  /// Whether [track] would add [pubkey]: it is a key this directory can
+  /// check and isn't tracked yet. Cheap, so a build can check it.
+  bool needsTracking(String pubkey) {
+    final key = pubkey.trim().toLowerCase();
+    return _validKey.hasMatch(key) && !_wanted.containsKey(key);
+  }
+
+  static final _validKey = RegExp(r'^[0-9a-f]{64}$');
+
   /// Marks [pubkeys] relevant. Repeated calls coalesce into one scheduling pass.
   void track(Iterable<String> pubkeys) {
-    final valid = RegExp(r'^[0-9a-f]{64}$');
     var added = false;
     for (final raw in pubkeys) {
       final key = raw.trim().toLowerCase();
-      if (!valid.hasMatch(key)) continue;
+      if (!_validKey.hasMatch(key)) continue;
       added |= !_wanted.containsKey(key);
       _wanted[key] ??= ++_interest;
     }
@@ -221,6 +229,12 @@ class VerifiedProfilesNotifier extends Notifier<Map<String, VerifiedProfile>> {
       if (--excess == 0) break;
     }
     drop.forEach(_heads.remove);
+  }
+
+  void _ensureDiscovery() {
+    // Reopening Chats must not bring a scheduled discovery retry forward.
+    if (_discoveryFresh || _refreshTimer?.isActive == true) return;
+    unawaited(_refreshDiscovery(_generation));
   }
 
   Future<void> _onConnected(int generation) async {
@@ -262,6 +276,7 @@ class VerifiedProfilesNotifier extends Notifier<Map<String, VerifiedProfile>> {
           _enabled = true;
           _schedule(generation);
       }
+      ref.read(verifiedNamesEnabledProvider.notifier)._update(_enabled);
     } catch (error) {
       // Failed or malformed discovery is not a disable: keep the last state,
       // but it is no longer fresh.
@@ -631,3 +646,39 @@ final verifiedProfilesProvider =
     NotifierProvider<VerifiedProfilesNotifier, Map<String, VerifiedProfile>>(
       VerifiedProfilesNotifier.new,
     );
+
+/// Discovery can enable names before the first verified profile arrives.
+final verifiedNamesEnabledProvider =
+    NotifierProvider<VerifiedNamesEnabled, bool>(VerifiedNamesEnabled.new);
+
+class VerifiedNamesEnabled extends Notifier<bool> {
+  @override
+  bool build() {
+    ref.watch(
+      relayConfigProvider.select((config) => (config.baseUrl, config.nsec)),
+    );
+    return false;
+  }
+
+  void _update(bool enabled) {
+    if (state != enabled) state = enabled;
+  }
+}
+
+/// Chats can be the first view opened, before any profile is tracked.
+final chatNamePreferenceAvailableProvider = Provider.autoDispose<bool>((ref) {
+  ref.watch(
+    relayConfigProvider.select((config) => (config.baseUrl, config.nsec)),
+  );
+  final status = ref.watch(
+    relaySessionProvider.select((session) => session.status),
+  );
+  if (status == SessionStatus.connected) {
+    Future.microtask(() {
+      if (ref.mounted) {
+        ref.read(verifiedProfilesProvider.notifier)._ensureDiscovery();
+      }
+    });
+  }
+  return ref.watch(verifiedNamesEnabledProvider);
+});

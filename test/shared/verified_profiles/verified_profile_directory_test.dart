@@ -168,6 +168,28 @@ void main() {
     });
   });
 
+  journey('reopening Chats leaves a failed discovery retry on schedule', (h) {
+    h.discovery = Exception('NIP-11 status 503');
+    h.start([subjectA]);
+    expect(h.fetches, 1);
+
+    final chats = chatNamePreferenceAvailableProvider;
+    final first = h.container.listen(chats, (_, _) {});
+    h.settle();
+    expect(first.read(), isFalse);
+    first.close();
+    h.async.elapse(const Duration(minutes: 4));
+    h.discovery = discoveryDocument(authority);
+    final reopened = h.container.listen(chats, (_, _) {});
+    h.settle();
+    expect(h.fetches, 1);
+    expect(reopened.read(), isFalse);
+
+    h.async.elapse(const Duration(minutes: 1));
+    expect(h.fetches, 2);
+    expect(reopened.read(), isTrue);
+  });
+
   journey('no marks until discovery succeeds and advertises public_profile', (
     h,
   ) {
@@ -466,6 +488,7 @@ void main() {
     h.start([subjectA]);
     expect(h.profiles, isNotEmpty);
 
+    expect(h.container.read(verifiedNamesEnabledProvider), isTrue);
     h.discovery = const FormatException('garbled');
     h.async.elapse(const Duration(minutes: 5));
     expect(h.profiles[subjectA], isNotNull);
@@ -474,6 +497,7 @@ void main() {
     h.discovery = <String, Object>{};
     h.async.elapse(const Duration(minutes: 5));
     expect(h.profiles, isEmpty);
+    expect(h.container.read(verifiedNamesEnabledProvider), isFalse);
 
     h.discovery = discoveryDocument(authority);
     h.async.elapse(const Duration(minutes: 5));
