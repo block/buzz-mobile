@@ -247,7 +247,16 @@ extension _ChannelThreadFollows on ChannelsNotifier {
         _observedUnreadRevisions.touch(channelId);
       }
     }
-    _carryRevision++;
+    // Decided: only an older follow without a channel can affect all windows.
+    for (final root in changedRoots) {
+      final id = next.channelByRoot[root] ?? previous?.channelByRoot[root];
+      if (id == null) {
+        _discardedWhileMuted.updateAll((_, old) => _Discard(old.through));
+        break;
+      }
+      final old = _discardedWhileMuted[id];
+      if (old != null) _discardedWhileMuted[id] = _Discard(old.through);
+    }
     if (widened.isNotEmpty) {
       _followRevision++;
       // Only the widened threads' channels catch up again; a root whose

@@ -140,22 +140,10 @@ enum _Stop {
   evidence,
 }
 
-/// The one-time move from NIP-RS to the relay's read state, per block/buzz
-/// `docs/buzz-v1-activity.md` "Moving over from NIP-RS": mutes first (one
-/// `set_state` each), then one `carry_unread` per channel or DM NIP-RS
-/// shows unread.
-/// Each response is saved before the next batch.
-///
-/// A pass after a backoff resends only the intents whose outcome is still
-/// unknown, with the same operands, as the relay doc asks: the carries are
-/// listed once and kept, and the mutes are listed afresh (they can change
-/// here meanwhile) less those already known. A pass whose flag failed to
-/// save sends nothing and saves again.
-///
-/// It runs once the list has answered this start, NIP-RS has settled, the
-/// mutes are known and the roster is confirmed, and once the unread history
-/// is complete. Safe to call [run] on every trigger: one run at a time, none
-/// once carried, and a run that stopped short waits out a backoff.
+/// One-time move from NIP-RS per docs/buzz-v1-activity.md. Apply the
+/// current mutes first. Once the roster and history are ready, freeze the
+/// unread channels and DMs. Checkpoint each response before retrying only
+/// unknown outcomes or sending another batch. A failed save retries first.
 class ActivityCarryover {
   ActivityCarryover({
     required ActivityStore store,
@@ -226,11 +214,7 @@ class ActivityCarryover {
   /// The mutes, once the carryover can run; null until then, and for good
   /// while the store's flags can't be read: they may say it has run.
   Set<String>? get _readyMutes {
-    if (_closed || _store.paused || !_store.flagsKnown || _store.carried) {
-      return null;
-    }
-    if (!_store.listLoaded) return null;
-    if (!_settled.value) return null;
+    if (!_ready || !_store.flagsKnown || _store.carried) return null;
     return _source.muted();
   }
 
@@ -280,21 +264,20 @@ class ActivityCarryover {
     }
   }
 
+  // A refusal blocks new sends but does not undo a write already applied.
+  // A clear or disposal retires the identity that submitted the write.
+  bool get _ready =>
+      !_closed && !_store.paused && _settled.value && _store.listLoaded;
+
   /// One pass. Null when the carryover settled.
   Future<_Stop?> _move() async {
     if (_dirty && !await _checkpoint()) return _Stop.unknown;
     if (_store.carried) return _drainEdits();
-    if (_plan != null &&
-        _store.listLoaded &&
-        _settled.value &&
-        !_store.paused) {
-      return _finishPlan();
-    }
+    if (_plan != null) return _ready ? _finishPlan() : _Stop.waiting;
     while (true) {
       final current = _readyMutes;
       if (current == null) return _Stop.waiting;
       final muted = Set.of(current);
-      if (_plan != null) return _finishPlan();
       // Replay unresolved writes before reversing them. An already-muted
       // relay row alone never gives this installation ownership.
       if (_pending.isEmpty) {
@@ -316,8 +299,9 @@ class ActivityCarryover {
           for (final e in _pending.entries.take(activityMaxIntents))
             ReadIntent.setState(e.key, muted: e.value),
         ];
+        final access = _store.access;
         final outcomes = await send(writes);
-        if (_closed || !_store.listLoaded) return _Stop.waiting;
+        if (_closed || access != _store.access) return _Stop.waiting;
         for (var i = 0; i < writes.length; i++) {
           if (outcomes[i] == IntentOutcome.unknown) continue;
           final id = writes[i].channelId;
@@ -360,25 +344,25 @@ class ActivityCarryover {
       _store.muteEdits
         ?..cutoff = _plan!.toList()
         ..active = true;
+      return _finishPlan();
     }
   }
 
-  /// Freeze unread decisions once. Later mute changes are separate ordered
+  /// Decided: freeze unread decisions once. Later mute changes are ordered
   /// writes and never cause a second scan of the old unread history.
   Future<_Stop?> _finishPlan() async {
     if (!await _checkpoint()) return _Stop.unknown;
     _store.muteEdits?.cutoff = null;
     final remaining = _plan!;
     while (remaining.isNotEmpty) {
-      if (_closed || _store.paused || !_settled.value || !_store.listLoaded) {
-        return _Stop.waiting;
-      }
+      if (!_ready) return _Stop.waiting;
       final writes = [
         for (final id in remaining.take(activityMaxIntents))
           ReadIntent.carryUnread(id),
       ];
+      final access = _store.access;
       final answers = await send(writes);
-      if (_closed || !_store.listLoaded) return _Stop.waiting;
+      if (_closed || access != _store.access) return _Stop.waiting;
       for (var i = 0; i < writes.length; i++) {
         if (answers[i] != IntentOutcome.unknown) {
           remaining.remove(writes[i].channelId);
@@ -388,9 +372,7 @@ class ActivityCarryover {
         return _Stop.unknown;
       }
     }
-    if (_closed || _store.paused || !_settled.value || !_store.listLoaded) {
-      return _Stop.waiting;
-    }
+    if (!_ready) return _Stop.waiting;
     if (!await _store.settleCarryover()) return _Stop.unknown;
     onCompleted?.call();
     return _drainEdits();
@@ -400,19 +382,18 @@ class ActivityCarryover {
     final edits = _store.muteEdits;
     if (edits == null) return null;
     while (edits.hasWork) {
-      if (_closed || _store.paused || !_store.listLoaded || !_settled.value) {
-        return _Stop.waiting;
-      }
+      if (!_ready) return _Stop.waiting;
       final edit = await edits.firstSaved();
       if (edit == null) {
         if (edits.hasWork) return _Stop.unknown;
         break;
       }
-      if (_closed || _store.paused || !_settled.value) return _Stop.waiting;
+      if (!_ready) return _Stop.waiting;
+      final access = _store.access;
       final answer = await send([
         ReadIntent.setState(edit.key, muted: edit.value),
       ]);
-      if (_closed || !_store.listLoaded) return _Stop.waiting;
+      if (_closed || access != _store.access) return _Stop.waiting;
       if (answer.single == IntentOutcome.unknown ||
           !await edits.acknowledge(edit)) {
         return _Stop.unknown;

@@ -79,19 +79,13 @@ class _Source implements CarryoverSource {
   }
 }
 
-class _Fixed implements math.Random {
+class _Fixed extends Fake implements math.Random {
   _Fixed(this.value);
 
   final double value;
 
   @override
   double nextDouble() => value;
-
-  @override
-  bool nextBool() => true;
-
-  @override
-  int nextInt(int max) => 0;
 }
 
 typedef _Run = ({
@@ -721,30 +715,44 @@ void main() {
     expect(run.store.carried, isTrue);
   });
 
-  test('access changing while a carry is held leaves the carryover open, and '
-      'the next list answer carries again', () async {
-    relay.put(channelRow('general', at: 1, unread: true));
-    final run = start(_Source(channels: [unreadGeneral]));
-    await run.store.sync();
-    relay.hold = Completer<void>();
-    unawaited(run.carryover.run());
-    await pumpEventQueue();
-    expect(posts(), hasLength(1));
-    run.store.clear();
-    relay.hold!.complete();
-    relay.hold = null;
-    await pumpEventQueue();
-    expect(run.store.carried, isFalse);
-
-    // The carry waits for the next list answer, then goes again.
-    await trigger(run);
-    await pumpEventQueue();
-    expect(run.store.carried, isTrue);
-    expect(posts(), [
-      [carry('general')],
-      [carry('general')],
-    ]);
-  });
+  for (final mode in ['clear', 'carry', 'mute', 'edit']) {
+    test(
+      'a pending write survives list refusal within its session ($mode)',
+      () async {
+        relay.put(channelRow('general', at: 1, unread: true));
+        final source = _Source(
+          mutes: mode == 'mute' ? {'general'} : {},
+          channels: [unreadGeneral],
+        );
+        final run = start(source);
+        await run.store.sync();
+        if (mode == 'edit') await run.carryover.run();
+        final before = posts().length;
+        final gate = relay.hold = Completer<void>();
+        if (mode == 'edit') run.store.muteEdits!.record('general', false);
+        final work = run.carryover.run();
+        await pumpEventQueue();
+        expect(posts(), hasLength(before + 1));
+        if (mode == 'clear') {
+          run.store.clear();
+        } else {
+          run.store.requestFailed(const BuzzV1Exception(403));
+        }
+        if (mode == 'edit') run.store.muteEdits!.record('general', true);
+        gate.complete();
+        relay.hold = null;
+        await work;
+        await pumpEventQueue();
+        expect(posts(), hasLength(before + 1));
+        await trigger(run);
+        expect(run.store.carried, isTrue);
+        expect(posts().skip(before + 1), [
+          if (mode == 'clear') [carry('general')],
+          if (mode == 'edit') [mute('general')],
+        ]);
+      },
+    );
+  }
 
   test(
     'restart reverses only our mute and carries the newly visible unread',

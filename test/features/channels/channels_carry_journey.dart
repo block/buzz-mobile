@@ -1,6 +1,25 @@
 part of 'channels_sync_journey_test.dart';
 
 void _carryJourneys() {
+  List<NostrEvent> member(FakeRelay relay, String id) => [
+    relay.sign(
+      kind: 39002,
+      tags: [
+        ['d', id],
+        ['p', relay.pubkey],
+      ],
+    ),
+    relay.sign(
+      kind: 39000,
+      tags: [
+        ['d', id],
+        ['name', id],
+        ['t', 'stream'],
+        ['public'],
+      ],
+    ),
+  ];
+
   test('mute controls save opposite edits in order after the cutoff', () async {
     SharedPreferences.setMockInitialValues({});
     final prefs = await SharedPreferences.getInstance();
@@ -72,24 +91,7 @@ void _carryJourneys() {
         );
         final withMention = mode == 'marked' || mode == 'mention';
         relay.seed([
-          for (final id in [_channel, _added, _third]) ...[
-            relay.sign(
-              kind: 39002,
-              tags: [
-                ['d', id],
-                ['p', relay.pubkey],
-              ],
-            ),
-            relay.sign(
-              kind: 39000,
-              tags: [
-                ['d', id],
-                ['name', id],
-                ['t', 'stream'],
-                ['public'],
-              ],
-            ),
-          ],
+          for (final id in [_channel, _added, _third]) ...member(relay, id),
           if (mode == 'deletions')
             for (var i = 0; i < 1000; i++)
               relay.sign(
@@ -373,22 +375,7 @@ void _carryJourneys() {
           );
           relay.seed([
             for (final id in [_channel, _added]) ...[
-              relay.sign(
-                kind: 39002,
-                tags: [
-                  ['d', id],
-                  ['p', relay.pubkey],
-                ],
-              ),
-              relay.sign(
-                kind: 39000,
-                tags: [
-                  ['d', id],
-                  ['name', id],
-                  ['t', 'stream'],
-                  ['public'],
-                ],
-              ),
+              ...member(relay, id),
               relay.sign(
                 kind: 9,
                 createdAt: now - 5,
@@ -432,7 +419,8 @@ void _carryJourneys() {
           final carry = container.read(buzzV1CarrySourceProvider);
           expect(carry.evidenceReady, isTrue);
           if (mode == 'read mention') relay.seed([mention]);
-          final before = relay.queries.length;
+          final recovery = <Map<String, dynamic>>[];
+          var start = relay.queries.length;
           mutes.unmuteChannel(_channel);
           mutes.unmuteChannel(_added);
           final response = mode == 'in flight' ? relay.holdQuery() : null;
@@ -445,6 +433,27 @@ void _carryJourneys() {
           expect(carry.evidenceReady, isFalse);
           async.elapse(const Duration(seconds: 1));
           if (mode == 'timeout') {
+            recovery.addAll(relay.queries.skip(start).expand((batch) => batch));
+            relay.seed(member(relay, _third));
+            relay.deliver(
+              relay.sign(
+                kind: EventKind.memberAddedNotification,
+                tags: [
+                  ['p', relay.pubkey],
+                  ['h', _third],
+                ],
+              ),
+            );
+            async.elapse(const Duration(seconds: 3));
+            expect(
+              container.read(channelsProvider).requireValue.map((c) => c.id),
+              contains(_third),
+            );
+            unawaited(marks.setThreadFollow(_third, 'b' * 64, true));
+            async.elapse(const Duration(seconds: 2));
+            expect(container.read(readStateProvider).threadFollows, isNotEmpty);
+            // Exclude Home's own catch-up for the membership and follow.
+            start = relay.queries.length;
             expect(carry.evidenceReady, isFalse);
           } else if (response != null) {
             mutes.muteChannel(_added);
@@ -470,9 +479,9 @@ void _carryJourneys() {
           if (mode != 'remute' && mode != 'in flight') {
             expect(rows.firstWhere((c) => c.id == _added).rowUnread, isTrue);
           }
-          final filters = relay.queries.skip(before).expand((batch) => batch);
+          recovery.addAll(relay.queries.skip(start).expand((batch) => batch));
           for (final id in [_channel, _added]) {
-            final own = filters.where((f) => f['#h']?.contains(id) == true);
+            final own = recovery.where((f) => f['#h']?.contains(id) == true);
             expect(own.where((f) => f['before_id'] == null), hasLength(2));
             expect(
               own.where((f) => f['before_id'] != null),

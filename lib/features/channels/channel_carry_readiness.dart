@@ -8,25 +8,25 @@ extension ChannelCarryReadiness on ChannelsNotifier {
 
   bool get carryRosterReady => membershipsConfirmed && _visibilityConfirmed;
 
-  int get carryRevision => _carryRevision;
+  void _extendDiscard(String id, int through) {
+    final discard = _discardedWhileMuted[id] ??= _Discard(through);
+    discard.through = max(through, discard.through);
+  }
 
   bool get unreadCatchUpSettled =>
       _settledUnreadGeneration == _subscriptionVersion;
-
-  void _noteDiscarded(NostrEvent event, String id) {
-    _discardedWhileMuted[id] = max(
-      _discardedWhileMuted[id] ?? 0,
-      event.createdAt,
-    );
-    // Live skips invalidate only this channel via _mutedSkips.
-  }
 }
 
-/// A carry pass can recover discarded posts without publishing to Home.
+/// Identity fences a channel's recovery even if leave and rejoin produce
+/// the same cutoff. A repeated Home page only extends the time covered.
+class _Discard {
+  _Discard(this.through);
+  int through;
+}
+
+/// Decided: start on page one, even when Home already loaded 1,000 posts.
 /// The caller's backoff owns retries. Only one batch can be outstanding.
 class CarryHistoryReader {
-  int? _revision;
-  ChannelsNotifier? _owner;
   bool _reading = false;
   VoidCallback? onRecovered;
   final _work = <String, _CarryWindow>{};
@@ -42,11 +42,6 @@ class CarryHistoryReader {
         !ref.read(appForegroundProvider)) {
       return false;
     }
-    if (_owner != home || _revision != home.carryRevision) {
-      _owner = home;
-      _revision = home.carryRevision;
-      _work.clear();
-    }
     final muted = home._mutedChannelIds();
     final state = ref.read(readStateProvider);
     final overrides = ref
@@ -57,8 +52,8 @@ class CarryHistoryReader {
     final pending = <String, _CarryWindow>{};
     for (final channel in home._listState.asData?.value ?? const <Channel>[]) {
       final id = channel.id;
-      final through = home._discardedWhileMuted[id];
-      if (through == null ||
+      final discard = home._discardedWhileMuted[id];
+      if (discard == null ||
           muted.contains(id) ||
           (!state.contexts.containsKey(id) && !overrides.contains(id)) ||
           !channel.isMember ||
@@ -67,15 +62,14 @@ class CarryHistoryReader {
         continue;
       }
       final since = (state.effectiveTimestamp(id) ?? -1) + 1;
-      if (since > through) continue;
+      if (since > discard.through) continue;
       needed.add(id);
-      final skip = home._mutedSkips[id];
       var window = _work[id];
       if (window == null ||
-          window.skip != skip ||
+          window.discard != discard ||
           window.since > since ||
           window.channel.isDm != channel.isDm) {
-        window = _work[id] = _CarryWindow(channel, since, skip);
+        window = _work[id] = _CarryWindow(channel, since, discard);
       }
       // A live positive can be deleted before cutoff. Keep the cursor.
       final seen = recoveredHighlights(channel, state, observed[id]);
@@ -86,13 +80,12 @@ class CarryHistoryReader {
     _work.removeWhere((id, _) => !needed.contains(id));
     if (pending.isEmpty) return true;
     _reading = true;
-    unawaited(_recover(home, home.carryRevision, pending));
+    unawaited(_recover(home, pending));
     return false;
   }
 
   Future<void> _recover(
     ChannelsNotifier home,
-    int revision,
     Map<String, _CarryWindow> pending,
   ) async {
     final ref = home._lifecycleRef;
@@ -107,32 +100,25 @@ class CarryHistoryReader {
         pending.removeWhere(
           (id, w) =>
               muted.contains(id) ||
-              w.skip != home._mutedSkips[id] ||
+              w.discard != home._discardedWhileMuted[id] ||
               !w.needsPage(home, state),
         );
         if (pending.isEmpty) break;
         final batch = Map.fromEntries(
           pending.entries.take(kMaxExplicitChannelValues ~/ 2),
         );
-        bool current() {
-          if (!ref.mounted ||
-              revision != home.carryRevision ||
-              !home.unreadCatchUpSettled ||
-              !ref.read(appForegroundProvider) ||
-              ref.read(relaySessionProvider).status !=
-                  SessionStatus.connected) {
-            return false;
-          }
-          return true;
-        }
+        bool current() =>
+            ref.mounted &&
+            ref.read(appForegroundProvider) &&
+            ref.read(relaySessionProvider).status == SessionStatus.connected;
 
         bool eligible() {
-          if (!current()) return false;
+          if (!current() || !home.unreadCatchUpSettled) return false;
           final muted = home._mutedChannelIds();
           return batch.entries.every(
             (e) =>
                 !muted.contains(e.key) &&
-                e.value.skip == home._mutedSkips[e.key],
+                e.value.discard == home._discardedWhileMuted[e.key],
           );
         }
 
@@ -147,7 +133,9 @@ class CarryHistoryReader {
         // A remute during the request invalidates only its own page.
         final nowMuted = home._mutedChannelIds();
         batch.removeWhere(
-          (id, w) => nowMuted.contains(id) || w.skip != home._mutedSkips[id],
+          (id, w) =>
+              nowMuted.contains(id) ||
+              w.discard != home._discardedWhileMuted[id],
         );
         final groups = <String, List<NostrEvent>>{};
         for (final event in page) {
@@ -179,11 +167,11 @@ ChannelPageCursor _olderCursor(ChannelPageCursor? current, NostrEvent event) =>
     : current;
 
 class _CarryWindow {
-  _CarryWindow(this.channel, this.since, this.skip);
+  _CarryWindow(this.channel, this.since, this.discard);
 
   final Channel channel;
   final int since;
-  final int? skip;
+  final _Discard discard;
   ChannelPageCursor? messages;
   ChannelPageCursor? deletions;
   bool deleting = true;

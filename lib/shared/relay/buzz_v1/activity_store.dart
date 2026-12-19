@@ -263,6 +263,9 @@ class ActivityStore extends ChangeNotifier {
   /// its rows are the relay's now, not only the saved copy.
   bool get listLoaded => _answered;
 
+  Object get access => _access;
+  Object _access = Object();
+
   Future<bool> settleCarryover() =>
       _saveFlags(const ActivityFlags(carried: true));
   final ActivityMuteEdits? muteEdits;
@@ -756,6 +759,7 @@ class ActivityStore extends ChangeNotifier {
   /// Access changed: forget the list, saved copy included. A read in flight
   /// is dropped when it lands, and the next read starts from page one.
   void clear() {
+    _access = Object();
     _answered = false;
     _epoch++;
     _resume = null;

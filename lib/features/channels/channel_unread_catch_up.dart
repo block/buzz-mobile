@@ -69,7 +69,9 @@ extension _UnreadCatchUp on ChannelsNotifier {
         _observedUnreadEventsByChannel[id]?.containsKey(event.id) == true) {
       return;
     }
-    _noteDiscarded(event, id);
+    _discardedWhileMuted[id] = _Discard(
+      max(event.createdAt, _discardedWhileMuted[id]?.through ?? 0),
+    );
     _completeWindows.remove(id);
     _mutedSkips.update(id, (count) => count + 1, ifAbsent: () => 1);
   }
@@ -127,10 +129,6 @@ extension _UnreadCatchUp on ChannelsNotifier {
           if (channel.isMember && !channel.isArchived) channel,
       ];
       final members = {for (final c in activeChannels) c.id};
-      if (!setEquals(members, _carryMembers)) {
-        _carryMembers = members;
-        _carryRevision++;
-      }
       _discardedWhileMuted.removeWhere((id, _) => !members.contains(id));
       final channelById = {
         for (final channel in activeChannels) channel.id: channel,
@@ -358,7 +356,7 @@ extension _UnreadCatchUp on ChannelsNotifier {
         )) {
           if (mutedChannelIds.contains(channelId) &&
               (channel.isDm || event.threadReference.parentId == null)) {
-            _noteDiscarded(event, channelId);
+            _extendDiscard(channelId, event.createdAt);
           }
           continue;
         }
@@ -415,10 +413,7 @@ extension _UnreadCatchUp on ChannelsNotifier {
         }
         // A truncated muted page cannot prove an empty window after unmute.
         if (muted && windowFull) {
-          _discardedWhileMuted[id] = max(
-            requestedAt,
-            _discardedWhileMuted[id] ?? 0,
-          );
+          _extendDiscard(id, requestedAt);
         } else if (complete && !muted) {
           _discardedWhileMuted.remove(id);
         }
