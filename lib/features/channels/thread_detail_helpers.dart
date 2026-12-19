@@ -1,5 +1,37 @@
 part of 'thread_detail_page.dart';
 
+/// Indexes direct replies for the open thread and nested thread summaries.
+Map<String, List<TimelineMessage>> _useThreadChildren(
+  List<TimelineMessage> messages,
+) {
+  final previous = useRef((const <String, List<TimelineMessage>>{}, 0));
+  return useMemoized(() {
+    final (oldChildren, oldCount) = previous.value;
+    final byParent = <String, List<TimelineMessage>>{};
+    var changed = false;
+    var count = 0;
+    for (final message in messages) {
+      final parentId = message.parentId;
+      if (parentId == null) continue;
+      final siblings = byParent.putIfAbsent(parentId, () => []);
+      if (!changed) {
+        final oldSiblings = oldChildren[parentId];
+        changed =
+            oldSiblings == null ||
+            siblings.length >= oldSiblings.length ||
+            !identical(oldSiblings[siblings.length], message);
+      }
+      siblings.add(message);
+      count++;
+    }
+    // Top-level activity can update the merged timeline without changing
+    // the reply tree that drives the divider and nested summaries.
+    if (!changed && count == oldCount) return oldChildren;
+    previous.value = (byParent, count);
+    return byParent;
+  }, [messages]);
+}
+
 const _landingHighlightDuration = Duration(seconds: 3);
 const _landingHighlightDelay = Duration(milliseconds: 50);
 const _landingHighlightTransitionDuration = Duration(milliseconds: 300);
@@ -281,7 +313,7 @@ class _ThreadTailIntent {
 }
 
 ({
-  AsyncValue<List<NostrEvent>> relayReplyState,
+  ThreadReplySources replySources,
   List<TimelineMessage> allMsgs,
   TimelineMessage? savedHead,
   Set<String> savedOnlyIds,
@@ -411,7 +443,7 @@ _watchThreadMessages(
     ],
   );
   return (
-    relayReplyState: relayReplyState,
+    replySources: replySources,
     allMsgs: allMsgs,
     // Relay history can replace the saved replies before the channel's
     // separate exact-ID lookup finds a head outside its normal history.

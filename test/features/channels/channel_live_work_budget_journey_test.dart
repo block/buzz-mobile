@@ -12,11 +12,14 @@ import 'package:buzz/features/channels/text_outbox_provider.dart';
 import 'package:buzz/features/channels/text_outbox_rows.dart';
 import 'package:buzz/features/channels/thread_detail_page.dart';
 import 'package:buzz/features/channels/thread_replies_provider.dart';
+import 'package:buzz/features/channels/thread_unread_divider.dart';
 import 'package:buzz/features/channels/timeline_message.dart';
+import 'package:buzz/features/channels/unread_messages_divider.dart';
 import 'package:buzz/features/home/catch_up_feed.dart';
 import 'package:buzz/shared/identity_names/identity_names.dart';
 import 'package:buzz/shared/identity_names/identity_names_provider.dart';
 import 'package:buzz/shared/outbox/text_outbox_store.dart';
+import 'package:buzz/shared/read_state/read_state_format.dart';
 import 'package:buzz/shared/read_state/read_state_provider.dart';
 import 'package:buzz/shared/relay/relay.dart';
 import 'package:buzz/shared/theme/theme.dart';
@@ -540,6 +543,7 @@ void main() {
     var headerBuilds = 0;
     var messageListBuilds = 0;
     var channelPageBuilds = 0;
+    var threadViewBuilds = 0;
     var timelineBuilds = 0;
 
     final timelineSub = container.listen(
@@ -570,6 +574,7 @@ void main() {
       final widgetType = element.widget.runtimeType.toString();
       if (widgetType == '_ResolvedChannelDetailPage') channelPageBuilds++;
       if (widgetType == '_MessageList') timelineBuilds++;
+      if (widgetType == '_ThreadDetailView') threadViewBuilds++;
       previousRebuildHook?.call(element, builtOnce);
     };
 
@@ -1005,14 +1010,192 @@ void main() {
     // at tap time and opens the thread; live replies then fold directly into
     // the open thread with zero additional relay queries and one publication
     // per burst (zero for a replay).
-    await tester.tap(find.text('14 replies'));
+    container
+        .read(readStateProvider.notifier)
+        .markContextRead(threadContextKey(threadRoot.id), liveTs);
     await tester.pumpAndSettle();
-    expect(find.byType(ThreadDetailPage), findsOneWidget);
-
+    NostrEvent openingReply(
+      String content,
+      int timestamp, {
+      nostr.Keys? author,
+    }) => post(
+      content,
+      timestamp,
+      author: author ?? bob,
+      extraTags: [
+        ['e', threadRoot.id, '', 'root'],
+        ['e', threadRoot.id, '', 'reply'],
+        ['p', relay.pubkey],
+      ],
+    );
+    final delayedEvidence = openingReply(
+      'history before unread evidence',
+      liveTs + 2,
+    );
+    final arrivedDuringFetch = openingReply(
+      'live while history loads',
+      liveTs + 1,
+    );
+    relay.seed([
+      delayedEvidence,
+      openingReply(
+        List.filled(32, 'Later reply').join('\n'),
+        liveTs + 3,
+        author: relay.keys,
+      ),
+    ]);
+    // A forced unread outside the thread gives the initial boundary search
+    // a candidate that cannot match a reply.
+    expect(
+      container
+          .read(readStateProvider.notifier)
+          .markContextUnread(
+            msgContextKey(untouchedRoot.id),
+            channelId: _channelId,
+          ),
+      isTrue,
+    );
+    final scansBeforeOpen = debugThreadUnreadBoundaryScans;
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    addTearDown(
+      () => tester.binding.handleAppLifecycleStateChanged(
+        AppLifecycleState.resumed,
+      ),
+    );
+    final heldHistory = relay.holdQuery();
+    final firstThreadQuery = relay.queries.length;
+    await tester.tap(find.text('14 replies'));
+    await tester.pump();
+    expect(
+      relay.queries.skip(firstThreadQuery).expand((batch) => batch),
+      anyElement(containsPair('thread_cursor', -1)),
+    );
     final threadArgs = ThreadRepliesArgs(
       channelId: _channelId,
       rootId: threadRoot.id,
     );
+    final channels = container.read(channelsProvider.notifier);
+    Map<String, Object?> observed() =>
+        channels.observedUnreadEventsByChannel[_channelId] ?? const {};
+    relay.deliver(arrivedDuringFetch);
+    await tester.pump(const Duration(milliseconds: 20));
+    expect(observed(), contains(arrivedDuringFetch.id));
+    expect(
+      container.read(threadLiveRepliesProvider(threadArgs)).map((e) => e.id),
+      contains(arrivedDuringFetch.id),
+    );
+
+    heldHistory.complete();
+    await tester.pumpAndSettle();
+    expect(find.byType(ThreadDetailPage), findsOneWidget);
+    expect(find.text(arrivedDuringFetch.content), findsOneWidget);
+    expect(find.text(delayedEvidence.content), findsOneWidget);
+    expect(
+      container
+          .read(threadRepliesProvider(threadArgs))
+          .requireValue
+          .map((e) => e.id),
+      containsAll([arrivedDuringFetch.id, delayedEvidence.id]),
+    );
+    expect(observed(), isNot(contains(delayedEvidence.id)));
+    expect(find.byType(UnreadMessagesDivider), findsNothing);
+    expect(debugThreadUnreadBoundaryScans, greaterThan(scansBeforeOpen));
+
+    threadViewBuilds = 0;
+    final unrelatedThreadBurst = [
+      for (var i = 0; i < 6; i++)
+        post(
+          'other-channel-while-thread-open-$i',
+          liveTs + i,
+          channelId: _otherChannelId,
+          author: bob,
+        ),
+    ];
+    for (final message in unrelatedThreadBurst) {
+      relay.deliver(message);
+    }
+    final channelsBeforeOtherBurst = channelsPublishes;
+    await tester.pump(const Duration(milliseconds: 20));
+    await tester.pumpAndSettle();
+    expect(channelsPublishes, greaterThan(channelsBeforeOtherBurst));
+    expect(
+      threadViewBuilds,
+      0,
+      reason: 'unread evidence in another channel must not rebuild this thread',
+    );
+    liveTs += 20;
+
+    final evidenceChecks = debugThreadUnreadEvidenceChecks;
+    final boundaryScans = debugThreadUnreadBoundaryScans;
+    final revision = channels.observedUnreadRevision(_channelId);
+    final otherConversation = post(
+      'same-channel traffic',
+      liveTs++,
+      author: bob,
+    );
+    relay.deliver(otherConversation);
+    await tester.pump(const Duration(milliseconds: 20));
+    await tester.pumpAndSettle();
+    expect(channels.observedUnreadRevision(_channelId), greaterThan(revision));
+    expect(debugThreadUnreadEvidenceChecks - evidenceChecks, observed().length);
+    expect(debugThreadUnreadBoundaryScans, boundaryScans);
+
+    // The directory catches up with history after the thread has painted.
+    // Its late evidence can establish the entry divider; the live reply that
+    // was also in the HTTP response remains on the old side of the line.
+    await channels.refresh();
+    await channels.waitForUnreadCatchUp();
+    await tester.pumpAndSettle();
+    expect(observed(), contains(delayedEvidence.id));
+    final divider = find.byType(UnreadMessagesDivider);
+    expect(divider, findsOneWidget);
+    expect(
+      tester.getBottomLeft(find.text(arrivedDuringFetch.content)).dy,
+      lessThan(tester.getTopLeft(divider).dy),
+    );
+    expect(
+      tester.getBottomLeft(divider).dy,
+      lessThan(tester.getTopLeft(find.text(delayedEvidence.content)).dy),
+    );
+
+    // The divider stays anchored through dwell even when it extends under
+    // the thread header. Its reply below the header still gets its own mark.
+    final threadList = find.byKey(const ValueKey('thread-message-list'));
+    final threadViewport = tester.getRect(threadList);
+    final headerBottom = tester.getBottomLeft(find.byType(FrostedAppBar)).dy;
+    final replyIndex =
+        container
+            .read(threadRepliesProvider(threadArgs))
+            .requireValue
+            .where(
+              (event) =>
+                  event.threadReference.parentId == threadRoot.id &&
+                  event.createdAt < delayedEvidence.createdAt,
+            )
+            .length +
+        1;
+    final alignment =
+        (headerBottom -
+            threadViewport.top -
+            tester.getSize(divider).height / 2) /
+        threadViewport.height;
+    tester
+        .widget<ScrollablePositionedList>(threadList)
+        .itemScrollController!
+        .jumpTo(index: replyIndex, alignment: alignment);
+    await tester.pump();
+    expect(tester.getTopLeft(divider).dy, lessThan(headerBottom));
+    expect(tester.getBottomLeft(divider).dy, greaterThan(headerBottom));
+    final delayedMark = msgContextKey(delayedEvidence.id);
+    expect(container.read(readStateProvider).contexts[delayedMark], isNull);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(
+      container.read(readStateProvider).contexts[delayedMark],
+      delayedEvidence.createdAt,
+    );
+
     var liveReplyPublications = 0;
     final liveReplySub = container.listen(
       threadLiveRepliesProvider(threadArgs),
