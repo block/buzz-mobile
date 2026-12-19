@@ -128,12 +128,6 @@ class ChannelSectionsNotifier extends Notifier<ChannelSectionsState> {
   void assignChannel(String channelId, String sectionId) =>
       _edit((m) => m.assignChannel(channelId, sectionId));
 
-  Future<void> createSharedWorkspace(String name) async {
-    final manager = _manager;
-    if (manager == null) throw StateError('Workspaces are unavailable.');
-    await manager.createSharedWorkspace(name);
-  }
-
   Future<void> rememberFiling(String id, String target) async {
     final manager = _manager;
     if (manager == null) throw StateError('Workspaces are unavailable.');

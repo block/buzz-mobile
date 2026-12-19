@@ -40,53 +40,6 @@ import 'sidebar_sync_fixture.dart';
 /// order, its filings across team and Solo rows, and no edits mobile can't
 /// save.
 void main() {
-  testWidgets('mobile creates a workspace alongside existing shared filings', (
-    tester,
-  ) async {
-    SharedPreferences.setMockInitialValues({});
-    final prefs = await SharedPreferences.getInstance();
-    final relay = SidebarRelay();
-    relay.session.debugRelayUrl = 'https://relay.example';
-    final container = ProviderContainer(
-      overrides: [
-        relayConfigProvider.overrideWith(() => _Config(relay.keys.nsec)),
-        relaySessionProvider.overrideWith(() => relay.session),
-        myPubkeyProvider.overrideWithValue(relay.pubkey),
-      ],
-    );
-    addTearDown(container.dispose);
-    container.read(relaySessionProvider);
-    const workspaces = {
-      'version': 1,
-      'sections': [
-        {'id': 'launch', 'name': 'Launch', 'order': 0},
-      ],
-      'assignments': {'general': 'launch'},
-      'sectionOrder': ['group:launch'],
-      'legacyImportClosed': true,
-    };
-    relay.stored.add(
-      relay.event('channel-workspaces', workspaces, nowSeconds() - 30),
-    );
-    final manager = ChannelSectionsManager(
-      pubkey: relay.pubkey,
-      relayUrl: 'https://relay.example',
-      prefs: prefs,
-      crypto: ChannelSectionsCrypto(relay.keys.nsec, relay.pubkey),
-      relaySession: relay.session,
-      signedEventRelay: relay.signer,
-      remoteEnabled: true,
-      onChanged: () {},
-    );
-    addTearDown(() => manager.dispose());
-    await manager.initialize();
-    await manager.createSharedWorkspace('Mobile');
-    final created = relay.decrypt(relay.published.single) as Map;
-    expect(created['sections'].last['name'], 'Mobile');
-    expect(created['assignments'], workspaces['assignments']);
-    expect(created['sectionOrder'], workspaces['sectionOrder']);
-  });
-
   testWidgets('Home renders workspaces and files Solo chats', (tester) async {
     tester.view.physicalSize = const Size(1170, 6000);
     tester.view.devicePixelRatio = 3;

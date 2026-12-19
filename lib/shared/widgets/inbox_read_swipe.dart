@@ -18,6 +18,7 @@ class InboxReadSwipe extends HookWidget {
     required this.id,
     required this.onAction,
     this.isRead = false,
+    this.staysInPlace = false,
     this.backgroundKey,
     this.stack,
     this.position = 0,
@@ -35,6 +36,7 @@ class InboxReadSwipe extends HookWidget {
   final String id;
   final VoidCallback onAction;
   final bool isRead;
+  final bool staysInPlace;
   final Key? backgroundKey;
   final Widget child;
 
@@ -186,9 +188,8 @@ class InboxReadSwipe extends HookWidget {
                 group.release(
                   direction * (event.primaryVelocity ?? 0),
                   MediaQuery.sizeOf(context).width,
-                  () {
-                    if (context.mounted) action();
-                  },
+                  action,
+                  staysInPlace: staysInPlace,
                 );
               }
               ownsDrag.value = false;

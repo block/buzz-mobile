@@ -75,6 +75,17 @@ void main() {
       await next.cancel();
       await tester.pumpAndSettle();
       expect(actions, 0);
+
+      // Scrolling an accepted swipe out of the sliver cannot undo the mark.
+      final accepted = await tester.startGesture(tester.getCenter(moving));
+      await accepted.moveBy(const Offset(-100, 0));
+      await tester.pump();
+      await accepted.up();
+      rows.value = ['last'];
+      await tester.pump();
+      expect(actions, 1);
+      await tester.pumpAndSettle();
+      expect(actions, 1);
     },
     variant: TargetPlatformVariant.only(TargetPlatform.android),
   );

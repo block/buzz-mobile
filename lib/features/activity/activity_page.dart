@@ -752,6 +752,9 @@ class ActivityPage extends HookConsumerWidget {
     }
 
     final magnetic = useMagneticStack();
+    // Preserve the departing row's position until the gap closes, even
+    // though its read mark is already saved. Never delay the mark itself.
+    final exiting = useListenableSelector(magnetic, () => magnetic.exitingId);
     final segmented = expressiveToolbar && segmentControl != null;
     final whiteRows = segmented && context.theme.brightness == Brightness.light;
     final pageTheme = whiteRows
@@ -788,7 +791,12 @@ class ActivityPage extends HookConsumerWidget {
     } else {
       final sections = _activitySections(
         visibleItems,
-        isDone,
+        (item) =>
+            exiting != null &&
+                display == ActivitySort.unreadFirst &&
+                exiting == 'inbox-swipe-read-${item.id}'
+            ? magnetic.section != 'Unread'
+            : isDone(item),
         today,
         groupUnread: display == ActivitySort.unreadFirst,
       );

@@ -1,7 +1,9 @@
+import 'package:buzz/features/profile/profile_provider.dart'
+    show profileProvider;
 import 'package:buzz/shared/widgets/inbox_read_swipe.dart';
 import 'package:buzz/shared/widgets/expressive_list.dart';
 import 'package:buzz/shared/widgets/buzz_search_field.dart';
-import 'package:buzz/features/channels/composer_geometry.dart';
+import 'package:buzz/shared/widgets/composer_geometry.dart';
 import 'package:buzz/shared/widgets/profile_workspace.dart';
 import 'package:buzz/shared/widgets/native_profile_sheet.dart';
 import 'package:flutter/gestures.dart' show PointerDeviceKind;
@@ -3541,8 +3543,22 @@ void main() {
       addTearDown(tester.view.reset);
       var soloReads = 0;
       void onSoloRead() => soloReads++;
-      await pumpMessages(tester, await buildHome(onSoloRead: onSoloRead));
+      final self = 'b' * 64;
+      await pumpMessages(
+        tester,
+        await buildHome(
+          onSoloRead: onSoloRead,
+          overrides: [myPubkeyProvider.overrideWithValue(self)],
+        ),
+      );
+      final container = ProviderScope.containerOf(
+        tester.element(find.byType(HomePage)),
+      );
+      container
+          .read(userCacheProvider.notifier)
+          .put(UserProfile(pubkey: self, displayName: 'Cached name'));
       await tester.pumpAndSettle();
+      expect(container.exists(profileProvider), isFalse);
       expect(find.byTooltip('Messages'), findsNothing);
       expect(find.byTooltip('Solo'), findsNothing);
       expect(find.text('Personal workspace'), findsOneWidget);
@@ -3709,6 +3725,7 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(find.byTooltip('Your profile').hitTestable());
       await tester.pumpAndSettle();
+      expect(find.text('Cached name'), findsOneWidget);
       final dot = find.byKey(const ValueKey('profile-presence-dot'));
       expect(tester.getSize(dot), const Size.square(13));
       final avatarStack = find
@@ -3789,7 +3806,11 @@ void main() {
       expect(find.text('General'), findsOneWidget);
       await pumpMessages(
         tester,
-        await buildHome(longSolo: true, onSoloRead: onSoloRead),
+        await buildHome(
+          longSolo: true,
+          onSoloRead: onSoloRead,
+          overrides: [myPubkeyProvider.overrideWithValue(self)],
+        ),
       );
       await tester.pumpAndSettle();
       await tester.drag(

@@ -58,6 +58,7 @@ import '../../shared/widgets/navigation_button_group.dart';
 import '../../shared/widgets/avatar_image.dart';
 import '../../shared/relay/relay.dart'
     show
+        myPubkeyProvider,
         mediaGetAuthServiceProvider,
         mediaHttpClientProvider,
         mediaDiskCacheProvider,
@@ -66,7 +67,8 @@ import '../profile/profile_provider.dart';
 import '../activity/activity_page.dart';
 import '../activity/inbox_item.dart' show InboxFilter;
 import '../channels/channels_page.dart';
-import '../channels/composer_geometry.dart';
+import '../../shared/widgets/composer_geometry.dart';
+import '../../shared/profile/user_cache_provider.dart';
 
 import 'package:buzz/shared/channels/open_channel_routes.dart';
 

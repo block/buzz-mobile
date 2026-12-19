@@ -358,7 +358,17 @@ class _ProfileMenuData extends HookConsumerWidget {
   final Widget Function(NavigationProfile) child;
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final profile = ref.watch(profileProvider).asData?.value;
+    // Android mounts this button before the menu opens. Share the directory
+    // cache with the feed and leave profile editing's reconnect reads to Settings.
+    final key = expressiveAndroid
+        ? ref.watch(myPubkeyProvider)?.toLowerCase()
+        : null;
+    final profile = expressiveAndroid
+        ? ref.watch(userCacheProvider.select((users) => users[key]))
+        : ref.watch(profileProvider).asData?.value;
+    if (key != null && profile == null) {
+      ref.read(userCacheProvider.notifier).requestInBackground([key]);
+    }
     final presence = ref.watch(presenceProvider).value;
     final url = profile?.avatarUrl;
     final initial = profile?.initial ?? '?';

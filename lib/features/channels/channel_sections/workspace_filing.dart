@@ -4,12 +4,11 @@ part of 'workspace_layout.dart';
 /// fields and preserving the compact representation for large workspaces.
 String workspaceFilingPayload(
   String plaintext,
-  String? channelId,
+  String channelId,
   String? target,
   ChannelSectionStore team,
-  MeGroups? solo, {
-  WorkspaceSection? create,
-}) {
+  MeGroups? solo,
+) {
   final wire = _object(jsonDecode(plaintext));
   final record = WorkspaceRecord.fromJson(wire);
   final layout = effectiveWorkspaceLayout(
@@ -67,21 +66,7 @@ String workspaceFilingPayload(
     origins.remove('a:$id');
   }
   final unfiled = {...record._unfiled};
-  if (create != null) {
-    if (channelId != null ||
-        target != null ||
-        layout.section(create.id) != null ||
-        record._removedSections.contains(create.id)) {
-      throw StateError('Invalid new workspace.');
-    }
-    if (sections.length >= _maxWorkspaces) {
-      throw StateError('Workspace limit reached.');
-    }
-    sections.add({'id': create.id, 'name': create.name, 'order': create.order});
-    if (!record._legacyImportClosed) origins.add('s:${create.id}');
-  } else if (channelId == null) {
-    throw ArgumentError.notNull('channelId');
-  } else if (target == null) {
+  if (target == null) {
     final previous = assignments.remove(channelId);
     final legacyTarget = legacy.assignments[channelId];
     if (!record._legacyImportClosed &&

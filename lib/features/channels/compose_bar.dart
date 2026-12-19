@@ -1,5 +1,5 @@
 import 'message_mention_pill.dart';
-import 'composer_geometry.dart';
+import '../../shared/widgets/composer_geometry.dart';
 import 'composer_transcription.dart';
 
 import 'package:buzz/shared/widgets/buzz_toast.dart';

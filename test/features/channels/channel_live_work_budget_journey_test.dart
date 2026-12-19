@@ -1,3 +1,4 @@
+import 'package:flutter/rendering.dart';
 import 'dart:convert';
 
 import 'package:buzz/features/channels/channel.dart';
@@ -1290,8 +1291,25 @@ void main() {
     // the gradient both grows and shrinks, before the Latest button appears.
     final footer = find.byKey(const ValueKey('composer-footer-gradient'));
     final restingHeight = tester.getSize(footer).height;
+    final fade = find.descendant(
+      of: footer,
+      matching: find.byType(CustomPaint),
+    );
+    final layer = tester.getSize(fade);
     final previousHook = debugOnRebuildDirtyWidget;
     var composerBuilds = 0;
+    final previousPaint = debugOnProfilePaint;
+    final surface = tester.renderObject(
+      find.byKey(const ValueKey('composer-surface')),
+    );
+    final title = tester.renderObject(
+      find.byKey(const ValueKey('channel-header-name')),
+    );
+    final painted = <RenderObject>{};
+    debugOnProfilePaint = (object) {
+      if (object == surface || object == title) painted.add(object);
+      previousPaint?.call(object);
+    };
     debugOnRebuildDirtyWidget = (element, builtOnce) {
       if (element.widget is ComposeBar) composerBuilds++;
       previousHook?.call(element, builtOnce);
@@ -1300,13 +1318,24 @@ void main() {
       for (final depth in [24.0, 48.0, 24.0, 0.0]) {
         position.jumpTo(depth);
         await tester.pump();
+        expect(tester.getSize(footer).height, restingHeight);
+        expect(tester.getSize(fade), layer);
         expect(
-          tester.getSize(footer).height,
-          closeTo(restingHeight + depth, .1),
+          tester.renderObject(fade),
+          paints..rect(
+            rect: Rect.fromLTRB(
+              0,
+              layer.height - restingHeight - depth,
+              layer.width,
+              layer.height,
+            ),
+          ),
         );
       }
       expect(composerBuilds, 0);
+      expect(painted, isEmpty);
     } finally {
+      debugOnProfilePaint = previousPaint;
       debugOnRebuildDirtyWidget = previousHook;
     }
 

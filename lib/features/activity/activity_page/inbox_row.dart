@@ -146,6 +146,7 @@ class _InboxRow extends HookConsumerWidget {
       segmentColor: segmentRadius == null ? null : _activityRowColor(context),
       id: 'inbox-swipe-read-${item.id}',
       isRead: isDone,
+      staysInPlace: chronological,
       onAction: isDone ? onMarkUnread : onMarkRead,
       backgroundKey: ValueKey('inbox-swipe-background-${item.id}'),
       child: Material(

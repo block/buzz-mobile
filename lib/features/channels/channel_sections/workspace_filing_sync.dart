@@ -154,28 +154,11 @@ extension WorkspaceFilingSync on ChannelSectionsManager {
     return next;
   }
 
-  Future<void> createSharedWorkspace(String name) {
-    final id = _uuid.v4();
-    final next = _filing.then((_) async {
-      bool active() =>
-          !_disposed &&
-          _remoteEnabled &&
-          _relaySession != null &&
-          _servesThisCommunity &&
-          _workspace != null;
-      if (!active()) throw StateError('Connect to save your workspace.');
-      await _saveFiling(id, null, active, newName: name);
-    });
-    _filing = next.catchError((Object _) {});
-    return next;
-  }
-
   Future<void> _saveFiling(
     String id,
     String? target,
-    bool Function() active, {
-    String? newName,
-  }) async {
+    bool Function() active,
+  ) async {
     final session = _relaySession!;
 
     Future<NostrEvent?> head(String coordinate) async {
@@ -234,61 +217,42 @@ extension WorkspaceFilingSync on ChannelSectionsManager {
     }
 
     final base = await snapshot();
-    final layout = effectiveWorkspaceLayout(
+    final current = effectiveWorkspaceLayout(
       unified: _workspace,
       team: base.team,
       solo: base.solo,
-    );
-    final String payload;
-    if (newName != null) {
-      final order = layout.sections.isEmpty
-          ? 0
-          : layout.sections.last.order + 1;
-      payload = workspaceFilingPayload(
-        _workspacePlaintext!,
-        null,
-        null,
-        base.team,
-        base.solo,
-        create: WorkspaceSection(id: id, name: newName, order: order),
-      );
-    } else {
-      final current = layout.assignments[id];
-      if (current == target) return;
-      final intent = _pending[id] as Map;
-      // Older entries cannot distinguish an unsent move from a lost acknowledgement.
-      if (intent['mayHavePublished'] != false ||
-          current != intent['previous']) {
-        throw StateError(
-          'This chat moved or its save could not be confirmed. Choose a workspace to retry.',
-        );
-      }
-      payload = workspaceFilingPayload(
-        _workspacePlaintext!,
-        id,
-        target,
-        base.team,
-        base.solo,
-      );
-      await _updatePending(
-        (moves) => moves[id]['mayHavePublished'] = true,
-        current: active,
+    ).assignments[id];
+    if (current == target) return;
+    final intent = _pending[id] as Map;
+    // Older entries cannot distinguish an unsent move from a lost acknowledgement.
+    if (intent['mayHavePublished'] != false || current != intent['previous']) {
+      throw StateError(
+        'This chat moved or its save could not be confirmed. Choose a workspace to retry.',
       );
     }
+    final payload = workspaceFilingPayload(
+      _workspacePlaintext!,
+      id,
+      target,
+      base.team,
+      base.solo,
+    );
+    await _updatePending(
+      (moves) => moves[id]['mayHavePublished'] = true,
+      current: active,
+    );
     await session.publishWorkspace(
       content: _crypto.encrypt(payload, maxBytes: 128 * 1024),
       createdAt: max(currentUnixSeconds(), base.event.createdAt + 1),
       active: () => active() && _workspaceEventId == base.event.id,
     );
     final confirmed = await snapshot();
-    final saved = effectiveWorkspaceLayout(
-      unified: _workspace,
-      team: confirmed.team,
-      solo: confirmed.solo,
-    );
-    if (newName != null
-        ? saved.section(id)?.name != newName
-        : saved.assignments[id] != target) {
+    if (effectiveWorkspaceLayout(
+          unified: _workspace,
+          team: confirmed.team,
+          solo: confirmed.solo,
+        ).assignments[id] !=
+        target) {
       throw StateError('Workspace change was not confirmed. Try again.');
     }
   }

@@ -95,6 +95,7 @@ class MagneticStack extends ChangeNotifier {
   final AnimationController _corners;
   late final frames = Listenable.merge([this, active, adjacent, gap, _corners]);
   String? id;
+  String? exitingId;
   String? section;
   int index = -1;
   double travel = 0;
@@ -253,15 +254,26 @@ class MagneticStack extends ChangeNotifier {
   Future<void> release(
     double velocity,
     double width,
-    VoidCallback? action,
-  ) async {
+    VoidCallback? action, {
+    bool staysInPlace = false,
+  }) async {
     if (_settling) return;
     final commit =
         action != null &&
         (detached ? velocity > -flick : travel > 0 && velocity >= flick);
     final x = offset, n = neighbor;
-    if (!commit || !_opening) _transitionCorners(commit);
+    final dismiss = commit && !staysInPlace;
+    if (!dismiss || !_opening) _transitionCorners(dismiss);
     _settling = true;
+    // The row may be recycled while the springs run. Commit on release,
+    // leaving the animation responsible only for presentation.
+    if (commit) {
+      if (dismiss && !_reduced) {
+        exitingId = id;
+        notifyListeners();
+      }
+      action();
+    }
     _move(
       adjacent,
       n,
@@ -275,27 +287,26 @@ class MagneticStack extends ChangeNotifier {
         x,
         // Aim beyond the edge. Start closing the gap once the trailing
         // edge clears the viewport, without waiting for an invisible tail.
-        commit ? width * 1.08 : 0,
-        commit
+        dismiss ? width * 1.08 : 0,
+        dismiss
             ? velocity.clamp(detached ? 2000.0 : 0.0, 4000.0)
             : velocity.clamp(-500, 500),
-        commit ? exit : returnHome,
-        commit
+        dismiss ? exit : returnHome,
+        dismiss
             ? Tolerance(distance: width * .08, velocity: double.infinity)
             : null,
       ).orCancel;
-      if (commit) {
+      if (dismiss) {
         _transitionCorners(false);
         await _move(gap, 0, 1, 0, exit).orCancel;
       }
       if (!_alive) return;
-      id = null;
+      exitingId = id = null;
       index = -1;
       section = null;
       detached = _settling = false;
       travel = active.value = adjacent.value = gap.value = 0;
       notifyListeners();
-      if (commit) action();
     } on TickerCanceled {
       // The feed was disposed.
     }

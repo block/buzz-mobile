@@ -158,17 +158,27 @@ class _ComposerDockFrame extends HookWidget {
         else if (bottomDepth == null)
           Positioned(left: 0, right: 0, bottom: 0, child: backdrop)
         else
-          // At the latest message the fade fits inside the measured dock.
-          // Reveal the taller fade only as content scrolls behind the dock.
-          ValueListenableBuilder<double>(
-            valueListenable: bottomDepth,
-            child: Align(alignment: Alignment.bottomCenter, child: backdrop),
-            builder: (_, depth, child) => Positioned(
-              left: 0,
-              right: 0,
-              bottom: 0,
-              top: -math.min(depth, backdropHeight),
-              child: child!,
+          // Keep the dock and its siblings out of scroll-driven layout.
+          // The painter grows the visible fade within a fixed layer.
+          Positioned.fill(
+            child: IgnorePointer(
+              key: const ValueKey('composer-footer-gradient'),
+              child: LayoutBuilder(
+                builder: (context, constraints) => OverflowBox(
+                  alignment: Alignment.bottomCenter,
+                  minHeight: backdropHeight,
+                  maxHeight: backdropHeight,
+                  child: RepaintBoundary(
+                    child: CustomPaint(
+                      painter: _ScrollFade(
+                        bottomDepth,
+                        constraints.maxHeight,
+                        mobileTabFooterBackdropGradient(context),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
             ),
           ),
         Padding(
@@ -242,6 +252,28 @@ class _ComposerDockFrame extends HookWidget {
       ],
     );
   }
+}
+
+class _ScrollFade extends CustomPainter {
+  _ScrollFade(this.depth, this.dockHeight, this.gradient)
+    : super(repaint: depth);
+
+  final ValueListenable<double> depth;
+  final double dockHeight;
+  final LinearGradient gradient;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final top = math.max(0.0, size.height - dockHeight - depth.value);
+    final rect = Rect.fromLTRB(0, top, size.width, size.height);
+    canvas.drawRect(rect, Paint()..shader = gradient.createShader(rect));
+  }
+
+  @override
+  bool shouldRepaint(_ScrollFade old) =>
+      old.depth != depth ||
+      old.dockHeight != dockHeight ||
+      old.gradient != gradient;
 }
 
 class _ComposerOverlayPortal extends StatelessWidget {

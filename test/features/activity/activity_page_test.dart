@@ -1570,6 +1570,8 @@ void main() {
     await tester.pumpWidget(
       await buildTestable(
         sortOrder: view,
+        tab: true,
+        segments: const SizedBox(height: 48),
         // ch1 fully read; ch2 (thread) unread.
         readContexts: {'ch1': now},
       ),
@@ -1604,6 +1606,19 @@ void main() {
     final time = find.byKey(const ValueKey('activity-timestamp-a1'));
     expect(tester.getCenter(dot).dy, closeTo(tester.getCenter(time).dy, .1));
     expect(tester.getRect(dot).left, greaterThan(tester.getRect(time).right));
+    final nextRow = find.byKey(const ValueKey('inbox-row-a1'));
+    final top = tester.getTopLeft(nextRow).dy;
+    // A chronological read change never moves the other rows.
+    await tester.drag(
+      find.byKey(const ValueKey('inbox-row-ag1')),
+      const Offset(-150, 0),
+    );
+    for (var frame = 0; frame < 40; frame++) {
+      await tester.pump(const Duration(milliseconds: 16));
+      expect(tester.getTopLeft(nextRow).dy, closeTo(top, .1));
+    }
+    await tester.pumpAndSettle();
+    expect(_unreadRow('ag1'), findsOneWidget);
     await tester.drag(
       find.byKey(const ValueKey('inbox-row-a1')),
       const Offset(-500, 0),
