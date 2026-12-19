@@ -67,8 +67,7 @@ class PendingDeepLinkNotifier extends Notifier<BuzzDeepLink?> {
     _enqueue(link);
   }
 
-  /// Share a pending lookup only between in-app HTTPS taps. External links
-  /// and notifications retain their own places in the queue.
+  /// Decided: Only repeated in-app HTTPS taps share a lookup while pending.
   void openRelayTap(BuzzDeepLink link) {
     if (_relayTaps.add(link)) _enqueue(link);
   }
