@@ -37,13 +37,37 @@ Future<void>? dismissNativeProfilesForNavigation() {
 
 /// Hides the live portrait only while UIKit moves its snapshot into place.
 class ProfileAvatarFlight extends ValueNotifier<bool> {
-  ProfileAvatarFlight() : super(true);
+  ProfileAvatarFlight(this._id, this._sourceUrl) : super(true);
+  String? _profileUrl;
+  final int _id;
+  final String? _sourceUrl;
+  Rect? _openingRect;
+  bool _invalidated = false;
+
+  // The native background patch and image both belong to the opening frame.
+  // A later status, directory photo or relayout can make either one stale.
+  void checkReturn(String? imageUrl) {
+    _profileUrl = imageUrl;
+    if (_openingRect == null || _invalidated) return;
+    if (imageUrl == _sourceUrl && _bounds == _openingRect) return;
+    _invalidated = true;
+    unawaited(
+      _channel.invokeMethod<void>('invalidateAvatarReturn', {'id': _id}),
+    );
+  }
+
   final portraitKey = GlobalKey();
 
-  List<double>? get destination {
+  Rect? get _bounds {
     final box = portraitKey.currentContext?.findRenderObject();
     if (box is! RenderBox || !box.attached || !box.hasSize) return null;
-    final rect = box.localToGlobal(Offset.zero) & box.size;
+    return box.localToGlobal(Offset.zero) & box.size;
+  }
+
+  List<double>? begin() {
+    final rect = _openingRect = _bounds;
+    if (rect == null) return null;
+    checkReturn(_profileUrl);
     return [rect.left, rect.top, rect.width, rect.height];
   }
 }
@@ -138,7 +162,7 @@ class _ProfileRoute<T> extends PageRouteBuilder<T> {
 
 Future<T?> showNativeProfileSheet<T>({
   required BuildContext context,
-  ({Rect rect, GlobalKey key})? avatarOrigin,
+  ({Rect rect, GlobalKey key, String? imageUrl})? avatarOrigin,
   bool initiallyExpanded = false,
   bool centered = false,
   bool allowRailClose = false,
@@ -148,7 +172,9 @@ Future<T?> showNativeProfileSheet<T>({
 }) async {
   final navigator = Navigator.of(context, rootNavigator: true);
   final id = ++_nextId;
-  final flight = avatarOrigin == null ? null : ProfileAvatarFlight();
+  final flight = avatarOrigin == null
+      ? null
+      : ProfileAvatarFlight(id, avatarOrigin.imageUrl);
   final rosterKey = GlobalKey();
   final offset = ValueNotifier(0.0);
   final inRail = ValueNotifier(allowRailClose && initiallyInRail);
@@ -299,7 +325,7 @@ Future<T?> showNativeProfileSheet<T>({
           shown =
               await _channel.invokeMethod<bool>('present', {
                 'id': id,
-                if (flight != null) 'avatarDestination': flight.destination,
+                if (flight != null) 'avatarDestination': flight.begin(),
               }) ??
               false;
         }

@@ -56,7 +56,7 @@ part 'user_profile_sheet/status_ticker.dart';
 Future<void> showUserProfileSheet(
   BuildContext context,
   String? pubkey, {
-  ({Rect rect, GlobalKey key})? avatarOrigin,
+  ({Rect rect, GlobalKey key, String? imageUrl})? avatarOrigin,
   ProfileLead? initialPerson,
   bool initiallyExpanded = false,
   ProviderListenable<IdentityNames>? names,

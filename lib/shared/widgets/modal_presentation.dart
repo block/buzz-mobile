@@ -58,7 +58,7 @@ Future<T?> showBuzzModalBottomSheet<T>({
   bool nativeIosBarrier = false,
   bool detentCorners = false,
   bool nativeDuoProfile = false,
-  ({Rect rect, GlobalKey key})? avatarOrigin,
+  ({Rect rect, GlobalKey key, String? imageUrl})? avatarOrigin,
   bool initiallyExpanded = false,
   bool useMediumDetent = false,
   bool isScrollControlled = false,

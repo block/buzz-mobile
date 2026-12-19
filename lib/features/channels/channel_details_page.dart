@@ -134,6 +134,7 @@ class ChannelDetailsPage extends HookConsumerWidget {
     final memberPadding = aligned ? Grid.xs : Grid.xxs;
     final scrollController = useScrollController();
     final openingProfile = useRef(false);
+    final fallbackKey = useMemoized(GlobalKey.new);
     final avatarKey = useMemoized(GlobalKey.new);
     final heroNameKey = useMemoized(GlobalKey.new);
     final collapsedTitleOffset = useRef<double?>(null);
@@ -344,6 +345,7 @@ class ChannelDetailsPage extends HookConsumerWidget {
         isDirectDm && participants.contains(resolvedCurrentPubkey)
         ? participants.where((pubkey) => pubkey != resolvedCurrentPubkey).single
         : null;
+    final counterpartProfile = userCache[counterpart];
     final profileRow = !solo && counterpart != null
         ? AppListRow(
             icon: BuzzIcons.userCircle,
@@ -358,7 +360,12 @@ class ChannelDetailsPage extends HookConsumerWidget {
                   counterpart,
                   avatarOrigin: inSheet || headerFrostProgress.value > 0
                       ? null
-                      : _visibleAvatarBounds(avatarKey),
+                      : _visibleAvatarBounds(
+                          avatarKey,
+                          fallbackKey.currentContext == null
+                              ? counterpartProfile?.avatarUrl
+                              : null,
+                        ),
                   initiallyExpanded: true,
                   names: channelIdentityNamesProvider(resolvedChannel.id),
                   contextualActions: (_) => ChannelMemberProfileActions(
@@ -372,7 +379,6 @@ class ChannelDetailsPage extends HookConsumerWidget {
             },
           )
         : null;
-    final counterpartProfile = userCache[counterpart];
     final identityNames = ref.watch(identityNameSourcesProvider);
     final displayName = counterpart != null
         ? dmParticipantNames(
@@ -987,6 +993,7 @@ class ChannelDetailsPage extends HookConsumerWidget {
               ? null
               : AvatarImage(
                   captureKey: avatarKey,
+                  fallbackWhileLoading: true,
                   key: const ValueKey('dm-details-avatar'),
                   imageUrl: counterpartProfile?.avatarUrl,
                   radius: 40,
@@ -998,6 +1005,7 @@ class ChannelDetailsPage extends HookConsumerWidget {
                           resolvedChannel,
                           currentPubkey: resolvedCurrentPubkey,
                         ),
+                    key: fallbackKey,
                     style: context.textTheme.headlineMedium?.copyWith(
                       color: context.colors.onPrimaryContainer,
                     ),

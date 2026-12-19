@@ -461,6 +461,7 @@ final class ProfileSheetPresenter: NSObject, UISheetPresentationControllerDelega
     let backdrop: UIView
     let surface: FlutterViewController
     let host: ProfileHost
+    var avatarReturnInvalidated = false
     var avatarSnapshot: UIView?
     var avatarCover: UIView?
     var railClose: UIView?
@@ -585,6 +586,12 @@ final class ProfileSheetPresenter: NSObject, UISheetPresentationControllerDelega
           sheet.delegate = self
         }
         result("buzz/profile_frame")
+      case "invalidateAvatarReturn":
+        if let s = self.sessions.last, s.id == id {
+          s.avatarReturnInvalidated = true
+          s.host.startReturn = nil
+        }
+        result(nil)
       case "present":
         guard let s = self.sessions.last, s.id == id else { result(false); return }
         guard s.source.viewIfLoaded?.window != nil,
@@ -618,7 +625,7 @@ final class ProfileSheetPresenter: NSObject, UISheetPresentationControllerDelega
           cover?.removeFromSuperview()
           // Flutter still hides the portrait here. Keep only the background
           // behind it to cover the live portrait while the sheet slides away.
-          if let image = (avatar as? UIImageView)?.image,
+          if !s.avatarReturnInvalidated, let image = (avatar as? UIImageView)?.image,
              let patch = s.surface.view.resizableSnapshotView(
                from: destination, afterScreenUpdates: false, withCapInsets: .zero
              ) {

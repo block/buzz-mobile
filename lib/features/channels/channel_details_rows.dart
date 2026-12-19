@@ -1,13 +1,18 @@
 part of 'channel_actions_sheet.dart';
 
-({Rect rect, GlobalKey key})? _visibleAvatarBounds(GlobalKey key) {
+({Rect rect, GlobalKey key, String? imageUrl})? _visibleAvatarBounds(
+  GlobalKey key,
+  String? imageUrl,
+) {
   final context = key.currentContext;
   if (context == null || MediaQuery.disableAnimationsOf(context)) return null;
   final box = context.findRenderObject();
   if (box is! RenderBox || !box.hasSize || !box.attached) return null;
   final bounds = box.localToGlobal(Offset.zero) & box.size;
   final screen = Offset.zero & MediaQuery.sizeOf(context);
-  return screen.intersect(bounds) == bounds ? (rect: bounds, key: key) : null;
+  return screen.intersect(bounds) == bounds
+      ? (rect: bounds, key: key, imageUrl: imageUrl)
+      : null;
 }
 
 class _ChannelDetailsHero extends StatelessWidget {
