@@ -14,13 +14,13 @@
   // A longer list (a post that mentions many people) is looked up first, so
   // reading it again never walks its tags.
   if (tags.length > _maxUnkeptTags) {
-    return _threadReferences[tags] ??= _parseThreadReference(tags);
+    return _threadReferences[tags] ??= readThreadReference(tags);
   }
   // Most events are short and carry no marker. Seeing that takes less than
   // keeping the tag list on its first read, so only marked ones are kept.
   for (final tag in tags) {
     if (tag.length >= 4 && tag[0] == 'e') {
-      return _threadReferences[tags] ??= _parseThreadReference(tags);
+      return _threadReferences[tags] ??= readThreadReference(tags);
     }
   }
   return const (parentId: null, rootId: null);
@@ -32,7 +32,9 @@ const _maxUnkeptTags = 12;
 
 final _threadReferences = Expando<({String? parentId, String? rootId})>();
 
-({String? parentId, String? rootId}) _parseThreadReference(
+/// [parseThreadReference] without keeping the result, for an event built in
+/// a worker isolate, which keeps the result itself.
+({String? parentId, String? rootId}) readThreadReference(
   List<List<String>> tags,
 ) {
   String? parentId;
