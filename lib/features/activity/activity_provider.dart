@@ -64,8 +64,10 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
   /// null when even its first page failed.
   final _failedCategories = Expando<Map<String, _Cursor?>>();
 
-  /// For each feed, the ids the relay's mentions filter returned: its rows,
-  /// which keep their own window when one of the two mention reads fails.
+  /// For each feed, the ids the `#p` mentions read and the relay's mentions
+  /// filter each returned: their rows, which keep their own window when one
+  /// of the two fails.
+  final _directIds = Expando<Set<String>>();
   final _pairIds = Expando<Set<String>>();
 
   void Function()? _unsubscribeAddressed;
@@ -711,6 +713,10 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
       if (reader.failed) _pairMentions: reader.cursor,
     };
     _pairIds[response] = marked;
+    _directIds[response] = {
+      for (final event in [...fetched.events, ...refill.events])
+        if (_matchesFilter(filters.first, event)) event.id,
+    };
     _requestUnknownSenders(
       response,
       ref.read(quietAgentMessagesProvider),
@@ -769,13 +775,12 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
       ].take(max(before.length, loaded.length)).toList()..sort(_feedOrder);
     }
 
-    // The relay's mentions filter keeps its own rows and window; the `#p`
-    // read the rest, and those that address the reader by `p`.
-    final me = ref.read(myPubkeyProvider);
+    // Each mention read keeps the rows it returned, with its own window; a
+    // feed that recorded none is all the `#p` read's, as on main.
     bool pair(FeedItem item, HomeFeedResponse feed) =>
         _pairIds[feed]?.contains(item.id) ?? false;
     bool direct(FeedItem item, HomeFeedResponse feed) =>
-        !pair(item, feed) || (me != null && tagsAddress(item.tags, me));
+        _directIds[feed]?.contains(item.id) ?? true;
     final kept = HomeFeedResponse(
       mentions: {
         for (final item in [
@@ -793,6 +798,10 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
     _pairIds[kept] = {
       for (final item in kept.mentions)
         if (pair(item, next) || pair(item, shown)) item.id,
+    };
+    _directIds[kept] = {
+      for (final item in kept.mentions)
+        if (direct(item, next) || direct(item, shown)) item.id,
     };
     return kept;
   }

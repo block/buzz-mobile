@@ -2158,9 +2158,16 @@ void main() {
   // mentions filter, and each keeps its own rows and window when the other
   // fails: a failed read never gives up rows the other could not show, nor
   // keeps rows only the other returned.
-  for (final pairFails in [true, false]) {
+  for (final (pairFails, newDirect) in [
+    (true, false),
+    (false, false),
+    (false, true),
+  ]) {
     testWidgets('a failed ${pairFails ? 'mentions-filter' : '`#p`'} read keeps '
-        'its own mention rows, and only those', (tester) async {
+        'its own mention rows, and only those'
+        '${newDirect ? ', when the other returns a new direct mention' : ''}', (
+      tester,
+    ) async {
       final relayKeys = nostr.Keys.generate();
       final avery = nostr.Keys.generate();
       const launch = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd';
@@ -2194,10 +2201,23 @@ void main() {
           );
           app.relay.seed([
             older,
+            // A direct mention older than the mentions filter's window: only
+            // the `#p` read ever returns it.
+            if (newDirect)
+              app.relay.sign(
+                kind: EventKind.streamMessage,
+                content: 'forty days old',
+                createdAt: clock - 40 * 24 * 3600,
+                author: avery,
+                tags: [
+                  ['h', launch],
+                  ['p', app.relay.pubkey],
+                ],
+              ),
             // Where the `#p` read fails, the mentions filter's first page is
             // full behind a quiet post, so the older one comes from a page
             // past it.
-            if (!pairFails) ...[
+            if (!pairFails && !newDirect) ...[
               for (var i = 0; i < 49; i++)
                 _groupMention(
                   app.relay,
@@ -2242,8 +2262,8 @@ void main() {
                 f['#p'] != null &&
                 (f['kinds'] as List?)?.contains(40002) == true &&
                 f['before_id'] == null;
-      if (pairFails) {
-        // A new direct mention, which only the `#p` read loads.
+      if (pairFails || newDirect) {
+        // A new direct mention: here only the read that loads returns it.
         app.relay.seed([
           app.relay.sign(
             kind: EventKind.streamMessage,
@@ -2269,6 +2289,8 @@ void main() {
       expect(container.read(activityProvider).value?.complete, isFalse);
       if (pairFails) {
         expect(mentions(), containsAll(['new direct', '@eng older group']));
+      } else if (newDirect) {
+        expect(mentions(), containsAll(['new direct', 'forty days old']));
       } else {
         expect(mentions(), isNot(contains('@eng older group')));
         expect(mentions(), contains('@eng group 0'));
