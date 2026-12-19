@@ -1115,6 +1115,11 @@ class HomePage extends HookConsumerWidget {
       enabled: wide,
       coverWithin: conversationPaneDetailCover,
       actionFor: (shortcut) => switch (shortcut) {
+        // Reselecting the tab itself clears the detail. A keyboard shortcut
+        // only asks the embedded field to take focus again.
+        AppShortcut.search when androidSplit && searchSelected => handles(
+          () => reselections[MobileTab.search]!.value++,
+        ),
         AppShortcut.search => handles(
           hasRail ? () => trySelectTab(MobileTab.search) : openSearch,
         ),

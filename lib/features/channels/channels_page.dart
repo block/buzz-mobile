@@ -767,6 +767,7 @@ class ChannelsPage extends HookConsumerWidget {
                     container: true,
                     explicitChildNodes: true,
                     header: true,
+                    headingLevel: 1,
                     label: 'Messages',
                     child: filters,
                   )

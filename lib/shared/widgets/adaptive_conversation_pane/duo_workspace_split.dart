@@ -62,6 +62,11 @@ class DuoWorkspaceSplit extends HookConsumerWidget {
     // The hidden cover divider is outside the unfolded list's valid range.
     // Start at the saved width and animate only within split mode.
     final wasSplit = usePrevious(split) ?? false;
+    // A resize can leave the previous tween value outside the new window.
+    double bounded(double value) => androidSplit
+        ? book?.center.dx ?? value.clamp(left + min, left + max)
+        : value;
+
     return TweenAnimationBuilder<double>(
       tween: Tween(end: book?.center.dx ?? left + width),
       duration: wasSplit && split && dragWidth.value == null && !reduceMotion
@@ -69,18 +74,18 @@ class DuoWorkspaceSplit extends HookConsumerWidget {
           : Duration.zero,
       curve: Curves.easeInOutCubic,
       child: child,
-      builder: (context, divider, child) => Stack(
+      builder: (context, animated, child) => Stack(
         fit: StackFit.expand,
         children: [
           _WorkspaceGeometry(
-            geometry: !split ? null : (divider: divider, book: book),
+            geometry: !split ? null : (divider: bounded(animated), book: book),
             child: child!,
           ),
           if (resizable)
             Positioned(
               // Center Android's touch target on the visible grip. Duo keeps
               // the list edge free for swipes and reveals its grip on drag.
-              left: androidSplit ? divider - 12 : divider,
+              left: androidSplit ? bounded(animated) - 12 : animated,
               top: 0,
               bottom: 0,
               width: androidSplit ? 24 : 12,

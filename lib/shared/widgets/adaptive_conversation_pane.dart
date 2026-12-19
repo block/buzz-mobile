@@ -58,7 +58,9 @@ Rect? bookDivisionOf(BuildContext context) {
   final division = geometry.division;
   if (division != null &&
       division.axis == Axis.vertical &&
-      division.isHalfOpened) {
+      (division.isHalfOpened ||
+          (defaultTargetPlatform == TargetPlatform.android &&
+              division.bounds.width > 0))) {
     return division.bounds;
   }
   final native = IosNavigationMetrics.of(context);
@@ -452,6 +454,7 @@ class AdaptiveConversationPane extends HookConsumerWidget {
     // The detail stack belongs to its controller. A normal pop keeps the
     // old chat mounted during its reverse animation.
     final stackKeys = [controller];
+    final lastDetailSize = useRef<Size?>(null);
     // Compact detail routes still mounted. A pop clears the selection as it
     // starts, so the detail stays onstage until its reverse transition ends.
     // Not disposed with the pane: a detail unmounting with the pane reports
@@ -582,7 +585,17 @@ class AdaptiveConversationPane extends HookConsumerWidget {
               builder: (context, geometry, _) {
                 final listWidth = geometry.dx;
                 final detailLeft = geometry.dy;
-                final detailWidth = constraints.maxWidth - detailLeft;
+                // A different tab owns the divider while this navigator is
+                // offstage. Keep its constraints and MediaQuery in sync.
+                final freeze = expandList && workspace != null;
+                final detailSize = freeze && lastDetailSize.value != null
+                    ? lastDetailSize.value!
+                    : Size(
+                        constraints.maxWidth - detailLeft,
+                        constraints.maxHeight,
+                      );
+                lastDetailSize.value = detailSize;
+                final detailWidth = detailSize.width;
                 return Stack(
                   fit: StackFit.expand,
                   children: [
@@ -643,7 +656,7 @@ class AdaptiveConversationPane extends HookConsumerWidget {
                     Positioned(
                       left: detailLeft,
                       top: 0,
-                      bottom: 0,
+                      height: detailSize.height,
                       width: detailWidth,
                       child: ValueListenableBuilder<int>(
                         valueListenable: mountedDetails,
@@ -658,9 +671,8 @@ class AdaptiveConversationPane extends HookConsumerWidget {
                           );
                         },
                         child: MediaQueryOverride(
-                          transform: (media) => media.copyWith(
-                            size: Size(detailWidth, constraints.maxHeight),
-                          ),
+                          transform: (media) =>
+                              media.copyWith(size: detailSize),
                           // A conversation hidden behind Home must not read
                           // what arrives while the user is elsewhere.
                           child: _ConversationPaneActive(
@@ -947,7 +959,9 @@ class _CoveringDetail extends HookWidget {
         navigator.userGestureInProgressNotifier.removeListener(sync);
       };
     }, [route, navigator]);
-    return builder(context);
+    // Page updates during divider drags should only rebuild the chat when
+    // its own dependencies (such as the visible pane size) change.
+    return useMemoized(() => Builder(builder: builder), [builder]);
   }
 }
 

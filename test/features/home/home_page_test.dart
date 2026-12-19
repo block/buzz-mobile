@@ -61,6 +61,7 @@ import 'package:buzz/features/home/messages_navigation_bar.dart';
 import 'package:buzz/shared/widgets/ios_message_create_button.dart';
 import 'package:buzz/shared/widgets/ios_navigation_bar.dart';
 import 'package:buzz/features/search/search_page.dart';
+import 'package:buzz/features/search/search_provider.dart';
 import 'package:buzz/shared/theme/profile_contrast.dart';
 import 'package:buzz/shared/theme/theme.dart';
 import 'package:buzz/shared/widgets/pinned_activity_controls.dart';
@@ -1592,9 +1593,47 @@ void main() {
     MessagesNavigationBar bar() =>
         tester.widget(find.byType(MessagesNavigationBar));
     expect(bar().showSearch, isTrue);
+    final heading = find.descendant(
+      of: find.byType(ChannelsPage),
+      matching: find.bySemanticsLabel('Messages'),
+    );
+    expect(tester.getSemantics(heading).getSemanticsData().headingLevel, 1);
     bar().selectTab(MobileTab.search);
     await tester.pumpAndSettle();
-    expect(find.byType(SearchPage), findsOneWidget);
+    final search = find.byType(SearchPage);
+    final field = find.descendant(
+      of: search,
+      matching: find.byType(EditableText),
+    );
+    final state = tester.state<EditableTextState>(field);
+    await tester.enterText(field, 'alpha');
+    await tester.pumpAndSettle();
+    final pane = ConversationPaneScope.maybeOf(tester.element(search))!;
+    openWorkingChat(tester, pane, staged: () => false, label: 'Search detail');
+    await tester.pumpAndSettle();
+    for (final key in [LogicalKeyboardKey.keyK, LogicalKeyboardKey.keyT]) {
+      state.widget.focusNode.unfocus();
+      await tester.pumpAndSettle();
+      await pressModShortcut(tester, key);
+      await tester.pumpAndSettle();
+      expect(tester.state<EditableTextState>(field), same(state));
+      expect(state.widget.focusNode.hasFocus, isTrue);
+      expect(find.text('Search detail'), findsOneWidget);
+      final query = key == LogicalKeyboardKey.keyK ? 'Gen' : 'Gene';
+      await tester.enterText(field, query);
+      await tester.pump(const Duration(milliseconds: 350));
+      await tester.pumpAndSettle();
+      final results = ProviderScope.containerOf(
+        tester.element(search),
+      ).read(searchProvider);
+      expect(state.widget.controller.text, query);
+      expect(results.query, query);
+      expect(
+        results.channelResults.map((channel) => channel.name),
+        contains('General'),
+      );
+      expect(find.text('Search detail'), findsOneWidget);
+    }
     bar().selectTab(MobileTab.messages);
     await tester.pumpAndSettle();
     final listRight = tester.getRect(find.byType(ChannelsPage)).right;
@@ -2336,9 +2375,57 @@ void main() {
       tester.view.devicePixelRatio = 1;
       addTearDown(tester.view.reset);
       const open = Size(914, 686);
-      tester.view.physicalSize = open;
+      tester.view.physicalSize = const Size(1440, 900);
       await pumpMessages(tester, await buildHome(agentsTab: true));
       final divider = find.byKey(const ValueKey('duo-divider'));
+      await tester.drag(divider, const Offset(400, 0));
+      await tester.pumpAndSettle();
+      expect(tester.getCenter(divider).dx, 720);
+      final chat = openWorkingChat(
+        tester,
+        messagesPane(tester),
+        staged: () => false,
+      );
+      await tester.pumpAndSettle();
+      tester.view.physicalSize = const Size(680, 900);
+      await tester.pump();
+      expect(tester.getCenter(divider).dx, 340);
+      expect(tester.getSize(find.byType(ChannelsPage)).width, 340);
+      expect(MediaQuery.sizeOf(chat.context()).width, 339);
+      expect(
+        tester.getRect(find.text('Conversation')).right,
+        lessThanOrEqualTo(680),
+      );
+      expect(tester.takeException(), isNull);
+      await tester.pumpAndSettle();
+      tester.view.physicalSize = const Size(1114, 900);
+      tester.view.displayFeatures = const [
+        ui.DisplayFeature(
+          bounds: Rect.fromLTWH(540, 0, 34, 900),
+          type: ui.DisplayFeatureType.hinge,
+          state: ui.DisplayFeatureState.postureFlat,
+        ),
+      ];
+      await tester.pumpAndSettle();
+      expect(divider, findsNothing);
+      final list = find.byType(ChannelsPage);
+      final inset = DuoToolbarScope.maybeOf(
+        tester.element(list),
+      )!.contentInsets;
+      expect(tester.getRect(list).right - inset.right, 540);
+      final detailInset = DuoToolbarScope.maybeOf(
+        chat.context(),
+      )!.contentInsets;
+      expect(
+        tester.getRect(find.text('Conversation')).left + detailInset.left,
+        574,
+      );
+      messagesPane(tester).clear();
+      tester.view.resetDisplayFeatures();
+      tester.view.physicalSize = open;
+      await tester.pumpAndSettle();
+      await tester.drag(divider, const Offset(-82, 0));
+      await tester.pumpAndSettle();
       final badge = find.ancestor(
         of: find.byIcon(BuzzIcons.messageCircle),
         matching: find.byType(CircleAvatar),

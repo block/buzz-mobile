@@ -22005,10 +22005,16 @@ void main() {
       });
     }
 
+    final screens = ValueVariant<Size>({
+      const Size(400, 800),
+      const Size(400, 640),
+      const Size(900, 700),
+    });
     testWidgets('a stream header badge follows retention changes', (
       tester,
     ) async {
-      tester.view.physicalSize = const Size(400, 800);
+      final size = screens.currentValue!;
+      tester.view.physicalSize = size;
       tester.view.devicePixelRatio = 1;
       addTearDown(tester.view.reset);
       Channel stream({int? ttlSeconds, DateTime? deadline}) => Channel(
@@ -22026,13 +22032,21 @@ void main() {
       );
       final initial = stream(ttlSeconds: 3600);
       var current = initial;
+      final app = _buildTestable(
+        messages: const [],
+        channel: initial,
+        channelsNotifier: _FakeChannelsNotifier([initial]),
+        channelDetails: () => ChannelDetails.fromChannel(current),
+      );
       await tester.pumpWidget(
-        _buildTestable(
-          messages: const [],
-          channel: initial,
-          channelsNotifier: _FakeChannelsNotifier([initial]),
-          channelDetails: () => ChannelDetails.fromChannel(current),
-        ),
+        size == const Size(400, 800)
+            ? app
+            : AndroidFoldable(
+                child: ConversationRailBackScope(
+                  enabled: size.width >= 600,
+                  child: app,
+                ),
+              ),
       );
       await tester.pumpAndSettle();
       final badge = find.byKey(const Key('chat-ephemeral-badge'));
@@ -22074,7 +22088,7 @@ void main() {
       container.invalidate(_detailsFor(container));
       await tester.pumpAndSettle();
       expect(badge, findsNothing);
-    });
+    }, variant: screens);
 
     testWidgets('an idle chat counts its cleanup down each minute', (
       tester,
