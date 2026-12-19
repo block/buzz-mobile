@@ -144,7 +144,7 @@ class CatchUpPage extends HookConsumerWidget {
   final bool fullWidth;
   final double? tabBarTopInset;
   final String communityName;
-  final String? communityIcon;
+  final Uint8List? communityIcon;
   final String? communityRelay;
   final GlobalKey? communityAvatarKey;
   final List<({String label, String symbol, VoidCallback onPressed})>
@@ -444,7 +444,7 @@ class CatchUpPage extends HookConsumerWidget {
             key: communityAvatarKey,
             keepVisibleBehindSheet: messageMenuOpen,
             actions: communityActions,
-            avatarUrl: communityIcon,
+            avatarBytes: communityIcon,
             avatarInitial: communityName.isEmpty
                 ? '?'
                 : communityName.characters.first.toUpperCase(),
@@ -488,7 +488,7 @@ class CatchUpPage extends HookConsumerWidget {
               if (communityActions.isNotEmpty)
                 IosNavigationAction(
                   label: 'Community menu',
-                  imageUrl: communityIcon,
+                  imageBytes: communityIcon,
                   avatarInitial: communityName.isEmpty
                       ? '?'
                       : communityName.characters.first.toUpperCase(),
