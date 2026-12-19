@@ -1116,7 +1116,7 @@ class HomePage extends HookConsumerWidget {
       coverWithin: conversationPaneDetailCover,
       actionFor: (shortcut) => switch (shortcut) {
         AppShortcut.search => handles(
-          searchTab ? () => trySelectTab(MobileTab.search) : openSearch,
+          hasRail ? () => trySelectTab(MobileTab.search) : openSearch,
         ),
         AppShortcut.newChat => handles(covering(newChat.value)),
         AppShortcut.activity => handles(
