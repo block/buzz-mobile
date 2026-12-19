@@ -8,6 +8,8 @@ import 'package:flutter/services.dart';
 import '../../shared/theme/theme.dart';
 
 /// Hosts the native iOS member picker while Flutter owns its data and actions.
+// Predates this lint. Convert to a hook widget, then remove the ignore.
+// ignore: buzz_lints/no_stateful_widget
 class IosAddMembersSheet extends StatefulWidget {
   const IosAddMembersSheet({
     super.key,
