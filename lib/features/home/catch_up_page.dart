@@ -545,14 +545,15 @@ class CatchUpPage extends HookConsumerWidget {
     );
     Widget summaryScaffold(Widget body) {
       if (scrollHeader) {
+        final pageTheme = inboxSurfaceTheme(context);
         final page = ActivityScrollScaffold(
           toolbar: toolbar,
-          backgroundColor: colors.background,
+          backgroundColor: pageTheme.colorScheme.surface,
           body: body,
         );
-        return dark
+        return identical(pageTheme, theme)
             ? page
-            : Theme(data: utilitySurfaceThemeData(theme), child: page);
+            : Theme(data: pageTheme, child: page);
       }
       return FrostedScaffold(
         useUtilitySurfaceTheme: !dark,

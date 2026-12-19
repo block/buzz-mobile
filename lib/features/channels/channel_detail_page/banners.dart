@@ -250,7 +250,9 @@ class _MessageSkeletonRow extends StatelessWidget {
             children: [
               Row(
                 children: [
-                  SkeletonBar(width: authorWidths[index], height: 15),
+                  Flexible(
+                    child: SkeletonBar(width: authorWidths[index], height: 15),
+                  ),
                   const SizedBox(width: Grid.xxs),
                   const SkeletonBar(width: 40, height: 12),
                 ],

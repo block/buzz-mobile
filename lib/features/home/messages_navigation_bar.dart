@@ -98,9 +98,8 @@ class MessagesNavigationBar extends HookWidget {
     void selectDestination(MobileTab tab) =>
         selectTab(tab == MobileTab.activity ? activityDestination : tab);
     final vertical = axis == Axis.vertical;
-    final expressive = expressiveToolbar && !vertical;
-    final androidBar =
-        !vertical && defaultTargetPlatform == TargetPlatform.android;
+    final expressive = expressiveToolbar;
+    final androidBar = defaultTargetPlatform == TargetPlatform.android;
     Widget tab(
       String label,
       Widget icon,
