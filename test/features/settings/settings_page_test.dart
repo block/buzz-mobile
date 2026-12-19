@@ -1,3 +1,5 @@
+import 'package:buzz/shared/widgets/mobile_tab_footer_backdrop.dart'
+    show expressiveToolbar;
 import '../../helpers/fake_relay.dart';
 import '../../shared/verified_profiles/verified_profile_fixture.dart';
 import 'package:buzz/shared/verified_profiles/verified_profile_discovery_fetch.dart';
@@ -163,7 +165,9 @@ void main() {
     );
     expect(
       workspaceTheme.colorScheme.surface,
-      utilitySurfaceThemeData(AppTheme.light()).colorScheme.surface,
+      expressiveToolbar
+          ? AppTheme.light().colorScheme.surface
+          : utilitySurfaceThemeData(AppTheme.light()).colorScheme.surface,
     );
     expect(
       workspaceTheme.scaffoldBackgroundColor,

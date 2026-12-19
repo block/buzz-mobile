@@ -283,7 +283,18 @@ class _ComposeBarLayout extends HookWidget {
             attachments.isEmpty &&
             uploadError == null &&
             (voiceNoteRecorder == null || inlineDictation);
-        final composerRadius = fixedTextCorners
+        final size = MediaQuery.sizeOf(context);
+        final portrait = size.height > size.width;
+        // Follow the expansion animation from half the resting row height.
+        final restingRadius = portrait ? 27.0 : 22.0;
+        final composerRadius =
+            expressiveToolbar &&
+                voiceNoteRecorder == null &&
+                !hasVoiceNoteAttachment
+            ? fixedTextCorners
+                  ? 16.0 + (restingRadius - 16.0) * (1 - progress)
+                  : 16.0
+            : fixedTextCorners
             ? 22.0
             : usesCapsule
             ? Radii.full
@@ -296,30 +307,36 @@ class _ComposeBarLayout extends HookWidget {
         final voiceNoteInsetProgress = hasVoiceNoteAttachment
             ? 1.0
             : recordingTransition.value;
-        final size = MediaQuery.sizeOf(context);
         final landscapeVoiceNote =
             hasVoiceNoteAttachment && size.width > size.height;
         final showControls =
             voiceNoteRecorder == null && recordingTransition.value <= 0.001;
+        // Give the resting portrait row 54dp. Yield the extra padding as
+        // the controls stack or recording takes over the composer.
+        final extraInset = expressiveToolbar && portrait
+            ? 5.0 * (1 - progress) * (1 - voiceNoteInsetProgress)
+            : 0.0;
         final composer = KeyedSubtree(
           key: surfaceKey,
           child: Container(
             key: const ValueKey('composer-surface'),
             decoration: BoxDecoration(
               // iOS paints this through its glass; Android paints it here.
-              color: defaultTargetPlatform == TargetPlatform.iOS
+              color:
+                  expressiveToolbar ||
+                      defaultTargetPlatform == TargetPlatform.iOS
                   ? Colors.transparent
                   : context.colors.surfaceContainerHighest,
               borderRadius: radius,
-              border: Border.all(
-                color: Colors.black.withValues(alpha: 0.04),
-                width: 1,
-              ),
+              border: expressiveToolbar
+                  ? Border.fromBorderSide(context.navigationControlStroke)
+                  : Border.all(color: Colors.black.withValues(alpha: 0.04)),
             ),
             padding: EdgeInsets.symmetric(
               horizontal: Grid.xxs + Grid.half * voiceNoteInsetProgress,
               vertical:
                   5 +
+                  extraInset +
                   (landscapeVoiceNote ? 0 : Grid.half * voiceNoteInsetProgress),
             ),
             child: showControls
@@ -441,7 +458,21 @@ class _ComposeBarLayout extends HookWidget {
             );
           },
         );
-        return _withRemoveAction(context, surface);
+        return _withRemoveAction(
+          context,
+          expressiveToolbar
+              ? Material(
+                  key: const ValueKey('composer-floating-material'),
+                  color: toolbarSurface(context),
+                  surfaceTintColor: Colors.transparent,
+                  elevation: 0,
+                  borderRadius: radius,
+                  animationDuration: Duration.zero,
+                  clipBehavior: Clip.antiAlias,
+                  child: surface,
+                )
+              : surface,
+        );
       },
     );
   }
@@ -519,6 +550,8 @@ class _ComposeBarLayout extends HookWidget {
         hintText: resolvedHint,
         hintMaxLines: 1,
         hintStyle: textStyle.copyWith(color: context.colors.onSurfaceVariant),
+        filled: expressiveToolbar ? false : null,
+        constraints: expressiveToolbar ? const BoxConstraints() : null,
         border: InputBorder.none,
         enabledBorder: InputBorder.none,
         focusedBorder: InputBorder.none,

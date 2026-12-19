@@ -1,3 +1,4 @@
+import 'package:buzz/shared/theme/expressive.dart';
 import '../../shared/widgets/use_scroll_to_top_on.dart';
 import '../../shared/widgets/swipe_read_action.dart';
 import '../../shared/widgets/leading_section.dart';
@@ -262,11 +263,18 @@ class ChannelsPage extends HookConsumerWidget {
     final strip =
         DuoToolbarScope.maybeStripOf(context) ?? FoldGeometry.of(context).strip;
     final scrollingMessagesFilters =
-        iosMessages && (strip != null || usesPhoneHomeToolbar(context));
+        (iosMessages && (strip != null || usesPhoneHomeToolbar(context))) ||
+        (messages &&
+            defaultTargetPlatform == TargetPlatform.android &&
+            strip == null &&
+            MediaQuery.sizeOf(context).shortestSide < 600 &&
+            !DuoToolbarScope.besideConversationOf(context));
     final largeMessagesTitle = iosMessages && !scrollingMessagesFilters;
     final duoPins = iosMessages && strip != null && soloSliver != null;
     final androidTitle =
-        messages && defaultTargetPlatform == TargetPlatform.android;
+        messages &&
+        defaultTargetPlatform == TargetPlatform.android &&
+        !scrollingMessagesFilters;
     // Beside a conversation, the list pane is too narrow for the title to
     // collapse into the controls' row, so the big title stays as it is at
     // rest while the list scrolls under it.
@@ -283,7 +291,7 @@ class ChannelsPage extends HookConsumerWidget {
                   (expandedTitleStyle?.height ?? 1.25) +
               Grid.xs
         : 0.0;
-    // On iPhone and Duo the chip row belongs to the scrolling inventory.
+    // On phones and iOS Duo the chip row belongs to the scrolling inventory.
     final chipsHeight = messages ? topLevelFilterRowHeight(context) : 0.0;
     final headerBottomPadding =
         (messages ? 0.0 : _kTopSectionBottomPadding) +
@@ -712,7 +720,25 @@ class ChannelsPage extends HookConsumerWidget {
       // Retain the inventory during header animation. List updates rebuild
       // only this body; parent updates still construct a fresh one.
       child: Consumer(
-        builder: (context, bodyRef, _) {
+        child: scrollingMessagesFilters
+            ? Padding(
+                padding: EdgeInsets.only(
+                  top: topSectionHeight - chipsHeight + phoneFilterTopGap,
+                  left: duoPins ? duoContentInsetsOf(context).left : 0,
+                  right: duoPins ? duoContentInsetsOf(context).right : 0,
+                ),
+                child: SizedBox(
+                  width: double.infinity,
+                  height: chipsHeight,
+                  child: _MessagesQuickFilters(
+                    includeSolo: soloSliver != null,
+                    quick: quick,
+                    project: quickProject,
+                  ),
+                ),
+              )
+            : null,
+        builder: (context, bodyRef, filters) {
           final live = bodyRef.watch(channelsProvider);
           if (live.asData?.value case final data?) {
             cachedChannels.value = data;
@@ -731,24 +757,7 @@ class ChannelsPage extends HookConsumerWidget {
             sessionStatus: sessionState.status,
             currentPubkey: currentPubkey,
             clipUnderHeader: fixedTitle,
-            scrollingFilters: scrollingMessagesFilters
-                ? Padding(
-                    padding: EdgeInsets.only(
-                      top: topSectionHeight - chipsHeight + phoneFilterTopGap,
-                      left: duoPins ? duoContentInsetsOf(context).left : 0,
-                      right: duoPins ? duoContentInsetsOf(context).right : 0,
-                    ),
-                    child: SizedBox(
-                      width: double.infinity,
-                      height: chipsHeight,
-                      child: _MessagesQuickFilters(
-                        includeSolo: soloSliver != null,
-                        quick: quick,
-                        project: quickProject,
-                      ),
-                    ),
-                  )
-                : null,
+            scrollingFilters: filters,
             topSectionHeight:
                 topSectionHeight +
                 (scrollingMessagesFilters ? firstSectionPadding : 0),
