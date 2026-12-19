@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:buzz/shared/theme/buzz_icons.dart';
 
 import '../theme/theme.dart';
+import 'buzz_navigation_metrics.dart' show buzzNavigationActionSize;
 
 /// Height of an idle [BuzzSearchField].
 const double buzzSearchIdleFieldHeight = 45;
@@ -58,6 +59,44 @@ class BuzzSearchField extends StatelessWidget {
     this.textInputAction = TextInputAction.search,
     super.key,
   });
+
+  /// Navigation search fields share their colors, leading slot and capsule.
+  factory BuzzSearchField.page(
+    BuildContext context, {
+    required TextEditingController controller,
+    required FocusNode focusNode,
+    required ValueChanged<String> onChanged,
+    required ValueChanged<String> onSubmitted,
+    required double height,
+    bool embedded = true,
+  }) {
+    final ios = defaultTargetPlatform == TargetPlatform.iOS;
+    final leading = switch (defaultTargetPlatform) {
+      TargetPlatform.iOS => buzzNavigationActionSize,
+      TargetPlatform.android => height,
+      _ => null,
+    };
+    final primary = navigationPrimaryForeground(context);
+    return BuzzSearchField(
+      controller: controller,
+      focusNode: focusNode,
+      leadingControlSize: embedded ? leading : null,
+      cornerRadius: expressiveAndroid || (ios && embedded) ? height / 2 : null,
+      hintText: 'Search',
+      iconColor: primary,
+      inputColor: primary,
+      placeholderColor: navigationSecondaryForeground(context),
+      surfaceColor: ios && !embedded
+          ? Colors.transparent
+          : lightHeaderFill(context) ?? navigationSearchSurface(context),
+      isEditing: false,
+      reduceMotion: true,
+      motionDuration: Duration.zero,
+      onTap: focusNode.requestFocus,
+      onChanged: onChanged,
+      onSubmitted: onSubmitted,
+    );
+  }
 
   /// Controller that owns the field's editable text.
   final TextEditingController controller;
@@ -248,3 +287,47 @@ class BuzzSearchField extends StatelessWidget {
     );
   }
 }
+
+/// The trailing control shares the field's height, fill and reveal animation.
+Widget androidSearchAction(
+  BuildContext context, {
+  required bool visible,
+  required String tooltip,
+  required VoidCallback onPressed,
+}) => TweenAnimationBuilder<double>(
+  tween: Tween(end: visible ? 1.0 : 0.0),
+  duration: MediaQuery.disableAnimationsOf(context)
+      ? Duration.zero
+      : const Duration(milliseconds: 220),
+  curve: Curves.easeInOutCubic,
+  builder: (context, t, child) => t == 0
+      ? const SizedBox.shrink()
+      : IgnorePointer(
+          ignoring: !visible,
+          child: Align(
+            widthFactor: t,
+            alignment: Alignment.centerRight,
+            child: Opacity(
+              opacity: t,
+              child: Transform.scale(scale: t, child: child),
+            ),
+          ),
+        ),
+  child: Padding(
+    padding: const EdgeInsets.only(left: Grid.xxs),
+    child: SizedBox.square(
+      dimension: buzzSearchPageFieldHeight(context),
+      child: IconButton(
+        tooltip: tooltip,
+        onPressed: onPressed,
+        style: IconButton.styleFrom(
+          side: context.navigationControlStroke,
+          backgroundColor:
+              lightHeaderFill(context) ?? navigationSearchSurface(context),
+          foregroundColor: navigationPrimaryForeground(context),
+        ),
+        icon: const Icon(BuzzIcons.x, size: buzzSearchControlIconSize),
+      ),
+    ),
+  ),
+);

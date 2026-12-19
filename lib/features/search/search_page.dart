@@ -81,7 +81,6 @@ class SearchPage extends HookConsumerWidget {
     final searchSurfaceColor =
         lightHeaderFill(context) ?? navigationSearchSurface(context);
     final searchPrimaryColor = navigationPrimaryForeground(context);
-    final searchPlaceholderColor = navigationSecondaryForeground(context);
     final toolbar = DuoToolbarScope.maybeOf(context);
     final hasStrip = toolbar?.strip != null;
     final phoneTab = nativeIos && embedded;
@@ -259,32 +258,12 @@ class SearchPage extends HookConsumerWidget {
                                   color: searchSurfaceColor,
                                   minimumRadius: fieldHeight / 2,
                                   contentClipRadius: fieldHeight / 2,
-                                  child: BuzzSearchField(
-                                    leadingControlSize: phoneTab
-                                        ? controlSize
-                                        : embedded &&
-                                              defaultTargetPlatform ==
-                                                  TargetPlatform.android
-                                        ? fieldHeight
-                                        : null,
+                                  child: BuzzSearchField.page(
+                                    context,
+                                    embedded: embedded,
+                                    height: fieldHeight,
                                     controller: textController,
                                     focusNode: focusNode,
-                                    hintText: 'Search',
-                                    iconColor: searchPrimaryColor,
-                                    inputColor: searchPrimaryColor,
-                                    placeholderColor: searchPlaceholderColor,
-                                    cornerRadius:
-                                        expressiveAndroid ||
-                                            (nativeIos && embedded)
-                                        ? fieldHeight / 2
-                                        : null,
-                                    surfaceColor: glassField
-                                        ? Colors.transparent
-                                        : searchSurfaceColor,
-                                    isEditing: false,
-                                    reduceMotion: true,
-                                    motionDuration: Duration.zero,
-                                    onTap: activateSearch,
                                     onChanged: (value) => ref
                                         .read(searchProvider.notifier)
                                         .search(value),
@@ -314,63 +293,21 @@ class SearchPage extends HookConsumerWidget {
                                       textController.text.isNotEmpty;
                                   final visible =
                                       hasQuery || focusNode.hasFocus;
-                                  return TweenAnimationBuilder<double>(
-                                    tween: Tween(end: visible ? 1.0 : 0.0),
-                                    duration:
-                                        MediaQuery.disableAnimationsOf(context)
-                                        ? Duration.zero
-                                        : const Duration(milliseconds: 220),
-                                    curve: Curves.easeInOutCubic,
-                                    builder: (context, t, child) => t == 0
-                                        ? const SizedBox.shrink()
-                                        : IgnorePointer(
-                                            ignoring: !visible,
-                                            child: Align(
-                                              widthFactor: t,
-                                              alignment: Alignment.centerRight,
-                                              child: Opacity(
-                                                opacity: t,
-                                                child: Transform.scale(
-                                                  scale: t,
-                                                  child: child,
-                                                ),
-                                              ),
-                                            ),
-                                          ),
-                                    child: Padding(
-                                      padding: const EdgeInsets.only(
-                                        left: Grid.xxs,
-                                      ),
-                                      child: SizedBox.square(
-                                        dimension: fieldHeight,
-                                        child: IconButton(
-                                          tooltip: hasQuery
-                                              ? 'Clear search'
-                                              : 'Dismiss keyboard',
-                                          onPressed: () {
-                                            if (!hasQuery) {
-                                              focusNode.unfocus();
-                                              return;
-                                            }
-                                            textController.clear();
-                                            ref
-                                                .read(searchProvider.notifier)
-                                                .clear();
-                                            activateSearch();
-                                          },
-                                          style: IconButton.styleFrom(
-                                            side:
-                                                context.navigationControlStroke,
-                                            backgroundColor: searchSurfaceColor,
-                                            foregroundColor: searchPrimaryColor,
-                                          ),
-                                          icon: const Icon(
-                                            BuzzIcons.x,
-                                            size: buzzSearchControlIconSize,
-                                          ),
-                                        ),
-                                      ),
-                                    ),
+                                  return androidSearchAction(
+                                    context,
+                                    visible: visible,
+                                    tooltip: hasQuery
+                                        ? 'Clear search'
+                                        : 'Dismiss keyboard',
+                                    onPressed: () {
+                                      if (!hasQuery) {
+                                        focusNode.unfocus();
+                                        return;
+                                      }
+                                      textController.clear();
+                                      ref.read(searchProvider.notifier).clear();
+                                      activateSearch();
+                                    },
                                   );
                                 },
                               ),

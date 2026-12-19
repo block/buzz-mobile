@@ -455,16 +455,28 @@ void main() {
           find.ancestor(of: field, matching: find.byType(DecoratedBox)).first,
         );
         final decoration = box.decoration as BoxDecoration;
-        if (expressiveAndroid) {
-          expect(decoration.color, fieldSurface(tester.element(field)));
-          expect(decoration.border, isNull);
-          expect(decoration.borderRadius, filledFieldShape.borderRadius);
-        } else {
-          expect(decoration.color, BuzzTokens.light.surfaceApp);
-          expect(decoration.border, isNotNull);
+        final rect = tester.getRect(field);
+        final slot = tester.getRect(
+          find.byKey(const Key('search-leading-slot')),
+        );
+        expect(slot, rect.topLeft & Size.square(rect.height));
+        expect(tester.getCenter(find.byIcon(BuzzIcons.search)), slot.center);
+        expect(
+          tester.getTopLeft(find.text('Search')).dx,
+          closeTo(slot.right, .01),
+        );
+        expect(decoration.color, lightHeaderFill(tester.element(field)));
+        expect(decoration.border, isNull);
+        expect(decoration.borderRadius, BorderRadius.circular(rect.height / 2));
+        if (editing) {
+          expect(
+            tester.getSize(find.byTooltip('Cancel search')),
+            Size.square(rect.height),
+          );
         }
         return;
       }
+      expect(find.text('Search...'), findsOneWidget);
       final surface = tester.widget<ConcentricSheetSurface>(
         find.byType(ConcentricSheetSurface),
       );
@@ -483,7 +495,6 @@ void main() {
       );
     }
 
-    expect(find.text('Search...'), findsOneWidget);
     expectSearchAlignment(editing: false);
     if (defaultTargetPlatform == TargetPlatform.iOS) {
       final header = tester.widget<IosNavigationBar>(
@@ -539,6 +550,14 @@ void main() {
     await tester.enterText(find.byType(TextField), 'unknown');
     await tester.pump();
     expect(find.text('No results'), findsOneWidget);
+    if (defaultTargetPlatform == TargetPlatform.android) {
+      await tester.tap(find.byTooltip('Cancel search'));
+      await tester.pumpAndSettle();
+      expectSectionTitle();
+      expect(find.text('general'), findsOneWidget);
+      await tester.enterText(find.byType(TextField), 'unknown');
+      await tester.pumpAndSettle();
+    }
     await tester.binding.handlePopRoute();
     await tester.pumpAndSettle();
     expectSectionTitle();
