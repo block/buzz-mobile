@@ -247,7 +247,10 @@ extension _ChannelThreadFollows on ChannelsNotifier {
         _observedUnreadRevisions.touch(channelId);
       }
     }
+    _carryRevision++;
+    _carryStarts.clear();
     if (widened.isNotEmpty) {
+      _followRevision++;
       // Only the widened threads' channels catch up again; a root whose
       // channel is unknown could be in any of them.
       final widenedChannels = {

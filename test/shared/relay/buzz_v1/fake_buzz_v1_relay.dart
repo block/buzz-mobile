@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:buzz/shared/crypto/event_signing.dart';
@@ -60,10 +61,12 @@ class FakeBuzzV1Relay {
   void failAfter(int skip, http.Response response) =>
       _failAt[requests.length + skip] = response;
 
+  Completer<void>? hold;
   late final client = MockClient(_handle);
 
   Future<http.Response> _handle(http.Request request) async {
     requests.add(request);
+    await hold?.future;
     if (!_authorized(request)) {
       refusedAuth++;
       return _json(401, {
