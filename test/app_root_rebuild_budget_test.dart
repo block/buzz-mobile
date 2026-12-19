@@ -102,6 +102,7 @@ class _Session extends RelaySessionNotifier {
     void Function(NostrEvent) onEvent, {
     void Function(String message)? onClosed,
     required void Function(RelaySubscriptionStatus status) onStatusChanged,
+    void Function(void Function() cleanup)? onRegistered,
     bool resumeSince = true,
   }) async => () {};
 

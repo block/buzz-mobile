@@ -406,6 +406,9 @@ class RelaySessionNotifier extends Notifier<SessionState> {
   /// when a retryable or rate-limited CLOSED begins backoff. Terminal CLOSED
   /// invokes [onClosed] and removes the subscription instead of retrying it.
   /// Calling the cleanup callback cancels pending retries and sends CLOSE.
+  /// [onRegistered] receives the same callback as soon as the subscription is
+  /// registered, before AUTH or EOSE, so a caller that leaves while it opens
+  /// can drop it before a reconnect replays it.
   /// Turn off [resumeSince] for a `limit: 0` stream whose events can carry
   /// older timestamps: the relay matches live events against a replay's
   /// `since`, so the resume bound would drop them.
@@ -414,57 +417,16 @@ class RelaySessionNotifier extends Notifier<SessionState> {
     void Function(NostrEvent) onEvent, {
     void Function(String message)? onClosed,
     required void Function(RelaySubscriptionStatus status) onStatusChanged,
+    void Function(void Function() cleanup)? onRegistered,
     bool resumeSince = true,
   }) => _subscribe(
     filter,
     onEvent,
     onClosed: onClosed,
     onStatusChanged: onStatusChanged,
+    onRegistered: onRegistered,
     resumeSince: resumeSince,
   );
-
-  Future<void Function()> _subscribe(
-    NostrFilter filter,
-    void Function(NostrEvent) onEvent, {
-    void Function(String message)? onClosed,
-    void Function(RelaySubscriptionStatus status)? onStatusChanged,
-    bool resumeSince = true,
-  }) async {
-    if (_disposed) throw StateError('Relay session is disposed');
-    final subId = _nextSubId('l');
-    final readyCompleter = Completer<void>();
-
-    final subscription = _LiveSubscription(
-      filter: filter,
-      onEvent: onEvent,
-      onClosed: onClosed,
-      onStatusChanged: onStatusChanged,
-      resumeSince: resumeSince,
-      readyCompleter: readyCompleter,
-    );
-    _liveSubscriptions[subId] = subscription;
-
-    // Before AUTH the relay closes it as auth-required, which is terminal.
-    // The replay on connect sends it instead.
-    if (_socketConnected) _sendLiveReq(subId, subscription);
-
-    try {
-      await readyCompleter.future.timeout(
-        const Duration(milliseconds: 500),
-        onTimeout: () {},
-      );
-    } catch (_) {
-      _liveSubscriptions.remove(subId);
-      _recentDeliveryKeys.removeWhere((key) => key.startsWith('$subId:'));
-      rethrow;
-    }
-    final liveSub = _liveSubscriptions[subId];
-    if (liveSub != null && liveSub.readyCompleter == readyCompleter) {
-      liveSub.readyCompleter = null;
-    }
-
-    return () => _unsubscribe(subId);
-  }
 
   /// Capture a fence for work whose authority must not cross a reconnect.
   /// Invoke it after awaited work and immediately before publication.
@@ -980,8 +942,9 @@ class RelaySessionNotifier extends Notifier<SessionState> {
           liveSub.callSite,
         );
       }
-      liveSub.onClosed?.call(message);
+      // Forget it first, so a cleanup run from onClosed sends no CLOSE.
       _removeLiveSubscription(subId, liveSub);
+      liveSub.onClosed?.call(message);
       return;
     }
     if (readyCompleter != null && !readyCompleter.isCompleted) {
@@ -1139,23 +1102,6 @@ class RelaySessionNotifier extends Notifier<SessionState> {
 
   void _sendClose(String subId) {
     _socket?.send(['CLOSE', subId]);
-  }
-
-  void _unsubscribe(String subId) {
-    final subscription = _liveSubscriptions[subId];
-    if (subscription != null) {
-      _removeLiveSubscription(subId, subscription);
-    }
-    _sendClose(subId);
-  }
-
-  void _removeLiveSubscription(String subId, _LiveSubscription subscription) {
-    if (_liveSubscriptions[subId] != subscription) return;
-    _liveSubscriptions.remove(subId);
-    _pendingClosedRetries.remove(subId);
-    subscription.closedRetryTimer?.cancel();
-    subscription.closedRetryTimer = null;
-    _recentDeliveryKeys.removeWhere((key) => key.startsWith('$subId:'));
   }
 
   void _resetClosedRetry(_LiveSubscription subscription) {
