@@ -2,10 +2,10 @@ part of 'channel_detail_page_test.dart';
 
 void threadTitleCapsuleTests() {
   testWidgets(
-    'Fold cover keeps chat and thread portraits beside the title and Back returns to the thread',
+    'Fold cover switches between passport pills and tall Pixel titles',
     (tester) async {
       tester.view.devicePixelRatio = 1;
-      tester.view.physicalSize = const Size(400, 866);
+      tester.view.physicalSize = const Size(400, 640);
       addTearDown(tester.view.reset);
       final root = _textMsg(id: 'cover-root', pubkey: 'alice', content: 'Root');
       final timeline = formatTimeline([root]);
@@ -33,10 +33,23 @@ void threadTitleCapsuleTests() {
         expect(avatar.bottom, greaterThan(title.center.dy));
       }
 
-      expectInline('thread-app-bar-title');
+      Future<void> checkCover(String key) async {
+        expectInline(key);
+        tester.view.physicalSize = const Size(400, 866);
+        await tester.pumpAndSettle();
+        final portrait = tester.getRect(find.byType(DmHeaderPortrait).first);
+        final title = tester.getRect(find.byKey(ValueKey(key)));
+        expect(portrait.bottom, lessThanOrEqualTo(title.top + 0.01));
+        expect(portrait.center.dx, closeTo(title.center.dx, 1));
+        tester.view.physicalSize = const Size(400, 640);
+        await tester.pumpAndSettle();
+        expectInline(key);
+      }
+
+      await checkCover('thread-app-bar-title');
       await tester.tap(find.byType(DmHeaderPortrait).first);
       await tester.pumpAndSettle();
-      expectInline('channel-header-name');
+      await checkCover('channel-header-name');
       await tester.tap(find.byTooltip('Back'));
       await tester.pumpAndSettle();
       expectInline('thread-app-bar-title');

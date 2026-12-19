@@ -23,10 +23,16 @@ class AndroidFoldable extends InheritedWidget {
     }
   }
 
-  static bool compactOf(BuildContext context) =>
-      defaultTargetPlatform == TargetPlatform.android &&
-      context.dependOnInheritedWidgetOfExactType<AndroidFoldable>() != null &&
-      ProfileWorkspace.windowSizeOf(context).width < 600;
+  static bool compactOf(BuildContext context) {
+    if (defaultTargetPlatform != TargetPlatform.android ||
+        context.dependOnInheritedWidgetOfExactType<AndroidFoldable>() == null) {
+      return false;
+    }
+    // Both passport and tall covers can be compact width. Reserve the
+    // inline pill for windows shorter than 18:10, independent of density.
+    final size = ProfileWorkspace.windowSizeOf(context);
+    return size.width < 600 && size.height < size.width * 1.8;
+  }
 
   @override
   bool updateShouldNotify(AndroidFoldable oldWidget) => false;
