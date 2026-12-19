@@ -39,13 +39,32 @@ extension ReadStateRetry on ReadStateManager {
   bool get snapshotRead =>
       _liveReady &&
       _lastSnapshotSucceeded &&
-      _snapshotComplete &&
+      _unreadable.isEmpty &&
       _newestSettledSnapshot > _staleThrough;
 
-  void _recordCompleteness(int read, bool complete) {
-    _snapshotComplete = complete;
-    if (complete && read > _staleThrough) _repairNeeded = false;
-    if (_repairNeeded && _snapshotRetryTimer == null) _scheduleSnapshotRetry();
+  void _mergeSnapshot(
+    int read,
+    List<NostrEvent> events,
+    ReadStateDecrypt decrypt,
+    bool newest,
+  ) {
+    final bad = _mergeEvents(events, decrypt: decrypt);
+    if (!newest || read <= _staleThrough) return;
+    _unreadable
+      ..clear()
+      ..addAll(bad);
+    if (bad.isNotEmpty) onSnapshotChanged?.call();
+  }
+
+  void _mergeLive(NostrEvent event) {
+    final bad = _mergeEvents([event]);
+    if (bad.isNotEmpty) {
+      _invalidateSnapshot(max(_staleThrough, _snapshotsStarted));
+      _unreadable.addAll(bad);
+    } else if (_liveReady && _unreadable.contains(_recordSlot(event))) {
+      // Only a subsequent snapshot can clear the affected slots.
+      unawaited(_requestSync());
+    }
   }
 
   void _awaitLiveReady() {
@@ -66,11 +85,11 @@ extension ReadStateRetry on ReadStateManager {
     if (_disposed ||
         !_remoteEnabled ||
         !_initialized ||
-        (syncError == null && !_repairNeeded) ||
+        (syncError == null && _unreadable.isEmpty) ||
         !_isConnected()) {
       return;
     }
-    if (!_lastSnapshotSucceeded || _repairNeeded) {
+    if (!_lastSnapshotSucceeded || _unreadable.isNotEmpty) {
       _snapshotRetryTimer?.cancel();
       _snapshotRetryTimer = null;
       // A successful read hands any unpublished marks to publication.
@@ -232,7 +251,12 @@ extension ReadStateRetry on ReadStateManager {
   }
 }
 
-/// A read-state or unread record, as opposed to a follow slot or another
-/// application's event.
-bool _isRecord(NostrEvent event) =>
-    hasValidReadStateTags(event) || hasValidUnreadStateTags(event);
+// Legacy read positions may decode with older IDs. Only protocol slots
+// can block a transfer when decoding fails.
+String? _recordSlot(NostrEvent event) {
+  if (!hasValidReadStateTags(event) && !hasValidUnreadStateTags(event)) {
+    return null;
+  }
+  final d = event.tags.firstWhere((t) => t.isNotEmpty && t.first == 'd')[1];
+  return RegExp(r'^[^:]+:[0-9a-f]{32}$').hasMatch(d) ? d : null;
+}

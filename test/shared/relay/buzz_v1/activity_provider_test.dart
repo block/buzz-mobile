@@ -223,6 +223,23 @@ void main() {
     });
   });
 
+  test('a transfer wait expires without starting a list read', () {
+    fakeAsync((a) {
+      final c = start();
+      settled.set(true);
+      a.flushMicrotasks();
+      relay.queued.add(http.Response('', 429, headers: {'retry-after': '30'}));
+      final reader = c.read(buzzV1ActivityProvider.notifier);
+      reader.transferUnreads(one);
+      a.flushMicrotasks();
+      final before = relay.requests.length;
+      a.elapse(const Duration(seconds: 31));
+      reader.transferUnreads(one);
+      a.flushMicrotasks();
+      expect(relay.requests[before].method, 'POST');
+    });
+  });
+
   for (final post in [true, false]) {
     test(
       'share Retry-After across reads and transfers (POST first: $post)',
