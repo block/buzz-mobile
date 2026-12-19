@@ -1,5 +1,4 @@
-import 'package:buzz/shared/widgets/anchored_popover_menu.dart'
-    show HeaderMenuButton;
+import 'package:buzz/shared/widgets/header_menu_button.dart';
 import 'package:buzz/shared/theme/expressive.dart';
 import 'package:buzz/shared/widgets/reduce_motion.dart';
 
