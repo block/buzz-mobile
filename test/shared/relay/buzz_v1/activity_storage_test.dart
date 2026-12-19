@@ -13,7 +13,6 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:sqlite3/sqlite3.dart';
 
 import 'fake_buzz_v1_relay.dart';
-import 'memory_activity_storage.dart';
 
 ActivityRow _row(String id, {required int at}) =>
     parseActivityRow(channelRow(id, at: at, unread: true))!;
@@ -71,8 +70,6 @@ void main() {
       await settle(storage);
       final requests = <String?>[];
       ActivityStore reader(ActivityStorage db) => ActivityStore(
-        flags: MemoryActivityFlagStorage(),
-        write: (_) => throw StateError('unexpected write'),
         storage: db,
         read: ({since, before}) async {
           requests.add(since);

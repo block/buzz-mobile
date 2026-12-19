@@ -88,9 +88,9 @@ class ReadStateManager {
   // the newest successful snapshot decrypted and decoded. One that didn't
   // holds state this device never loaded.
   bool _snapshotComplete = true;
-  // A refused subscription blocks Activity until EOSE and a new snapshot.
+  // Activity needs EOSE and a new snapshot, even on the first subscription.
   // Ordinary override actions can still use a complete HTTP read.
-  bool _liveRefused = false;
+  bool _liveReady = false;
   // The error a failed snapshot read set: a later successful read clears
   // only this one, not a publish or capacity error.
   Object? _snapshotError;
@@ -289,12 +289,6 @@ class ReadStateManager {
 
   /// The live stream dropped: no read before its next ready is current.
   void liveInterrupted() => _invalidateSnapshot(1 << 62);
-
-  void _invalidateSnapshot(int through) {
-    final wasCurrent = snapshotRead;
-    _staleThrough = through;
-    if (wasCurrent && !snapshotRead && !_disposed) onSnapshotChanged?.call();
-  }
 
   /// The merged stored frontier synced overrides use, 0 if absent: the
   /// retention floor decides message reads only, never override liveness.
@@ -593,6 +587,7 @@ class ReadStateManager {
       void Function() unsub;
       Object owner;
       do {
+        _awaitLiveReady();
         owner = _relaySession!.liveSubscriptionOwner;
         unsub = await _subscribeLive();
         if (_disposed) {
@@ -605,6 +600,7 @@ class ReadStateManager {
       debugPrint('[ReadStateManager] live subscription established');
       return true;
     } catch (e) {
+      _awaitLiveReady();
       debugPrint('[ReadStateManager] live subscription FAILED: $e');
       return false;
     }
@@ -631,15 +627,13 @@ class ReadStateManager {
           if (_disposed) return;
           if (status != RelaySubscriptionStatus.ready) return liveInterrupted();
           _invalidateSnapshot(_snapshotsStarted);
-          _liveRefused = false;
+          _liveReady = true;
           unawaited(_requestSync());
         },
         // The session dropped it, so the next reconnect opens a new one.
         onClosed: (_) {
           _unsubscribeLive = null;
-          final wasCurrent = snapshotRead;
-          _liveRefused = true;
-          if (wasCurrent && !_disposed) onSnapshotChanged?.call();
+          _awaitLiveReady();
         },
         // A peer's mark can carry an older created_at (its clock, or a
         // publish that waited), and a since bound would drop it live.
@@ -649,7 +643,10 @@ class ReadStateManager {
   void _handleIncomingEvent(NostrEvent event) {
     if (_disposed || !_servesThisCommunity) return;
     if (!isAuthenticReadStateEvent(event, viewer: pubkey)) return;
-    _mergeEvents([event]);
+    // A snapshot already in flight may predate this unreadable update.
+    if (!_mergeEvents([event])) {
+      _invalidateSnapshot(_snapshotsStarted);
+    }
     _persistLocalState();
     _onChanged();
     // A merged peer group can change this device's canonical primary.

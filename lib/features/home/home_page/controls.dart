@@ -1,6 +1,20 @@
 part of '../home_page.dart';
 
 extension _HomeControls on HomePage {
+  /// Settings rises from the bottom like Search, on an opaque page that keeps
+  /// the platform's Back gestures.
+  Route<void> _settingsRoute(bool reducedMotion) => BottomUpPageRoute<void>(
+    // As a Material page route does, so screen readers announce the new
+    // screen.
+    builder: (context) => Semantics(
+      scopesRoute: true,
+      explicitChildNodes: true,
+      child: settingsPageBuilder(context),
+    ),
+    reducedMotion: reducedMotion,
+    platformBackGestures: true,
+  );
+
   ({
     Widget Function() profileButton,
     Widget Function(bool, ConversationPaneController?) inboxOptions,
@@ -12,11 +26,12 @@ extension _HomeControls on HomePage {
   })
   _headerControls({
     required BuildContext context,
+    required bool hasRail,
     required VoidCallback openSettings,
-    required ValueChanged<WidgetBuilder> openPage,
     required ValueChanged<VoidCallback> cover,
     required ValueNotifier<InboxFilter> activityType,
     required ValueNotifier<String> activitySender,
+    required ValueNotifier<ActivitySort> activitySort,
     required ValueNotifier<bool> showSummary,
     required VoidCallback openSearch,
     required List<({String label, String symbol, VoidCallback? onPressed})>
@@ -42,18 +57,23 @@ extension _HomeControls on HomePage {
           materialIcon: BuzzIcons.user,
           semanticLabel: 'Your profile',
           onPressed: openSettings,
-          profileBuilder: (child) => _ProfileMenuData(
-            child: child,
-            appearance: communityAppearancePageBuilder == null
-                ? null
-                : () => openPage(communityAppearancePageBuilder!),
-          ),
+          profileBuilder: (child) => _ProfileMenuData(child: child),
         ),
       ],
     );
-    void openActivityFilters() => cover(() {
-      if (changeTab(MobileTab.activity)) {
-        unawaited(showActivityFilters(context, activityType, activitySender));
+    final filtersOpen = useValueNotifier(false);
+    void openActivityFilters() => cover(() async {
+      if (!changeTab(MobileTab.activity)) return;
+      filtersOpen.value = true;
+      try {
+        await showActivityFilters(
+          context,
+          activityType,
+          activitySender,
+          activitySort,
+        );
+      } finally {
+        if (context.mounted) filtersOpen.value = false;
       }
     });
     void openOptions() => cover(() async {
@@ -188,7 +208,7 @@ extension _HomeControls on HomePage {
     );
     Widget segmentControl() => Padding(
       padding: EdgeInsets.only(
-        top: usesPinnedInboxToolbar(context)
+        top: hasRail || usesPhoneHomeToolbar(context)
             ? phoneFilterTopGap +
                   math.max(
                     0.0,
@@ -208,6 +228,9 @@ extension _HomeControls on HomePage {
         child: Padding(
           padding: const EdgeInsets.symmetric(horizontal: Grid.gutter),
           child: _ActivitySegments(
+            filtersOpen: filtersOpen,
+            type: activityType,
+            sender: activitySender,
             selectedTab: selectedTab,
             progress: page,
             onChanged: (value) {
@@ -240,19 +263,14 @@ Widget _homeRail(
   required FoldStrip? strip,
   required bool showWorkspaceNavigation,
   required double progress,
-  required bool homeSelected,
-  required GlobalKey homeCommunityAvatar,
-  required Widget Function() communityMenuButton,
+  required Widget Function() profileButton,
   required List<({String label, String symbol, VoidCallback? onPressed})>
   creationActions,
   required List<HostedExtensionDestination> railDestinations,
   required bool Function() mayCover,
-  required MobileTab selectedTab,
-  required Widget Function() searchButton,
   required Widget Function(Axis) navigationBar,
 }) {
   final window = MediaQuery.sizeOf(context);
-  final wide = usesConversationPanes(context, strip: strip);
   return _NativeControlsGate(
     builder: (railContext, visible) {
       if (strip == null ||
@@ -284,27 +302,9 @@ Widget _homeRail(
                 hasScrollBody: false,
                 child: Column(
                   children: [
-                    // Activity is its own tab here, so the rail has no
-                    // bell. The slot stays, so New holds its place as the
-                    // tabs change.
-                    if (homeSelected)
-                      SizedBox(
-                        key: homeCommunityAvatar,
-                        child: communityMenuButton(),
-                      )
-                    else
-                      const SizedBox.square(
-                        dimension: buzzNavigationActionSize,
-                      ),
-                    const SizedBox(height: Grid.xs),
-                    IosMessageCreateButton(
-                      key: const ValueKey('home-rail-new'),
-                      actions: creationActions,
-                      dividerBefore: const {3},
-                      accessibilityLabel: 'New',
-                      width: buzzNavigationActionSize,
-                      height: buzzNavigationActionSize,
-                      plain: false,
+                    KeyedSubtree(
+                      key: const ValueKey('home-rail-profile'),
+                      child: profileButton(),
                     ),
                     ExtensionDestinationStrip(
                       destinations: railDestinations,
@@ -312,17 +312,19 @@ Widget _homeRail(
                       size: buzzNavigationActionSize,
                       canOpen: mayCover,
                     ),
-                    // Home here has no header, so the rail carries its
-                    // Search as it does its community menu. Folded, the
-                    // rail carries Messages' Search too: its header keeps
-                    // the room beside the rising title.
-                    if (homeSelected ||
-                        (!wide && selectedTab == MobileTab.messages)) ...[
-                      const SizedBox(height: Grid.xs),
-                      searchButton(),
-                    ],
                     const Spacer(),
                     navigationBar(Axis.vertical),
+                    const SizedBox(height: Grid.xs),
+                    IosMessageCreateButton(
+                      key: const ValueKey('home-rail-new'),
+                      icon: 'compose',
+                      actions: creationActions,
+                      dividerBefore: const {3},
+                      accessibilityLabel: 'New',
+                      width: MessagesNavigationBar.railWidth,
+                      height: MessagesNavigationBar.railWidth,
+                      plain: false,
+                    ),
                   ],
                 ),
               ),
@@ -335,8 +337,7 @@ Widget _homeRail(
 }
 
 class _ProfileMenuData extends HookConsumerWidget {
-  const _ProfileMenuData({required this.child, required this.appearance});
-  final VoidCallback? appearance;
+  const _ProfileMenuData({required this.child});
   final Widget Function(NavigationProfile) child;
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -389,7 +390,7 @@ class _ProfileMenuData extends HookConsumerWidget {
         'away' => context.appColors.warning,
         _ => context.buzz.statusOffline,
       }).toARGB32(),
-      appearance: appearance,
+      appearance: null,
       avatar: useFuture(future, preserveState: false).data,
     ));
   }

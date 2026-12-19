@@ -30,12 +30,14 @@ void main() {
   late ProviderContainer container;
   late _FakeRelayConfig config;
   late _FakeRelaySession session;
+  late nostr.Keys viewer;
 
   Future<ReadStateNotifier> pumpNotifier({
     bool refuseLive = false,
+    bool readyOnSubscribe = true,
     Map<String, Object> Function(String pubkey)? stored,
   }) async {
-    final keys = nostr.Keys.generate();
+    final keys = viewer = nostr.Keys.generate();
     SharedPreferences.setMockInitialValues(stored?.call(keys.public) ?? {});
     final prefs = await SharedPreferences.getInstance();
     final nsec = keys.nsec;
@@ -46,7 +48,10 @@ void main() {
         savedPrefsProvider.overrideWithValue(prefs),
         relayConfigProvider.overrideWith(() => config),
         relaySessionProvider.overrideWith(
-          () => _FakeRelaySession(refuseLive: refuseLive),
+          () => _FakeRelaySession(
+            refuseLive: refuseLive,
+            readyOnSubscribe: readyOnSubscribe,
+          ),
         ),
         activeCommunityProvider.overrideWith((ref) async => null),
         appLifecycleProvider.overrideWith(_FakeAppLifecycle.new),
@@ -496,10 +501,29 @@ void main() {
   );
 
   test(
+    'an HTTP snapshot before the first live ready cannot release marks',
+    () async {
+      await pumpNotifier(readyOnSubscribe: false);
+      expect(session.fetchCount, greaterThan(0));
+      expect(container.read(nipRsSettledProvider), isFalse);
+      final snapshot = Completer<List<NostrEvent>>();
+      session.pending.add(snapshot);
+      session._open.single(RelaySubscriptionStatus.ready);
+      await flushMicrotasks();
+      expect(session.pending, isEmpty);
+      expect(container.read(nipRsSettledProvider), isFalse);
+      snapshot.complete([]);
+      await flushMicrotasks();
+      expect(container.read(nipRsSettledProvider), isTrue);
+    },
+  );
+
+  test(
     'terminal live closure requires a new subscription and snapshot',
     () async {
       await pumpNotifier();
       expect(container.read(nipRsSettledProvider), isTrue);
+      session.readyOnSubscribe = false;
       session.closeLive!('closed');
       expect(container.read(nipRsSettledProvider), isFalse);
       session.setStatus(SessionStatus.disconnected);
@@ -600,6 +624,23 @@ void main() {
     session.retained.remove('read-state:peer');
     await reread();
     expect(container.read(nipRsSettledProvider), isTrue);
+
+    for (final tag in ['read-state', readStateUnreadTag]) {
+      final event = nostr.Event.from(
+        kind: 30078,
+        secretKey: viewer.secret,
+        content: 'not a ciphertext',
+        createdAt: now + 1,
+        tags: [
+          ['d', '$tag:${'a' * 32}'],
+          ['t', tag],
+        ],
+      );
+      session.deliver(NostrEvent.fromJson(event.toMap()));
+      expect(container.read(nipRsSettledProvider), isFalse, reason: tag);
+      await reread();
+      expect(container.read(nipRsSettledProvider), isTrue);
+    }
   });
 
   test('a legacy channel catch-up ends only a force it covers', () async {
@@ -782,12 +823,14 @@ class _SessionRebuild extends Notifier<int> {
 Future<void>? _subscribeGate;
 
 class _FakeRelaySession extends RelaySessionNotifier {
-  _FakeRelaySession({this.refuseLive = false});
+  _FakeRelaySession({this.refuseLive = false, this.readyOnSubscribe = true});
+  bool readyOnSubscribe;
   final bool refuseLive;
   final pending = <Completer<List<NostrEvent>>>[];
   void Function(String)? closeLive;
   int fetchCount = 0;
   int subscribeCount = 0;
+  late void Function(NostrEvent) deliver;
   int liveSubscriptions = 0;
 
   final List<void Function(RelaySubscriptionStatus)> _open = [];
@@ -876,7 +919,9 @@ class _FakeRelaySession extends RelaySessionNotifier {
       throw StateError('subscription cap');
     }
     final unsubscribe = await subscribe(filter, onEvent, onClosed: onClosed);
+    deliver = onEvent;
     _open.add(onStatusChanged);
+    if (readyOnSubscribe) onStatusChanged(RelaySubscriptionStatus.ready);
     closeLive = (reason) {
       _open.remove(onStatusChanged);
       unsubscribe();

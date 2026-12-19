@@ -33,15 +33,26 @@ extension ReadStateRetry on ReadStateManager {
       !_followsLoaded &&
       !_remoteUnsupported;
 
-  /// Whether the newest snapshot read succeeded and each of the account's
-  /// own read-state and unread records in it decrypted and decoded. Unlike
-  /// [syncError], which publish and capacity failures set too, only a
-  /// snapshot moves it.
+  /// The live stream is ready and a subsequent snapshot loaded and decoded
+  /// every one of the account's own read-state and unread records. Publish
+  /// and capacity errors alone do not change this verdict.
   bool get snapshotRead =>
-      !_liveRefused &&
+      _liveReady &&
       _lastSnapshotSucceeded &&
       _snapshotComplete &&
       _newestSettledSnapshot > _staleThrough;
+
+  void _awaitLiveReady() {
+    final wasCurrent = snapshotRead;
+    _liveReady = false;
+    if (wasCurrent && !_disposed) onSnapshotChanged?.call();
+  }
+
+  void _invalidateSnapshot(int through) {
+    final wasCurrent = snapshotRead;
+    _staleThrough = through;
+    if (wasCurrent && !snapshotRead && !_disposed) onSnapshotChanged?.call();
+  }
 
   /// Retry now after a failed sync: the remote snapshot again if the last one
   /// failed, else any unpublished state. Does nothing while in sync.

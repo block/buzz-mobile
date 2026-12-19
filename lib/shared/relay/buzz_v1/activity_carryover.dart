@@ -7,6 +7,7 @@ import 'package:flutter/foundation.dart';
 import 'activity_api.dart';
 import 'activity_backoff.dart';
 import 'activity_store.dart';
+import 'activity_transfers.dart';
 
 /// How a member channel the list shows looks under NIP-RS now.
 @immutable
@@ -144,8 +145,7 @@ enum _Stop {
 /// `docs/buzz-v1-activity.md` "Moving over from NIP-RS": mutes first (one
 /// `set_state` each), then one `carry_unread` per channel or DM NIP-RS
 /// shows unread.
-/// Every other mark waits in the store until both have a known outcome for
-/// every intent and the flag saying so is saved.
+/// Each response is saved before the next batch.
 ///
 /// A pass after a backoff resends only the intents whose outcome is still
 /// unknown, with the same operands, as the relay doc asks: the carries are
@@ -160,6 +160,7 @@ enum _Stop {
 class ActivityCarryover {
   ActivityCarryover({
     required ActivityStore store,
+    required this.transfers,
     required CarryoverSource source,
     this.onCompleted,
     required ValueListenable<bool> settled,
@@ -168,7 +169,12 @@ class ActivityCarryover {
        _source = source,
        _settled = settled,
        _random = random ?? math.Random() {
+    _store.addListener(_accessChanged);
     _store.muteEdits?.addListener(_editAdded);
+  }
+
+  void _accessChanged() {
+    if (!_store.listLoaded) transfers.detachPlan();
   }
 
   void _editAdded() {
@@ -180,10 +186,11 @@ class ActivityCarryover {
   }
 
   final ActivityStore _store;
+  final ActivityTransfers transfers;
   final VoidCallback? onCompleted;
   final CarryoverSource _source;
 
-  /// Both migration and ordinary marks wait while NIP-RS reloads.
+  /// Migration waits while NIP-RS reloads.
   final ValueListenable<bool> _settled;
   final math.Random _random;
   Future<void>? _running;
@@ -308,7 +315,7 @@ class ActivityCarryover {
           for (final e in _pending.entries)
             ReadIntent.setState(e.key, muted: e.value),
         ];
-        await _store.carry(
+        await transfers.transfer(
           writes,
           checkpoint: (outcomes) {
             for (var i = 0; i < writes.length; i++) {
@@ -363,7 +370,7 @@ class ActivityCarryover {
     final remaining = _plan!;
     if (remaining.isNotEmpty) {
       final writes = [for (final id in remaining) ReadIntent.carryUnread(id)];
-      final outcomes = await _store.carry(
+      final outcomes = await transfers.transfer(
         writes,
         checkpoint: (answers) {
           for (var i = 0; i < writes.length; i++) {
@@ -396,7 +403,7 @@ class ActivityCarryover {
         break;
       }
       if (_closed || _store.paused || !_settled.value) return _Stop.waiting;
-      final outcome = await _store.carry(
+      final outcome = await transfers.transfer(
         [ReadIntent.setState(edit.key, muted: edit.value)],
         checkpoint: (answers) async =>
             answers.single == IntentOutcome.unknown ||
@@ -406,7 +413,7 @@ class ActivityCarryover {
         return _Stop.waiting;
       }
     }
-    _store.editsDrained();
+
     return null;
   }
 
@@ -427,6 +434,8 @@ class ActivityCarryover {
   }
 
   void dispose() {
+    _store.removeListener(_accessChanged);
+    transfers.detachPlan();
     _store.muteEdits?.removeListener(_editAdded);
     _closed = true;
     _waiting?.cancel();

@@ -9,12 +9,12 @@ import 'dart:io';
 import 'dart:math' as math;
 
 import 'package:buzz/shared/read_state/read_state_format.dart';
-import 'package:buzz/shared/relay/buzz_v1/activity_api.dart';
 import 'package:buzz/shared/relay/buzz_v1/activity_backoff.dart';
 import 'package:buzz/shared/relay/buzz_v1/activity_carryover.dart';
 import 'package:buzz/shared/relay/buzz_v1/activity_client.dart';
 import 'package:buzz/shared/relay/buzz_v1/activity_flags.dart';
 import 'package:buzz/shared/relay/buzz_v1/activity_store.dart';
+import 'package:buzz/shared/relay/buzz_v1/activity_transfers.dart';
 import 'package:buzz/shared/relay/relay_http_query_client.dart';
 import 'package:crypto/crypto.dart' show sha256;
 import 'package:fake_async/fake_async.dart';
@@ -156,15 +156,25 @@ void main() {
     final gate = ValueNotifier(settled);
     final store = ActivityStore(
       read: client.activity,
-      write: client.readState,
+
       // Each start reads what the last one saved.
       storage: storage = MemoryActivityStorage(storage.saved),
       flags: flags,
       muteEdits: writer ?? ActivityMuteEdits(prefs, 'scope'),
-      gates: [gate],
+
       random: _Fixed(0),
     );
+    final transfers = ActivityTransfers(
+      random: _Fixed(0),
+      client: () => client,
+      ready: () => gate.value && !store.paused && store.listLoaded,
+      refused: store.clear,
+      refresh: () {},
+    );
+    gate.addListener(transfers.pump);
+    addTearDown(transfers.dispose);
     final carryover = ActivityCarryover(
+      transfers: transfers,
       store: store,
       source: source,
       settled: gate,
@@ -222,12 +232,6 @@ void main() {
     'type': 'set_state',
     'target': {'channel_id': channel},
     'state': muted ? 'muted' : 'default',
-  };
-
-  Map<String, Object?> markThrough(String channel) => {
-    'type': 'mark_through',
-    'target': {'channel_id': channel},
-    'message_id': hex('1'),
   };
 
   const unreadGeneral = CarryChannel(id: 'general', dm: false, rowUnread: true);
@@ -307,30 +311,6 @@ void main() {
     }
   });
 
-  test('marks wait for the carryover, which goes ahead of them: mutes, then '
-      'carries, then the marks', () async {
-    relay
-      ..put(channelRow('general', at: 1, unread: true))
-      ..put({...channelRow('quiet', at: 1), 'state': 'default'});
-    final source = _Source(mutes: {'quiet'}, channels: [unreadGeneral]);
-    final run = start(source);
-    await run.store.sync();
-
-    final marked = run.store.send([
-      ReadIntent.markThrough('general', hex('1')),
-    ]);
-    await pumpEventQueue();
-    expect(posts(), isEmpty, reason: 'nothing goes before the carryover');
-
-    await run.carryover.run();
-    expect(await marked, [IntentOutcome.applied]);
-    expect(posts(), [
-      [mute('quiet')],
-      [carry('general')],
-      [markThrough('general')],
-    ]);
-  });
-
   test('nothing runs until the list answered this start, NIP-RS settled, the '
       'mutes are known and the roster is confirmed', () async {
     relay.put(channelRow('general', at: 1, unread: true));
@@ -378,9 +358,6 @@ void main() {
         } else {
           relay.hold = hold;
         }
-        final marked = run.store.send([
-          ReadIntent.markThrough('general', hex('1')),
-        ]);
         final pass = run.carryover.run();
         await pumpEventQueue();
         expect(posts(), [
@@ -390,12 +367,10 @@ void main() {
         relay.hold = null;
         hold.complete();
         await pass;
-        expect(await marked, [IntentOutcome.applied]);
         expect(posts(), [
           [mute('general')],
           [mute('other'), mute('general', muted: false)],
           [carry('general')],
-          [markThrough('general')],
         ]);
       },
     );
@@ -456,34 +431,26 @@ void main() {
   });
 
   test('an unknown outcome is sent again with the same operands; one that '
-      'stays unknown backs off and leaves the marks held', () {
+      'stays unknown backs off', () {
     fakeAsync((async) {
       relay.put(channelRow('general', at: 1, unread: true));
       final run = start(_Source(channels: [unreadGeneral]));
       unawaited(run.store.sync());
       async.flushMicrotasks();
-      // Carry retries stay in the queue across backoffs.
+      // Use enough failures to pass the fourth retry.
       for (var i = 0; i < 12; i++) {
         relay.queued.add(answer(['unknown']));
       }
       unawaited(run.carryover.run());
       async.flushMicrotasks();
-      wait(async, const Duration(seconds: 11));
+      wait(async, const Duration(seconds: 16));
       expect(sent(), everyElement(carry('general')));
       expect(sent().length, greaterThan(4));
       expect(run.store.carried, isFalse);
 
-      List<IntentOutcome>? marked;
-      run.store
-          .send([ReadIntent.markThrough('general', hex('1'))])
-          .then((outcomes) => marked = outcomes);
-      async.flushMicrotasks();
-      expect(marked, isNull);
       relay.queued.clear();
       wait(async, const Duration(minutes: 6));
       expect(run.store.carried, isTrue);
-      expect(marked, [IntentOutcome.applied]);
-      expect(sent().last, markThrough('general'));
     });
   });
 
@@ -583,7 +550,7 @@ void main() {
     });
   });
 
-  test('a carried flag that fails to save keeps the marks held and sends no '
+  test('a carried flag that fails to save sends no '
       'carry again; the save is tried again after a backoff', () {
     fakeAsync((async) {
       flags.failSaves = (value) => value.carried;
@@ -596,13 +563,6 @@ void main() {
       expect(flags.flags!.mutesMoved, isTrue);
       expect(run.store.carried, isFalse);
 
-      List<IntentOutcome>? marked;
-      run.store
-          .send([ReadIntent.markThrough('general', hex('1'))])
-          .then((outcomes) => marked = outcomes);
-      wait(async, const Duration(milliseconds: 500));
-      expect(marked, isNull);
-
       // The write works the next time: nothing is carried again.
       flags.failSaves = null;
       wait(async, oneTimeBackoff(0, _Fixed(0.5)));
@@ -610,10 +570,8 @@ void main() {
       expect(flags.flags!.mutesMoved, isTrue);
       expect(flags.flags!.journal, isEmpty);
       expect(run.store.carried, isTrue);
-      expect(marked, [IntentOutcome.applied]);
       expect(posts(), [
         [carry('general')],
-        [markThrough('general')],
       ]);
     });
   });
@@ -713,47 +671,19 @@ void main() {
     final next = start(_Source(mutes: null));
     await trigger(next);
     expect(next.store.carried, isTrue);
-    expect(
-      await next.store.send([ReadIntent.markThrough('general', hex('1'))]),
-      [IntentOutcome.applied],
-    );
     expect(posts(), [
       [mute('general')],
-      [markThrough('general')],
-    ]);
-  });
-
-  test('a carryover saved in an earlier start lets marks go at once', () async {
-    flags = MemoryActivityFlagStorage(
-      const ActivityFlags(mutesMoved: true, carried: true),
-    );
-    relay.put(channelRow('general', at: 1, unread: true));
-    final run = start(_Source(channels: [unreadGeneral]));
-    await run.store.sync();
-    expect(
-      await run.store.send([ReadIntent.markThrough('general', hex('1'))]),
-      [IntentOutcome.applied],
-    );
-    await run.carryover.run();
-    expect(posts(), [
-      [markThrough('general')],
     ]);
   });
 
   test('flags that can\'t be read run no carryover, as they may say it has '
-      'run, and keep ordinary marks pending', () async {
+      'run', () async {
     flags = MemoryActivityFlagStorage(null);
     relay.put(channelRow('general', at: 1, unread: true));
     final run = start(_Source(channels: [unreadGeneral]));
     await trigger(run);
-    final result = run.store.send([
-      ReadIntent.markThrough('general', hex('1')),
-    ]);
-    await pumpEventQueue();
-    expect(run.store.marksPending, isTrue);
     expect(posts(), isEmpty);
     run.store.dispose();
-    expect(await result, [IntentOutcome.unknown]);
     expect(flags.saves, 0);
   });
 
@@ -845,34 +775,26 @@ void main() {
     },
   );
 
-  test(
-    'a late unmute during the final save applies separately before releasing marks',
-    () async {
-      relay.put(channelRow('general', at: 1));
-      final source = _Source(mutes: {'general'}, channels: [unreadGeneral])
-        ..confirmed = false;
-      final run = start(source);
-      await trigger(run);
-      final hold = Completer<void>();
-      flags.completing = hold.future;
-      source.confirmed = true;
-      final pass = run.carryover.run();
-      await pumpEventQueue();
-      final marked = run.store.send([
-        ReadIntent.markThrough('general', hex('1')),
-      ]);
-      source.mutes = {};
-      run.store.muteEdits!.record('general', false);
-      hold.complete();
-      await pass;
-      await marked;
-      expect(posts(), [
-        [mute('general')],
-        [mute('general', muted: false)],
-        [markThrough('general')],
-      ]);
-    },
-  );
+  test('a late unmute during the final save applies separately', () async {
+    relay.put(channelRow('general', at: 1));
+    final source = _Source(mutes: {'general'}, channels: [unreadGeneral])
+      ..confirmed = false;
+    final run = start(source);
+    await trigger(run);
+    final hold = Completer<void>();
+    flags.completing = hold.future;
+    source.confirmed = true;
+    final pass = run.carryover.run();
+    await pumpEventQueue();
+    source.mutes = {};
+    run.store.muteEdits!.record('general', false);
+    hold.complete();
+    await pass;
+    expect(posts(), [
+      [mute('general')],
+      [mute('general', muted: false)],
+    ]);
+  });
 
   test(
     'restart after unmute during completion sends only the later edit',
@@ -1052,6 +974,32 @@ void main() {
     await trigger(start(_Source(mutes: {})));
     expect(sent(), hasLength(3));
   });
+
+  test(
+    'the next batch waits for a saved checkpoint and a fresh gate',
+    () async {
+      final ids = [for (var i = 0; i < 101; i++) 'channel-$i'];
+      flags = MemoryActivityFlagStorage(
+        ActivityFlags(mutesMoved: true, progress: jsonEncode({'plan': ids})),
+      );
+      final run = start(_Source());
+      await run.store.sync();
+      final hold = relay.hold = Completer<void>();
+      final pass = run.carryover.run();
+      await pumpEventQueue();
+      expect(posts().single, hasLength(100));
+      run.settled.value = false;
+      relay.hold = null;
+      hold.complete();
+      await pumpEventQueue();
+      expect(flags.flags!.journal['plan'], [ids.last]);
+      expect(posts(), hasLength(1));
+      run.settled.value = true;
+      await pass;
+      expect(posts().last, [carry(ids.last)]);
+      expect(run.store.carried, isTrue);
+    },
+  );
 
   test('restart during backoff skips an acknowledged carry', () async {
     relay

@@ -9,10 +9,9 @@ import '../../hosted/hosted_relay_auth.dart' show HostedRequestExpired;
 import 'activity_api.dart';
 import 'activity_backoff.dart';
 import 'activity_client.dart';
+import 'activity_storage.dart';
 import 'activity_flags.dart';
 import 'activity_mute_edits.dart';
-import 'activity_intent_queue.dart';
-import 'activity_storage.dart';
 
 export 'activity_storage.dart';
 
@@ -38,6 +37,9 @@ class ActivityState {
 /// The list read: page one, the page after `before`, or changes `since`.
 typedef ActivityRead =
     Future<ActivityPage> Function({String? since, String? before});
+
+// The relay limits changed rows and removals separately on a since read.
+const _maxSinceRows = 1000;
 
 /// The first-page fill stops after this many pages; a list this long is
 /// still useful, and `since` keeps what it holds current.
@@ -212,190 +214,34 @@ class _Paused implements Exception {
   const _Paused();
 }
 
-/// Thrown in place of a read request asked for inside a wait the relay
-/// asked for (429, `Retry-After`).
-class _Held implements Exception {
-  const _Held();
-}
-
 /// One community's `/buzz/v1` activity list for one person, following
 /// block/buzz `docs/buzz-v1-activity.md` "What a client does": page one
 /// fills the list, a `since` read keeps it current, and the list and marker
 /// survive restarts so a start is a `since` read. The saved copy loads
-/// first, off the UI isolate; [loaded] completes once it has. [send] queues
-/// read-state marks, which go out once a list read has answered, every one
-/// of [gates] is true and the carryover has settled; [carry] queues the
-/// carryover's own intents, which go ahead of them and wait only for the
-/// first two. While [pause]d, as in the background, it starts no request:
-/// reads wait for [unpause], and marks are held until then.
-///
-/// [awaitCarryover] false sends marks without waiting for the carryover, for
-/// tests of the list and queue alone.
-///
-/// [onRefused] hears of a list read the relay refused for good (not a
-/// timeout, a busy or failing relay, or a malformed answer): the relay may
-/// no longer offer this list.
+/// first, off the UI isolate; [loaded] completes once it has. While
+/// [pause]d, as in the background, it starts no request. Read only: marks
+/// arrive in a later change.
 class ActivityStore extends ChangeNotifier {
   ActivityStore({
     required ActivityRead read,
-    required ActivityWrite write,
-    required ActivityStorage storage,
-    required ActivityFlagStorage flags,
+    this.onRefused,
+    this.onRead,
     this.muteEdits,
-    Iterable<ValueListenable<bool>> gates = const [],
-    VoidCallback? onRefused,
+    ActivityFlagStorage? flags,
+    required ActivityStorage storage,
     math.Random? random,
-    bool awaitCarryover = true,
   }) : _read = read,
        _storage = storage,
-       _flagStorage = flags,
-       _gates = List.of(gates),
-       _onRefused = onRefused,
        _random = random ?? math.Random() {
-    final saved = flags.load();
+    _flagStorage = flags;
+    final saved = flags?.load();
     _flagsKnown = saved != null;
     _flags = saved ?? const ActivityFlags();
     if (_flags.carried || _flags.journal.containsKey('plan')) {
       muteEdits?.active = true;
     }
     loaded = _load();
-    _queue = ActivityIntentQueue(
-      write: (intents) {
-        _listsAtSend = _listsApplied;
-        return write(intents);
-      },
-      isOpen: ({required carry}) =>
-          !_paused &&
-          _answered &&
-          _gates.every((gate) => gate.value) &&
-          (carry ||
-              (_flags.carried && muteEdits?.hasWork != true) ||
-              !awaitCarryover),
-      onRows: _applyEchoed,
-      onApplied: _wantRefresh,
-      onRefused: () => _onRefused?.call(),
-      retryDelay: _writeRetryDelay,
-      relayWait: _relayWait,
-    );
-    for (final gate in _gates) {
-      gate.addListener(_queue.gateOpened);
-    }
   }
-
-  final ActivityRead _read;
-  final ActivityStorage _storage;
-  final ActivityFlagStorage _flagStorage;
-  final List<ValueListenable<bool>> _gates;
-  final VoidCallback? _onRefused;
-  final math.Random _random;
-  late final ActivityIntentQueue _queue;
-  _ActivityList _list = _ActivityList();
-
-  /// Loading until the saved copy has loaded: a pending load never shows
-  /// as an empty list.
-  ActivityStatus _status = ActivityStatus.loading;
-
-  /// Completes once the saved copy has loaded, or proved missing or
-  /// unusable. Reads wait for it.
-  late final Future<void> loaded;
-
-  /// A fill a transient failure stopped part way: the rows staged so far,
-  /// the cursor of the page that failed, where the next read resumes, when
-  /// it stopped, and the refreshes its page one covered.
-  ({_ActivityList list, String cursor, int pages, DateTime at, int covers})?
-  _resume;
-
-  /// A `since` read answered `reset`: the next read is a fill, whether or
-  /// not the list still has a marker.
-  bool _fillDue = false;
-  ActivityState? _state;
-  int _failures = 0;
-  DateTime? _retryAt;
-
-  /// The end of the latest wait the relay asked for (429 or `Retry-After`),
-  /// of a read or a write: its quota is per person, so reads and writes
-  /// both wait it out, and no trigger cuts it short.
-  DateTime? _askedUntil;
-
-  /// The end of a bare 429's backoff on a read: no trigger cuts it short,
-  /// though writes don't wait for it.
-  DateTime? _readAskedUntil;
-
-  /// The read loop's one pending-refresh state. Each trigger and each
-  /// applied write asks for a refresh ([_wanted] goes up). A `since` read or
-  /// page one captures [_wanted] as it goes out, and commits it to
-  /// [_covered] when its result applies, so a refresh asked while a read is
-  /// out is still owed after it lands. A read that never went out (paused,
-  /// held by a wait) or failed covers nothing.
-  int _wanted = 0;
-  int _covered = 0;
-
-  /// [_wanted] at the last [unpause]: the refreshes the resume's own read
-  /// is there for.
-  int _wantedAtResume = 0;
-
-  /// What the read now out will cover once it applies.
-  int _covers = 0;
-
-  /// A refresh is owed.
-  bool get _owed => _covered < _wanted;
-
-  /// The relay refused a read: what is still owed waits for
-  /// [accessConfirmed] or the next [sync].
-  bool _awaitingAccess = false;
-
-  @visibleForTesting
-  bool get awaitingAccess => _awaitingAccess;
-
-  /// Wakes the read loop once a wait or backoff that holds an owed refresh
-  /// is over.
-  Timer? _wake;
-
-  /// List reads applied, and how many had been when the latest write went
-  /// out: a write's echo is older than a list read applied after it left.
-  int _listsApplied = 0;
-  int _listsAtSend = 0;
-
-  /// Rows a write echoed since the last save: the next save carries them.
-  final _echoed = <String>{};
-  Future<void>? _reading;
-  bool _closed = false;
-
-  /// A list read has answered since this store was made or last cleared:
-  /// the relay has begun tracking unreads, and its rows are no longer only
-  /// the saved copy.
-  bool _answered = false;
-
-  /// The one-time steps settled on this installation: mutes moved, then the
-  /// carryover from NIP-RS. Read from the flag storage as the store is made.
-  ActivityFlags _flags = const ActivityFlags();
-
-  /// The flags were readable: while they aren't, neither one-time step runs.
-  bool _flagsKnown = false;
-
-  /// Set by [pause]: no request starts, and nothing wakes the read loop.
-  bool _paused = false;
-
-  /// [pause]d and not yet [unpause]d.
-  bool get paused => _paused || _closed;
-
-  int _readsStarted = 0;
-  int get readsStarted => _readsStarted;
-
-  /// Whether a request may go out now: not [paused], and no `Retry-After`
-  /// the relay sent is still running. The client checks it once sign-in
-  /// headers are ready, so a request that waited on them while a wait
-  /// arrived is dropped unsent, as a paused one is.
-  bool get canPost =>
-      sending && _answered && _gates.every((gate) => gate.value);
-
-  bool get sending => !_closed && !_paused && _relayWait() == Duration.zero;
-
-  /// When this run last saved the list; null before its first save.
-  DateTime? _savedAt;
-
-  /// Bumped by [clear], so a read begun before it is dropped when it lands.
-  int _epoch = 0;
 
   Map<String, dynamic> get migrationJournal => _flags.journal;
   Future<bool> checkpoint(String progress) =>
@@ -412,18 +258,13 @@ class ActivityStore extends ChangeNotifier {
   /// its rows are the relay's now, not only the saved copy.
   bool get listLoaded => _answered;
 
-  /// The carryover's outcome is known for every mark it sent: saves
-  /// [carried], which later starts read, and once it is saved opens
-  /// [send]'s marks, held until now. False when the save failed, so the
-  /// carryover saves again rather than carrying again on the next start.
-  Future<bool> settleCarryover() async {
-    if (!await _saveFlags(const ActivityFlags(carried: true))) return false;
-    _queue.gateOpened();
-    return true;
-  }
-
+  Future<bool> settleCarryover() =>
+      _saveFlags(const ActivityFlags(carried: true));
   final ActivityMuteEdits? muteEdits;
-  void editsDrained() => _queue.gateOpened();
+  late final ActivityFlagStorage? _flagStorage;
+  late final bool _flagsKnown;
+  late ActivityFlags _flags;
+  bool _answered = false;
 
   /// Every mute the carryover sent has a known outcome: saves [mutesMoved].
   /// False when the save failed.
@@ -438,10 +279,53 @@ class ActivityStore extends ChangeNotifier {
     if (_closed || !_flagsKnown) return false;
     final next = _flags.merge(set);
     if (next == _flags) return true;
-    if (!await _flagStorage.save(next) || _closed) return false;
+    if (!await _flagStorage!.save(next) || _closed) return false;
     _flags = next;
     return true;
   }
+
+  /// Only a network answer can release transfers, never a saved marker.
+  final VoidCallback? onRead;
+  final VoidCallback? onRefused;
+  final ActivityRead _read;
+  final ActivityStorage _storage;
+  final math.Random _random;
+  _ActivityList _list = _ActivityList();
+
+  /// Loading until the saved copy has loaded: a pending load never shows
+  /// as an empty list.
+  ActivityStatus _status = ActivityStatus.loading;
+
+  /// Completes once the saved copy has loaded, or proved missing or
+  /// unusable. Reads wait for it.
+  late final Future<void> loaded;
+
+  /// A fill a transient failure stopped part way: the rows staged so far,
+  /// the next cursor (null when only the final refresh remains), the page
+  /// count and the original start time.
+  ({_ActivityList list, String? cursor, int pages, DateTime at})? _resume;
+  ActivityState? _state;
+  int _failures = 0;
+  DateTime? _retryAt;
+  Timer? _retryTimer;
+  Future<void>? _reading;
+  bool _again = false;
+  bool _closed = false;
+
+  /// Set by [pause]: no request starts, and a failed read arms no retry.
+  bool _paused = false;
+
+  /// [pause]d and not yet [unpause]d.
+  bool get paused => _paused || _closed;
+
+  int _readsStarted = 0;
+  int get readsStarted => _readsStarted;
+
+  /// When this run last saved the list; null before its first save.
+  DateTime? _savedAt;
+
+  /// Bumped by [clear], so a read begun before it is dropped when it lands.
+  int _epoch = 0;
 
   /// A new value per change, so listeners can compare by identity.
   ActivityState get state => _state ??= ActivityState(
@@ -453,51 +337,6 @@ class ActivityStore extends ChangeNotifier {
   /// When the next read may run after a failure, or null when it may run now.
   @visibleForTesting
   DateTime? get retryAt => _retryAt;
-
-  /// A mark from [send] is held, in flight or owed a resend: the relay has
-  /// not answered it yet.
-  bool get marksPending => _queue.pending;
-
-  /// Queues read-state marks and returns each one's outcome in order, once
-  /// known. Held until a list read has answered and every gate is open;
-  /// then one request at a time, at most [activityMaxIntents] each. An
-  /// unknown outcome is sent again with the same operands before any later
-  /// mark, so the future may wait out a failing relay. Cleared, disposed or
-  /// given up on, an outcome is [IntentOutcome.unknown].
-  Future<List<IntentOutcome>> send(List<ReadIntent> intents) =>
-      _queue.send(intents);
-
-  /// As [send], for the carryover's own `set_state` and `carry_unread`
-  /// intents: these go ahead of every mark from [send], and don't wait for
-  /// the carryover to settle.
-  Future<List<IntentOutcome>> carry(
-    List<ReadIntent> intents, {
-    Future<bool> Function(List<IntentOutcome>)? checkpoint,
-  }) => _queue.send(intents, carry: true, checkpoint: checkpoint);
-
-  /// The relay's current rows for applied targets, as a write echoed them.
-  ///
-  /// Skipped when a list read was applied after the write went out, as that
-  /// read may hold a newer change to the row; the read that follows an
-  /// applied write brings the row instead. Not saved now: the saved marker
-  /// predates the write, so the next `since` read returns the row anyway.
-  /// That read finds it unchanged, so the next save carries it instead.
-  void _applyEchoed(List<ActivityRow> rows) {
-    if (_closed || _listsApplied != _listsAtSend) return;
-    final changed = [
-      for (final row in rows)
-        if (_list.rows[row.key] != row) row,
-    ];
-    if (changed.isEmpty) return;
-    // The published rows never change: copy them once.
-    final next = Map.of(_list.rows);
-    for (final row in changed) {
-      next[row.key] = row;
-      _echoed.add(row.key);
-    }
-    _list = _ActivityList.of(next, totals: _list.totals, marker: _list.marker);
-    _emit();
-  }
 
   void _emit() {
     _state = null;
@@ -534,23 +373,8 @@ class ActivityStore extends ChangeNotifier {
     if (_closed) return;
     final saved = _list.toSaved();
     if (saved == null) return;
-    _storage.save(saved, changes: _withEchoed(changes));
-    _echoed.clear();
+    _storage.save(saved, changes: changes);
     _savedAt = clock.now();
-  }
-
-  /// [changes] plus the rows writes echoed since the last save.
-  ActivityChanges? _withEchoed(ActivityChanges? changes) {
-    if (changes == null || _echoed.isEmpty) return changes;
-    final listed = {for (final row in changes.upserts) row.key};
-    return ActivityChanges(
-      upserts: [
-        ...changes.upserts,
-        for (final key in _echoed)
-          if (!listed.contains(key)) ?_list.rows[key],
-      ],
-      removed: changes.removed,
-    );
   }
 
   /// A read that changed nothing still moved the marker. Saving it once a
@@ -568,11 +392,23 @@ class ActivityStore extends ChangeNotifier {
   bool _recoveredMarker = false;
 
   Future<ActivityPage> _readPage(String? since, String? before) async {
-    if (since == null) return _read(before: before);
+    if (since == null) {
+      final page = await _read(before: before);
+      if (page.reset ||
+          page.removed.isNotEmpty ||
+          page.rows.length > activityPageLimit) {
+        throw const ActivityFormatException();
+      }
+      return page;
+    }
     final epoch = _epoch;
     final ActivityPage page;
     try {
       page = await _read(since: since);
+      if (page.rows.length > _maxSinceRows ||
+          page.removed.length > _maxSinceRows) {
+        throw const ActivityFormatException();
+      }
     } on BuzzV1Exception catch (error) {
       // Only one invalid_request recovery until a delta succeeds.
       if (_closed ||
@@ -612,18 +448,13 @@ class ActivityStore extends ChangeNotifier {
   /// A hosted request still waiting for its sign-in headers when the store
   /// paused is dropped unsent ([HostedRequestExpired]), and counts as paused
   /// too.
-  /// A read inside a wait the relay asked for isn't sent either: it waits,
-  /// and a fill keeps its place. A `since` read or page one records the
-  /// refreshes it covers as it goes out.
   Future<ActivityPage> _request({String? since, String? before}) async {
     if (_paused) throw const _Paused();
-    if (_readWait() > Duration.zero) throw const _Held();
-    if (before == null) _covers = _wanted;
     try {
       if (before == null) _readsStarted++;
       return await _readPage(since, before);
     } on HostedRequestExpired {
-      throw _paused ? const _Paused() : const _Held();
+      throw const _Paused();
     }
   }
 
@@ -632,8 +463,6 @@ class ActivityStore extends ChangeNotifier {
   /// nothing would keep what the rest returned. A page that fails
   /// transiently, or isn't asked for while paused, keeps the pages read so
   /// far for the next read to resume from, rather than reading them again.
-  /// A resumed fill covers only the refreshes its page one did: one asked
-  /// since, as a mark applied meanwhile, is owed a `since` read after it.
   Future<_ActivityList> _fill(bool Function() dropped) async {
     if (dropped()) throw const _Paused();
     final stopped = _resume;
@@ -651,32 +480,23 @@ class ActivityStore extends ChangeNotifier {
       list = resume.list;
       next = resume.cursor;
       pages = resume.pages;
-      _covers = resume.covers;
     } else {
       final page = await _request();
-      if (page.reset || page.totals == null || page.marker == null) {
+      if (page.totals == null || page.marker == null) {
         throw const ActivityFormatException();
       }
       list = _ActivityList(page);
       next = page.next;
       pages = 1;
     }
-    final covers = _covers;
     while (next != null && pages < activityFillPages && !dropped()) {
       final ActivityPage page;
       try {
         page = await _request(before: next);
       } on Object catch (error) {
         if (dropped()) rethrow;
-        final stoppedHere = error is _Paused || error is _Held;
-        if (stoppedHere || isTransientActivityFailure(error)) {
-          _resume = (
-            list: list,
-            cursor: next,
-            pages: pages,
-            at: started,
-            covers: covers,
-          );
+        if (_transient(error)) {
+          _resume = (list: list, cursor: next, pages: pages, at: started);
         } else if (resume != null && _refusedCursor(error)) {
           // The relay no longer takes the cursor: start over now.
           return _fill(dropped);
@@ -690,7 +510,15 @@ class ActivityStore extends ChangeNotifier {
     // Page one predates the interruption. Refresh its marker before the
     // resumed read settles, including removals during the pause.
     if (resume != null && !dropped()) {
-      final delta = await _request(since: list.marker);
+      final ActivityPage delta;
+      try {
+        delta = await _request(since: list.marker);
+      } on Object catch (error) {
+        if (!dropped() && _transient(error)) {
+          _resume = (list: list, cursor: null, pages: pages, at: started);
+        }
+        rethrow;
+      }
       if (delta.reset) return _fill(dropped);
       list.apply(delta);
     }
@@ -706,88 +534,47 @@ class ActivityStore extends ChangeNotifier {
   /// page one), and whether its rows or totals changed.
   Future<({_ActivityList list, ActivityChanges? changes, bool changed})>
   _readOnce(_ActivityList list, bool Function() dropped) async {
-    // A fill stopped part way, or owed after a `reset`, runs before
-    // anything is read `since`.
-    if (list.marker case final marker? when _resume == null && !_fillDue) {
+    // A fill stopped part way resumes before anything is read `since`.
+    if (list.marker case final marker? when _resume == null) {
       final page = await _request(since: marker);
-      // Applied to the list as it is now: a write's echo may have replaced
-      // it while the read was out.
-      if (!page.reset) return _list.after(page);
-      _fillDue = true;
+      if (!page.reset) return list.after(page);
     }
-    final filled = await _fill(dropped);
-    _fillDue = false;
-    return (list: filled, changes: null, changed: true);
+    return (list: await _fill(dropped), changes: null, changed: true);
   }
+
+  /// Exponential backoff with jitter, or the relay's `Retry-After` when
+  /// that is longer.
+  Duration _retryDelay(Object error) =>
+      activityRetryDelay(_failures, _random, error);
+
+  static bool _transient(Object error) => isTransientActivityFailure(error);
 
   void _failed(Object error) {
     final known = _list.rows.isNotEmpty || _list.marker != null;
     _status = known ? ActivityStatus.stale : ActivityStatus.failed;
-    // A refusal sets no wait, even with `Retry-After`, and settles only
-    // what the refused read was to cover. A refresh asked since (a write
-    // that applied while it was out) is still owed: after the relay's own
-    // refusal, once discovery says it still offers `buzz_v1`
-    // ([accessConfirmed]) or the next trigger, so a real 403 isn't asked
-    // again first; after any other (a malformed page), at once. A second
-    // refusal with nothing newer owed stops it.
-    if (!isTransientActivityFailure(error)) {
+    _retryTimer?.cancel();
+    // A refusal sets no wait, even with `Retry-After`: the next start,
+    // foreground, reconnect or join is what reads again, and access that
+    // came back is read at once.
+    if (!_transient(error)) {
       _retryAt = null;
       _failures = 0;
-      if (_covers > _covered) _covered = _covers;
-      if (error is BuzzV1Exception) {
-        _awaitingAccess = true;
-        if (error.status == 404 || error.status == 410) _onRefused?.call();
-      }
       return;
     }
     _failures++;
-    final retryAt = clock.now().add(
-      activityRetryDelay(_failures, _random, error),
-    );
-    _retryAt = retryAt;
-    _relayAsked(error);
-    // A bare 429 names no wait, but holds reads for its backoff all the
-    // same, as it holds writes.
-    if (activityRetryAsked(error)) _readAskedUntil = retryAt;
+    _retryAt = clock.now().add(_retryDelay(error));
+    _armRetry();
   }
 
-  /// Holds reads and writes for the `Retry-After` in [error], if any. A
-  /// backoff of our own, or a 429 without one, holds only its own side.
-  void _relayAsked(Object? error) {
-    final wait = activityRetryAfter(error);
-    if (wait <= Duration.zero) return;
-    final until = clock.now().add(wait);
-    final asked = _askedUntil;
-    if (asked == null || until.isAfter(asked)) _askedUntil = until;
-  }
-
-  Duration _relayWait() => _left(_askedUntil);
-
-  /// How long reads wait: the relay's wait, or a bare 429's backoff on a
-  /// read.
-  Duration _readWait() {
-    final relay = _relayWait();
-    final read = _left(_readAskedUntil);
-    return relay > read ? relay : read;
-  }
-
-  /// How long an owed refresh waits: for the relay, and for our own backoff
-  /// after a failed read, which only a trigger cuts short.
-  Duration _holdFor() {
-    final wait = _readWait();
-    final retry = _left(_retryAt);
-    return wait > retry ? wait : retry;
-  }
-
-  static Duration _left(DateTime? until) {
-    if (until == null) return Duration.zero;
-    final left = until.difference(clock.now());
-    return left.isNegative ? Duration.zero : left;
-  }
-
-  Duration _writeRetryDelay(int failures, Object? error) {
-    _relayAsked(error);
-    return activityRetryDelay(failures, _random, error);
+  /// Reads again once [_retryAt] passes. While paused the wait is kept but
+  /// no timer runs: [unpause] arms it for what is left.
+  void _armRetry() {
+    final retryAt = _retryAt;
+    if (_paused || retryAt == null) return;
+    _retryTimer = Timer(retryAt.difference(clock.now()), () {
+      _retryAt = null;
+      unawaited(sync());
+    });
   }
 
   /// One read, applied unless [clear] or [dispose] came first. Returns
@@ -800,155 +587,101 @@ class ActivityStore extends ChangeNotifier {
       final (:list, :changes, :changed) = await _readOnce(_list, dropped);
       if (dropped()) return false;
       _list = list;
-      if (_covers > _covered) _covered = _covers;
       _failures = 0;
       _retryAt = null;
       _status = ActivityStatus.ready;
-      _listsApplied++;
       if (changed || _markerDue) _persist(changes);
-      // Only the first answer can open the gate; later reads leave a paused
-      // or backed-off queue alone.
-      if (!_answered) {
-        _answered = true;
-        _queue.gateOpened();
-      }
+      _answered = true;
+      onRead?.call();
       return changed || before != _status;
     } on Object catch (error) {
       if (dropped()) return false;
-      // Paused, or held by the relay's wait: the state stays as it was, a
-      // fill not finished still loads, and the refresh is still owed.
-      if (error is _Paused || error is _Held) return false;
+      if (error is _Paused) {
+        // The state stays as it was: a fill not finished still loads.
+        _again = false;
+        return false;
+      }
       debugPrint('buzz_v1 activity read failed: $error');
       _failed(error);
+      if (error case BuzzV1Exception(status: 401 || 403 || 404 || 410)) {
+        onRefused?.call();
+      }
+      _again = false;
       return before != _status;
     }
   }
 
-  /// Reads while a refresh is owed and nothing holds it. Listeners hear only
-  /// of a change: a `since` read that finds nothing new leaves [state] as it
-  /// was.
+  /// Listeners hear only of a change: a `since` read that finds nothing new
+  /// leaves [state] as it was.
   Future<void> _run() async {
     // A sync asked before [clear] reads nothing, as one in flight is dropped.
     final epoch = _epoch;
     await loaded;
-    while (_mayRead && epoch == _epoch) {
+    if (_closed || _paused || epoch != _epoch) return;
+    do {
+      _again = false;
       if (_status == ActivityStatus.empty) {
         _status = ActivityStatus.loading;
         _emit();
       }
       if (await _readAndApply()) _emit();
-    }
+    } while (_again && !_closed && !_paused);
   }
 
-  bool get _mayRead =>
-      _owed &&
-      !_closed &&
-      !_paused &&
-      !_awaitingAccess &&
-      _holdFor() == Duration.zero;
-
-  /// Starts the read loop when a refresh is owed and nothing holds it, or
-  /// wakes it when what holds it is over. Every wake comes here: a trigger,
-  /// an applied write, a wait or backoff ending, a read loop finishing.
-  void _pump() {
-    _wake?.cancel();
-    if (_closed || _paused || _awaitingAccess || !_owed) return;
-    if (_reading != null) return;
-    final hold = _holdFor();
-    if (hold > Duration.zero) {
-      _wake = Timer(hold, _pump);
-      return;
+  /// Reads `since` (or page one with no marker). Concurrent calls share one
+  /// read, plus one more after it when asked meanwhile. Waits out a backoff.
+  Future<void> sync() {
+    final retryAt = _retryAt;
+    final waiting = retryAt != null && clock.now().isBefore(retryAt);
+    if (_closed || _paused || waiting) return Future.value();
+    if (_reading case final reading?) {
+      _again = true;
+      return reading;
     }
+    // Held before the read starts, so a listener that syncs on the first
+    // notification shares this read (and its one follow-up) instead of
+    // running a second alongside it.
     final done = Completer<void>();
     _reading = done.future;
     unawaited(
       _run().whenComplete(() {
         _reading = null;
         done.complete();
-        _pump();
       }),
     );
+    return done.future;
   }
 
-  /// A write applied: the read that follows it brings the relay's rows. It
-  /// waits out any backoff; while paused, the resume's trigger is the read.
-  void _wantRefresh() {
-    _wanted++;
-    _pump();
-  }
-
-  /// A reconnect still releases refused writes when another read already
-  /// covered the reconnect's refresh.
-  void retryWrites() {
-    if (!_closed && !_paused) _queue.trigger();
-  }
-
-  /// Reads `since` (or page one with no marker), as a start, resume,
-  /// reconnect or join asks. Concurrent calls share one read, plus one more
-  /// after it when asked meanwhile. Triggers share any pending retry.
-  Future<void> sync() {
-    _queue.trigger();
-    if (_closed || _paused) return Future.value();
-    _wanted++;
-    _awaitingAccess = false;
-    _pump();
-    return _reading ?? Future.value();
-  }
-
-  /// Discovery after the relay refused a read says it still offers
-  /// `buzz_v1`: a refresh asked while that read was out reads now, unless
-  /// [pump] is false (a resume whose own read follows); one asked since the
-  /// resume, as by a write applied while the check was out, reads now
-  /// either way. The wait is over, so a write applied after it reads its
-  /// own follow-up.
-  void accessConfirmed({bool pump = true}) {
-    if (!_awaitingAccess) return;
-    _awaitingAccess = false;
-    if (pump || _wanted > _wantedAtResume) _pump();
-  }
-
-  /// The app went to the background: no new request starts, and nothing
-  /// wakes the read loop, though a wait or backoff still holds; marks not
-  /// yet sent are held; a fill stopped part way keeps its rows and cursor.
+  /// The app went to the background: no new request starts, and a retry's
+  /// timer stops, though its wait still holds. A fill stopped part way keeps
+  /// its rows and cursor for the next read after [unpause].
   void pause() {
     _paused = true;
-    _wake?.cancel();
+    _retryTimer?.cancel();
   }
 
-  /// Back in the foreground: held marks may go out again. It reads nothing
-  /// itself: every resume ends in a [sync], which reads once for whatever
-  /// is owed, a mark's follow-up included.
+  /// Back in the foreground: the next [sync] reads, once any wait the relay
+  /// asked for has passed; a retry still waiting reads when it does.
   void unpause() {
     if (!_paused) return;
     _paused = false;
-    _wantedAtResume = _wanted;
-    if (_retryAt != null) _wake = Timer(_holdFor(), _pump);
-    // A refusal's pause stays until the next trigger.
-    _queue.gateOpened();
+    final retryAt = _retryAt;
+    if (retryAt != null && !clock.now().isBefore(retryAt)) _retryAt = null;
+    _armRetry();
   }
 
-  /// Access changed: forget the list, saved copy included, and every mark
-  /// not yet answered (they complete as unknown). A read in flight is
-  /// dropped when it lands, and the next read starts from page one. Whether
-  /// the carryover ran is kept, in the flag storage: it is already on the
-  /// relay, and running it again would carry stale unread. Removing the
-  /// community or account, which drops the saved list (see
-  /// [removeOrphanActivityLists]), leaves the flags too.
+  /// Access changed: forget the list, saved copy included. A read in flight
+  /// is dropped when it lands, and the next read starts from page one.
   void clear() {
-    _epoch++;
     _answered = false;
-    _queue.drop();
+    _epoch++;
     _resume = null;
-    _fillDue = false;
     _list = _ActivityList();
-    _echoed.clear();
-    _covered = _wanted;
-    _awaitingAccess = false;
     _status = ActivityStatus.empty;
     _storage.clear();
     _failures = 0;
     _retryAt = null;
-    _wake?.cancel();
+    _retryTimer?.cancel();
     _emit();
   }
 
@@ -956,11 +689,7 @@ class ActivityStore extends ChangeNotifier {
   void dispose() {
     if (_closed) return;
     _closed = true;
-    _wake?.cancel();
-    for (final gate in _gates) {
-      gate.removeListener(_queue.gateOpened);
-    }
-    _queue.close();
+    _retryTimer?.cancel();
     _storage.close();
     super.dispose();
   }

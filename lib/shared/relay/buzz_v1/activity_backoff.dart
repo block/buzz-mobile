@@ -21,12 +21,6 @@ bool isTransientActivityFailure(Object error) => switch (error) {
   _ => true,
 };
 
-/// Whether the relay itself named a wait: a 429 or any `Retry-After`. That
-/// wait is honoured even when something else asks to try again sooner.
-bool activityRetryAsked(Object error) =>
-    error is BuzzV1Exception &&
-    (error.status == 429 || (error.retryAfter ?? Duration.zero).inSeconds > 0);
-
 /// The `Retry-After` in [error], clamped to an hour, or zero without one.
 Duration activityRetryAfter(Object? error) => error is BuzzV1Exception
     ? Duration(
