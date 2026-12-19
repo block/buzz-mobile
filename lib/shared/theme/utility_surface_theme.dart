@@ -44,6 +44,15 @@ ThemeData _surfaceTheme(
 
   return theme.copyWith(
     colorScheme: colors.copyWith(
+      // A divider drawn directly on the dark page must remain visible.
+      outlineVariant:
+          theme.brightness == Brightness.dark &&
+              colors.outlineVariant == pageSurface
+          ? Color.alphaBlend(
+              colors.onSurface.withValues(alpha: .12),
+              pageSurface,
+            )
+          : colors.outlineVariant,
       surface: pageSurface,
       surfaceContainerHighest: containerSurface,
     ),

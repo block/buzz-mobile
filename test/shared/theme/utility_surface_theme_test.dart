@@ -25,6 +25,10 @@ void main() {
         scheme.surfaceContainerHigh,
       );
       expect(page.cardTheme.color, scheme.surfaceContainerHigh);
+      expect(page.colorScheme.outlineVariant, isNot(page.colorScheme.surface));
+      if (scheme.outlineVariant != scheme.surfaceContainer) {
+        expect(page.colorScheme.outlineVariant, scheme.outlineVariant);
+      }
       expect(utilitySurfaceThemeData(page), same(page));
       final sheet = utilitySheetThemeData(page);
       expect(sheet.colorScheme, page.colorScheme);
