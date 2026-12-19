@@ -18,6 +18,7 @@ import 'dm_resurface.dart';
 import '../../shared/activity/feed_item.dart';
 import 'inbox_item.dart';
 
+part 'activity_feed_merge.dart';
 part 'activity_reader_mentions.dart';
 
 typedef DmResurfaceAction = Future<String> Function(List<String> pubkeys);
@@ -63,6 +64,11 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
   /// ([_keepFailed]): the raw relay cursor of its last page that loaded, or
   /// null when even its first page failed.
   final _failedCategories = Expando<Map<String, _Cursor?>>();
+
+  /// For each feed this notifier read, which of its mention rows each of the
+  /// mention category's two sources gave: the `#p` read and the relay's
+  /// mentions filter ([_readerSource]). Each owns its own window.
+  final _mentionSources = Expando<({Set<String> direct, Set<String> reader})>();
 
   void Function()? _unsubscribeAddressed;
   void Function()? _unsubscribeReaderMentions;
@@ -654,22 +660,22 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
       ),
       'needs_action',
     );
-    add(
-      events.where(
-        (event) =>
-            mentionKinds.contains(event.kind) &&
+    final directMentions = [
+      for (final event in events)
+        if (mentionKinds.contains(event.kind) &&
             isAddressedToMe(event) &&
-            isFromOther(event),
-      ),
-      'mention',
-    );
-    add(
-      [
+            isFromOther(event))
+          event,
+    ];
+    add(directMentions, 'mention');
+    final readerMentions = [
+      for (final event in [
         ...readerRead.events,
         ..._liveReaderMentions.values.where((event) => !dropped(event)),
-      ].where(isFromOther),
-      'mention',
-    );
+      ])
+        if (isFromOther(event)) event,
+    ];
+    add(readerMentions, 'mention');
     add(
       events.where(
         (event) =>
@@ -710,16 +716,16 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
       complete:
           fetched.failed.isEmpty && refill.failed.isEmpty && !readerRead.failed,
     );
-    // Two sources of one category can fail; it keeps what either would.
-    final failed = <String, _Cursor?>{};
-    if (readerRead.failed) _noteFailed(failed, 'mention', null);
-    for (final index in fetched.failed) {
-      _noteFailed(failed, sourceCategories[index], null);
-    }
-    for (final MapEntry(key: index, value: cursor) in refill.failed.entries) {
-      _noteFailed(failed, sourceCategories[index], cursor);
-    }
-    _failedCategories[response] = failed;
+    _failedCategories[response] = {
+      if (readerRead.failed) _readerSource: readerRead.cursor,
+      for (final index in fetched.failed) sourceCategories[index]: null,
+      for (final MapEntry(key: index, value: cursor) in refill.failed.entries)
+        sourceCategories[index]: cursor,
+    };
+    _mentionSources[response] = (
+      direct: {for (final event in directMentions) event.id},
+      reader: {for (final event in readerMentions) event.id},
+    );
     _requestUnknownSenders(
       response,
       ref.read(quietAgentMessagesProvider),
@@ -734,49 +740,6 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
     final channelTypes = _channelTypes(ref.read(channelsProvider));
     return (event) =>
         classifier.isQuiet(event, channelType: channelTypes[event.channelId]);
-  }
-
-  /// [next], with [shown]'s rows for each source that failed to load in
-  /// [next]: one that loaded is replaced, even when it is empty now. A failed
-  /// source keeps every row [next] loaded for it first, then [shown]'s rows
-  /// past what its own query read: older than its last page that loaded, so a
-  /// row gone from that part isn't brought back, or any row when even its
-  /// first page failed. Rows other queries loaded into the same category
-  /// (a DM that mentions the reader) say nothing about where that query
-  /// stopped. It keeps no more rows than the larger of its two reads showed,
-  /// so failing again and again never grows it. The result reports the read
-  /// incomplete.
-  HomeFeedResponse _keepFailed(HomeFeedResponse shown, HomeFeedResponse next) {
-    final failed = _failedCategories[next];
-    if (next.complete || failed == null) return next;
-    final loadedIds = {for (final item in next.all) item.id};
-    List<FeedItem> rows(HomeFeedResponse feed, String category) => [
-      for (final item in feed.all)
-        if (item.category == category) item,
-    ]..sort(_feedOrder);
-    List<FeedItem> of(String category) {
-      final loaded = rows(next, category);
-      if (!failed.containsKey(category)) return loaded;
-      final read = failed[category];
-      final before = rows(shown, category);
-      return [
-        ...loaded,
-        for (final item in before)
-          if (!loadedIds.contains(item.id) &&
-              (read == null || read.precedes(item)))
-            item,
-      ].take(max(before.length, loaded.length)).toList()..sort(_feedOrder);
-    }
-
-    final kept = HomeFeedResponse(
-      mentions: of('mention'),
-      needsAction: of('needs_action'),
-      activity: of('activity'),
-      agentActivity: of('agent_activity'),
-      complete: false,
-    );
-    _failedCategories[kept] = failed;
-    return kept;
   }
 
   /// Newest first, ties by ascending id, as the relay pages.

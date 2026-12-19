@@ -6,6 +6,10 @@ part of 'activity_provider.dart';
 /// where it takes them (see [ReaderGroupMentionsFilter.filter]).
 const _readerMentionKinds = [9, 40002, 1, 45001, 45003];
 
+/// The key of the relay's mentions filter among a feed's failed sources: the
+/// mention category's second source, which owns its own window.
+const _readerSource = 'mention:reader';
+
 /// How far back Activity reads the mentions of the reader's groups. The relay
 /// resolves `g` at read time over the window it is given, so the read always
 /// carries one: thirty days, Activity's page of recent mentions.
@@ -34,7 +38,10 @@ extension _ActivityReaderMentions on ActivityNotifier {
   /// everything it returns is a mention, whatever its tags say. Keeps what it
   /// returns, less [dropped], in [readerMentionsProvider]. Reads nothing
   /// where the relay advertises no such filter.
-  Future<({List<NostrEvent> events, bool failed})> _readReaderMentions(
+  /// [cursor] is how far a read whose first page loaded got before a page
+  /// past quiet posts failed; null when the first page failed.
+  Future<({List<NostrEvent> events, bool failed, _Cursor? cursor})>
+  _readReaderMentions(
     RelaySessionNotifier session,
     String myPk,
     int generation,
@@ -50,7 +57,7 @@ extension _ActivityReaderMentions on ActivityNotifier {
           now.subtract(_readerMentionsLookBack).millisecondsSinceEpoch ~/ 1000,
     );
     if (filter == null || filter.kinds.isEmpty) {
-      return (events: const <NostrEvent>[], failed: false);
+      return (events: const <NostrEvent>[], failed: false, cursor: null);
     }
     final read = await _queryWithWebSocketFallback(session, [
       filter,
@@ -70,6 +77,7 @@ extension _ActivityReaderMentions on ActivityNotifier {
     return (
       events: events,
       failed: read.failed.isNotEmpty || refill.failed.isNotEmpty,
+      cursor: read.failed.isEmpty ? refill.failed.values.firstOrNull : null,
     );
   }
 
@@ -293,28 +301,5 @@ extension _ActivityReaderMentions on ActivityNotifier {
     _pendingReaderMentions.clear();
     _readerMentionsCheck?.cancel();
     _readerMentionsCheck = null;
-  }
-}
-
-/// Notes that a source of [category] failed, having read up to [cursor]
-/// (null: its first page failed). Where another source of the category
-/// failed too, the category keeps more: none read past null, and otherwise
-/// the cursor that reached less far.
-void _noteFailed(
-  Map<String, _Cursor?> failed,
-  String category,
-  _Cursor? cursor,
-) {
-  if (!failed.containsKey(category)) {
-    failed[category] = cursor;
-    return;
-  }
-  final kept = failed[category];
-  if (kept == null || cursor == null) {
-    failed[category] = null;
-  } else if (cursor.createdAt > kept.createdAt ||
-      (cursor.createdAt == kept.createdAt &&
-          cursor.id.compareTo(kept.id) < 0)) {
-    failed[category] = cursor;
   }
 }
