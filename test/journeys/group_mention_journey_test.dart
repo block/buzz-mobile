@@ -2122,6 +2122,24 @@ void main() {
       // No group is ever named, by `#g` or `#h`, nor its roster read.
       expect(filters.where((f) => f['#g'] != null), isEmpty);
       expect(filters.where((f) => _namesInH(f, {_eng})), isEmpty);
+
+      // Joining again counts only what the relay receives from then on: the
+      // mention sent while the phone was out stays out, after a fresh read
+      // too. The relay decides this; the phone adds nothing back on a join.
+      app.relay.readerGroups.add(_eng);
+      await ProviderScope.containerOf(
+        tester.element(find.byType(App)),
+        listen: false,
+      ).read(activityProvider.notifier).refresh();
+      await app.settle();
+      expect([
+        for (final row in ProviderScope.containerOf(
+          tester.element(find.byType(App)),
+          listen: false,
+        ).read(inboxItemsProvider))
+          for (final item in row.groupItems)
+            if (item.category == 'mention') item.content,
+      ], isNot(contains('@eng after leaving')));
       await app.quit();
     });
   }

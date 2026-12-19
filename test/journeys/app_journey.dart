@@ -110,7 +110,7 @@ class AppJourney {
     _semantics = null;
     final next = FakeRelay(keys: relay.keys)
       ..seed(relay.stored)
-      ..readerGroups.addAll(relay.readerGroups);
+      ..inheritReaderGroups(relay);
     relay = next;
   }
 

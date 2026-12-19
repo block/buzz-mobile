@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:collection';
 import 'dart:convert';
 import 'dart:math';
 
@@ -68,9 +69,27 @@ class FakeRelay {
   /// The groups the app user is in now, as the relay's membership cache holds
   /// them. The mentions-of-me filter (`#p` exactly the user, `#t` with both
   /// [readerMentionsMarkers]) returns the events that `p`-tag the user and
-  /// those that `g`-tag one of these, stored and live. Leaving a group stops
-  /// its mentions from the next read or delivery.
-  final readerGroups = <String>{};
+  /// those that `g`-tag one of these, stored and live, but only those the
+  /// relay received while the user was in the group: joining starts the
+  /// count, and leaving and joining again starts it afresh. Leaving stops its
+  /// mentions from the next read or delivery.
+  late final readerGroups = _ReaderGroups(() => _receipts);
+
+  /// The order the relay received each event in, for [readerGroups].
+  final _receivedAt = <String, int>{};
+  var _receipts = 0;
+
+  void _noteReceipt(NostrEvent event) =>
+      _receivedAt.putIfAbsent(event.id, () => ++_receipts);
+
+  /// Carries [other]'s receipts and group joins over, as the same relay seen
+  /// again after the app restarts.
+  void inheritReaderGroups(FakeRelay other) {
+    _receivedAt.addAll(other._receivedAt);
+    _receipts = max(_receipts, other._receipts);
+    readerGroups._joinedAt.addAll(other.readerGroups._joinedAt);
+  }
+
   final _rejections = <({bool Function(NostrEvent) match, String message})>[];
   final _requests = <bool Function(NostrEvent)>[];
   final _refusals =
@@ -171,10 +190,14 @@ class FakeRelay {
     String body = 'unavailable',
   }) => _queryFailures.add((match: match, body: body));
 
-  void seed(Iterable<NostrEvent> events) => stored.addAll(events);
+  void seed(Iterable<NostrEvent> events) {
+    events.forEach(_noteReceipt);
+    stored.addAll(events);
+  }
 
   /// Another client published [event]: store it and fan it out.
   void deliver(NostrEvent event) {
+    _noteReceipt(event);
     stored.add(event);
     _fanOut(event);
   }
@@ -488,7 +511,11 @@ class FakeRelay {
         (tag) =>
             tag.length > 1 &&
             ((tag[0] == 'p' && tag[1] == pubkey) ||
-                (tag[0] == 'g' && readerGroups.contains(tag[1]))),
+                (tag[0] == 'g' &&
+                    readerGroups.receivedWhileIn(
+                      tag[1],
+                      _receivedAt[event.id],
+                    ))),
       );
     }
     for (final MapEntry(:key, :value) in filter.entries) {
@@ -909,4 +936,46 @@ class _SignedInAuth extends AuthNotifier {
   @override
   Future<AuthState> build() async =>
       const AuthState(status: AuthStatus.authenticated);
+}
+
+/// The groups the app user is in, each with when it joined (in the relay's
+/// receipt order), for [FakeRelay.readerGroups].
+class _ReaderGroups extends SetBase<String> {
+  _ReaderGroups(this._now);
+  final int Function() _now;
+  final _joinedAt = <String, int>{};
+
+  /// Whether the user is in [group] and the relay received an event at
+  /// [receivedAt] since the user joined it. An event the relay was handed
+  /// without [FakeRelay.seed] or [FakeRelay.deliver] counts as received now.
+  bool receivedWhileIn(String group, int? receivedAt) {
+    final joined = _joinedAt[group];
+    return joined != null && (receivedAt == null || receivedAt > joined);
+  }
+
+  @override
+  bool add(String value) {
+    if (_joinedAt.containsKey(value)) return false;
+    _joinedAt[value] = _now();
+    return true;
+  }
+
+  @override
+  bool contains(Object? element) => _joinedAt.containsKey(element);
+
+  @override
+  Iterator<String> get iterator => _joinedAt.keys.iterator;
+
+  @override
+  int get length => _joinedAt.length;
+
+  @override
+  String? lookup(Object? element) =>
+      _joinedAt.containsKey(element) ? element as String : null;
+
+  @override
+  bool remove(Object? value) => _joinedAt.remove(value) != null;
+
+  @override
+  Set<String> toSet() => _joinedAt.keys.toSet();
 }
