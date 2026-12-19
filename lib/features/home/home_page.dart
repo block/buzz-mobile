@@ -272,6 +272,7 @@ class HomePage extends HookConsumerWidget {
     // nothing in the chat relays out while the keyboard moves.
     final conversationClearance = barTop + Grid.sm;
     final homeCommunityAvatar = useMemoized(GlobalKey.new);
+    final feedKeys = useMemoized(_FeedHeaderKeys.new);
     final messagesLayout = useRef<(double, double, EdgeInsets)?>(null);
     // Read by the memoized Messages page, which a tab switch doesn't rebuild.
     final homeShown = useRef(homeSelected)..value = homeSelected;
@@ -623,11 +624,14 @@ class HomePage extends HookConsumerWidget {
           : null,
       // Every other layout has New in its tab bar or rail.
       creationActions: tabless ? creationActions : const [],
-      headerActions: [
-        if (!tabless) inboxOptions(visible, expandHome ? null : conversations),
-        if (showProfile) ...[const SizedBox(width: Grid.xxs), profileButton()],
-        if (!searchTab) searchButton(),
-      ],
+      headerActions: feedKeys.actions(
+        inboxOptions: tabless
+            ? null
+            : () => inboxOptions(visible, expandHome ? null : conversations),
+        profile: showProfile ? profileButton : null,
+        search: searchTab ? null : searchButton,
+      ),
+      headerBarKey: ios ? feedKeys.bar : null,
       mayOpenMenu: mayCover,
       tabReselection: reselections[MobileTab.home],
       communityName: communityName,
@@ -1007,13 +1011,8 @@ class HomePage extends HookConsumerWidget {
                         detailCovered && activePane.selectedId != null && !wide
                         ? const SizedBox.shrink()
                         : _HiddenUnderKeyboard(
-                            child: _NativeControlsGate(
-                              builder: (_, nativeControlsVisible) =>
-                                  (defaultTargetPlatform !=
-                                          TargetPlatform.iOS ||
-                                      nativeControlsVisible)
-                                  ? tabBarWithNew()
-                                  : const SizedBox.shrink(),
+                            child: _NativeControlsOffstage(
+                              builder: (_) => tabBarWithNew(),
                             ),
                           ),
                   ),

@@ -1,5 +1,20 @@
 part of '../frosted_app_bar.dart';
 
+/// The key a header control keeps in the native bar and in its Flutter
+/// stand-in, one per [slot] of the mounted header [value].
+class _SlotKey extends GlobalObjectKey {
+  const _SlotKey(this.slot, super.value);
+
+  final String slot;
+
+  @override
+  bool operator ==(Object other) =>
+      other is _SlotKey && other.slot == slot && identical(other.value, value);
+
+  @override
+  int get hashCode => Object.hash(slot, identityHashCode(value));
+}
+
 enum _NavigationSlot { leading, title, actions, collapsingTitle }
 
 class _CenteredNavigationLayout extends StatelessWidget {

@@ -221,6 +221,55 @@ class RunnerTests: XCTestCase {
   }
 
   @MainActor
+  func testKeptAliveButtonsFollowTheirContainerHeight() throws {
+    func button(in view: UIView) throws -> NavigationGlassButton {
+      try XCTUnwrap(descendants(of: view).compactMap { $0 as? NavigationGlassButton }.first)
+    }
+    let factory = NavigationGlassButtonFactory(messenger: NavigationTestMessenger())
+    // A kept-alive menu row is created at one size and later laid out at another.
+    let row = factory.create(
+      withFrame: CGRect(x: 0, y: 0, width: 300, height: 44), viewIdentifier: 999987,
+      arguments: ["label": "", "plain": true, "fillWidth": true, "controlSize": 44,
+                  "hitTargetWidth": 300, "hitTargetHeight": 44, "buttonCenterX": 150]
+    ).view()
+    row.frame = CGRect(x: 0, y: 0, width: 320, height: 80)
+    row.setNeedsLayout()
+    row.layoutIfNeeded()
+    XCTAssertEqual(try button(in: row).frame, CGRect(x: 0, y: 0, width: 320, height: 80))
+
+    // A filter chip 8 pt shorter than its target keeps that inset when a
+    // larger text size grows it, so its whole target stays tappable.
+    let chip = factory.create(
+      withFrame: CGRect(x: 0, y: 0, width: 90, height: 48), viewIdentifier: 999985,
+      arguments: ["icon": "more", "label": "Unreads", "enabled": true, "fillWidth": true,
+                  "controlSize": 40, "controlWidth": 40, "hitTargetWidth": 90,
+                  "hitTargetHeight": 48, "buttonCenterX": 45]
+    ).view()
+    chip.frame = CGRect(x: 0, y: 0, width: 90, height: 64)
+    chip.setNeedsLayout()
+    chip.layoutIfNeeded()
+    let capsule = try button(in: chip)
+    XCTAssertEqual(capsule.frame, CGRect(x: 0, y: 4, width: 90, height: 56))
+    for y in [1.0, 63.0] {
+      XCTAssertTrue(
+        capsule.point(inside: chip.convert(CGPoint(x: 45, y: y), to: capsule), with: nil),
+        "tap at y=\(y)"
+      )
+    }
+
+    // A control shorter than its hit target keeps its own height.
+    let icon = factory.create(
+      withFrame: CGRect(x: 0, y: 0, width: 48, height: 48), viewIdentifier: 999986,
+      arguments: ["icon": "more", "plain": true, "controlSize": 40, "controlWidth": 40,
+                  "hitTargetWidth": 48, "hitTargetHeight": 48, "buttonCenterX": 24]
+    ).view()
+    icon.frame = CGRect(x: 0, y: 0, width: 48, height: 64)
+    icon.setNeedsLayout()
+    icon.layoutIfNeeded()
+    XCTAssertEqual(try button(in: icon).frame.height, 40)
+  }
+
+  @MainActor
   func testStaticPaneTitleKeepsLargeTypeAndWrapsWithinPane() throws {
     let messenger = NavigationTestMessenger()
     let parent = UIViewController()

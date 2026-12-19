@@ -3,6 +3,7 @@ import 'dart:ui';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter_hooks/flutter_hooks.dart';
 
 import '../theme/theme.dart';
 import 'ios_navigation_bar.dart';
@@ -13,7 +14,7 @@ import 'duo_toolbar.dart';
 /// iOS uses the same native soft edge as [IosNavigationBar]. Other platforms
 /// use Home's translucent Flutter blur. The child remains interactive and
 /// supplies its own safe-area padding.
-class NavigationBackdrop extends StatelessWidget {
+class NavigationBackdrop extends HookWidget {
   const NavigationBackdrop({
     super.key,
     required this.child,
@@ -22,6 +23,7 @@ class NavigationBackdrop extends StatelessWidget {
     this.suppressNativeView = false,
     this.fade = false,
     this.fadeFrom,
+    this.nativeBarKey,
   });
 
   /// Lets content scroll under the whole header with no surface: the page
@@ -45,29 +47,58 @@ class NavigationBackdrop extends StatelessWidget {
   /// Flutter backdrop transitions cannot composite over a native platform view.
   final bool suppressNativeView;
 
+  /// Keeps the native edge when its header moves, such as when a page that
+  /// keys its state by community rebuilds for another one.
+  final GlobalKey? nativeBarKey;
+
   @override
   Widget build(BuildContext context) {
-    if (defaultTargetPlatform == TargetPlatform.iOS && !suppressNativeView) {
-      return Stack(
-        children: [
+    // Whether the native edge has been created. It's created once the edge
+    // first shows, so a backdrop that's always suppressed has none.
+    final nativeCreated = useRef(false);
+    if (defaultTargetPlatform != TargetPlatform.iOS) {
+      return _flutterBackdrop(context, child);
+    }
+    final suppressed = suppressNativeView;
+    if (!suppressed) nativeCreated.value = true;
+    // While suppressed, the native edge goes offstage rather than away, and
+    // the child keeps its place: re-creating native views as the cover
+    // lifts can empty iOS's accessibility tree.
+    return Stack(
+      children: [
+        if (nativeCreated.value)
           Positioned.fill(
-            child: IgnorePointer(
-              child: ExcludeSemantics(
-                child: IosNavigationBar(
-                  title: '',
-                  centerTitleInPane:
-                      DuoToolbarScope.maybeOf(context)?.strip != null,
-                  backdropOnly: true,
-                  prefersSoftTopEdge: prefersSoftTopEdge,
-                  alwaysFrosted: !prefersSoftTopEdge,
+            key: const ValueKey('native-edge'),
+            child: Offstage(
+              offstage: suppressed,
+              child: IgnorePointer(
+                child: ExcludeSemantics(
+                  child: IosNavigationBar(
+                    key: nativeBarKey,
+                    title: '',
+                    centerTitleInPane:
+                        DuoToolbarScope.maybeOf(context)?.strip != null,
+                    backdropOnly: true,
+                    prefersSoftTopEdge: prefersSoftTopEdge,
+                    alwaysFrosted: !prefersSoftTopEdge,
+                  ),
                 ),
               ),
             ),
           ),
-          child,
-        ],
-      );
-    }
+        if (suppressed)
+          Positioned.fill(
+            key: const ValueKey('flutter-edge'),
+            child: IgnorePointer(
+              child: _flutterBackdrop(context, const SizedBox.expand()),
+            ),
+          ),
+        KeyedSubtree(key: const ValueKey('content'), child: child),
+      ],
+    );
+  }
+
+  Widget _flutterBackdrop(BuildContext context, Widget child) {
     if (fade) {
       if (!active) return child;
       // Top-level pages sit on the surface color. A nearer Scaffold can be

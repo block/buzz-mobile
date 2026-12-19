@@ -297,6 +297,9 @@ class FrostedAppBar extends StatelessWidget {
   /// Reports when native header images and layout are ready to reveal.
   final ValueChanged<bool>? onNativeReadyChanged;
 
+  /// Keeps the native bar's view when a re-keyed page rebuilds this header.
+  final GlobalKey? nativeBarKey;
+
   /// Uses a composable Flutter header while a backdrop covers the native view.
   final ValueListenable<bool>? nativeViewSuppressed;
 
@@ -328,6 +331,7 @@ class FrostedAppBar extends StatelessWidget {
     this.nativeLeading,
     this.nativeActions,
     this.onNativeReadyChanged,
+    this.nativeBarKey,
     this.nativeViewSuppressed,
     this.railOnly = false,
     this.leading,
@@ -356,7 +360,24 @@ class FrostedAppBar extends StatelessWidget {
         (suppression != null || ephemeralLabel != null)) {
       return ListenableBuilder(
         listenable: Listenable.merge([suppression, ephemeralLabel]),
-        builder: (context, _) => _build(context, suppression?.value ?? false),
+        builder: (context, _) {
+          final suppressed = suppression?.value ?? false;
+          if (suppression == null || !useNativeNavigation || railOnly) {
+            return _build(context, suppressed);
+          }
+          // The native bar stays alive offstage under the Flutter stand-in,
+          // which borrows its controls: re-creating their views when the
+          // cover lifts can empty iOS's accessibility tree. This builder's
+          // element, one per mounted header, keys the borrowed controls.
+          return _build(
+            context,
+            false,
+            slotOwner: context,
+            standIn: suppressed
+                ? _build(context, true, slotOwner: context)
+                : null,
+          );
+        },
       );
     }
     return _build(context, false);
@@ -429,7 +450,24 @@ class FrostedAppBar extends StatelessWidget {
     );
   }
 
-  Widget _build(BuildContext context, bool nativeSuppressed) {
+  /// Keys [child] so it moves between the native bar and its Flutter
+  /// stand-in, keeping its native views, rather than being rebuilt.
+  ///
+  /// [owner] identifies one mounted header, so headers sharing a suppression
+  /// notifier never share keys. Without an owner (no stand-in to move into,
+  /// as on Android) [child] stays unkeyed.
+  Widget _slot(Object? owner, String slot, Widget child) {
+    if (owner == null) return child;
+    return KeyedSubtree(key: _SlotKey(slot, owner), child: child);
+  }
+
+  Widget _build(
+    BuildContext context,
+    bool nativeSuppressed, {
+    Widget? standIn,
+    Object? slotOwner,
+  }) {
+    final controlsInStandIn = standIn != null;
     final horizontalInset =
         this.horizontalInset ??
         (Theme.of(context).platform == TargetPlatform.android
@@ -440,7 +478,7 @@ class FrostedAppBar extends StatelessWidget {
         defaultTargetPlatform == TargetPlatform.iOS &&
         !nativeSuppressed) {
       if (ConversationPaneScope.isReplacedBaseRouteOf(context)) {
-        return const SizedBox.shrink();
+        return standIn ?? const SizedBox.shrink();
       }
       final toolbarScope = DuoToolbarScope.maybeOf(context);
       final strip = toolbarScope == null
@@ -531,7 +569,7 @@ class FrostedAppBar extends StatelessWidget {
           (nativePaneSoftEdge && strip != null);
       final nativeBar = IosNavigationBar(
         externalExpandedTitle: centerExpandedTitle,
-        key: ConversationPaneScope.nativeHeaderKeyOf(context),
+        key: nativeBarKey ?? ConversationPaneScope.nativeHeaderKeyOf(context),
         centerTitleInPane:
             (portraitTitleRow != null || strip != null) && !nativeLargeTitle,
         titleInsets: portraitTitleRow != null
@@ -632,7 +670,7 @@ class FrostedAppBar extends StatelessWidget {
           height: barHeight + bottomLift + bottomHeight,
           child: DuoToolbarPortal(
             strip: strip,
-            active: toolbarActive,
+            active: toolbarActive && !controlsInStandIn,
             actions: stripActions,
             child: Stack(
               clipBehavior: Clip.none,
@@ -652,6 +690,7 @@ class FrostedAppBar extends StatelessWidget {
                   child:
                       seeThrough &&
                           scrollOffset > 0 &&
+                          !controlsInStandIn &&
                           !(softTopEdge &&
                               IosNavigationMetrics.of(context).systemScrollEdge)
                       ? IgnorePointer(
@@ -672,9 +711,12 @@ class FrostedAppBar extends StatelessWidget {
                   left: insetNativeBar ? railInsets.left : 0,
                   right: insetNativeBar ? railInsets.right : 0,
                   height: barHeight,
-                  child: nativeBar,
+                  child: Offstage(
+                    offstage: controlsInStandIn,
+                    child: nativeBar,
+                  ),
                 ),
-                if (centerExpandedTitle && extra > 0)
+                if (centerExpandedTitle && extra > 0 && !controlsInStandIn)
                   Positioned(
                     left: Grid.xs + (splitMessages ? railInsets.left : 0),
                     right: Grid.xs + (splitMessages ? railInsets.right : 0),
@@ -711,14 +753,16 @@ class FrostedAppBar extends StatelessWidget {
                       ),
                     ),
                   ),
-                if (nativeLargeTitleWithActions && leading != null)
+                if (nativeLargeTitleWithActions &&
+                    leading != null &&
+                    !controlsInStandIn)
                   PositionedDirectional(
                     top: actionsTop,
                     start: horizontalInset + railInsets.left,
                     height: 44,
-                    child: leading!,
+                    child: _slot(slotOwner, 'leading', leading!),
                   ),
-                if (nativeLargeTitleWithActions)
+                if (nativeLargeTitleWithActions && !controlsInStandIn)
                   PositionedDirectional(
                     top: actionsTop,
                     end:
@@ -731,12 +775,16 @@ class FrostedAppBar extends StatelessWidget {
                                     portraitHeader.right,
                               )),
                     height: 44,
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: joinNavigationButtons(actions),
+                    child: _slot(
+                      slotOwner,
+                      'actions',
+                      Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: joinNavigationButtons(actions),
+                      ),
                     ),
                   ),
-                if (bottom != null)
+                if (bottom != null && !controlsInStandIn)
                   AnimatedPositioned(
                     duration: layoutDuration,
                     curve: Curves.easeInOutCubic,
@@ -747,17 +795,18 @@ class FrostedAppBar extends StatelessWidget {
                     child: Padding(
                       padding: railInsets,
                       child: bottom is SizedBox
-                          ? bottom!
+                          ? _slot(slotOwner, 'bottom', bottom!)
                           : ColoredBox(
                               // See-through, it still catches taps beside the
                               // chips, as Android's bar does.
                               color: seeThrough
                                   ? Colors.transparent
                                   : context.colors.surface,
-                              child: bottom!,
+                              child: _slot(slotOwner, 'bottom', bottom!),
                             ),
                     ),
                   ),
+                ?standIn,
               ],
             ),
           ),
@@ -780,6 +829,7 @@ class FrostedAppBar extends StatelessWidget {
       return _buildFlutter(
         context,
         nativeSuppressed: nativeSuppressed,
+        slotOwner: slotOwner,
         horizontalInset: horizontalInset,
         railInsets: railInsets,
       );
@@ -789,6 +839,7 @@ class FrostedAppBar extends StatelessWidget {
       builder: (context, scrollOffset, _) => _buildFlutter(
         context,
         nativeSuppressed: nativeSuppressed,
+        slotOwner: slotOwner,
         horizontalInset: horizontalInset,
         railInsets: railInsets,
         scrollOffset: scrollOffset,
@@ -799,6 +850,7 @@ class FrostedAppBar extends StatelessWidget {
   Widget _buildFlutter(
     BuildContext context, {
     required bool nativeSuppressed,
+    required Object? slotOwner,
     required double horizontalInset,
     required EdgeInsets railInsets,
     double scrollOffset = 0,
@@ -860,7 +912,7 @@ class FrostedAppBar extends StatelessWidget {
     final effectiveIconColor = iconColor ?? context.colors.primary;
 
     final effectiveLeading =
-        leading ??
+        (leading == null ? null : _slot(slotOwner, 'leading', leading!)) ??
         (automaticallyImplyLeading && canPop
             ? usesAutomaticIosGlassBackButton
                   ? IosGlassNavigationButton(
@@ -951,9 +1003,13 @@ class FrostedAppBar extends StatelessWidget {
                   ),
             actions: actions.isEmpty
                 ? null
-                : Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: joinNavigationButtons(actions),
+                : _slot(
+                    slotOwner,
+                    'actions',
+                    Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: joinNavigationButtons(actions),
+                    ),
                   ),
             centered: centerTitle,
             // Text is sized to its content, so filling its room means it's
@@ -979,7 +1035,7 @@ class FrostedAppBar extends StatelessWidget {
                     left: 0,
                     right: 0,
                     height: bottomHeight,
-                    child: bottom!,
+                    child: _slot(slotOwner, 'bottom', bottom!),
                   ),
               ],
             ),
@@ -1040,6 +1096,8 @@ class FrostedAppBar extends StatelessWidget {
       prefersSoftTopEdge: prefersSoftTopEdge,
       fadeFrom: topPadding + bottomTop,
       suppressNativeView: nativeSuppressed,
+      // Without a native bar, the edge's view is the one to keep.
+      nativeBarKey: useNativeNavigation ? null : nativeBarKey,
       child: background,
     );
 

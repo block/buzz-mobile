@@ -1,5 +1,55 @@
 part of '../home_page.dart';
 
+/// Home-owned keys for the feed header's native views. The feed is keyed by
+/// community, so it starts over when its community loads after Home shows;
+/// its header keeps these keys instead, because re-creating its native views
+/// can empty iOS's accessibility tree. A switch between communities still
+/// re-creates them: Home tears the feed down for a frame first.
+class _FeedHeaderKeys {
+  final bar = GlobalKey();
+  final _inboxOptions = GlobalKey();
+  final _profile = GlobalKey();
+  final _search = GlobalKey();
+  final _group = GlobalKey();
+
+  /// The header's actions, joined into pills first so each pill keeps one
+  /// key and stays one native view.
+  List<Widget> actions({
+    required Widget Function()? inboxOptions,
+    required Widget Function()? profile,
+    required Widget Function()? search,
+  }) {
+    final keys = Map<Widget, GlobalKey>.identity();
+    Widget keyed(GlobalKey key, Widget control) {
+      keys[control] = key;
+      return control;
+    }
+
+    final controls = [
+      if (inboxOptions != null) keyed(_inboxOptions, inboxOptions()),
+      if (profile != null) ...[
+        const SizedBox(width: Grid.xxs),
+        keyed(_profile, profile()),
+      ],
+      if (search != null) keyed(_search, search()),
+    ];
+    // Three controls make at most one pill.
+    return [
+      for (final action in joinNavigationButtons(controls))
+        switch (action) {
+          NavigationButtonGroup(:final items) => NavigationButtonGroup(
+            key: _group,
+            items: items,
+          ),
+          _ => switch (keys[action]) {
+            final key? => KeyedSubtree(key: key, child: action),
+            null => action,
+          },
+        },
+    ];
+  }
+}
+
 extension _HomeControls on HomePage {
   /// Settings rises from the bottom like Search, on an opaque page that keeps
   /// the platform's Back gestures.
@@ -276,7 +326,6 @@ Widget _homeRail(
       if (strip == null ||
           defaultTargetPlatform != TargetPlatform.iOS ||
           !showWorkspaceNavigation ||
-          !visible ||
           progress != 0) {
         return const SizedBox.shrink();
       }
@@ -285,50 +334,55 @@ Widget _homeRail(
         strip,
         IosNavigationMetrics.of(context),
       );
-      return Transform.translate(
-        offset: Offset(anchor.dx - strip.rect.center.dx, 0),
-        child: Padding(
-          padding: EdgeInsets.only(
-            top: anchor.dy - strip.rect.top,
-            // The workspace gives the rail the home indicator's inset too.
-            bottom: MediaQuery.paddingOf(railContext).bottom + Grid.xs,
-          ),
-          // A short window scrolls the rail rather than clipping its tabs.
-          child: CustomScrollView(
-            primary: false,
-            physics: const ClampingScrollPhysics(),
-            slivers: [
-              SliverFillRemaining(
-                hasScrollBody: false,
-                child: Column(
-                  children: [
-                    KeyedSubtree(
-                      key: const ValueKey('home-rail-profile'),
-                      child: profileButton(),
-                    ),
-                    ExtensionDestinationStrip(
-                      destinations: railDestinations,
-                      axis: Axis.vertical,
-                      size: buzzNavigationActionSize,
-                      canOpen: mayCover,
-                    ),
-                    const Spacer(),
-                    navigationBar(Axis.vertical),
-                    const SizedBox(height: Grid.xs),
-                    IosMessageCreateButton(
-                      key: const ValueKey('home-rail-new'),
-                      icon: 'compose',
-                      actions: creationActions,
-                      dividerBefore: const {3},
-                      accessibilityLabel: 'New',
-                      width: MessagesNavigationBar.railWidth,
-                      height: MessagesNavigationBar.railWidth,
-                      plain: false,
-                    ),
-                  ],
+      // Offstage under a covering route, like the tab bar: re-creating the
+      // rail's native controls on reveal can empty iOS's accessibility tree.
+      return Offstage(
+        offstage: !visible,
+        child: Transform.translate(
+          offset: Offset(anchor.dx - strip.rect.center.dx, 0),
+          child: Padding(
+            padding: EdgeInsets.only(
+              top: anchor.dy - strip.rect.top,
+              // The workspace gives the rail the home indicator's inset too.
+              bottom: MediaQuery.paddingOf(railContext).bottom + Grid.xs,
+            ),
+            // A short window scrolls the rail rather than clipping its tabs.
+            child: CustomScrollView(
+              primary: false,
+              physics: const ClampingScrollPhysics(),
+              slivers: [
+                SliverFillRemaining(
+                  hasScrollBody: false,
+                  child: Column(
+                    children: [
+                      KeyedSubtree(
+                        key: const ValueKey('home-rail-profile'),
+                        child: profileButton(),
+                      ),
+                      ExtensionDestinationStrip(
+                        destinations: railDestinations,
+                        axis: Axis.vertical,
+                        size: buzzNavigationActionSize,
+                        canOpen: mayCover,
+                      ),
+                      const Spacer(),
+                      navigationBar(Axis.vertical),
+                      const SizedBox(height: Grid.xs),
+                      IosMessageCreateButton(
+                        key: const ValueKey('home-rail-new'),
+                        icon: 'compose',
+                        actions: creationActions,
+                        dividerBefore: const {3},
+                        accessibilityLabel: 'New',
+                        width: MessagesNavigationBar.railWidth,
+                        height: MessagesNavigationBar.railWidth,
+                        plain: false,
+                      ),
+                    ],
+                  ),
                 ),
-              ),
-            ],
+              ],
+            ),
           ),
         ),
       );
@@ -478,16 +532,7 @@ Widget _workspaceList(
           width: barWidth == null ? null : barWidth - insets.left,
           bottom: mobileTabBarBottom(paneContext),
           height: mobileTabBarHeight,
-          child: _NativeControlsGate(
-            // Only iOS hides its native controls under a
-            // covering route; Android's New menu opens
-            // from this button.
-            builder: (_, nativeControlsVisible) =>
-                defaultTargetPlatform != TargetPlatform.iOS ||
-                    nativeControlsVisible
-                ? tabBarWithNew()
-                : const SizedBox.shrink(),
-          ),
+          child: _NativeControlsOffstage(builder: (_) => tabBarWithNew()),
         ),
       ],
     ],
