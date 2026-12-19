@@ -64,6 +64,10 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
   /// null when even its first page failed.
   final _failedCategories = Expando<Map<String, _Cursor?>>();
 
+  /// For each feed, the ids the relay's mentions filter returned: its rows,
+  /// which keep their own window when one of the two mention reads fails.
+  final _pairIds = Expando<Set<String>>();
+
   void Function()? _unsubscribeAddressed;
   void Function()? _unsubscribeReaderMentions;
   final List<void Function()> _unsubscribeDms = [];
@@ -700,12 +704,13 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
       complete:
           fetched.failed.isEmpty && refill.failed.isEmpty && !reader.failed,
     );
-    final failed = _failedCategories[response] = {
+    _failedCategories[response] = {
       for (final index in fetched.failed) sourceCategories[index]: null,
       for (final MapEntry(key: index, value: cursor) in refill.failed.entries)
         sourceCategories[index]: cursor,
+      if (reader.failed) _pairMentions: reader.cursor,
     };
-    if (reader.failed) _noteMentionsFailed(failed, reader.cursor);
+    _pairIds[response] = marked;
     _requestUnknownSenders(
       response,
       ref.read(quietAgentMessagesProvider),
@@ -740,11 +745,21 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
       for (final item in feed.all)
         if (item.category == category) item,
     ]..sort(_feedOrder);
-    List<FeedItem> of(String category) {
-      final loaded = rows(next, category);
-      if (!failed.containsKey(category)) return loaded;
-      final read = failed[category];
-      final before = rows(shown, category);
+    // [key] names the read that owns the rows [mine] picks, when two share
+    // the category.
+    List<FeedItem> of(
+      String category, [
+      String? key,
+      bool Function(FeedItem item, HomeFeedResponse feed)? mine,
+    ]) {
+      List<FeedItem> own(HomeFeedResponse feed) => [
+        for (final item in rows(feed, category))
+          if (mine?.call(item, feed) ?? true) item,
+      ];
+      final loaded = own(next);
+      if (!failed.containsKey(key ?? category)) return loaded;
+      final read = failed[key ?? category];
+      final before = own(shown);
       return [
         ...loaded,
         for (final item in before)
@@ -754,14 +769,31 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
       ].take(max(before.length, loaded.length)).toList()..sort(_feedOrder);
     }
 
+    // The relay's mentions filter keeps its own rows and window; the `#p`
+    // read the rest, and those that address the reader by `p`.
+    final me = ref.read(myPubkeyProvider);
+    bool pair(FeedItem item, HomeFeedResponse feed) =>
+        _pairIds[feed]?.contains(item.id) ?? false;
+    bool direct(FeedItem item, HomeFeedResponse feed) =>
+        !pair(item, feed) || (me != null && tagsAddress(item.tags, me));
     final kept = HomeFeedResponse(
-      mentions: of('mention'),
+      mentions: {
+        for (final item in [
+          ...of('mention', 'mention', direct),
+          ...of('mention', _pairMentions, pair),
+        ])
+          item.id: item,
+      }.values.toList()..sort(_feedOrder),
       needsAction: of('needs_action'),
       activity: of('activity'),
       agentActivity: of('agent_activity'),
       complete: false,
     );
     _failedCategories[kept] = failed;
+    _pairIds[kept] = {
+      for (final item in kept.mentions)
+        if (pair(item, next) || pair(item, shown)) item.id,
+    };
     return kept;
   }
 

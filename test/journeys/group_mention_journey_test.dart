@@ -2154,6 +2154,129 @@ void main() {
     });
   }
 
+  // The mention category has two reads, the `#p` read and the relay's
+  // mentions filter, and each keeps its own rows and window when the other
+  // fails: a failed read never gives up rows the other could not show, nor
+  // keeps rows only the other returned.
+  for (final pairFails in [true, false]) {
+    testWidgets('a failed ${pairFails ? 'mentions-filter' : '`#p`'} read keeps '
+        'its own mention rows, and only those', (tester) async {
+      final relayKeys = nostr.Keys.generate();
+      final avery = nostr.Keys.generate();
+      const launch = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd';
+      final clock = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+      late NostrEvent older;
+      final app = await AppJourney.start(
+        tester,
+        channels: {_general: 'general'},
+        overrides: [
+          relayDocumentOverride(
+            () => Future.value(
+              RelayInformation(
+                self: relayKeys.public,
+                extensions: const {
+                  'buzz-mentionable-groups',
+                  'buzz-live-mentions',
+                },
+                readerGroupMentions: readerGroupMentions,
+              ),
+            ),
+          ),
+        ],
+        beforeLaunch: (app) {
+          app.relay.readerGroups.add(_eng);
+          older = _groupMention(
+            app.relay,
+            launch,
+            'older group',
+            avery,
+            clock - 4000,
+          );
+          app.relay.seed([
+            older,
+            // Where the `#p` read fails, the mentions filter's first page is
+            // full behind a quiet post, so the older one comes from a page
+            // past it.
+            if (!pairFails) ...[
+              for (var i = 0; i < 49; i++)
+                _groupMention(
+                  app.relay,
+                  launch,
+                  'group $i',
+                  avery,
+                  clock - 3000 + i,
+                ),
+              app.relay.sign(
+                kind: EventKind.streamMessage,
+                content: '@eng agents only',
+                createdAt: clock - 100,
+                author: avery,
+                tags: [
+                  ['h', launch],
+                  ['g', _eng],
+                  ['audience', 'agents'],
+                ],
+              ),
+            ],
+          ]);
+        },
+      );
+      final container = ProviderScope.containerOf(
+        tester.element(find.byType(App)),
+        listen: false,
+      );
+      await app.openTab('Activity');
+      await app.settle();
+      Set<String> mentions() => {
+        for (final row in container.read(inboxItemsProvider))
+          for (final item in row.groupItems)
+            if (item.category == 'mention') item.content,
+      };
+      expect(mentions(), contains('@eng older group'));
+
+      bool marked(Map<String, dynamic> f) =>
+          (f['#t'] as List?)?.contains('buzz:mentions') == true;
+      bool failing(Map<String, dynamic> f) => pairFails
+          ? marked(f) && f['before_id'] == null
+          : !marked(f) &&
+                f['#p'] != null &&
+                (f['kinds'] as List?)?.contains(40002) == true &&
+                f['before_id'] == null;
+      if (pairFails) {
+        // A new direct mention, which only the `#p` read loads.
+        app.relay.seed([
+          app.relay.sign(
+            kind: EventKind.streamMessage,
+            content: 'new direct',
+            createdAt: clock - 50,
+            author: avery,
+            tags: [
+              ['h', launch],
+              ['p', app.relay.pubkey],
+            ],
+          ),
+        ]);
+      } else {
+        // The older group mention is deleted: the mentions filter, which
+        // loads, no longer returns it.
+        app.relay.stored.remove(older);
+      }
+      app.relay
+        ..failQuery(failing)
+        ..refuseReq(failing, 'restricted: not now');
+      await container.read(activityProvider.notifier).refresh();
+      await app.settle();
+      expect(container.read(activityProvider).value?.complete, isFalse);
+      if (pairFails) {
+        expect(mentions(), containsAll(['new direct', '@eng older group']));
+      } else {
+        expect(mentions(), isNot(contains('@eng older group')));
+        expect(mentions(), contains('@eng group 0'));
+      }
+      await app.quit();
+    });
+  }
+
   // A failed read of the community's groups is said in the picker, with a
   // Retry, rather than shown as a community with no groups.
   testWidgets('the picker says the groups could not be read, and Retry reads '

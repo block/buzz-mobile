@@ -7,6 +7,10 @@ part of 'activity_provider.dart';
 bool _isMarked(NostrFilter filter) =>
     filter.tags['#t']?.contains('buzz:mentions') ?? false;
 
+/// The key of the relay's mentions read among a feed's failed reads: it
+/// shares the mention category with the `#p` read, each with its own window.
+const _pairMentions = 'mention:pair';
+
 /// Where the relay advertises `live_mentions.reader_groups`, Activity also
 /// reads and follows the mentions of the reader with its filter, beside its
 /// own `#p` read and subscription, which stay as they are: the filter also
@@ -109,24 +113,5 @@ extension _ActivityReaderMentions on ActivityNotifier {
       failed: read.failed.isNotEmpty || refill.failed.isNotEmpty,
       cursor: read.failed.isEmpty ? refill.failed.values.firstOrNull : null,
     );
-  }
-
-  /// Notes that the relay's mentions read failed, having got as far as
-  /// [cursor]: the mention category, which it shares with the `#p` read,
-  /// keeps what either would. None past a first page that failed, otherwise
-  /// the cursor that reached less far.
-  void _noteMentionsFailed(Map<String, _Cursor?> failed, _Cursor? cursor) {
-    if (!failed.containsKey('mention')) {
-      failed['mention'] = cursor;
-      return;
-    }
-    final kept = failed['mention'];
-    if (kept == null || cursor == null) {
-      failed['mention'] = null;
-    } else if (cursor.createdAt > kept.createdAt ||
-        (cursor.createdAt == kept.createdAt &&
-            cursor.id.compareTo(kept.id) < 0)) {
-      failed['mention'] = cursor;
-    }
   }
 }
