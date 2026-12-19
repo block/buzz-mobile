@@ -682,6 +682,8 @@ _scanAndChooseMentions(
     final choice = await _promptNonMemberMention(
       context,
       names: scan.promptNames,
+      // "2 members of @eng are", though it is one name.
+      plural: scan.groupsOutside.any((group) => group.pubkeys.length > 1),
       canInvite: scan.canAddMembers,
     );
     if (choice == null) return null; // Dismissed.

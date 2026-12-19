@@ -678,8 +678,9 @@ Future<_NonMemberMentionChoice?> _promptNonMemberMention(
   BuildContext context, {
   required List<String> names,
   required bool canInvite,
+  bool plural = false,
 }) {
-  final verb = names.length == 1 ? 'is' : 'are';
+  final verb = names.length == 1 && !plural ? 'is' : 'are';
   return showBuzzDialog<_NonMemberMentionChoice>(
     context: context,
     builder: (dialogContext) => AlertDialog(

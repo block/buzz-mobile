@@ -1819,7 +1819,7 @@ void main() {
     await app.settle(const Duration(seconds: 1));
     await tester.tap(find.byIcon(BuzzIcons.arrowUp));
     await app.settle();
-    app.expectSees(['2 members of @eng']);
+    app.expectSees(['2 members of @eng are not in this conversation']);
     await app.tapText('Invite');
     await app.settle(const Duration(seconds: 2));
     final adds = {
