@@ -92,6 +92,10 @@ enum NetworkEndpoint {
   /// the loss counts too.
   relayRecovery,
 
+  /// A pause in the app's relay requests after the relay rate-limited one,
+  /// counted once when it ends with how long the relay asked for.
+  relayRateLimit,
+
   /// Opening a channel: timed from subscribing to its live events to its
   /// newest history being shown.
   channelOpen,
