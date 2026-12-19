@@ -3,14 +3,17 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
 
+import 'package:crypto/crypto.dart';
 import 'package:flutter/services.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'package:sqlite3/sqlite3.dart';
 
+import '../community/community_provider.dart';
+import '../drafts/compose_drafts_provider.dart';
+import '../relay/relay.dart';
 import '../mentions/mention_tags.dart';
-import '../relay/nostr_models.dart';
 
 /// A local community and its signing identity.
 typedef TextOutboxScope = ({String communityId, String pubkey});
@@ -30,7 +33,9 @@ typedef TextOutboxDraft = ({
   String content,
   List<String> recipients,
   List<List<String>> tags,
-  String? implicitSoloAgent,
+
+  /// Solo agents the viewer didn't type; each is rechecked before delivery.
+  List<String> implicitSoloAgents,
   bool personal,
   // A DM's partners, so its tags are decided when it's signed. Null outside
   // a DM, and for rows saved by builds that settled tags when queued.
@@ -46,7 +51,10 @@ typedef TextOutboxDraft = ({
 /// One durable send, identified locally before it has a signed event.
 final class TextOutboxMessage {
   TextOutboxMessage._(Row row)
-    : id = row['id'] as String,
+    : ordered =
+          row['solo_order'] == '1' ||
+          (row['id'] as String).startsWith('ordered-'),
+      id = row['id'] as String,
       draft = (
         channelId: row['channel_id'] as String,
         parentId: row['parent_id'] as String?,
@@ -59,7 +67,11 @@ final class TextOutboxMessage {
           for (final tag in jsonDecode(row['tags'] as String) as List)
             (tag as List).cast<String>(),
         ],
-        implicitSoloAgent: row['solo_agent'] as String?,
+        // One key, as earlier releases stored it, or several joined by commas.
+        implicitSoloAgents: switch (row['solo_agent']) {
+          final String keys when keys.isNotEmpty => keys.split(','),
+          _ => const <String>[],
+        },
         personal: row['personal'] == 1,
         dmPartners: switch (row['dm_partners']) {
           final String data => (jsonDecode(data) as List).cast<String>(),
@@ -78,6 +90,7 @@ final class TextOutboxMessage {
         _ => null,
       };
 
+  final bool ordered;
   final String id;
   final TextOutboxDraft draft;
   final TextOutboxStatus status;
@@ -105,6 +118,13 @@ final textOutboxDirectoryProvider = FutureProvider<Directory?>((ref) async {
 final textOutboxStoreProvider = Provider<TextOutboxStore>((ref) {
   final store = TextOutboxStore(
     directory: () => ref.read(textOutboxDirectoryProvider.future),
+    keepClaim: (scope) {
+      if (ref.read(activeCommunityProvider).value?.id != scope.communityId ||
+          ref.read(myPubkeyProvider) != scope.pubkey) {
+        return true;
+      }
+      return ref.read(composeDraftsProvider.notifier).hasOrderedClaim;
+    },
   );
   ref.onDispose(store.close);
   return store;
@@ -112,12 +132,40 @@ final textOutboxStoreProvider = Provider<TextOutboxStore>((ref) {
 
 /// Stores user-generated text separately from the disposable message cache.
 final class TextOutboxStore {
-  TextOutboxStore({required Future<Directory?> Function() directory})
-    : _directory = directory;
+  TextOutboxStore({
+    required Future<Directory?> Function() directory,
+    this.keepClaim,
+  }) : _directory = directory;
 
   final Future<Directory?> Function() _directory;
+  final bool Function(TextOutboxScope)? keepClaim;
+  final _claiming = <TextOutboxScope, int>{};
+
+  // An older client can reuse the ID without writing an ordering marker.
+  // Fence cleanup from before the draft write until its snapshot settles.
+  Future<T> reserveOrder<T>(
+    TextOutboxScope scope,
+    Future<T> Function() save,
+  ) async {
+    _claiming.update(scope, (n) => n + 1, ifAbsent: () => 1);
+    try {
+      await _run<void>(
+        (db) {
+          if (db == null) throw StateError('Outbox unavailable.');
+        },
+        scope: scope,
+        create: true,
+        mayAddOrder: true,
+      );
+      return await save();
+    } finally {
+      if (_claiming.update(scope, (n) => n - 1) == 0) _claiming.remove(scope);
+    }
+  }
+
   final _changes = StreamController<int>.broadcast();
   int _revision = 0;
+
   Future<void> _tail = Future.value();
   final _retiring = <String, int>{};
 
@@ -155,6 +203,7 @@ final class TextOutboxStore {
     TextOutboxScope scope,
     String id,
     TextOutboxDraft draft, {
+    bool ordered = false,
     NostrEvent? possiblySent,
   }) => _run(
     (db) {
@@ -167,8 +216,8 @@ final class TextOutboxStore {
       INSERT INTO outbox (
         id, community_id, pubkey, channel_id, parent_id, root_id, text,
         content, recipients, tags, solo_agent, personal, dm_partners,
-        mentions, signed_event
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        mentions, signed_event, solo_order
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(id) DO NOTHING
       ''',
         [
@@ -182,7 +231,9 @@ final class TextOutboxStore {
           draft.content,
           jsonEncode(draft.recipients),
           jsonEncode(draft.tags),
-          draft.implicitSoloAgent,
+          draft.implicitSoloAgents.isEmpty
+              ? null
+              : draft.implicitSoloAgents.join(','),
           draft.personal ? 1 : 0,
           switch (draft.dmPartners) {
             final partners? => jsonEncode(partners),
@@ -193,27 +244,73 @@ final class TextOutboxStore {
             null => null,
           },
           possiblySent == null ? null : jsonEncode(possiblySent.toJson()),
+          ordered ? '1' : null,
         ],
       );
     },
     create: true,
+    mayAddOrder: ordered || id.startsWith('ordered-'),
     write: true,
     scope: scope,
+    changedId: id,
   );
 
+  // The first lookup loads only ordering metadata. Subsequent writes
+  // update the changed entry before releasing the serial reader.
+  final _mutations = <TextOutboxScope?, int>{};
+  final _orders = <TextOutboxScope, Map<String, _Order>>{};
+  final _unavailable = <TextOutboxScope, DateTime>{};
+
+  Future<bool> hasOrderedSend(
+    TextOutboxScope scope,
+    String channelId, [
+    List<String> recipients = const [],
+  ]) async {
+    if (!_orders.containsKey(scope) ||
+        _mutations.containsKey(scope) ||
+        _mutations.containsKey(null)) {
+      await _tail;
+    }
+    if (_unavailable[scope]?.isAfter(DateTime.now()) ?? false) {
+      throw StateError('Pending recipients unavailable.');
+    }
+    try {
+      final pending =
+          _orders[scope] ??
+          await _run<Map<String, _Order>>(
+            (db) => _readOrders(db, scope),
+            load: scope,
+          );
+      return pending.values.any(
+        (entry) =>
+            entry.channel == channelId &&
+            (entry.keys.isEmpty ||
+                recipients.isEmpty ||
+                recipients.any(entry.keys.contains)),
+      );
+    } catch (_) {
+      _unavailable[scope] = DateTime.now().add(const Duration(seconds: 5));
+      rethrow;
+    }
+  }
+
   /// Reads the scope in original commit order.
-  Future<List<TextOutboxMessage>> list(TextOutboxScope scope) => _run(
-    (db) => [
-      for (final row
-          in db?.select(
-                'SELECT * FROM outbox WHERE community_id = ? AND pubkey = ? '
-                'ORDER BY rowid',
-                [scope.communityId, scope.pubkey],
-              ) ??
-              const <Row>[])
-        TextOutboxMessage._(row),
-    ],
-  );
+  Future<List<TextOutboxMessage>> list(TextOutboxScope scope) async {
+    final rows = await _run<List<TextOutboxMessage>>(
+      (db) => [
+        for (final row
+            in db?.select(
+                  'SELECT * FROM outbox WHERE community_id = ? AND pubkey = ? '
+                  'ORDER BY rowid',
+                  [scope.communityId, scope.pubkey],
+                ) ??
+                const <Row>[])
+          TextOutboxMessage._(row),
+      ],
+    );
+
+    return rows;
+  }
 
   /// Saves the signed bytes before they can reach the relay, and the
   /// recipients they were signed with in the same write, so a build from
@@ -231,6 +328,7 @@ final class TextOutboxStore {
     },
     write: true,
     scope: scope,
+    changedId: id,
   );
 
   /// Waits for Send again, which signs again: the relay can't take the saved
@@ -247,6 +345,24 @@ final class TextOutboxStore {
     },
     write: true,
     scope: scope,
+    changedId: id,
+  );
+
+  /// Only for a freshly signed row stopped at the first socket fence.
+  Future<void> clearUnpublishedSignature(
+    TextOutboxScope scope,
+    TextOutboxMessage message,
+  ) => _run(
+    (db) => _update(
+      db,
+      scope,
+      message.id,
+      'signed_event = NULL, recipients = ?',
+      [jsonEncode(message.draft.recipients)],
+    ),
+    write: true,
+    scope: scope,
+    changedId: message.id,
   );
 
   /// Persists a pending or failed status.
@@ -260,21 +376,61 @@ final class TextOutboxStore {
     },
     write: true,
     scope: scope,
+    changedId: id,
   );
+
+  final _requeued = <(TextOutboxScope, String)>{};
+  bool takeRetry(TextOutboxScope scope, String id) =>
+      _requeued.remove((scope, id));
 
   /// Requeues a failed or unconfirmed row. A saved signature is republished
   /// unchanged.
-  Future<void> retry(TextOutboxScope scope, String id) => _run(
+  Future<void> retry(TextOutboxScope scope, String id) => _run<bool>(
     (db) {
       db?.execute(
         "UPDATE outbox SET status = 'pending' WHERE community_id = ? "
         "AND pubkey = ? AND id = ? AND status != 'pending'",
         [scope.communityId, scope.pubkey, id],
       );
+      return db?.updatedRows == 1;
     },
     write: true,
     scope: scope,
-  );
+    changedId: id,
+    requeue: true,
+  ).then<void>((_) {});
+
+  // Fence snapshots already held by the runner while retiring a pending
+  // row. A publish already on the wire cannot be recalled.
+  final _passes = <Set<(TextOutboxScope, String)>>{};
+  Set<(TextOutboxScope, String)> beginPass() {
+    final ids = <(TextOutboxScope, String)>{};
+    _passes.add(ids);
+    return ids;
+  }
+
+  void endPass(Set<(TextOutboxScope, String)> ids) => _passes.remove(ids);
+  Future<void> stopRetrying(TextOutboxScope scope, String id) async {
+    for (final pass in _passes) {
+      pass.add((scope, id));
+    }
+    try {
+      await _run(
+        (db) {
+          db?.execute(
+            'DELETE FROM outbox WHERE community_id = ? AND pubkey = ? AND id = ? AND $_orderedPredicate',
+            [scope.communityId, scope.pubkey, id],
+          );
+        },
+        write: true,
+        scope: scope,
+        changedId: id,
+      );
+    } catch (_) {
+      _changes.add(++_revision);
+      rethrow;
+    }
+  }
 
   /// Deletes a recoverable row if the user still sees a terminal status.
   Future<void> discard(TextOutboxScope scope, String id) => _run(
@@ -287,6 +443,7 @@ final class TextOutboxStore {
     },
     write: true,
     scope: scope,
+    changedId: id,
   );
 
   /// Whether a removal confirmation should warn about saved sends.
@@ -320,6 +477,7 @@ final class TextOutboxStore {
     },
     write: true,
     scope: scope,
+    changedId: id,
   );
 
   /// Removes every send for a community whose local membership was removed.
@@ -351,14 +509,19 @@ final class TextOutboxStore {
         ]);
       }
     });
-  });
+  }, write: true);
 
   Future<T> _run<T>(
     T Function(Database?) operation, {
+    bool requeue = false,
     bool create = false,
+    bool mayAddOrder = false,
     bool write = false,
     TextOutboxScope? scope,
+    String? changedId,
+    TextOutboxScope? load,
   }) {
+    if (write) _mutations.update(scope, (n) => n + 1, ifAbsent: () => 1);
     final result = _tail.then((_) async {
       if (scope != null && isRetiring(scope.communityId)) {
         throw StateError('The community is being removed.');
@@ -367,16 +530,104 @@ final class TextOutboxStore {
       final path = directory == null
           ? null
           : p.join(directory.path, 'outbox.sqlite');
-      final result = path == null
-          ? operation(null)
-          : await _runOnDisk(path, create, operation);
-      if (write) _changes.add(++_revision);
+      final account = load ?? scope;
+      final retain =
+          account != null &&
+          (_claiming.containsKey(account) ||
+              ((write || load != null) && (keepClaim?.call(account) ?? false)));
+      final (result, orders) = path == null
+          ? (operation(null), null)
+          : await _runOnDisk(
+              path,
+              create,
+              write,
+              load != null,
+              load ?? scope,
+              mayAddOrder,
+              retain,
+              _withOrders(
+                operation,
+                write ? scope : null,
+                _orders.containsKey(scope) ? changedId : null,
+              ),
+            );
+      // Marker-only reservations must not materialize the pending queue.
+      assert(write || orders == null);
+      if (requeue && result == true) _requeued.add((scope!, changedId!));
+      if (load != null) {
+        _orders[load] = result as Map<String, _Order>;
+        _unavailable.remove(load);
+      }
+      if (write) {
+        _unavailable.remove(scope);
+        if (scope == null) {
+          _orders.clear();
+          _unavailable.clear();
+        } else if (orders == null) {
+          _orders.remove(scope);
+        } else if (_orders.containsKey(scope) && changedId != null) {
+          _orders[scope]!
+            ..remove(changedId)
+            ..addAll(orders);
+        } else {
+          _orders[scope] = orders;
+        }
+        _changes.add(++_revision);
+      }
       return result;
     });
-    _tail = result.then<void>((_) {}, onError: (Object _, StackTrace _) {});
+    _tail = result
+        .then<void>((_) {}, onError: (Object _, StackTrace _) {})
+        .whenComplete(() {
+          if (write && _mutations.update(scope, (n) => n - 1) == 0) {
+            _mutations.remove(scope);
+          }
+        });
     return result;
   }
 }
+
+typedef _Order = ({String channel, Set<String> keys});
+const _storedOrder = "(solo_order = '1' OR id GLOB 'ordered-*')";
+const _orderedPredicate = "status = 'pending' AND $_storedOrder";
+
+Map<String, _Order> _readOrders(
+  Database? db,
+  TextOutboxScope scope, [
+  String? id,
+]) {
+  if (db == null) return {};
+  final filter = id == null ? '' : ' AND id = ?';
+  return {
+    for (final row in db.select(
+      'SELECT id, channel_id, recipients, solo_agent FROM outbox '
+      'WHERE community_id = ? AND pubkey = ? AND $_orderedPredicate$filter',
+      [scope.communityId, scope.pubkey, ?id],
+    ))
+      row['id'] as String: (
+        channel: row['channel_id'] as String,
+        keys: <String>{
+          ...(jsonDecode(row['recipients'] as String) as List).cast<String>(),
+          ...?(row['solo_agent'] as String?)?.split(','),
+        },
+      ),
+  };
+}
+
+(T, Map<String, _Order>?) Function(Database?) _withOrders<T>(
+  T Function(Database?) operation,
+  TextOutboxScope? scope,
+  String? id,
+) => (db) {
+  final result = operation(db);
+  if (scope == null || db == null) return (result, null);
+  try {
+    return (result, _readOrders(db, scope, id));
+  } catch (_) {
+    // Never turn an already committed write into a failed submission.
+    return (result, null);
+  }
+};
 
 void _update(
   Database? db,
@@ -396,20 +647,84 @@ void _update(
 Future<T> _runOnDisk<T>(
   String path,
   bool create,
+  bool write,
+  bool orderingRead,
+  TextOutboxScope? account,
+  bool mayAddOrder,
+  bool retain,
   T Function(Database?) operation,
 ) => Isolate.run(() {
   if (!create && !File(path).existsSync()) {
     return operation(null);
   }
   if (create) File(path).parent.createSync(recursive: true);
-  final db = sqlite3.open(path);
+  File marker(String community, String signer) => File(
+    '$path.orders-${sha256.convert(utf8.encode(jsonEncode([community, signer])))}',
+  );
+  final migrated = File('$path.scoped-orders');
+  final possible = account == null
+      ? null
+      : marker(account.communityId, account.pubkey);
   try {
-    db.execute('PRAGMA synchronous = FULL');
-    db.execute('PRAGMA secure_delete = ON');
-    _migrate(db);
-    return operation(db);
-  } finally {
-    db.close();
+    final db = sqlite3.open(path);
+    try {
+      db.execute('PRAGMA synchronous = FULL');
+      db.execute('PRAGMA secure_delete = ON');
+      _migrate(db);
+      db.execute(
+        'CREATE INDEX IF NOT EXISTS outbox_ordered ON outbox(community_id, pubkey, id) WHERE $_orderedPredicate',
+      );
+      db.execute(
+        'CREATE INDEX IF NOT EXISTS outbox_stored_orders ON outbox(community_id, pubkey) WHERE $_storedOrder',
+      );
+      // Older builds can retry even failed or unconfirmed rows without
+      // updating sidecars. Index all stored orders on the first readable open.
+      if (!migrated.existsSync()) {
+        for (final row in db.select(
+          'SELECT DISTINCT community_id, pubkey FROM outbox WHERE $_storedOrder',
+        )) {
+          marker(
+            row['community_id'] as String,
+            row['pubkey'] as String,
+          ).writeAsStringSync('1', flush: true);
+        }
+        migrated.writeAsStringSync('1', flush: true);
+      }
+      if (mayAddOrder && possible != null && !possible.existsSync()) {
+        possible.writeAsStringSync('1', flush: true);
+      }
+      final result = operation(db);
+      if (!retain &&
+          (write || orderingRead) &&
+          possible != null &&
+          account != null &&
+          possible.existsSync()) {
+        try {
+          if (db.select(
+            'SELECT 1 FROM outbox INDEXED BY outbox_stored_orders WHERE community_id = ? AND pubkey = ? AND $_storedOrder LIMIT 1',
+            [account.communityId, account.pubkey],
+          ).isEmpty) {
+            possible.deleteSync();
+          }
+        } on FileSystemException {
+          // The committed database operation remains authoritative.
+        } on SqliteException {
+          // Never report a committed enqueue as failed.
+        }
+      }
+      return result;
+    } finally {
+      db.close();
+    }
+  } on SqliteException {
+    if (orderingRead &&
+        possible != null &&
+        !possible.existsSync() &&
+        (migrated.existsSync() ||
+            !File('$path.ordered-sends-possible').existsSync())) {
+      return operation(null);
+    }
+    rethrow;
   }
 });
 
@@ -429,7 +744,7 @@ void _migrate(Database db) {
   // Nullable columns added in place keep the format readable by builds
   // without them: they insert and read named columns, so the version stays 3
   // and a build from main still sends after this one opened the database.
-  const added = ['dm_partners', 'mentions'];
+  const added = ['dm_partners', 'mentions', 'solo_order'];
   List<String> missingColumns() {
     final columns = {
       for (final column in db.select('PRAGMA table_info(outbox)'))
@@ -491,6 +806,7 @@ void _migrate(Database db) {
         dm_partners TEXT,
         mentions TEXT,
         status TEXT NOT NULL DEFAULT 'pending',
+        solo_order TEXT,
         signed_event TEXT
       )
       ''');

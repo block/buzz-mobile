@@ -124,12 +124,14 @@ class ComposeDraft {
     String destination, {
     List<DraftAttachment>? media,
     String? solo,
+    List<String>? toolbar,
   }) => ComposeDraft(
     key: destination,
     channelId: channelId,
     threadHeadId: threadHeadId,
     text: text,
     attachments: media ?? attachments,
+    soloToolbar: toolbar == null ? soloToolbar : List.unmodifiable(toolbar),
     soloDestination: destination == editorKey ? null : solo ?? soloDestination,
     mentions: mentions,
     mentionsInvalid: mentionsInvalid,
@@ -143,6 +145,7 @@ class ComposeDraft {
   final List<DraftAttachment> attachments;
   // A failed Solo send must not silently follow a changed agent or workspace.
   final String? soloDestination;
+  final List<String>? soloToolbar;
 
   /// Picked mentions bound to exact keys at their place in [text], in text
   /// order and never overlapping. Never authorization metadata.
@@ -168,6 +171,7 @@ class ComposeDraft {
     required this.updatedAt,
     this.attachments = const [],
     this.soloDestination,
+    this.soloToolbar,
     this.mentions = const [],
     this.mentionsInvalid = false,
     this.transcriptionId,
@@ -177,6 +181,7 @@ class ComposeDraft {
   Map<String, dynamic> toJson() => {
     'key': key,
     'channel_id': channelId,
+    if (soloToolbar != null) 'solo_toolbar': soloToolbar,
     if (soloDestination != null) 'solo_destination': soloDestination,
     if (threadHeadId != null) 'thread_head_id': threadHeadId,
     'text': text,
@@ -214,6 +219,11 @@ class ComposeDraft {
           ? raw['thread_head_id'] as String
           : null,
       attachments: attachments,
+      soloToolbar: raw['solo_toolbar'] is List
+          ? List<String>.unmodifiable(
+              (raw['solo_toolbar'] as List).whereType<String>(),
+            )
+          : null,
       soloDestination: raw['solo_destination'] is String
           ? raw['solo_destination'] as String
           : null,
@@ -306,6 +316,12 @@ String composeDraftKey(String channelId, {String? threadHeadId}) =>
 /// identity's draft text.
 class ComposeDraftsNotifier extends Notifier<List<ComposeDraft>> {
   late String _prefsKey;
+  // Preferences may expose a new snapshot even if its disk write failed.
+  // Retire an ordered ID only after the replacement is durable.
+  final _orderedScopes = <String>{};
+  bool get hasOrderedClaim => _orderedScopes.contains(_prefsKey);
+  bool _ordered(List<ComposeDraft> drafts) =>
+      drafts.any((draft) => draft.outboxId?.startsWith('ordered-') ?? false);
   // Never put a picker path in preferences. Keep the source reachable
   // across scope changes until persistence succeeds or the item is removed.
   final _sources = <(String, String), DraftAttachment>{};
@@ -324,7 +340,9 @@ class ComposeDraftsNotifier extends Notifier<List<ComposeDraft>> {
     final pubkey = ref.watch(myPubkeyProvider) ?? 'anon';
     _prefsKey = _storeKey(config.baseUrl, pubkey);
     _pendingWrite = Future.value(true);
-    return _readStore(config, pubkey, reconcile: true);
+    final restored = _readStore(config, pubkey, reconcile: true);
+    if (_ordered(restored)) _orderedScopes.add(_prefsKey);
+    return restored;
   }
 
   static String _storeKey(String origin, String pubkey) =>
@@ -433,6 +451,7 @@ class ComposeDraftsNotifier extends Notifier<List<ComposeDraft>> {
       threadHeadId: threadHeadId,
       text: existingText.isEmpty ? text : '$existingText\n\n$text',
       attachments: existing?.attachments ?? const [],
+      soloToolbar: existing?.soloToolbar,
       mentions: existing?.mentions ?? const [],
       mentionsInvalid: existing?.mentionsInvalid ?? false,
       transcriptionId: existing?.transcriptionId,
@@ -456,6 +475,7 @@ class ComposeDraftsNotifier extends Notifier<List<ComposeDraft>> {
     String? threadHeadId,
     required String text,
     List<DraftAttachment>? attachments,
+    List<String>? soloToolbar,
     List<ComposeDraftMention> mentions = const [],
     bool mentionsInvalid = false,
     String? transcriptionId,
@@ -467,8 +487,10 @@ class ComposeDraftsNotifier extends Notifier<List<ComposeDraft>> {
       remove(key);
       return;
     }
+    soloToolbar ??= existing?.soloToolbar;
     final insertion = transcriptionId ?? existing?.transcriptionId;
     if (existing?.text == text &&
+        listEquals(existing?.soloToolbar, soloToolbar) &&
         listEquals(existing?.attachments, media) &&
         existing?.mentionsInvalid == mentionsInvalid &&
         existing?.transcriptionId == insertion &&
@@ -481,6 +503,7 @@ class ComposeDraftsNotifier extends Notifier<List<ComposeDraft>> {
       threadHeadId: threadHeadId,
       text: text,
       attachments: media,
+      soloToolbar: soloToolbar == null ? null : List.unmodifiable(soloToolbar),
       mentions: List.unmodifiable(mentions),
       mentionsInvalid: mentionsInvalid,
       transcriptionId: insertion,
@@ -570,6 +593,7 @@ class ComposeDraftsNotifier extends Notifier<List<ComposeDraft>> {
   Future<bool> Function(bool sent)? beginUpload(
     String key, {
     String? soloDestination,
+    List<String>? soloToolbar,
   }) {
     final submitted = draftFor(key);
     if (submitted == null ||
@@ -584,7 +608,9 @@ class ComposeDraftsNotifier extends Notifier<List<ComposeDraft>> {
     _uploading.add(id);
     _persist([
       for (final d in state)
-        d == submitted ? d._at(id, solo: soloDestination) : d,
+        d == submitted
+            ? d._at(id, solo: soloDestination, toolbar: soloToolbar)
+            : d,
     ], mediaChanged: false);
     return (sent) async {
       if (!ref.mounted || !_uploading.remove(id)) return true;
@@ -648,13 +674,26 @@ class ComposeDraftsNotifier extends Notifier<List<ComposeDraft>> {
   String? textFor(String key) => draftFor(key)?.text;
 
   /// Gives the current draft a durable send ID that survives a restart.
-  Future<String?> claimOutboxSend(String key, String text) async {
+  Future<String?> claimOutboxSend(
+    String key,
+    String text, {
+    String prefix = '',
+  }) async {
     final draft = draftFor(key);
     if (draft == null || draft.text != text || draft.attachments.isNotEmpty) {
       return null;
     }
-    final id = draft.outboxId ?? const Uuid().v4();
-    if (draft.outboxId == null) {
+    // Fresh offline claims have not entered Solo. Promote them before
+    // persisting either a Solo row or a deferred ordering check.
+    final previous = draft.outboxId;
+    final id = previous == null
+        ? '$prefix${const Uuid().v4()}'
+        : (previous.startsWith('plain-') ||
+                  (previous.startsWith('ordered-') && prefix == 'solo-')) &&
+              prefix.isNotEmpty
+        ? '$prefix${previous.substring(previous.indexOf('-') + 1)}'
+        : previous;
+    if (previous != id) {
       _persist([
         for (final item in state)
           if (item.key == key)
@@ -663,6 +702,7 @@ class ComposeDraftsNotifier extends Notifier<List<ComposeDraft>> {
               channelId: item.channelId,
               threadHeadId: item.threadHeadId,
               text: item.text,
+              soloToolbar: item.soloToolbar,
               mentions: item.mentions,
               mentionsInvalid: item.mentionsInvalid,
               transcriptionId: item.transcriptionId,
@@ -738,6 +778,7 @@ class ComposeDraftsNotifier extends Notifier<List<ComposeDraft>> {
     // A failed platform write can still update the preferences cache.
     // Retry media changes once, always using this scope's newest snapshot.
     final attempt = Object();
+    if (_ordered(drafts)) _orderedScopes.add(key);
     _lastWrite[key] = attempt;
     var saved = await commit();
     if (!saved &&
@@ -752,7 +793,10 @@ class ComposeDraftsNotifier extends Notifier<List<ComposeDraft>> {
       }
       saved = await commit();
     }
-    if (_lastWrite[key] == attempt) _lastWrite.remove(key);
+    if (_lastWrite[key] == attempt) {
+      _lastWrite.remove(key);
+      if (saved && !_ordered(drafts)) _orderedScopes.remove(key);
+    }
     if (saved && previous != null) {
       final removed = _leaves(previous)..removeAll(_leaves(drafts));
       if (removed.isNotEmpty) unawaited(files.remove(key, removed));

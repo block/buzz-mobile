@@ -1,7 +1,9 @@
 import 'dart:async';
+import 'dart:collection';
 import 'dart:ui' show SemanticsAction;
 
 import 'package:buzz/features/channels/me/me_chat_assistant.dart';
+import 'package:buzz/features/channels/me/solo_audience.dart';
 import 'package:buzz/features/channels/me/me_workspace_picker.dart';
 import 'package:buzz/shared/widgets/frosted_scaffold.dart';
 import 'package:buzz/shared/widgets/frosted_app_bar.dart';
@@ -67,6 +69,46 @@ class _Harness extends HookConsumerWidget {
           ),
         ],
       ),
+    );
+  }
+}
+
+class _CountingEvents extends ListBase<NostrEvent> {
+  _CountingEvents(this.events);
+  final List<NostrEvent> events;
+  int reads = 0;
+  @override
+  int get length => events.length;
+  @override
+  set length(int value) => throw UnsupportedError('read only');
+  @override
+  NostrEvent operator [](int index) {
+    reads++;
+    return events[index];
+  }
+
+  @override
+  void operator []=(int index, NostrEvent value) =>
+      throw UnsupportedError('read only');
+}
+
+class _AudienceHarness extends HookConsumerWidget {
+  const _AudienceHarness(this.history);
+  final List<NostrEvent> history;
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final assistant = useMeChatAssistant(
+      context,
+      ref,
+      enabled: true,
+      channelId: 'chat',
+      initial: null,
+      messages: history,
+    );
+    return Text(
+      assistant.audience?.toolbar.join(',') ?? '',
+      key: const ValueKey('toolbar'),
+      textDirection: TextDirection.ltr,
     );
   }
 }
@@ -703,5 +745,108 @@ void main() {
     await tester.tap(pending);
     await tester.pumpAndSettle();
     expect(find.textContaining('Your choice of $archivedName'), findsOneWidget);
+  });
+  testWidgets('a pick whose agents all left falls back to the seed', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({});
+    final sync = MeSync(
+      RelaySessionNotifier(),
+      RelayConfig(
+        baseUrl: 'https://relay.test',
+        nsec: nostr.Nip19.encode(
+          prefix: nostr.Nip19Prefix.nsec,
+          data: '0' * 63 + '1',
+        ),
+      ),
+      prefs: await SharedPreferences.getInstance(),
+    );
+    NostrEvent message(int time, String key) => NostrEvent(
+      id: '$time',
+      pubkey: sync.pubkey,
+      kind: EventKind.streamMessage,
+      createdAt: time,
+      content: '',
+      tags: [
+        ['p', key],
+      ],
+      sig: '',
+    );
+    final history = ValueNotifier(List.generate(500, (i) => message(i, 'a')));
+    addTearDown(history.dispose);
+    var members = ['a', 'b'];
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          meSyncProvider.overrideWithValue(sync),
+          meAssistantsProvider.overrideWith(
+            (ref) async => const [
+              AgentDirectoryEntry(pubkey: 'a', displayName: 'Alpha'),
+              AgentDirectoryEntry(pubkey: 'b', displayName: 'Beta'),
+            ],
+          ),
+          channelMembersProvider('chat').overrideWith(
+            (ref) async => [
+              for (final key in members)
+                ChannelMember(
+                  pubkey: key,
+                  role: 'bot',
+                  joinedAt: DateTime(2026),
+                ),
+            ],
+          ),
+          userCacheProvider.overrideWith(_Profiles.new),
+        ],
+        child: MaterialApp(
+          home: ValueListenableBuilder(
+            valueListenable: history,
+            builder: (_, events, _) => _AudienceHarness(events),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    String toolbar() =>
+        tester.widget<Text>(find.byKey(const ValueKey('toolbar'))).data!;
+    final container = ProviderScope.containerOf(
+      tester.element(find.byType(_AudienceHarness)),
+    );
+    expect(toolbar(), 'a');
+    final appended = _CountingEvents([...history.value, message(501, 'b')]);
+    history.value = appended;
+    await tester.pumpAndSettle();
+    expect(appended.reads, lessThan(10));
+    final alone = _CountingEvents(appended);
+    expect(recentSoloRecipients(alone, sync.pubkey, {'a'}), isEmpty);
+    expect(alone.reads, 0);
+    final late = _CountingEvents([
+      ...appended.take(490),
+      message(490, 'a'),
+      ...appended.skip(490),
+    ]);
+    expect(
+      recentSoloRecipients(late, sync.pubkey, {'a', 'b'}).single,
+      appended.last,
+    );
+    expect(late.reads, lessThan(10));
+    expect(toolbar(), 'b');
+    history.value = [message(502, 'a')];
+    await tester.pumpAndSettle();
+    expect(toolbar(), 'a');
+    history.value = [...history.value, message(503, 'b')];
+    await tester.pumpAndSettle();
+    expect(toolbar(), 'b');
+    container.read(soloToolbarPickProvider('chat').notifier).set([]);
+    await tester.pumpAndSettle();
+    expect(toolbar(), '');
+    container.read(soloToolbarPickProvider('chat').notifier).set(['b']);
+    await tester.pumpAndSettle();
+    expect(toolbar(), 'b');
+
+    // The picked agent leaves: the stack shows the seed, never nobody.
+    members = ['a'];
+    container.invalidate(channelMembersProvider('chat'));
+    await tester.pumpAndSettle();
+    expect(toolbar(), 'a');
   });
 }

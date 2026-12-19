@@ -19,6 +19,9 @@ import '../channel_management_provider.dart';
 import '../../../shared/relay/channel_event_order.dart';
 import 'me_assistant_picker_sheet.dart';
 import 'me_settings_sheet.dart';
+import 'solo_audience.dart';
+import '../../../shared/drafts/compose_drafts_provider.dart';
+import '../compose_bar.dart';
 
 /// Resolves a remembered choice or the assistant already used in a synced chat.
 /// Ambiguous chats require a choice instead of silently picking another agent.
@@ -63,6 +66,7 @@ final _savedAssistantProvider = Provider.autoDispose.family<String?, String>(
   IosNavigationAction nativeAction,
   Widget action,
   Widget? pendingNotice,
+  ComposerAudience? audience,
 })
 useMeChatAssistant(
   BuildContext context,
@@ -71,6 +75,8 @@ useMeChatAssistant(
   required String channelId,
   required String? initial,
   required List<NostrEvent> messages,
+  List<String>? restored,
+  bool historyLoading = false,
 }) {
   final sync = enabled ? ref.watch(meSyncProvider) : null;
   final key = sync == null
@@ -79,21 +85,72 @@ useMeChatAssistant(
   final saved = enabled ? ref.watch(_savedAssistantProvider(key)) : null;
   final container = ProviderScope.containerOf(context, listen: false);
   final busy = useState(false);
-  final List<AgentDirectoryEntry> agents = enabled
-      ? ref.watch(meAssistantsProvider).value ?? []
-      : [];
-  final members = enabled
-      ? ref.watch(channelMembersProvider(channelId)).value ?? []
-      : [];
-  final selected = resolveMeAssistant(
-    selected: saved ?? initial,
-    available: {
-      for (final agent in agents)
-        if (members.any((member) => member.pubkey == agent.pubkey))
-          agent.pubkey,
-    },
-    viewer: sync?.pubkey ?? '',
-    messages: messages,
+  final inventory = enabled ? ref.watch(meAssistantsProvider) : null;
+  final roster = enabled ? ref.watch(channelMembersProvider(channelId)) : null;
+  final ready = inventory?.hasValue == true && roster?.hasValue == true;
+  final agents = inventory?.value ?? const <AgentDirectoryEntry>[];
+  final members = roster?.value ?? const [];
+  final available = {
+    for (final agent in agents)
+      if (members.any((member) => member.pubkey == agent.pubkey)) agent.pubkey,
+  };
+  final headerPick = saved ?? initial;
+  final hasHeaderPick = headerPick != null && available.contains(headerPick);
+  final recent = useMemoized(
+    () => sync == null || available.isEmpty || hasHeaderPick
+        ? const <NostrEvent>[]
+        : recentSoloRecipients(messages, sync.pubkey, available),
+    [key, available.join(','), messages, hasHeaderPick],
+  );
+  final selected = useMemoized(
+    () => resolveMeAssistant(
+      selected: headerPick,
+      available: available,
+      viewer: sync?.pubkey ?? '',
+      messages: recent,
+    ),
+    [key, saved, initial, available.join(','), messages],
+  );
+  // A pick whose agents have all left the chat falls back to the seed, so
+  // the stack never shows empty while the chat still has agents.
+  final draftKey = composeDraftKey(channelId);
+  void pickToolbar(List<String> next) {
+    container.read(soloToolbarPickProvider(channelId).notifier).set(next);
+    // A standalone header has no mounted composer to update.
+    if (!container.exists(composeDraftsProvider)) return;
+    final drafts = container.read(composeDraftsProvider.notifier);
+    final draft = drafts.draftFor(draftKey);
+    if (draft == null || draft.outboxId != null) return;
+    drafts.save(
+      key: draftKey,
+      channelId: channelId,
+      text: draft.text,
+      mentions: draft.mentions,
+      mentionsInvalid: draft.mentionsInvalid,
+      soloToolbar: next,
+    );
+  }
+
+  final livePick = enabled
+      ? ref.watch(soloToolbarPickProvider(channelId))
+      : null;
+  final savedPick = restored ?? livePick;
+  final pick = [
+    for (final key in savedPick ?? const <String>[])
+      if (available.contains(key)) key,
+  ];
+  final hasPick = pick.isNotEmpty || savedPick?.isEmpty == true;
+  // Follow new history only until a pick or a draft owns the selection.
+  final seed = useMemoized(
+    () => sync == null || hasPick
+        ? const <String>[]
+        : seedSoloToolbar(
+            messages: recent,
+            viewer: sync.pubkey,
+            available: available,
+            main: selected,
+          ),
+    [messages, available.join(','), selected, key, hasPick],
   );
   final profile = enabled && selected != null
       ? ref.watch(userCacheProvider)[selected] ??
@@ -218,6 +275,8 @@ useMeChatAssistant(
         },
       );
       container.invalidate(_savedAssistantProvider(key));
+      // The header's agent becomes who the composer addresses.
+      pickToolbar([picked]);
     } catch (error) {
       if (context.mounted) {
         ScaffoldMessenger.of(context).showFeedbackSnackBar(
@@ -232,7 +291,31 @@ useMeChatAssistant(
     }
   }
 
+  final audience = !enabled || sync == null
+      ? null
+      : ComposerAudience(
+          loading: !ready || (historyLoading && !hasPick && !hasHeaderPick),
+          agents: [
+            for (final agent in agents)
+              if (available.contains(agent.pubkey))
+                ComposerAudienceAgent(
+                  pubkey: agent.pubkey,
+                  label: agentName(agent.pubkey),
+                  avatarUrl:
+                      agent.avatarUrl ??
+                      ref.read(userCacheProvider)[agent.pubkey]?.avatarUrl,
+                ),
+          ],
+          toolbar: hasPick
+              ? pick
+              : [
+                  for (final key in seed)
+                    if (available.contains(key)) key,
+                ],
+          onToolbarChanged: pickToolbar,
+        );
   return (
+    audience: audience,
     selected: selected,
     openPicker: busy.value ? null : choose,
     name: pendingName ?? name ?? 'Choose an agent',

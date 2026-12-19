@@ -44,6 +44,16 @@ class _DraftAttachments extends ValueNotifier<List<_PendingAttachment>> {
   final ValueNotifier<int> preparing;
   final ValueNotifier<String?> error;
   final bool queuedEdit;
+  bool editLocked = false;
+  VoidCallback? guardedRemoval(VoidCallback? remove) => remove == null
+      ? null
+      : () {
+          if (!current || editLocked || preparing.value != 0 || hasMedia) {
+            return;
+          }
+          editLocked = true;
+          remove();
+        };
   final BuildContext context;
   final String key;
   bool active = true;
@@ -85,6 +95,7 @@ class _DraftAttachments extends ValueNotifier<List<_PendingAttachment>> {
   }
 
   bool accepts(int count, {bool replace = false}) {
+    if (editLocked) return false;
     if (drafts.cameraOpen(key)) {
       error.value = 'Finish taking the photo first.';
       return false;
@@ -311,13 +322,18 @@ class _DraftAttachments extends ValueNotifier<List<_PendingAttachment>> {
   Future<bool> Function(bool)? beginUpload(
     VoidCallback clear,
     String? soloDestination,
+    List<String>? toolbar,
   ) {
     if (queuedEdit) return null;
     updating = true;
     try {
       clear();
       saved = const [];
-      return drafts.beginUpload(key, soloDestination: soloDestination);
+      return drafts.beginUpload(
+        key,
+        soloDestination: soloDestination,
+        soloToolbar: toolbar,
+      );
     } finally {
       updating = false;
     }

@@ -36,6 +36,7 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart' as http_testing;
 import 'package:image_picker/image_picker.dart';
 import 'package:buzz/shared/theme/buzz_icons.dart';
+import 'package:buzz/shared/widgets/buzz_agent_icon.dart';
 import 'package:nostr/nostr.dart' as nostr;
 import 'package:buzz/features/channels/channel.dart';
 import 'package:buzz/features/channels/deep_link_dispatcher.dart';
@@ -57,6 +58,7 @@ import 'package:buzz/features/channels/queued_follow_up_row.dart';
 import 'package:buzz/features/channels/mentions/mention_candidates_provider.dart';
 import 'package:buzz/features/channels/send_message_provider.dart';
 import 'package:buzz/features/channels/text_outbox_delivery.dart';
+import 'package:buzz/features/channels/text_outbox_provider.dart';
 import 'package:buzz/features/channels/channels_provider.dart';
 import 'package:buzz/features/channels/photo_library.dart';
 import 'package:buzz/features/channels/voice_note_play_pause_icon.dart';
@@ -94,6 +96,7 @@ part 'compose_bar_test/share_delivery_tests.dart';
 part 'compose_bar_test/mention_chip_tests.dart';
 part 'compose_bar_test/mention_search_tests.dart';
 part 'compose_bar_test/large_roster_tests.dart';
+part 'compose_bar_test/audience_picker_tests.dart';
 
 /// A complete 1x1 PNG, for tests that need a frame to decode.
 final _decodablePngBytes = base64Decode(
@@ -242,11 +245,13 @@ late SharedPreferences _testPrefs;
 Widget _buildComposeBar({
   Widget? aboveComposer,
   String? queuedEditText,
+  bool interactionLocked = false,
   VoidCallback? removeEmptyEdit,
   String? hintText,
   required MediaUploadService uploadService,
   required ComposeBarOnSend onSend,
   ComposeBarOnQueueText? onQueueText,
+  bool soloFollowUps = false,
   List<ChannelMember>? draftMembers,
   ValueChanged<bool>? onSendingChanged,
   List<ChannelMember> members = const <ChannelMember>[],
@@ -280,6 +285,7 @@ Widget _buildComposeBar({
   bool prefillWholeLevel = false,
   List<Override> overrides = const [],
   Widget Function(Widget page)? wrapPage,
+  ValueListenable<ComposerAudience?>? audience,
 }) {
   final page = Scaffold(
     body: SafeArea(
@@ -287,8 +293,11 @@ Widget _buildComposeBar({
         alignment: Alignment.bottomCenter,
         child: Builder(
           builder: (context) {
-            final composeBar = ComposeBar(
+            Widget bar(ComposerAudience? solo) => ComposeBar(
+              audience: solo,
+              soloDestination: solo?.toolbar.join(','),
               queuedEditText: queuedEditText,
+              interactionLocked: interactionLocked,
               removeEmptyEdit: removeEmptyEdit,
               aboveComposer: aboveComposer,
               hintText: hintText,
@@ -304,7 +313,14 @@ Widget _buildComposeBar({
               prefillWholeLevel: prefillWholeLevel,
               onSend: onSend,
               onQueueText: onQueueText,
+              soloFollowUps: soloFollowUps,
             );
+            final composeBar = audience == null
+                ? bar(null)
+                : ValueListenableBuilder(
+                    valueListenable: audience,
+                    builder: (context, value, _) => bar(value),
+                  );
             if (viewPadding == null) return composeBar;
             return MediaQuery(
               data: MediaQuery.of(context).copyWith(viewPadding: viewPadding),
@@ -830,6 +846,7 @@ void main() {
   voiceNotePreviewTests();
   _mixedGalleryTests();
   soloDraftTests();
+  audiencePickerTests();
   exactMentionTests();
   durableMentionTests();
   draftAttachmentTests();
@@ -974,8 +991,47 @@ void main() {
       expect(remove, findsNothing);
       await tester.enterText(find.byType(TextField), '');
       await tester.pumpAndSettle();
+      final staleRemove = tester
+          .widget<TextButton>(
+            find.ancestor(of: remove, matching: find.byType(TextButton)),
+          )
+          .onPressed!;
+      field.contentInsertionConfiguration!.onContentInserted(
+        KeyboardInsertedContent(
+          mimeType: 'image/png',
+          uri: 'content://clipboard/pasted.png',
+          data: _pngBytes,
+        ),
+      );
+      staleRemove();
+      expect(removed, isFalse);
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('Remove attachment'));
+      await tester.pumpAndSettle();
       await tester.tap(remove);
       expect(removed, isTrue);
+      final paste = tester
+          .widget<TextField>(find.byType(TextField))
+          .contentInsertionConfiguration!;
+      await tester.pumpWidget(
+        _buildComposeBar(
+          queuedEditText: '',
+          interactionLocked: true,
+          uploadService: _testUploadService(nostr.Keys.generate().nsec),
+          onSend: (text, mentions, {mediaTags = const []}) async {},
+        ),
+      );
+      await tester.pump();
+      expect(tester.widget<TextField>(find.byType(TextField)).readOnly, isTrue);
+      paste.onContentInserted(
+        KeyboardInsertedContent(
+          mimeType: 'image/png',
+          uri: 'content://clipboard/pasted.png',
+          data: _pngBytes,
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.byTooltip('Remove attachment'), findsNothing);
     });
 
     testWidgets(
@@ -1764,6 +1820,134 @@ void main() {
       },
     );
 
+    for (final (inserted, online) in [
+      (null, true),
+      (null, false),
+      (false, false),
+      (true, false),
+    ]) {
+      testWidgets(
+        'Solo retry checks durable outbox row inserted=$inserted online=$online',
+        (tester) async {
+          final root = Directory.systemTemp.createTempSync('solo-retry-');
+          addTearDown(() => root.deleteSync(recursive: true));
+          final scope = (communityId: 'one', pubkey: 'f' * 64);
+          final store = TextOutboxStore(directory: () async => root);
+          addTearDown(store.close);
+          final visible = ValueNotifier(true);
+          final save = Completer<void>();
+          final ids = <String>[];
+          var submissions = 0;
+          await tester.pumpWidget(
+            _buildComposeBar(
+              soloFollowUps: true,
+              currentPubkey: scope.pubkey,
+              channels: [_makeCurrentChannel()],
+              overrides: [
+                relaySessionProvider.overrideWith(
+                  () => _ConnectedRelay(
+                    status: online
+                        ? SessionStatus.connected
+                        : SessionStatus.disconnected,
+                  ),
+                ),
+                textOutboxScopeProvider.overrideWithValue(scope),
+                textOutboxStoreProvider.overrideWithValue(store),
+              ],
+              wrapPage: (page) => ValueListenableBuilder(
+                valueListenable: visible,
+                builder: (_, show, _) => show ? page : const SizedBox(),
+              ),
+              uploadService: _testUploadService(nostr.Keys.generate().nsec),
+              onSend: (_, _, {mediaTags = const []}) async {
+                if (online) await ComposerSendOrigin.reserveDraft!('solo-');
+                if (++submissions == 1 && inserted != null) {
+                  return ComposerSendOrigin.offlineOutbox!();
+                }
+                await save.future;
+                ComposerSendOrigin.didInsertLocalMessage();
+              },
+              onQueueText:
+                  (id, text, content, recipients, tags, {possiblySent}) async {
+                    ids.add(id);
+                    if (ids.length == 1) throw StateError('interrupted');
+                  },
+            ),
+          );
+          await _expandComposer(tester);
+          final drafts = ProviderScope.containerOf(
+            tester.element(find.byType(ComposeBar)),
+            listen: false,
+          ).read(composeDraftsProvider.notifier);
+          final key = composeDraftKey('channel-1');
+          await tester.enterText(find.byType(TextField), 'retry me');
+          await tester.pumpAndSettle();
+          await tester.tap(find.byIcon(BuzzIcons.arrowUp));
+          if (inserted == null) {
+            await _pumpUntilUpload(tester, () => submissions == 1);
+            expect(ids, isEmpty);
+            visible.value = false;
+            await tester.pumpAndSettle();
+            visible.value = true;
+            await tester.pumpAndSettle();
+            await _expandComposer(tester);
+            final field = tester
+                .widget<TextField>(find.byType(TextField))
+                .controller!;
+            expect(field.text, 'retry me');
+            save.complete();
+            await tester.pumpAndSettle();
+            expect(field.text, isEmpty);
+            expect(drafts.draftFor(key), isNull);
+            return;
+          }
+          await _pumpUntilUpload(tester, () => ids.isNotEmpty);
+          await tester.pumpAndSettle();
+          expect(drafts.draftFor(key)?.outboxId, ids.single);
+          if (inserted) {
+            await tester.runAsync(
+              () => store.enqueue(scope, ids.single, (
+                channelId: 'channel-1',
+                parentId: null,
+                rootId: null,
+                text: 'retry me',
+                content: 'retry me',
+                recipients: const [],
+                tags: const [],
+                implicitSoloAgents: const [],
+                personal: true,
+                dmPartners: null,
+                mentions: null,
+              )),
+            );
+          }
+          tester
+              .state<ScaffoldMessengerState>(find.byType(ScaffoldMessenger))
+              .removeCurrentSnackBar();
+          await tester.pumpAndSettle();
+          await tester.tap(find.byIcon(BuzzIcons.arrowUp));
+          await _pumpUntilUpload(
+            tester,
+            () => ids.length == 2 || submissions == 2,
+          );
+          expect(submissions, inserted ? 1 : 2);
+          if (inserted) {
+            expect(ids, [ids.first, ids.first]);
+          } else {
+            expect(ids, hasLength(1));
+            visible.value = false;
+            await tester.pumpAndSettle();
+            expect(drafts.draftFor(key)?.text, 'retry me');
+            save.complete();
+            await tester.pumpAndSettle();
+            visible.value = true;
+            await tester.pumpAndSettle();
+            expect(drafts.draftFor(key), isNull);
+            expect(find.text('retry me'), findsNothing);
+          }
+        },
+      );
+    }
     testWidgets('queued text clears only after a durable commit', (
       tester,
     ) async {
@@ -6589,118 +6773,250 @@ void main() {
       );
     });
 
-    testWidgets('pasted image follows the attachment preview and send path', (
-      tester,
-    ) async {
-      final keychain = nostr.Keys.generate();
-      var galleryPickerCalled = false;
-      Uint8List? uploadedBytes;
-      String? uploadedMimeType;
-      final uploadService = MediaUploadService(
-        baseUrl: 'https://relay.example',
-        nsec: keychain.nsec,
-        httpClient: http_testing.MockClient((request) async {
-          uploadedBytes = request.bodyBytes;
-          uploadedMimeType = request.headers['Content-Type'];
-          return http.Response(
-            jsonEncode({
-              'url': 'https://relay.example/media/pasted.png',
-              'sha256':
-                  '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
-              'size': 16,
-              'type': 'image/png',
-              'uploaded': 1,
-              'thumb': 'https://relay.example/media/pasted.thumb.jpg',
-            }),
-            200,
+    for (final gif in [false, true]) {
+      testWidgets(
+        'Solo attachment waits for recovery before upload and retry gif=$gif',
+        (tester) async {
+          final ext = gif ? 'gif' : 'png';
+          final keychain = nostr.Keys.generate();
+          final root = Directory.systemTemp.createTempSync('solo-media-');
+          addTearDown(() => root.deleteSync(recursive: true));
+          final store = TextOutboxStore(directory: () async => root);
+          addTearDown(store.close);
+          final scope = (communityId: 'one', pubkey: keychain.public);
+          final storage = _ActiveIdStorage();
+          final community = Community(
+            id: 'one',
+            name: 'One',
+            relayUrl: 'https://relay.example',
+            nsec: keychain.nsec,
+            pubkey: keychain.public,
+            addedAt: DateTime(2026),
           );
-        }),
-        pickGalleryVideo: () async => null,
-        pickGalleryImage: () async {
-          galleryPickerCalled = true;
-          return null;
+          final relay = _MediaRelay();
+          final sender = SendMessage(
+            signedEventRelay: SignedEventRelay(
+              session: relay,
+              nsec: keychain.nsec,
+            ),
+            fetchMembers: (_) async => [],
+            readUserCache: () => {},
+            addLocalMessage: (_, _) {},
+            completeLocalMessage: (_, _) {},
+            removeLocalMessage: (_, _) {},
+          );
+          await tester.runAsync(
+            () => store.enqueue(scope, 'ordered-B', (
+              channelId: 'channel-1',
+              parentId: null,
+              rootId: null,
+              text: 'B',
+              content: 'B',
+              recipients: const [],
+              tags: const [],
+              implicitSoloAgents: const [],
+              personal: true,
+              dmPartners: null,
+              mentions: null,
+            )),
+          );
+          var galleryPickerCalled = false;
+          Uint8List? uploadedBytes;
+          String? uploadedMimeType;
+          final uploadService = MediaUploadService(
+            baseUrl: 'https://relay.example',
+            nsec: keychain.nsec,
+            httpClient: http_testing.MockClient((request) async {
+              uploadedBytes = request.bodyBytes;
+              uploadedMimeType = request.headers['Content-Type'];
+              return http.Response(
+                jsonEncode({
+                  'url': 'https://relay.example/media/pasted.$ext',
+                  'sha256':
+                      '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
+                  'size': 16,
+                  'type': 'image/$ext',
+                  'uploaded': 1,
+                  'thumb': 'https://relay.example/media/pasted.thumb.jpg',
+                }),
+                200,
+              );
+            }),
+            pickGalleryVideo: () async => null,
+            pickGalleryImage: () async {
+              galleryPickerCalled = true;
+              return gif
+                  ? XFile.fromData(_gifBytes, name: 'animated.gif')
+                  : null;
+            },
+          );
+
+          var busy = false;
+          final delivery = Completer<void>();
+          String? sentContent;
+          List<List<String>> sentMediaTags = const [];
+          await tester.pumpWidget(
+            _buildComposeBar(
+              uploadService: uploadService,
+              relayConfig: () => _SwitchableRelayConfigNotifier(
+                RelayConfig(baseUrl: community.relayUrl, nsec: keychain.nsec),
+              ),
+              soloFollowUps: true,
+              currentPubkey: scope.pubkey,
+              overrides: [
+                relaySessionProvider.overrideWith(() => relay),
+                communityStorageProvider.overrideWithValue(storage),
+                communityListProvider.overrideWith(
+                  () => _RefreshingCommunities(community),
+                ),
+                myPubkeyProvider.overrideWithValue(keychain.public),
+                textOutboxStoreProvider.overrideWithValue(store),
+              ],
+              onQueueText:
+                  (id, text, content, recipients, tags, {possiblySent}) async =>
+                      fail('media entered text outbox'),
+              draftMembers: const [],
+              onSendingChanged: (value) => busy = value,
+              onSend:
+                  (
+                    content,
+                    mentionPubkeys, {
+                    mediaTags = const <List<String>>[],
+                  }) async {
+                    expect(busy, isTrue);
+                    sentContent = content;
+                    sentMediaTags = mediaTags;
+                    if (!delivery.isCompleted) await delivery.future;
+                    await sender.call(
+                      channelId: 'channel-1',
+                      content: content,
+                      mediaTags: mediaTags,
+                    );
+                  },
+            ),
+          );
+
+          if (gif) {
+            await _openSystemPhotoPicker(tester);
+          } else {
+            await _expandComposer(tester);
+            final textField = tester.widget<TextField>(find.byType(TextField));
+            final insertionConfiguration =
+                textField.contentInsertionConfiguration;
+            expect(insertionConfiguration, isNotNull);
+            expect(
+              insertionConfiguration!.allowedMimeTypes,
+              containsAll(['image/jpeg', 'image/$ext', 'image/webp']),
+            );
+
+            insertionConfiguration.onContentInserted(
+              KeyboardInsertedContent(
+                mimeType: 'image/$ext',
+                uri: 'content://clipboard/pasted.$ext',
+                data: _pngBytes,
+              ),
+            );
+          }
+          await tester.pumpAndSettle();
+
+          expect(galleryPickerCalled, gif);
+          expect(uploadedBytes, isNull);
+          expect(find.byTooltip('Remove attachment'), findsOneWidget);
+          expect(
+            find.byWidgetPredicate(
+              (widget) => widget is Image && widget.image is MemoryImage,
+            ),
+            findsOneWidget,
+          );
+
+          final container = ProviderScope.containerOf(
+            tester.element(find.byType(ComposeBar)),
+            listen: false,
+          );
+          await container.read(activeCommunityProvider.future);
+          expect(container.read(textOutboxScopeProvider), scope);
+          storage.pending = Completer<String?>();
+          (container.read(communityListProvider.notifier)
+                  as _RefreshingCommunities)
+              .refresh();
+          await tester.pump();
+          expect(container.read(textOutboxScopeProvider), scope);
+          await tester.tap(find.byIcon(BuzzIcons.arrowUp));
+          await tester.pump();
+          expect(
+            find.textContaining('Couldn’t check earlier messages'),
+            findsNothing,
+          );
+          expect(uploadedBytes, isNull);
+          expect(relay.published, isEmpty);
+          expect(find.byTooltip('Remove attachment'), findsOneWidget);
+          storage.pending!.complete('one');
+          await tester.pumpAndSettle();
+          expect(container.read(textOutboxScopeProvider), scope);
+          await _pumpUntilUpload(
+            tester,
+            () =>
+                find.textContaining('An earlier message').evaluate().isNotEmpty,
+          );
+          expect(uploadedBytes, isNull);
+          expect(find.byTooltip('Remove attachment'), findsOneWidget);
+          expect(relay.published, isEmpty);
+          await tester.runAsync(
+            () => TextOutboxDelivery(
+              store: store,
+              sender: sender,
+              releaseDraft: (_) async => true,
+              soloReady: (_) async => true,
+              showAccepted: (_, _) {},
+            ).drain(scope, () => true),
+          );
+          expect(relay.published, ['B']);
+          storage.pending = Completer<String?>();
+          (container.read(communityListProvider.notifier)
+                  as _RefreshingCommunities)
+              .refresh();
+          await tester.pump();
+          await tester.tap(find.byIcon(BuzzIcons.arrowUp));
+          await tester.pump();
+          expect(uploadedBytes, isNull);
+          storage.pending!.complete('one');
+          await _pumpUntilUpload(tester, () => sentContent != null);
+          expect(sentContent, isNotNull);
+
+          expect(busy, isTrue);
+          delivery.completeError(Exception('First send failed'));
+          await tester.pumpAndSettle();
+          expect(busy, isFalse);
+          expect(find.byTooltip('Remove attachment'), findsNothing);
+          expect(find.text('Not sent'), findsOneWidget);
+          final firstUpload = uploadedBytes!;
+          if (gif) {
+            expect(ascii.decode(firstUpload.take(6).toList()), 'GIF89a');
+          } else {
+            expect(firstUpload, _pngBytes);
+          }
+          uploadedBytes = null;
+          sentContent = null;
+          await tester.tap(find.text('Retry'));
+          await _pumpUntilUpload(tester, () => sentContent != null);
+          await tester.pumpAndSettle();
+          expect(find.text('Not sent'), findsNothing);
+          expect(busy, isFalse);
+          expect(uploadedBytes, firstUpload);
+          expect(uploadedMimeType, 'image/$ext');
+          expect(
+            sentContent,
+            '\n![image](https://relay.example/media/pasted.$ext)',
+          );
+          expect(relay.published, ['B', sentContent]);
+          expect(sentMediaTags, hasLength(1));
+          expect(
+            sentMediaTags.single,
+            contains('url https://relay.example/media/pasted.$ext'),
+          );
         },
       );
-
-      var busy = false;
-      final delivery = Completer<void>();
-      String? sentContent;
-      List<List<String>> sentMediaTags = const [];
-      await tester.pumpWidget(
-        _buildComposeBar(
-          uploadService: uploadService,
-          draftMembers: const [],
-          onSendingChanged: (value) => busy = value,
-          onSend:
-              (
-                content,
-                mentionPubkeys, {
-                mediaTags = const <List<String>>[],
-              }) async {
-                expect(busy, isTrue);
-                sentContent = content;
-                sentMediaTags = mediaTags;
-                if (!delivery.isCompleted) await delivery.future;
-              },
-        ),
-      );
-
-      await _expandComposer(tester);
-      final textField = tester.widget<TextField>(find.byType(TextField));
-      final insertionConfiguration = textField.contentInsertionConfiguration;
-      expect(insertionConfiguration, isNotNull);
-      expect(
-        insertionConfiguration!.allowedMimeTypes,
-        containsAll(['image/jpeg', 'image/png', 'image/webp']),
-      );
-
-      insertionConfiguration.onContentInserted(
-        KeyboardInsertedContent(
-          mimeType: 'image/png',
-          uri: 'content://clipboard/pasted.png',
-          data: _pngBytes,
-        ),
-      );
-      await tester.pumpAndSettle();
-
-      expect(galleryPickerCalled, isFalse);
-      expect(uploadedBytes, isNull);
-      expect(find.byTooltip('Remove attachment'), findsOneWidget);
-      expect(
-        find.byWidgetPredicate(
-          (widget) => widget is Image && widget.image is MemoryImage,
-        ),
-        findsOneWidget,
-      );
-
-      await tester.tap(find.byIcon(BuzzIcons.arrowUp));
-      await _pumpUntilUpload(tester, () => sentContent != null);
-      expect(sentContent, isNotNull);
-
-      expect(busy, isTrue);
-      delivery.completeError(Exception('First send failed'));
-      await tester.pumpAndSettle();
-      expect(busy, isFalse);
-      expect(find.byTooltip('Remove attachment'), findsNothing);
-      expect(find.text('Not sent'), findsOneWidget);
-      expect(uploadedBytes, _pngBytes);
-      uploadedBytes = null;
-      sentContent = null;
-      await tester.tap(find.text('Retry'));
-      await _pumpUntilUpload(tester, () => sentContent != null);
-      await tester.pumpAndSettle();
-      expect(find.text('Not sent'), findsNothing);
-      expect(busy, isFalse);
-      expect(uploadedBytes, _pngBytes);
-      expect(uploadedMimeType, 'image/png');
-      expect(sentContent, '\n![image](https://relay.example/media/pasted.png)');
-      expect(sentMediaTags, hasLength(1));
-      expect(
-        sentMediaTags.single,
-        contains('url https://relay.example/media/pasted.png'),
-      );
-    });
-
+    }
     testWidgets('iOS native context menu preserves defaults and pastes image', (
       tester,
     ) async {
@@ -7365,7 +7681,7 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(find.text('Helper Bot'));
       await tester.pumpAndSettle();
-      expect(find.byIcon(BuzzIcons.bot), findsOneWidget);
+      expect(find.byType(BuzzAgentIcon), findsOneWidget);
       expect(
         find.byKey(const ValueKey('composer-agent-mention-chip')),
         findsOneWidget,
@@ -8105,6 +8421,47 @@ void main() {
         expect(find.byType(AlertDialog), findsNothing);
       });
 
+      testWidgets(
+        'Solo member error Retry takes the current draft and toolbar together',
+        (tester) async {
+          final signer = nostr.Keys.generate();
+          final audience = ValueNotifier<ComposerAudience?>(null);
+          addTearDown(audience.dispose);
+          void pick(String key) => audience.value = ComposerAudience(
+            agents: const [
+              ComposerAudienceAgent(pubkey: 'a', label: 'Ada'),
+              ComposerAudienceAgent(pubkey: 'b', label: 'Bo'),
+            ],
+            toolbar: [key],
+            onToolbarChanged: (_) {},
+          );
+          pick('a');
+          final sent = <String>[];
+          await tester.pumpWidget(
+            _buildComposeBar(
+              audience: audience,
+              uploadService: _testUploadService(signer.nsec),
+              currentPubkey: signer.public,
+              loadMembers: () async => throw StateError('offline'),
+              channels: [_makeCurrentChannel()],
+              searchPeople: (query) async => [maryJane],
+              onSend: (text, keys, {mediaTags = const []}) async {
+                sent.addAll([text, ...keys]);
+              },
+            ),
+          );
+          await mentionMaryAndSend(tester);
+          expect(sent, isEmpty);
+          pick('b');
+          await tester.pump();
+          await tester.enterText(find.byType(TextField), 'edited');
+          await tester.pump();
+          await tester.tap(find.text('Retry'));
+          await tester.pumpAndSettle();
+          expect(sent, ['edited', 'b']);
+        },
+      );
+
       testWidgets('Invite after a community switch adds nobody', (
         tester,
       ) async {
@@ -8181,12 +8538,14 @@ void main() {
 
       Future<void> mentionAndSend(
         WidgetTester tester,
-        List<(String query, String name)> people,
-      ) async {
+        List<(String query, String name)> people, {
+        bool opening = false,
+        bool decline = false,
+      }) async {
         await _expandComposer(tester);
-        var text = 'hello';
+        var text = opening ? '' : 'hello';
         for (final (query, name) in people) {
-          text = '$text @$query';
+          text = '$text @$query'.trimLeft();
           await tester.enterText(find.byType(TextField), text);
           await tester.pump();
           await tester.pump(mentionSearchDebounce * 2);
@@ -8196,73 +8555,112 @@ void main() {
           text = text.replaceFirst('@$query', '@$name');
         }
         await tester.tap(find.byIcon(BuzzIcons.arrowUp));
-        await _inviteOutside(tester);
+        if (decline) {
+          await tester.pumpAndSettle();
+          await tester.tap(find.widgetWithText(TextButton, 'Do nothing'));
+        } else {
+          await _inviteOutside(tester);
+        }
         await tester.pumpAndSettle();
       }
 
-      testWidgets('only a pending invite is demoted to a reference: someone '
-          'who joined meanwhile keeps the tag', (tester) async {
-        const ned = UserProfile(
-          pubkey:
-              'eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee',
-          displayName: 'Ned Nest',
-        );
-        final signer = nostr.Keys.generate();
-        final publishedEvents = <Map<String, dynamic>>[];
-        List<String>? sentMentionPubkeys;
-        List<List<String>>? sentTags;
-        await tester.pumpWidget(
-          _buildComposeBar(
-            uploadService: _testUploadService(signer.nsec),
-            currentPubkey: signer.public,
-            members: [member(signer.public)],
-            channels: [_makeCurrentChannel()],
-            searchPeople: (query) async => [
-              if (maryJane.displayName!.startsWith(query)) maryJane,
-              if (ned.displayName!.startsWith(query)) ned,
-            ],
-            onSend:
-                (_, recipients, {mediaTags = const <List<String>>[]}) async {
-                  sentMentionPubkeys = recipients;
-                  sentTags = mediaTags;
-                },
-          ),
-        );
-        final session = ProviderScope.containerOf(
-          tester.element(find.byType(ComposeBar)),
-        ).read(relaySessionProvider.notifier);
-        // Mary was added by someone else while the prompt was open, so her add
-        // is applied; Ned's, in the same batch, is a request.
-        session.debugAttachSocketForTest(
-          _RecordingRelaySocket(
-            publishedEvents,
-            session.debugHandleSocketMessageForTest,
-            answer: (event) => pendingFor(event, {ned.pubkey}),
-          ),
-        );
+      for (final (solo, decline) in [
+        (false, false),
+        (true, false),
+        (true, true),
+      ]) {
+        testWidgets(
+          'only the outside name becomes a reference (Solo=$solo, decline=$decline)',
+          (tester) async {
+            const ned = UserProfile(
+              pubkey:
+                  'eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee',
+              displayName: 'Ned Nest',
+            );
+            final signer = nostr.Keys.generate();
+            final publishedEvents = <Map<String, dynamic>>[];
+            List<String>? sentMentionPubkeys;
+            List<List<String>>? sentTags;
+            final audience = ValueNotifier<ComposerAudience?>(
+              ComposerAudience(
+                agents: const [
+                  ComposerAudienceAgent(pubkey: 'a', label: 'Ada'),
+                ],
+                toolbar: const ['a'],
+                onToolbarChanged: (_) {},
+              ),
+            );
+            addTearDown(audience.dispose);
+            await tester.pumpWidget(
+              _buildComposeBar(
+                audience: solo ? audience : null,
+                uploadService: _testUploadService(signer.nsec),
+                currentPubkey: signer.public,
+                members: [
+                  member(signer.public),
+                  if (decline)
+                    ChannelMember(
+                      pubkey: maryJane.pubkey,
+                      displayName: 'Mary Jane',
+                      role: 'member',
+                      joinedAt: DateTime(2026),
+                    ),
+                ],
+                channels: [_makeCurrentChannel()],
+                searchPeople: (query) async => [
+                  if (maryJane.displayName!.startsWith(query)) maryJane,
+                  if (ned.displayName!.startsWith(query)) ned,
+                ],
+                onSend:
+                    (
+                      _,
+                      recipients, {
+                      mediaTags = const <List<String>>[],
+                    }) async {
+                      sentMentionPubkeys = recipients;
+                      sentTags = mediaTags;
+                    },
+              ),
+            );
+            final session = ProviderScope.containerOf(
+              tester.element(find.byType(ComposeBar)),
+            ).read(relaySessionProvider.notifier);
+            // Mary was added by someone else while the prompt was open, so her add
+            // is applied; Ned's, in the same batch, is a request.
+            session.debugAttachSocketForTest(
+              _RecordingRelaySocket(
+                publishedEvents,
+                session.debugHandleSocketMessageForTest,
+                answer: (event) => pendingFor(event, {ned.pubkey}),
+              ),
+            );
 
-        await mentionAndSend(tester, [
-          ('Mary J', 'Mary Jane'),
-          ('Ned', 'Ned Nest'),
-        ]);
+            await mentionAndSend(
+              tester,
+              [('Ned', 'Ned Nest'), ('Mary J', 'Mary Jane')],
+              opening: solo,
+              decline: decline,
+            );
 
-        expect(
-          publishedEvents.where((event) => event['kind'] == 9000),
-          hasLength(2),
+            expect(
+              publishedEvents.where((event) => event['kind'] == 9000),
+              hasLength(decline ? 0 : 2),
+            );
+            if (solo) expect(sentMentionPubkeys, isNot(contains('a')));
+            expect(sentMentionPubkeys, contains(maryJane.pubkey));
+            expect(sentMentionPubkeys, isNot(contains(ned.pubkey)));
+            expect(sentTags, contains(orderedEquals(['mention', ned.pubkey])));
+            expect(
+              sentTags,
+              isNot(contains(orderedEquals(['mention', maryJane.pubkey]))),
+            );
+            expect(
+              find.widgetWithText(SnackBar, addRequestedMessage),
+              decline ? findsNothing : findsOneWidget,
+            );
+          },
         );
-        expect(sentMentionPubkeys, contains(maryJane.pubkey));
-        expect(sentMentionPubkeys, isNot(contains(ned.pubkey)));
-        expect(sentTags, contains(orderedEquals(['mention', ned.pubkey])));
-        expect(
-          sentTags,
-          isNot(contains(orderedEquals(['mention', maryJane.pubkey]))),
-        );
-        expect(
-          find.widgetWithText(SnackBar, addRequestedMessage),
-          findsOneWidget,
-        );
-      });
-
+      }
       testWidgets('a refused invite does not hide that another is only a '
           'request, even from separate batches', (tester) async {
         final agentPubkey = 'c' * 64;
@@ -9703,6 +10101,35 @@ class _CountingCustomEmojiList extends ListBase<CustomEmoji> {
   Iterator<CustomEmoji> get iterator {
     iterations += 1;
     return super.iterator;
+  }
+}
+
+class _RefreshingCommunities extends CommunityListNotifier {
+  _RefreshingCommunities(this.community);
+  final Community community;
+  @override
+  Future<List<Community>> build() async => [community];
+  void refresh() => state = AsyncData([community]);
+}
+
+class _ActiveIdStorage extends Fake implements CommunityStorage {
+  Completer<String?>? pending;
+  @override
+  Future<String?> loadActiveId() async =>
+      pending == null ? 'one' : await pending!.future;
+}
+
+class _MediaRelay extends _ConnectedRelay {
+  final published = <String>[];
+  @override
+  Future<NostrEvent> publish(
+    NostrEvent event, {
+    Duration timeout = const Duration(seconds: 8),
+    Future<bool> Function()? mayPublish,
+  }) async {
+    if (mayPublish != null) expect(await mayPublish(), isTrue);
+    published.add(event.content);
+    return event;
   }
 }
 

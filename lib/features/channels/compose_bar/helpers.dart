@@ -977,6 +977,8 @@ Future<_NonMemberMentionScan> _scanNonMemberMentions(
 /// `mergeOutgoingTagsWithReferenceMentions`.
 class _OutgoingMentions {
   List<String> pubkeys;
+  List<String>? implicitAgents;
+
   final List<List<String>> referenceTags = [];
   List<MentionCandidate> _invited = const [];
 
@@ -1035,6 +1037,16 @@ class _OutgoingMentions {
     // only a request, which won't notify them either. Batches repeat the
     // request sentence, so say it once.
     final notices = [...outcome.errors, ...outcome.requests.toSet()];
+    if (implicitAgents != null &&
+        outcome.notAdded.isNotEmpty &&
+        pubkeys.isEmpty) {
+      throw StateError(
+        [
+          ...notices,
+          'Recipients changed. Check the Solo recipients and send again.',
+        ].join(' '),
+      );
+    }
     if (notices.isNotEmpty) {
       messenger?.showFeedbackSnackBar(
         SnackBar(content: Text(notices.join(' '))),
@@ -1126,4 +1138,42 @@ void _selectComposerEmoji(
   );
   focusNode.requestFocus();
   emojiQuery.value = null;
+}
+
+// The queue uses the same profile precedence as typed Send. A picker
+// alias alone cannot prove a missing member's current display name.
+List<(String, String)> queueMemberLabels(WidgetRef ref, String channelId) {
+  final members = channelMembersForAutocomplete(
+    membersAsync: ref.watch(channelMembersProvider(channelId)),
+    sessionStatus: ref.watch(relaySessionProvider.select((s) => s.status)),
+    cachedMembers: _watchCachedChannelMembers(ref, channelId),
+  );
+  return ref
+      .watch(
+        userCacheProvider.select(
+          (cache) => _MemberLabels([
+            for (final member in members)
+              (
+                member.pubkey,
+                memberMentionCandidate(
+                      member,
+                      userCache: cache,
+                      ownerByAgentPubkey: const {},
+                    ).displayName ??
+                    '',
+              ),
+          ]),
+        ),
+      )
+      .values;
+}
+
+class _MemberLabels {
+  const _MemberLabels(this.values);
+  final List<(String, String)> values;
+  @override
+  bool operator ==(Object other) =>
+      other is _MemberLabels && listEquals(values, other.values);
+  @override
+  int get hashCode => Object.hashAll(values);
 }

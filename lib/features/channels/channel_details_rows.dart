@@ -7,6 +7,7 @@ class _ChannelDetailsHero extends StatelessWidget {
     required this.nameKey,
     required this.displayName,
     this.avatar,
+    this.nameIcon,
     this.onChannelTap,
   });
 
@@ -16,6 +17,9 @@ class _ChannelDetailsHero extends StatelessWidget {
   final String displayName;
   final Widget? avatar;
 
+  /// The conversation's kind, leading its name.
+  final IconData? nameIcon;
+
   /// Opens a channel link in the description. Without it, as in the native
   /// iOS sheet's separate engine, the description stays plain text so its
   /// link destinations stay readable.
@@ -23,6 +27,9 @@ class _ChannelDetailsHero extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final nameStyle = context.textTheme.headlineSmall?.copyWith(
+      fontWeight: FontWeight.w600,
+    );
     final description = channel.description.trim();
     return Padding(
       padding: const EdgeInsets.fromLTRB(
@@ -51,15 +58,33 @@ class _ChannelDetailsHero extends StatelessWidget {
           const SizedBox(height: Grid.xxs),
           KeyedSubtree(
             key: const ValueKey('channel-details-name'),
-            child: Text(
-              displayName,
+            child: Text.rich(
+              TextSpan(
+                children: [
+                  if (nameIcon != null)
+                    // Inline, so the mark stays on the name's first line
+                    // when a long name wraps.
+                    WidgetSpan(
+                      alignment: PlaceholderAlignment.middle,
+                      child: Padding(
+                        padding: const EdgeInsetsDirectional.only(
+                          end: Grid.xxs,
+                        ),
+                        child: Icon(
+                          nameIcon,
+                          size: Grid.sm,
+                          color: context.colors.onSurface,
+                        ),
+                      ),
+                    ),
+                  TextSpan(text: displayName),
+                ],
+              ),
               key: nameKey,
               maxLines: 2,
               overflow: TextOverflow.ellipsis,
               textAlign: TextAlign.center,
-              style: context.textTheme.headlineSmall?.copyWith(
-                fontWeight: FontWeight.w600,
-              ),
+              style: nameStyle,
             ),
           ),
           if (description.isNotEmpty) ...[
@@ -92,6 +117,34 @@ class _ChannelDetailsHero extends StatelessWidget {
       ),
     );
   }
+}
+
+/// Who is in a chat alone with agents, as its settings portrait. The regular
+/// page and the long-press sheet both draw this, so they match.
+class _SoloHeroPortraits extends StatelessWidget {
+  const _SoloHeroPortraits({required this.avatars});
+  final List<({String? imageUrl, bool isAgent, String initial})> avatars;
+
+  @override
+  Widget build(BuildContext context) => SizedBox.square(
+    key: const ValueKey('solo-details-avatars'),
+    dimension: Grid.xxxl,
+    child: FittedBox(
+      child: DmHeaderCluster(
+        count: avatars.length,
+        builder: (i, size) => DmHeaderPortrait(
+          imageUrl: avatars[i].imageUrl,
+          size: size,
+          standalone: avatars.length == 1,
+          isAgent: avatars[i].isAgent,
+          initial: avatars[i].initial,
+          // Still portraits: a playing agent portrait is a native view, and
+          // the rows after it in this list stop painting.
+          animate: false,
+        ),
+      ),
+    ),
+  );
 }
 
 class _ChannelMemberPreviewRow extends StatelessWidget {

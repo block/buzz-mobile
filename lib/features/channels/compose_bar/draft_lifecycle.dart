@@ -13,9 +13,30 @@ bool _shouldQueueText(WidgetRef ref, String draftKey, String text) {
 /// Claims the open draft for the outbox, and says whether a send of its
 /// text must be queued rather than published now.
 typedef _ComposerOutbox = ({
-  Future<String?> Function(String text) claim,
+  Future<String?> Function(String text, String prefix) claim,
   bool Function(String text) shouldQueue,
+  Future<bool?> Function() hasRow,
+  Future<bool> Function(List<String>) behindRecovery,
+  VoidCallback Function() cleanup,
 });
+
+// Uploads cannot join the text outbox. Check before taking ownership of
+// any files so the original draft (including GIFs) remains retryable.
+Future<bool> _canUploadAfterRecovery(
+  BuildContext context,
+  _ComposerOutbox outbox,
+  List<String> keys,
+) async {
+  var message =
+      'An earlier message is waiting to send. Try again after it sends.';
+  try {
+    if (!await outbox.behindRecovery(keys)) return true;
+  } catch (_) {
+    message = 'Couldn’t check earlier messages. Try again.';
+  }
+  if (context.mounted) showBuzzToast(context, message);
+  return false;
+}
 
 Future<void> _sendTextOnlyDraft({
   required BuildContext context,
@@ -32,6 +53,7 @@ Future<void> _sendTextOnlyDraft({
   required ComposeBarOnSend onSend,
   required ComposeBarOnQueueText? onQueueText,
   required _ComposerOutbox outbox,
+  required bool soloFollowUps,
   required ScaffoldMessengerState? messenger,
 }) async {
   TextEditingValue? clearedDraftText;
@@ -61,6 +83,17 @@ Future<void> _sendTextOnlyDraft({
     focusNode.requestFocus();
   }
 
+  var cleanup = cleanupStoredDraft;
+  Future<String> reserve(String prefix) async {
+    if (!context.mounted || draftChanged()) throw StateError('Draft changed.');
+    final id = await outbox.claim(submittedText, prefix);
+    if (!context.mounted || draftChanged() || id == null) {
+      throw StateError('Couldn’t save the draft to this device.');
+    }
+    cleanup = outbox.cleanup();
+    return id;
+  }
+
   try {
     await addMentionedNonMembers();
     if (onQueueText != null && !context.mounted) return;
@@ -74,22 +107,66 @@ Future<void> _sendTextOnlyDraft({
       return;
     }
     final tags = [...payload.mediaTags, ...outgoing.referenceTags];
-    if (onQueueText != null && outbox.shouldQueue(submittedText)) {
-      final id = await outbox.claim(submittedText);
-      if (!context.mounted || draftChanged()) {
-        return;
+    final behindRecovery =
+        onQueueText != null &&
+        soloFollowUps &&
+        await outbox.behindRecovery(outgoing.pubkeys);
+    if (onQueueText != null && (!context.mounted || draftChanged())) {
+      if (context.mounted) showBuzzToast(context, 'Not sent. Message changed.');
+      return;
+    }
+    if (onQueueText != null &&
+        (behindRecovery || outbox.shouldQueue(submittedText))) {
+      var committed = false;
+      String? claimed;
+      Future<void> enqueue() async {
+        if (!context.mounted || draftChanged()) return;
+        final id = claimed ?? await outbox.claim(submittedText, '');
+        if (!context.mounted || draftChanged()) {
+          return;
+        }
+        if (id == null) {
+          throw StateError('Couldn’t save the draft to this device.');
+        }
+        await onQueueText(
+          id,
+          submittedText,
+          payload.content,
+          outgoing.pubkeys,
+          tags,
+        );
+        committed = true;
       }
-      if (id == null) {
-        throw StateError('Couldn’t save the draft to this device.');
+
+      // The claim can survive an interrupted insertion. Only a durable row
+      // already owns this send and can bypass Solo ordering on retry.
+      // Null means a fresh draft, false a claim without a durable outbox row.
+      final hasRow = soloFollowUps ? await outbox.hasRow() : true;
+      if (hasRow != true) {
+        if (!context.mounted || draftChanged()) return;
+        // Give both stores the same identity before either can commit.
+        claimed = await reserve('plain-');
+        if (!context.mounted || draftChanged()) return;
+        await ComposerSendOrigin.withOfflineOutbox(
+          claimed,
+          enqueue,
+          () {
+            committed = true;
+            cleanup();
+          },
+          () => onSend(payload.content, outgoing.pubkeys, mediaTags: tags),
+          retry: hasRow == false,
+          behindRecovery: behindRecovery,
+          reserve: (prefix) async {
+            final id = await reserve(prefix);
+            claimed = id;
+            return id;
+          },
+        );
+      } else {
+        await enqueue();
       }
-      await onQueueText(
-        id,
-        submittedText,
-        payload.content,
-        outgoing.pubkeys,
-        tags,
-      );
-      if (context.mounted && !draftChanged()) {
+      if (committed && context.mounted && !draftChanged()) {
         clearComposer();
       }
       return;
@@ -125,12 +202,13 @@ Future<void> _sendTextOnlyDraft({
           await queueAfterConnectionLoss(null);
         }
       },
+      reserve: soloFollowUps ? reserve : null,
       connectionFallback: onQueueText == null ? null : queueAfterConnectionLoss,
     );
     // A send destination without an optimistic timeline clears on success.
     if (clearedDraftRevision == null) {
       clearSubmittedDraft();
-      if (clearedDraftRevision == null) cleanupStoredDraft();
+      if (clearedDraftRevision == null) cleanup();
     }
   } on ActiveCommunityChangedError {
     restoreClearedDraft();
@@ -147,10 +225,11 @@ Future<void> _sendTextOnlyDraft({
 }
 
 _ComposerOutbox _useComposeDraftLifecycle({
+  required ObjectRef<ComposerAudience?> audienceRef,
   required String? queuedEditText,
   required List<dynamic> queuedBindings,
   required ValueChanged<List<Map<String, dynamic>>>? onQueuedBindingsChanged,
-  required ValueChanged<String>? onQueuedEditChanged,
+  required QueueEditChanged? onQueuedEditChanged,
   required FocusNode focusNode,
   required BuildContext context,
   required ObjectRef<_ComposerVoiceNote> voiceNote,
@@ -187,8 +266,8 @@ _ComposerOutbox _useComposeDraftLifecycle({
   final owner = useMemoized(Object.new, [draftKey, draftIdentity]);
   final currentOwner = useRef(owner)..value = owner;
   final lastDraftIdentity = useRef<String?>(null);
-  final claimOutboxSend = useRef<Future<String?> Function(String)>(
-    (_) async => null,
+  final claimOutboxSend = useRef<Future<String?> Function(String, String)>(
+    (_, _) async => null,
   );
   useEffect(() {
     if (editingQueuedMessage) {
@@ -262,20 +341,23 @@ _ComposerOutbox _useComposeDraftLifecycle({
             threadHeadId: threadHeadId,
             text: text,
             attachments: attachments.saved,
+            soloToolbar: audienceRef.value?.loading == true
+                ? null
+                : audienceRef.value?.toolbar,
             mentions: bindings,
             mentionsInvalid: invalid,
             transcriptionId: voiceNote.value.insertedTranscriptionId.value,
           );
     }
 
-    claimOutboxSend.value = (text) async {
+    claimOutboxSend.value = (text, prefix) async {
       if (!identical(currentOwner.value, owner) || controller.text != text) {
         return null;
       }
       if (text == prefillText.value) persistDraft(claiming: true);
       return ref
           .read(composeDraftsProvider.notifier)
-          .claimOutboxSend(draftKey, text);
+          .claimOutboxSend(draftKey, text, prefix: prefix);
     };
     void mediaChanged() {
       if (attachments.updating || !attachments.current) return;
@@ -361,7 +443,41 @@ _ComposerOutbox _useComposeDraftLifecycle({
     uploadError: uploadError,
   );
   return (
-    claim: (text) => claimOutboxSend.value(text),
+    cleanup: () => attachments.drafts.cleanupAfterSend(draftKey),
+    claim: (text, prefix) async {
+      if (prefix != 'ordered-') return claimOutboxSend.value(text, prefix);
+      final scope = ref.read(textOutboxScopeProvider);
+      if (scope == null) throw StateError('Outbox unavailable.');
+      final claim = claimOutboxSend.value;
+      return ref.read(textOutboxStoreProvider).reserveOrder(scope, () async {
+        if (!context.mounted || ref.read(textOutboxScopeProvider) != scope) {
+          throw ActiveCommunityChangedError('Community changed.');
+        }
+        return claim(text, prefix);
+      });
+    },
+    behindRecovery: (keys) async {
+      final scope = ref.read(textOutboxScopeProvider);
+      if (scope == null) throw StateError('Outbox unavailable.');
+      final result = await ref
+          .read(textOutboxStoreProvider)
+          .hasOrderedSend(scope, channelId, keys);
+      if (!context.mounted || ref.read(textOutboxScopeProvider) != scope) {
+        throw ActiveCommunityChangedError('Community changed.');
+      }
+      return result;
+    },
+    hasRow: () async {
+      final id = ref
+          .read(composeDraftsProvider.notifier)
+          .draftFor(draftKey)
+          ?.outboxId;
+      if (id == null) return null;
+      final scope = ref.read(textOutboxScopeProvider);
+      if (scope == null) throw StateError('Outbox unavailable.');
+      final rows = await ref.read(textOutboxStoreProvider).list(scope);
+      return rows.any((row) => row.id == id);
+    },
     shouldQueue: (text) => _shouldQueueText(ref, draftKey, text),
   );
 }
@@ -425,6 +541,8 @@ String _composeEditorKey(
   return queuedEditText == null ? key : 'queue-edit:$key';
 }
 
+typedef QueueEditChanged =
+    void Function(String, TextSelection, TextSelection, List<TextRange>);
 void _useQueuedEdit(
   BuildContext context,
   _MarkdownEditingController controller,
@@ -432,7 +550,7 @@ void _useQueuedEdit(
   String? queuedEditText,
   List<dynamic> queuedBindings,
   ValueChanged<List<Map<String, dynamic>>>? onQueuedBindingsChanged,
-  ValueChanged<String>? onQueuedEditChanged,
+  QueueEditChanged? onQueuedEditChanged,
 ) {
   useEffect(() {
     final text = queuedEditText;
@@ -451,11 +569,19 @@ void _useQueuedEdit(
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (context.mounted) focusNode.requestFocus();
       });
+      var previous = controller.selection;
       void recordEdit() {
+        final before = previous;
+        previous = controller.selection;
         onQueuedBindingsChanged?.call([
           for (final m in controller.bindings) m.toDraft().toJson(),
         ]);
-        onQueuedEditChanged?.call(controller.text);
+        onQueuedEditChanged?.call(
+          controller.text,
+          before,
+          previous,
+          controller.queueCuts,
+        );
       }
 
       controller.addListener(recordEdit);
@@ -484,11 +610,13 @@ void _useCollapseWhenUnfocused(
 
 ComposeBarOnSend _withSubmittedDraft(
   ComposeBarOnSend send,
+  _OutgoingMentions outgoing,
   Rect? origin,
   String draft,
   List<Map<String, dynamic>> bindings,
   String wireText,
   String? fingerprint,
+  _ResolvedMentions resolved,
 ) =>
     (content, recipients, {mediaTags = const []}) => ComposerSendOrigin.run(
       origin,
@@ -496,7 +624,18 @@ ComposeBarOnSend _withSubmittedDraft(
         draft,
         bindings,
         wireText,
-        () => send(content, recipients, mediaTags: mediaTags),
+        () => ComposerSendOrigin.withAudience(
+          outgoing.implicitAgents,
+          () => send(content, recipients, mediaTags: mediaTags),
+        ),
         mediaFingerprint: fingerprint,
+        // Keep typed spans separate from picked bindings. A queue edit
+        // may reopen before the roster can rediscover the original names.
+        schedulingRanges: [
+          for (final tag in resolved.placed)
+            if (recipients.contains(tag.pubkey) &&
+                resolved.nameEnds[tag.start] != null)
+              <Object>[tag.start, resolved.nameEnds[tag.start]!, tag.pubkey],
+        ],
       ),
     );

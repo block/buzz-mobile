@@ -1,3 +1,12 @@
+import 'dart:collection';
+import 'dart:async';
+import 'dart:io';
+import 'package:fake_async/fake_async.dart';
+import 'package:buzz/shared/auth/auth_provider.dart';
+import 'package:buzz/features/channels/solo_follow_ups.dart';
+import 'package:buzz/features/channels/solo_queue_store.dart';
+import 'package:buzz/features/channels/agent_activity/observer_models.dart';
+import 'package:buzz/features/channels/agent_activity/observer_subscription.dart';
 import 'dart:convert';
 
 import 'package:buzz/features/channels/channel.dart';
@@ -60,7 +69,240 @@ typedef _BurstCase = ({
   void Function(WidgetTester tester)? verifyVisible,
 });
 
+class _History extends ListBase<ObserverFrame> {
+  int visits = 0;
+  @override
+  int get length => 800;
+  @override
+  set length(int value) => throw UnsupportedError('immutable');
+  @override
+  ObserverFrame operator [](int index) {
+    visits++;
+    return ObserverFrame(
+      seq: index,
+      timestamp: '2026-01-01T00:00:00Z',
+      kind: 'turn_started',
+      channelId: 'other',
+    );
+  }
+
+  @override
+  void operator []=(int index, ObserverFrame value) =>
+      throw UnsupportedError('immutable');
+}
+
+class _Frames extends MapView<String, List<ObserverFrame>> {
+  _Frames(int seq, _History history)
+    : super({
+        for (final key in ['a', 'b', 'c']) key: history,
+        'elsewhere': [
+          ObserverFrame(
+            seq: seq,
+            timestamp: '2026-01-01T00:00:00Z',
+            kind: 'turn_started',
+            channelId: 'other',
+          ),
+        ],
+      });
+  int reads = 0;
+  @override
+  List<ObserverFrame>? operator [](Object? key) {
+    reads++;
+    return super[key];
+  }
+}
+
+class _StreamActivity extends ObserverRelayNotifier {
+  @override
+  ObserverRelayState build() => const ObserverRelayState.initial();
+  void publish(Map<String, List<ObserverFrame>> frames) {
+    state = ObserverRelayState(
+      connection: ObserverConnectionState.open,
+      framesByAgent: frames,
+    );
+  }
+}
+
+class _ReadyAuth extends AuthNotifier {
+  @override
+  Future<AuthState> build() async =>
+      const AuthState(status: AuthStatus.authenticated);
+}
+
+class _ReadySession extends RelaySessionNotifier {
+  @override
+  SessionState build() => const SessionState(status: SessionStatus.connected);
+}
+
+class _BudgetConfig extends RelayConfigNotifier {
+  @override
+  RelayConfig build() => const RelayConfig(baseUrl: 'https://relay.example');
+}
+
+class _TurnFrames extends MapView<String, List<ObserverFrame>> {
+  _TurnFrames(this.ready)
+    : super({
+        for (final key in ['a', 'b', 'c'])
+          key: [
+            const ObserverFrame(
+              seq: 1,
+              timestamp: '2099-01-01T00:00:00Z',
+              kind: 'turn_started',
+              channelId: 'chat',
+            ),
+          ],
+      });
+  final Completer<void> ready;
+  int reads = 0;
+  @override
+  List<ObserverFrame>? operator [](Object? key) {
+    if (++reads == 3) ready.complete();
+    return super[key];
+  }
+}
+
 void main() {
+  test(
+    'Solo ordered outbox ignores unrelated observer publications while three agents are busy',
+    () async {
+      SharedPreferences.setMockInitialValues({});
+      final prefs = await SharedPreferences.getInstance();
+      final directory = await Directory.systemTemp.createTemp(
+        'observer-budget',
+      );
+      addTearDown(() => directory.delete(recursive: true));
+      var diskReads = 0;
+      final store = TextOutboxStore(
+        directory: () async {
+          diskReads++;
+          return directory;
+        },
+      );
+      addTearDown(store.close);
+      const scope = (communityId: 'community', pubkey: 'me');
+      await store.enqueue(scope, 'ordered-budget', (
+        channelId: 'chat',
+        parentId: null,
+        rootId: null,
+        text: 'next',
+        content: 'next',
+        recipients: ['a', 'b', 'c'],
+        tags: [],
+        personal: true,
+        implicitSoloAgents: [],
+        dmPartners: null,
+        mentions: null,
+      ));
+      final storage = ProviderContainer();
+      addTearDown(storage.dispose);
+      const key = 'https://relay.example/me/chat';
+      final queue = SoloQueueStore(
+        key,
+        prefs,
+        () => throw StateError('empty queue'),
+        storage.read(queueDatabase),
+      );
+      addTearDown(queue.dispose);
+      final observer = _StreamActivity();
+      final container = ProviderContainer(
+        overrides: [
+          authProvider.overrideWith(_ReadyAuth.new),
+          relaySessionProvider.overrideWith(_ReadySession.new),
+          relayConfigProvider.overrideWith(_BudgetConfig.new),
+          textOutboxScopeProvider.overrideWithValue(scope),
+          textOutboxStoreProvider.overrideWithValue(store),
+          soloQueueStore(key).overrideWithValue(queue),
+          observerRelayProvider.overrideWith(() => observer),
+        ],
+      );
+      addTearDown(container.dispose);
+      await container.read(authProvider.future);
+      container.read(observerRelayProvider);
+      final ready = Completer<void>();
+      final busy = _TurnFrames(ready);
+      observer.publish(busy);
+      final timers = FakeAsync();
+      await runZoned(
+        () async {
+          container.read(textOutboxRunnerProvider);
+          await ready.future;
+          final baseline = diskReads;
+          final history = _History();
+          for (var seq = 0; seq < 20; seq++) {
+            final frames = _Frames(seq, history);
+            observer.publish(frames);
+            await Future<void>.value();
+            expect(frames.reads, 0);
+          }
+          expect(busy.reads, 3);
+          expect(timers.nonPeriodicTimerCount, greaterThanOrEqualTo(3));
+          expect(diskReads, baseline);
+          expect(history.visits, 0);
+        },
+        zoneSpecification: ZoneSpecification(
+          createTimer: (_, parent, zone, duration, callback) =>
+              timers.run((_) => Timer(duration, callback)),
+        ),
+      );
+    },
+  );
+
+  testWidgets(
+    'Solo follow-up selectors read each agent once per streaming frame without rebuilding',
+    (tester) async {
+      SharedPreferences.setMockInitialValues({'solo-queue-follow-ups': true});
+      final prefs = await SharedPreferences.getInstance();
+      final activity = _StreamActivity();
+      final storage = ProviderContainer();
+      addTearDown(storage.dispose);
+      final queue = SoloQueueStore(
+        'budget',
+        prefs,
+        () => throw StateError('empty queue'),
+        storage.read(queueDatabase),
+      );
+      addTearDown(queue.dispose);
+      var builds = 0;
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            savedPrefsProvider.overrideWithValue(prefs),
+            soloQueueStore('budget').overrideWithValue(queue),
+            observerRelayProvider.overrideWith(() => activity),
+          ],
+          child: MaterialApp(
+            home: Scaffold(
+              body: SoloFollowUps(
+                scope: 'budget',
+                channelId: 'chat',
+                agent: 'a',
+                agents: const {'a', 'b', 'c'},
+                busy: false,
+                connected: true,
+                send: (_, keys, {mediaTags = const []}) async {},
+                composer: (submit, [text, rows, change, remove]) {
+                  builds++;
+                  return const SizedBox();
+                },
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final baseline = builds;
+      final history = _History();
+      for (var seq = 0; seq < 20; seq++) {
+        final frames = _Frames(seq, history);
+        activity.publish(frames);
+        await tester.pump();
+        expect(frames.reads, 3);
+      }
+      expect(history.visits, lessThanOrEqualTo(2400));
+      expect(builds, baseline);
+    },
+  );
+
   testWidgets(
     'loaded links and batched misses keep their bylines across scroll and reconnect',
     (tester) async {

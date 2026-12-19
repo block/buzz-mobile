@@ -169,7 +169,7 @@ void main() {
               content: 'send this',
               recipients: const [],
               tags: const [],
-              implicitSoloAgent: null,
+              implicitSoloAgents: const [],
               dmPartners: null,
               mentions: null,
               personal: false,
