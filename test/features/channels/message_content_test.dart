@@ -1460,75 +1460,6 @@ void main() {
         expect(allText, isNot(contains('(https://example.com)')));
       });
 
-      for (final preview in [false, true]) {
-        testWidgets(
-          'relay navigation from ${preview ? 'preview' : 'message'}',
-          (tester) async {
-            const channel = '580ca78b-9dae-46f3-8854-bd671853ba32';
-            final id = 'a' * 64;
-            final root = 'b' * 64;
-            const origin = 'https://relay.example:8443';
-            const path = '/open/channel/$channel';
-            final message = '$origin/open/message?channel=$channel&id=$id';
-            final browser = {
-              'foreign': 'https://other.example:8443$path',
-              'port': 'https://relay.example$path',
-              'invalid': '$message&id=$root',
-              'unsupported': '$origin/open/profile/$id',
-            };
-            final launcher = _FakeUrlLauncher();
-            String? opened;
-            void onChannel(String id) => opened = id;
-            final cases = {
-              ...browser,
-              '$origin$path': '$origin$path',
-              'message': message,
-              'reply': '$message&thread=$root',
-            };
-            for (final MapEntry(key: label, value: url) in cases.entries) {
-              final content = label == url ? url : '[$label]($url)';
-              final widget = preview
-                  ? MessagePreview(
-                      content: content,
-                      openLinks: true,
-                      onChannelTap: onChannel,
-                    )
-                  : MessageContent(content: content, onChannelTap: onChannel);
-              await tester.pumpWidget(
-                _testable(
-                  widget,
-                  overrides: [
-                    relayConfigProvider.overrideWith(
-                      () => _FixedRelayConfig(
-                        const RelayConfig(baseUrl: 'wss://relay.example:8443'),
-                      ),
-                    ),
-                  ],
-                ),
-              );
-              await tester.tapAt(linkCenter(tester, label));
-              await tester.pump();
-              if (label == 'message' || label == 'reply') {
-                final container = ProviderScope.containerOf(
-                  tester.element(find.byWidget(widget)),
-                );
-                expect(
-                  container.read(pendingDeepLinkProvider),
-                  MessageDeepLink(
-                    channelId: channel,
-                    messageId: id,
-                    threadRootId: label == 'reply' ? root : null,
-                  ),
-                );
-                container.read(pendingDeepLinkProvider.notifier).consume();
-              }
-            }
-            expect(launcher.launched, browser.values.toList());
-            expect(opened, channel);
-          },
-        );
-      }
-
       testWidgets('renders and routes a buzz message link', (tester) async {
         const url =
             'buzz://message?channel=580ca78b-9dae-46f3-8854-bd671853ba32&id=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb&thread=dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd';
@@ -4081,9 +4012,7 @@ Photos
         expect(tappedId, 'ch-id-1');
       });
 
-      testWidgets('resolved #channel defaults to in-app navigation', (
-        tester,
-      ) async {
+      ChannelsNotifier generalChannels() {
         final channels = Future.value([
           Channel(
             id: '580ca78b-9dae-46f3-8854-bd671853ba32',
@@ -4097,14 +4026,73 @@ Photos
             isMember: true,
           ),
         ]);
+        return _TestChannelsNotifier(channels);
+      }
+
+      for (final preview in [false, true]) {
+        testWidgets(
+          'relay navigation from ${preview ? 'preview' : 'message'}',
+          (tester) async {
+            const channel = '580ca78b-9dae-46f3-8854-bd671853ba32';
+            final id = 'a' * 64;
+            final root = 'b' * 64;
+            const origin = 'https://relay.example:8443';
+            const path = '/open/channel/$channel';
+            final message = '$origin/open/message?channel=$channel&id=$id';
+            const missing = '580ca78b-9dae-46f3-8854-bd671853ba33';
+            const relay = RelayConfig(baseUrl: 'wss://relay.example:8443');
+            final overrides = [
+              channelsProvider.overrideWith(generalChannels),
+              relayConfigProvider.overrideWith(() => _FixedRelayConfig(relay)),
+            ];
+            final launcher = _FakeUrlLauncher();
+            final cases = {
+              'https://other.example:8443$path': null,
+              'https://relay.example$path': null,
+              '$message&id=$root': null,
+              '$origin/open/profile/$id': null,
+              '$origin/open/channel/$missing': null,
+              '$origin/open/message?channel=$missing&id=$id': null,
+              '$origin$path': const ChannelDeepLink(channelId: channel),
+              message: MessageDeepLink(channelId: channel, messageId: id),
+              '$message&thread=$root': MessageDeepLink(
+                channelId: channel,
+                messageId: id,
+                threadRootId: root,
+              ),
+            };
+            for (final MapEntry(key: url, value: expected) in cases.entries) {
+              final bare = url == '$origin$path';
+              final content = bare ? url : '[link]($url)';
+              final widget = preview
+                  ? MessagePreview(content: content, openLinks: true)
+                  : MessageContent(content: content);
+              await tester.pumpWidget(_testable(widget, overrides: overrides));
+              final scope = ProviderScope.containerOf(
+                tester.element(find.byWidget(widget)),
+              );
+              await scope.read(channelsProvider.future);
+              await tester.tapAt(linkCenter(tester, bare ? url : 'link'));
+              await tester.pump();
+              final pending = scope.read(pendingDeepLinkProvider);
+              expect(pending, expected, reason: url);
+              if (expected != null) {
+                scope.read(pendingDeepLinkProvider.notifier).consume();
+              }
+            }
+            final external = cases.keys.where((url) => cases[url] == null);
+            expect(launcher.launched, external);
+          },
+        );
+      }
+
+      testWidgets('resolved #channel defaults to in-app navigation', (
+        tester,
+      ) async {
         await tester.pumpWidget(
           _testable(
             const MessageContent(content: 'See #general'),
-            overrides: [
-              channelsProvider.overrideWith(
-                () => _TestChannelsNotifier(channels),
-              ),
-            ],
+            overrides: [channelsProvider.overrideWith(generalChannels)],
           ),
         );
         await tester.pumpAndSettle();
