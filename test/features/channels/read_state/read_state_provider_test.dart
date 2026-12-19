@@ -30,11 +30,14 @@ void main() {
   late ProviderContainer container;
   late _FakeRelayConfig config;
   late _FakeRelaySession session;
+  late nostr.Keys viewer;
 
   Future<ReadStateNotifier> pumpNotifier({
+    bool refuseLive = false,
+    bool readyOnSubscribe = true,
     Map<String, Object> Function(String pubkey)? stored,
   }) async {
-    final keys = nostr.Keys.generate();
+    final keys = viewer = nostr.Keys.generate();
     SharedPreferences.setMockInitialValues(stored?.call(keys.public) ?? {});
     final prefs = await SharedPreferences.getInstance();
     final nsec = keys.nsec;
@@ -44,7 +47,12 @@ void main() {
       overrides: [
         savedPrefsProvider.overrideWithValue(prefs),
         relayConfigProvider.overrideWith(() => config),
-        relaySessionProvider.overrideWith(_FakeRelaySession.new),
+        relaySessionProvider.overrideWith(
+          () => _FakeRelaySession(
+            refuseLive: refuseLive,
+            readyOnSubscribe: readyOnSubscribe,
+          ),
+        ),
         activeCommunityProvider.overrideWith((ref) async => null),
         appLifecycleProvider.overrideWith(_FakeAppLifecycle.new),
       ],
@@ -404,6 +412,250 @@ void main() {
     expect(state().locallyForcedChannelIds, isEmpty);
   });
 
+  // Only a complete snapshot can release relay marks.
+  for (final (name, error, settled) in <(String, Object?, bool)>[
+    ('reads', null, true),
+    ('times out', TimeoutException('offline'), false),
+    ('is too large to serve', RelayException(413, ''), false),
+    (
+      'is unreadable',
+      RelayException(
+        503,
+        jsonEncode({'error': 'read_state_snapshot_unreadable'}),
+      ),
+      false,
+    ),
+  ]) {
+    test('NIP-RS is settled only once its snapshot $name', () async {
+      final notifier = await pumpNotifier();
+      expect(container.read(nipRsSettledProvider), isTrue);
+
+      session.snapshotError = error;
+      container.invalidate(readStateProvider);
+      expect(container.read(nipRsSettledProvider), isFalse);
+      await settle();
+      await flushMicrotasks();
+      expect(container.read(nipRsSettledProvider), settled);
+
+      session.snapshotError = null;
+      session.failPublishes = true;
+      session.setStatus(SessionStatus.connected);
+      await flushMicrotasks();
+      notifier.markContextRead(channelId, now);
+      await notifier.flush();
+      await flushMicrotasks();
+      if (error == null) {
+        expect(state().syncError, isNotNull);
+        expect(container.read(nipRsSettledProvider), isTrue);
+      }
+    });
+  }
+
+  test(
+    'a failed flush retires the cached verdict during the next flush',
+    () async {
+      final notifier = await pumpNotifier();
+      notifier.markContextRead(channelId, now);
+      expect(container.read(nipRsSettledProvider), isTrue);
+      final first = Completer<List<NostrEvent>>();
+      final second = Completer<List<NostrEvent>>();
+      session.pending.addAll([first, second]);
+      final work = notifier.flush();
+      await flushMicrotasks();
+      expect(session.pending, hasLength(1));
+      final again = notifier.flush();
+      first.completeError(TimeoutException('offline'));
+      await flushMicrotasks();
+      expect(session.pending, isEmpty);
+      final settled = container.read(nipRsSettledProvider);
+      second.complete([]);
+      await Future.wait([work, again]);
+      expect(settled, isFalse);
+      expect(container.read(nipRsSettledProvider), isTrue);
+    },
+  );
+
+  test(
+    'a refused live subscription still allows overrides after HTTP sync',
+    () async {
+      final notifier = await pumpNotifier(refuseLive: true);
+      expect(
+        container.read(relaySessionProvider).status,
+        SessionStatus.connected,
+      );
+      expect(session.liveSubscriptions, 0);
+      expect(session.subscribeCount, greaterThan(0));
+      final before = session.fetchCount;
+      notifier.markContextRead(channelId, now);
+      await notifier.flush();
+      expect(session.fetchCount, greaterThan(before));
+      expect(container.read(nipRsSettledProvider), isFalse);
+      expect(
+        notifier.markContextUnread(channelId, channelId: channelId),
+        isTrue,
+      );
+      await notifier.flush();
+      expect(notifier.clearForcedUnread(channelId), isTrue);
+      expect(container.read(nipRsSettledProvider), isFalse);
+    },
+  );
+
+  test(
+    'an HTTP snapshot before the first live ready cannot release marks',
+    () async {
+      await pumpNotifier(readyOnSubscribe: false);
+      expect(session.fetchCount, greaterThan(0));
+      expect(container.read(nipRsSettledProvider), isFalse);
+      final snapshot = Completer<List<NostrEvent>>();
+      session.pending.add(snapshot);
+      session._open.single(RelaySubscriptionStatus.ready);
+      await flushMicrotasks();
+      expect(session.pending, isEmpty);
+      expect(container.read(nipRsSettledProvider), isFalse);
+      snapshot.complete([]);
+      await flushMicrotasks();
+      expect(container.read(nipRsSettledProvider), isTrue);
+    },
+  );
+
+  test(
+    'terminal live closure requires a new subscription and snapshot',
+    () async {
+      await pumpNotifier();
+      expect(container.read(nipRsSettledProvider), isTrue);
+      session.readyOnSubscribe = false;
+      session.closeLive!('closed');
+      expect(container.read(nipRsSettledProvider), isFalse);
+      session.setStatus(SessionStatus.disconnected);
+      session.setStatus(SessionStatus.connected);
+      await flushMicrotasks();
+      expect(session.subscribeCount, 2);
+      expect(container.read(nipRsSettledProvider), isFalse);
+      session.setStatus(SessionStatus.connected);
+      await flushMicrotasks();
+      expect(container.read(nipRsSettledProvider), isTrue);
+    },
+  );
+
+  test('a snapshot that fails after a good one unsettles NIP-RS until it '
+      'reads again', () async {
+    final notifier = await pumpNotifier();
+    expect(container.read(nipRsSettledProvider), isTrue);
+
+    session.setStatus(SessionStatus.connected);
+    await flushMicrotasks();
+    expect(container.read(nipRsSettledProvider), isTrue);
+    session.setStatus(SessionStatus.disconnected);
+    expect(container.read(nipRsSettledProvider), isFalse);
+    session.snapshotError = TimeoutException('offline');
+    session.setStatus(SessionStatus.connected);
+    expect(container.read(nipRsSettledProvider), isFalse);
+    await flushMicrotasks();
+    expect(state().syncError, isNotNull);
+    expect(container.read(nipRsSettledProvider), isFalse);
+
+    session.snapshotError = null;
+    await notifier.retrySync();
+    await flushMicrotasks();
+    expect(container.read(nipRsSettledProvider), isTrue);
+  });
+
+  test('a snapshot a changed connection throws away unmerged leaves NIP-RS '
+      'unsettled after a failed one', () async {
+    final notifier = await pumpNotifier();
+    session.snapshotError = TimeoutException('offline');
+    session.setStatus(SessionStatus.connected);
+    await flushMicrotasks();
+    expect(container.read(nipRsSettledProvider), isFalse);
+
+    // A flush's own snapshot reads, but the socket changed while it was out.
+    session
+      ..snapshotError = null
+      ..connectionChanges = true;
+    notifier.markContextRead(channelId, now);
+    await notifier.flush().catchError((Object _) {});
+    await flushMicrotasks();
+    expect(container.read(nipRsSettledProvider), isFalse);
+
+    session.connectionChanges = false;
+    await notifier.retrySync();
+    await flushMicrotasks();
+    expect(container.read(nipRsSettledProvider), isTrue);
+  });
+
+  test('a snapshot with an own record that does not decrypt leaves NIP-RS '
+      'unsettled until one that does', () async {
+    final notifier = await pumpNotifier();
+    notifier.markContextRead(channelId, now);
+    await notifier.flush();
+    await flushMicrotasks();
+    final published = session.retained.values.firstWhere(
+      (event) => event.tags.any(
+        (tag) => tag.first == 'd' && tag[1].startsWith('read-state:'),
+      ),
+    );
+    NostrEvent garbled(String slot, {String? pubkey}) => NostrEvent(
+      id: 'f' * 64,
+      pubkey: pubkey ?? published.pubkey,
+      createdAt: published.createdAt,
+      kind: published.kind,
+      tags: [
+        for (final tag in published.tags)
+          tag.first == 'd' ? ['d', 'read-state:$slot'] : tag,
+      ],
+      content: 'not a ciphertext',
+      sig: published.sig,
+    );
+    Future<void> reread() async {
+      session.setStatus(SessionStatus.disconnected);
+      session.setStatus(SessionStatus.connected);
+      await flushMicrotasks();
+    }
+
+    // Another account's record says nothing about this one's state.
+    session.retained['read-state:theirs'] = garbled('theirs', pubkey: 'b' * 64);
+    await reread();
+    expect(container.read(nipRsSettledProvider), isTrue);
+
+    session.retained['read-state:peer'] = garbled('peer');
+    await reread();
+    expect(container.read(nipRsSettledProvider), isFalse);
+
+    session.retained.remove('read-state:peer');
+    await reread();
+    expect(container.read(nipRsSettledProvider), isTrue);
+
+    for (final tag in ['read-state', readStateUnreadTag]) {
+      final event = nostr.Event.from(
+        kind: 30078,
+        secretKey: viewer.secret,
+        content: 'not a ciphertext',
+        createdAt: now + 1,
+        tags: [
+          ['d', '$tag:${'a' * 32}'],
+          ['t', tag],
+        ],
+      );
+      final interrupted = tag == readStateUnreadTag;
+      if (interrupted) session._open.single(RelaySubscriptionStatus.retrying);
+      session.deliver(NostrEvent.fromJson(event.toMap()));
+      expect(container.read(nipRsSettledProvider), isFalse, reason: tag);
+      session.deliver(published);
+      await notifier.retrySync();
+      await flushMicrotasks();
+      expect(container.read(nipRsSettledProvider), !interrupted);
+      if (interrupted) {
+        session._open.single(RelaySubscriptionStatus.ready);
+        await flushMicrotasks();
+      }
+      expect(container.read(nipRsSettledProvider), isTrue);
+    }
+    expect(
+      notifier.markContextUnread(otherChannelId, channelId: otherChannelId),
+      isTrue,
+    );
+  });
+
   test('a legacy channel catch-up ends only a force it covers', () async {
     final notifier = await pumpNotifier();
     notifier.markContextRead(activityContextKey(channelId), now - 10);
@@ -584,8 +836,14 @@ class _SessionRebuild extends Notifier<int> {
 Future<void>? _subscribeGate;
 
 class _FakeRelaySession extends RelaySessionNotifier {
+  _FakeRelaySession({this.refuseLive = false, this.readyOnSubscribe = true});
+  bool readyOnSubscribe;
+  final bool refuseLive;
+  final pending = <Completer<List<NostrEvent>>>[];
+  void Function(String)? closeLive;
   int fetchCount = 0;
   int subscribeCount = 0;
+  late void Function(NostrEvent) deliver;
   int liveSubscriptions = 0;
 
   final List<void Function(RelaySubscriptionStatus)> _open = [];
@@ -609,7 +867,9 @@ class _FakeRelaySession extends RelaySessionNotifier {
       liveSubscriptions = 0;
       debugDispose();
     });
-    return const SessionState(status: SessionStatus.disconnected);
+    return SessionState(
+      status: refuseLive ? SessionStatus.connected : SessionStatus.disconnected,
+    );
   }
 
   @override
@@ -617,7 +877,9 @@ class _FakeRelaySession extends RelaySessionNotifier {
     Duration timeout = const Duration(seconds: 8),
   }) async {
     fetchCount++;
+    if (pending.isNotEmpty) return pending.removeAt(0).future;
     if (failSnapshots) throw TimeoutException('offline');
+    if (snapshotError case final error?) throw error;
     return retained.values.toList();
   }
 
@@ -628,12 +890,30 @@ class _FakeRelaySession extends RelaySessionNotifier {
   /// Makes every snapshot read fail, as offline.
   bool failSnapshots = false;
 
+  /// Fails every snapshot read with this error.
+  Object? snapshotError;
+
+  /// Makes every publish fail.
+  bool failPublishes = false;
+
+  /// Makes every connection fence captured from now on throw, as when the
+  /// socket changes while a snapshot is out.
+  bool connectionChanges = false;
+
+  @override
+  void Function() captureConnectionFence() => () {
+    if (connectionChanges) {
+      throw StateError('Relay connection changed; fresh snapshot required');
+    }
+  };
+
   @override
   Future<NostrEvent> publish(
     NostrEvent event, {
     Duration timeout = const Duration(seconds: 8),
     Future<bool> Function()? mayPublish,
   }) async {
+    if (failPublishes) throw StateError('publish refused');
     retained[event.tags.firstWhere((tag) => tag.first == 'd')[1]] = event;
     return event;
   }
@@ -646,8 +926,20 @@ class _FakeRelaySession extends RelaySessionNotifier {
     required void Function(RelaySubscriptionStatus status) onStatusChanged,
     bool resumeSince = true,
   }) async {
+    if (refuseLive) {
+      subscribeCount++;
+      onClosed?.call('subscription cap');
+      throw StateError('subscription cap');
+    }
     final unsubscribe = await subscribe(filter, onEvent, onClosed: onClosed);
+    deliver = onEvent;
     _open.add(onStatusChanged);
+    if (readyOnSubscribe) onStatusChanged(RelaySubscriptionStatus.ready);
+    closeLive = (reason) {
+      _open.remove(onStatusChanged);
+      unsubscribe();
+      onClosed?.call(reason);
+    };
     return () {
       _open.remove(onStatusChanged);
       unsubscribe();

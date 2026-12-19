@@ -33,17 +33,44 @@ extension ReadStateRetry on ReadStateManager {
       !_followsLoaded &&
       !_remoteUnsupported;
 
+  /// The live stream is ready and a subsequent snapshot loaded and decoded
+  /// every one of the account's own read-state and unread records. Publish
+  /// and capacity errors alone do not change this verdict.
+  bool get snapshotRead =>
+      _liveReady &&
+      _lastSnapshotSucceeded &&
+      _snapshotComplete &&
+      _newestSettledSnapshot > _staleThrough;
+
+  void _recordCompleteness(int read, bool complete) {
+    _snapshotComplete = complete;
+    if (complete && read > _staleThrough) _repairNeeded = false;
+    if (_repairNeeded && _snapshotRetryTimer == null) _scheduleSnapshotRetry();
+  }
+
+  void _awaitLiveReady() {
+    final wasCurrent = snapshotRead;
+    _liveReady = false;
+    if (wasCurrent && !_disposed) onSnapshotChanged?.call();
+  }
+
+  void _invalidateSnapshot(int through) {
+    final wasCurrent = snapshotRead;
+    _staleThrough = through;
+    if (wasCurrent && !snapshotRead && !_disposed) onSnapshotChanged?.call();
+  }
+
   /// Retry now after a failed sync: the remote snapshot again if the last one
   /// failed, else any unpublished state. Does nothing while in sync.
   Future<void> retrySync() async {
     if (_disposed ||
         !_remoteEnabled ||
         !_initialized ||
-        syncError == null ||
+        (syncError == null && !_repairNeeded) ||
         !_isConnected()) {
       return;
     }
-    if (!_lastSnapshotSucceeded) {
+    if (!_lastSnapshotSucceeded || _repairNeeded) {
       _snapshotRetryTimer?.cancel();
       _snapshotRetryTimer = null;
       // A successful read hands any unpublished marks to publication.
@@ -62,6 +89,18 @@ extension ReadStateRetry on ReadStateManager {
     }
     _remoteUnsupported = true;
     _applySeedBaseline();
+  }
+
+  /// Records snapshot read [read]'s outcome, a success or [error], unless a
+  /// newer read already settled.
+  bool _settleSnapshot(int read, {Object? error}) {
+    if (read < _newestSettledSnapshot) return false;
+    final wasCurrent = snapshotRead;
+    _newestSettledSnapshot = read;
+    _lastSnapshotSucceeded = error == null;
+    // A queued flush may start its next read before publication notifies.
+    if (wasCurrent && !snapshotRead && !_disposed) onSnapshotChanged?.call();
+    return true;
   }
 
   void _scheduleSnapshotRetry() {
@@ -192,3 +231,8 @@ extension ReadStateRetry on ReadStateManager {
     return false;
   }
 }
+
+/// A read-state or unread record, as opposed to a follow slot or another
+/// application's event.
+bool _isRecord(NostrEvent event) =>
+    hasValidReadStateTags(event) || hasValidUnreadStateTags(event);
