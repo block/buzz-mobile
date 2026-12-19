@@ -825,7 +825,7 @@ class MessageContent extends HookConsumerWidget {
 
     Future<void> openLink() async {
       final uri = Uri.tryParse(url);
-      if (uri == null) return;
+      if (uri == null || _openRelayLink(ref, uri)) return;
 
       // Rendered channel URLs must use the same callback as `#channel`
       // references so detail-page callers can suppress self-navigation.

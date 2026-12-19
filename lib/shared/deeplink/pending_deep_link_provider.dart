@@ -26,6 +26,7 @@ class PendingDeepLinkNotifier extends Notifier<BuzzDeepLink?> {
 
   StreamSubscription<Uri>? _subscription;
   final Queue<BuzzDeepLink> _waiting = Queue<BuzzDeepLink>();
+  final _relayTaps = <BuzzDeepLink>{};
   VoidCallback? _pushNotificationListener;
 
   // Equal URLs can be distinct arrivals in the queue.
@@ -36,6 +37,7 @@ class PendingDeepLinkNotifier extends Notifier<BuzzDeepLink?> {
   @override
   BuzzDeepLink? build() {
     _waiting.clear();
+    _relayTaps.clear();
     final stream = debugUriStreamOverride ?? AppLinks().uriLinkStream;
     _subscription = stream.listen(open);
     _pushNotificationListener = () {
@@ -65,8 +67,15 @@ class PendingDeepLinkNotifier extends Notifier<BuzzDeepLink?> {
     _enqueue(link);
   }
 
+  /// Decided: Only repeated in-app HTTPS taps share a lookup while pending.
+  void openRelayTap(BuzzDeepLink link) {
+    if (_relayTaps.add(link)) _enqueue(link);
+  }
+
   /// Acknowledge the current link and expose the next queued link, if any.
   void consume() {
+    // An equal external link may have arrived before this tap.
+    if (identical(_relayTaps.lookup(state), state)) _relayTaps.remove(state);
     if (pendingPushNotificationLink.value == state) {
       pendingPushNotificationLink.value = null;
     }
