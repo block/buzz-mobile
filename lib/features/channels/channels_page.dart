@@ -908,6 +908,8 @@ class ChannelsPage extends HookConsumerWidget {
                           ),
                     child: IgnorePointer(
                       child: Semantics(
+                        namesRoute: true,
+                        headingLevel: 1,
                         header: true,
                         child: Text(
                           'Messages',

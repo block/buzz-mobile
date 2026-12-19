@@ -4383,7 +4383,23 @@ void main() {
         tester.view.physicalSize = Size(scenario.width, 700);
         tester.view.devicePixelRatio = 1;
         tester.platformDispatcher.textScaleFactorTestValue = scenario.textScale;
-        await pumpMessages(tester, await buildHome(longSolo: true));
+        await pumpMessages(
+          tester,
+          await buildHome(
+            longSolo: true,
+            overrides: [
+              meGroupsProvider.overrideWith(
+                (ref) => Stream.value(
+                  const MeGroups(
+                    groups: [
+                      {'id': 'project', 'name': 'Project'},
+                    ],
+                  ),
+                ),
+              ),
+            ],
+          ),
+        );
         await tester.pumpAndSettle();
         final scroll = tester
             .widget<CustomScrollView>(find.byType(CustomScrollView).first)
@@ -4397,6 +4413,30 @@ void main() {
           of: find.byType(FrostedAppBar),
           matching: find.text('Messages'),
         );
+        final workspace = find.descendant(
+          of: find.byType(FrostedAppBar),
+          matching: find.text('Workspace'),
+        );
+        // Scroll to Workspace without changing the selected filter from All.
+        ScrollableState filters() => Scrollable.of(tester.element(workspace));
+        final row = filters();
+        row.position.jumpTo(row.position.maxScrollExtent);
+        await tester.pumpAndSettle();
+        final offset = row.position.pixels;
+        if (scenario.width == 320) expect(offset, greaterThan(0));
+        void checkHeader() {
+          expect(filters(), same(row));
+          expect(row.position.pixels, offset);
+          final headings = find.semantics.byPredicate(
+            (node) => node.label == 'Messages' && node.flagsCollection.isHeader,
+          );
+          expect(headings, findsOne);
+          final heading = headings.evaluate().single;
+          expect(heading.headingLevel, 1);
+          expect(heading.flagsCollection.namesRoute, isTrue);
+        }
+
+        checkHeader();
         Rect control(String tooltip) =>
             tester.getRect(find.byTooltip(tooltip).hitTestable());
         Rect? last;
@@ -4432,12 +4472,14 @@ void main() {
         // Fully collapsed, the header draws its own title. The rising one
         // ends exactly there, so there's no jump at the hand-over.
         expect(find.byType(FrostedCollapsingTitle), findsNothing);
+        checkHeader();
         // Back off first: the header skips changes under a thousandth.
         scroll.jumpTo(collapseHeight * 0.9);
         await tester.pumpAndSettle();
         scroll.jumpTo(collapseHeight * 0.999);
         await tester.pumpAndSettle();
         expect(find.byType(FrostedCollapsingTitle), findsOneWidget);
+        checkHeader();
         final almost = tester.getRect(title);
         expect(almost.left, closeTo(last!.left, 0.5));
         expect(almost.right, closeTo(last.right, 0.5));
