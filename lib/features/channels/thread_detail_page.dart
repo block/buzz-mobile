@@ -28,6 +28,8 @@ import '../../shared/relay/relay.dart';
 import 'edit_authority.dart';
 import '../../shared/theme/theme.dart';
 import '../../shared/widgets/avatar_image.dart';
+import '../../shared/widgets/navigation_button_surface.dart';
+import '../../shared/widgets/profile_workspace.dart';
 import '../../shared/widgets/covered_route_keyboard_insets.dart';
 import '../../shared/widgets/frosted_app_bar.dart';
 import '../../shared/widgets/frosted_scaffold.dart';

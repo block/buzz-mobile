@@ -156,3 +156,41 @@ class _TabBarFade extends StatelessWidget {
           ),
   );
 }
+
+// Center the tabs and New as a group, including any visible extensions.
+Widget _horizontalToolbar({
+  required bool phoneNavigation,
+  required Widget Function(Axis) navigationBar,
+  required List<HostedExtensionDestination> extensionDestinations,
+  required bool Function() mayCover,
+  required Widget Function(ValueChanged<bool>) newMessageButton,
+}) => LayoutBuilder(
+  builder: (_, constraints) {
+    final width = constraints.maxWidth;
+    final available = math.max(0.0, width - 2 * Grid.gutter);
+    final groupWidth = expressiveToolbar && phoneNavigation
+        ? math.max(
+            collapsedComposerWidth(width),
+            // Three touch targets, both capsule insets, the gap and Compose.
+            3 * kMinInteractiveDimension + 3 * Grid.xxs + floatingRowHeight,
+          )
+        : available;
+    return Center(
+      child: SizedBox(
+        width: groupWidth,
+        child: _BottomTabRow(
+          tabs: navigationBar(Axis.horizontal),
+          extensions: ExtensionDestinationStrip(
+            destinations: extensionDestinations
+                .take(_barExtensionRoom(groupWidth))
+                .toList(),
+            size: mobileTabBarHeight,
+            floating: true,
+            canOpen: mayCover,
+          ),
+          newButton: newMessageButton,
+        ),
+      ),
+    );
+  },
+);

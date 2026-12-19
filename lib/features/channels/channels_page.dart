@@ -262,13 +262,17 @@ class ChannelsPage extends HookConsumerWidget {
     final iosMessages = messages && defaultTargetPlatform == TargetPlatform.iOS;
     final strip =
         DuoToolbarScope.maybeStripOf(context) ?? FoldGeometry.of(context).strip;
+    final androidSidebar =
+        defaultTargetPlatform == TargetPlatform.android &&
+        strip == null &&
+        DuoToolbarScope.besideConversationOf(context);
     final scrollingMessagesFilters =
+        (messages && androidSidebar) ||
         (iosMessages && (strip != null || usesPhoneHomeToolbar(context))) ||
         (messages &&
             defaultTargetPlatform == TargetPlatform.android &&
             strip == null &&
-            MediaQuery.sizeOf(context).shortestSide < 600 &&
-            !DuoToolbarScope.besideConversationOf(context));
+            MediaQuery.sizeOf(context).shortestSide < 600);
     final largeMessagesTitle = iosMessages && !scrollingMessagesFilters;
     final duoPins = iosMessages && strip != null && soloSliver != null;
     final androidTitle =
@@ -291,7 +295,7 @@ class ChannelsPage extends HookConsumerWidget {
                   (expandedTitleStyle?.height ?? 1.25) +
               Grid.xs
         : 0.0;
-    // On phones and iOS Duo the chip row belongs to the scrolling inventory.
+    // The compact header scrolls its filters with the list.
     final chipsHeight = messages ? topLevelFilterRowHeight(context) : 0.0;
     final headerBottomPadding =
         (messages ? 0.0 : _kTopSectionBottomPadding) +
@@ -757,7 +761,16 @@ class ChannelsPage extends HookConsumerWidget {
             sessionStatus: sessionState.status,
             currentPubkey: currentPubkey,
             clipUnderHeader: fixedTitle,
-            scrollingFilters: filters,
+            // Keep the sidebar heading in screen-reader order without a title row.
+            scrollingFilters: androidSidebar && filters != null
+                ? Semantics(
+                    container: true,
+                    explicitChildNodes: true,
+                    header: true,
+                    label: 'Messages',
+                    child: filters,
+                  )
+                : filters,
             topSectionHeight:
                 topSectionHeight +
                 (scrollingMessagesFilters ? firstSectionPadding : 0),

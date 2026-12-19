@@ -6,6 +6,7 @@ import '../../shared/identity_names/identity_names_provider.dart';
 import '../../shared/profile/user_cache_provider.dart';
 import '../../shared/theme/buzz_icons.dart';
 import '../../shared/theme/grid.dart';
+import '../../shared/widgets/dm_header_cluster.dart';
 import '../../shared/widgets/dm_header_portrait.dart';
 import '../../shared/widgets/ios_navigation_bar.dart';
 import '../../shared/widgets/profile_workspace.dart';
@@ -190,6 +191,32 @@ class _PhonePortraits extends StatelessWidget {
     );
   }
 }
+
+Widget conversationHeaderPortrait(
+  List<IosNavigationAction> avatars, {
+  Key? portraitKey,
+  double size = 36,
+}) => ExcludeSemantics(
+  child: SizedBox.square(
+    key: portraitKey,
+    dimension: size,
+    child: FittedBox(
+      child: DmHeaderCluster(
+        count: avatars.length,
+        builder: (i, size) => Transform.scale(
+          scale: avatars[i].avatarIsAgent ? 0.9 : 1,
+          child: DmHeaderPortrait(
+            imageUrl: avatars[i].imageUrl,
+            size: size,
+            standalone: avatars.length == 1,
+            isAgent: avatars[i].avatarIsAgent,
+            initial: avatars[i].avatarInitial ?? '?',
+          ),
+        ),
+      ),
+    ),
+  ),
+);
 
 // Both renderers subscribe to the same conversation identities.
 ({String label, List<IosNavigationAction> avatars}) watchConversationHeader(

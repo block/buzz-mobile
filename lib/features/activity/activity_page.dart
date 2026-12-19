@@ -757,9 +757,7 @@ class ActivityPage extends HookConsumerWidget {
     final exiting = useListenableSelector(magnetic, () => magnetic.exiting);
     final segmented = expressiveToolbar && segmentControl != null;
     final whiteRows = segmented && context.theme.brightness == Brightness.light;
-    final pageTheme = whiteRows
-        ? utilitySurfaceThemeData(context.theme)
-        : context.theme;
+    final pageTheme = segmented ? inboxSurfaceTheme(context) : context.theme;
     final pageColor = pageTheme.colorScheme.surface;
     BorderRadius? segmentRadius(bool first, bool last) =>
         !segmented ? null : segmentCorners(first, last);
@@ -1020,7 +1018,11 @@ class ActivityPage extends HookConsumerWidget {
           ],
         ),
       );
-      if (!whiteRows) return page;
+      if (!whiteRows) {
+        return identical(pageTheme, context.theme)
+            ? page
+            : Theme(data: pageTheme, child: page);
+      }
       return Theme(
         data: pageTheme,
         child: ConversationHeaderSurface(

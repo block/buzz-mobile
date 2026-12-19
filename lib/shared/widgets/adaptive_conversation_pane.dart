@@ -86,6 +86,8 @@ double splitListContentWidth(
   double width, {
   double? preferred,
 }) {
+  final split = preferred == null ? null : DuoWorkspaceSplit.of(context);
+  if (split != null) return split.divider - (split.book?.width ?? 0) / 2;
   final book = bookDivisionOf(context);
   return _splitListWidth(width, book, 0, preferred, null) -
       (book?.width ?? 0) / 2;
@@ -188,6 +190,8 @@ class ConversationPaneController extends ChangeNotifier {
 
   /// Whether a sheet, viewer or other page covers the conversation.
   final detailCovered = ValueNotifier(false);
+  final _railRoute = ValueNotifier<ConversationPageRoute<dynamic>?>(null);
+  ValueListenable<ConversationPageRoute<dynamic>?> get railRoute => _railRoute;
   final _pushed = ValueNotifier(false);
 
   /// Keeps the last conversation identifiable when a compact detail closes.
@@ -289,6 +293,7 @@ class ConversationPaneController extends ChangeNotifier {
   @override
   void dispose() {
     detailCovered.dispose();
+    _railRoute.dispose();
     _pushed.dispose();
     super.dispose();
   }
@@ -319,7 +324,10 @@ class ConversationPaneScope
   /// Whether a header on this page offers Back. The selected page of a split
   /// view is the pane's content, so Back there would only empty it.
   static bool showsBackOf(BuildContext context) =>
-      !isBaseRouteOf(context) || !_isWide(context);
+      (!isBaseRouteOf(context) || !_isWide(context)) &&
+      !(ModalRoute.of(context) is ConversationPageRoute &&
+          maybeOf(context) != null &&
+          ConversationRailBackScope.enabledOf(context));
 
   /// Keeps the native header surface alive across immediate sidebar selections.
   /// Conversation state still belongs to its separately keyed route.
@@ -460,10 +468,12 @@ class AdaptiveConversationPane extends HookConsumerWidget {
     // Lives with the navigator and reports to the current controller.
     final coverObserver = useMemoized(_DetailCoverObserver.new, stackKeys)
       ..covered = controller.detailCovered
+      ..railRoute = controller._railRoute
       ..pushed = controller._pushed;
     useEffect(
       () => () {
         coverObserver.covered = null;
+        coverObserver.railRoute = null;
         coverObserver.pushed = null;
       },
       [coverObserver],
@@ -509,8 +519,7 @@ class AdaptiveConversationPane extends HookConsumerWidget {
             final wide =
                 (!requireFoldForSplit || strip != null) &&
                 usesConversationPanes(context, strip: strip);
-            final workspace =
-                wide && strip != null && preferredListWidth != null
+            final workspace = wide && preferredListWidth != null
                 ? DuoWorkspaceSplit.of(context)
                 : null;
             final book =
@@ -548,7 +557,8 @@ class AdaptiveConversationPane extends HookConsumerWidget {
             Widget emptyDetail() => Material(
               color: context.colors.surface,
               child: Center(
-                child: strip != null && emptyLabel == null
+                child:
+                    (strip != null || workspace != null) && emptyLabel == null
                     ? Padding(
                         padding: detailInsets,
                         child: const _DuoConversationPrompt(),

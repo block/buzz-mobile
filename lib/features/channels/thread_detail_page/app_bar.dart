@@ -7,7 +7,16 @@ FrostedAppBar _threadAppBar(
   String? currentPubkey,
 ) {
   final phone = usesPhoneConversationHeader(context);
-  final header = phone && channel != null
+  final stacked = phone || ConversationRailBackScope.enabledOf(context);
+  final header =
+      channel != null &&
+          (phone ||
+              (defaultTargetPlatform == TargetPlatform.android &&
+                  ConversationPaneScope.maybeOf(context) != null &&
+                  usesConversationPanes(
+                    context,
+                    windowSize: ProfileWorkspace.windowSizeOf(context),
+                  )))
       ? watchConversationHeader(
           ref,
           channel,
@@ -56,6 +65,9 @@ FrostedAppBar _threadAppBar(
         context,
         ConversationTarget(channel: channel),
         usePane: false,
+        routeBuilder: ConversationRailBackScope.enabledOf(context)
+            ? (builder) => ConversationPageRoute<void>(builder: builder)
+            : null,
       ),
     );
   }
@@ -73,9 +85,10 @@ FrostedAppBar _threadAppBar(
     horizontalInset: Theme.of(context).platform == TargetPlatform.android
         ? Grid.gutter
         : Grid.xxs,
-    bottomHeight: conversationNavigationBottomPadding(context),
+    bottomHeight: conversationNavigationBottomPadding(context, detail: true),
     nativePaneSoftEdge: true,
     alignWithStatusRegion: true,
+    stackedFoldTitle: ConversationRailBackScope.enabledOf(context),
     automaticallyImplyLeading: implyLeading,
     alwaysFrosted: true,
     nativeViewSuppressed: messageActionBackdropActive,
@@ -99,9 +112,9 @@ FrostedAppBar _threadAppBar(
     // "Thread" over the conversation it belongs to, centered and apart from
     // Back, matching the native iOS header. Back returns to wherever the
     // thread was opened from; the title is the way into the conversation.
-    centerTitle: true,
-    titleContentHeight: phone ? phoneThreadHeaderHeight : 0,
-    title: header != null && onTitlePressed != null
+    centerTitle: header == null || stacked,
+    titleContentHeight: stacked ? phoneThreadHeaderHeight : 0,
+    title: stacked && header != null && onTitlePressed != null
         ? PhoneConversationHeader(
             avatars: header.avatars,
             label: 'Thread',
@@ -117,6 +130,9 @@ FrostedAppBar _threadAppBar(
               ),
             ),
             child: _ThreadHeaderTitle(
+              portrait: header == null
+                  ? null
+                  : conversationHeaderPortrait(header.avatars),
               subtitle: channelDisplayName,
               label: titleLabel,
               onTap: onTitlePressed,
@@ -129,11 +145,13 @@ FrostedAppBar _threadAppBar(
 /// reads "Thread, open" and the name; the name beneath it is visual only.
 class _ThreadHeaderTitle extends StatelessWidget {
   const _ThreadHeaderTitle({
+    required this.portrait,
     required this.subtitle,
     required this.label,
     required this.onTap,
   });
 
+  final Widget? portrait;
   final String subtitle;
 
   /// What a screen reader says for the button, naming the conversation it
@@ -153,6 +171,7 @@ class _ThreadHeaderTitle extends StatelessWidget {
     final subtitleStyle = context.textTheme.bodySmall?.copyWith(
       color: context.colors.onSurfaceVariant,
     );
+    final textAlign = portrait == null ? TextAlign.center : TextAlign.start;
     final heading = Padding(
       padding: const EdgeInsets.symmetric(horizontal: Grid.xxs),
       // At large text sizes a header can't fit both lines; the title stays
@@ -171,11 +190,14 @@ class _ThreadHeaderTitle extends StatelessWidget {
           return Column(
             mainAxisSize: MainAxisSize.min,
             mainAxisAlignment: MainAxisAlignment.center,
+            crossAxisAlignment: portrait == null
+                ? CrossAxisAlignment.center
+                : CrossAxisAlignment.start,
             children: [
               Text(
                 'Thread',
                 key: const ValueKey('thread-app-bar-title'),
-                textAlign: TextAlign.center,
+                textAlign: textAlign,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: titleStyle,
@@ -185,7 +207,7 @@ class _ThreadHeaderTitle extends StatelessWidget {
                   child: Text(
                     subtitle,
                     key: const ValueKey('thread-app-bar-channel'),
-                    textAlign: TextAlign.center,
+                    textAlign: textAlign,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: subtitleStyle,
@@ -198,7 +220,8 @@ class _ThreadHeaderTitle extends StatelessWidget {
     );
     final tap = onTap;
     if (tap == null) return heading;
-    return Semantics(
+    final avatar = portrait;
+    final button = Semantics(
       button: true,
       label: label ?? 'Thread',
       excludeSemantics: true,
@@ -209,18 +232,39 @@ class _ThreadHeaderTitle extends StatelessWidget {
         onTap: tap,
         child: ConstrainedBox(
           constraints: const BoxConstraints(minHeight: 48),
-          child: heading,
+          child: avatar == null
+              ? heading
+              : Padding(
+                  padding: const EdgeInsets.fromLTRB(6, 4, 10, 4),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      avatar,
+                      const SizedBox(width: 4),
+                      Flexible(child: heading),
+                    ],
+                  ),
+                ),
         ),
       ),
     );
+    return avatar == null
+        ? button
+        : Align(
+            alignment: Alignment.centerLeft,
+            child: NavigationButtonSurface(capsule: true, child: button),
+          );
   }
 }
 
 double _threadHeaderHeight(BuildContext context) => frostedAppBarHeight(
   context,
-  titleContentHeight: usesPhoneConversationHeader(context)
+  titleContentHeight:
+      usesPhoneConversationHeader(context) ||
+          ConversationRailBackScope.enabledOf(context)
       ? phoneThreadHeaderHeight
       : 0,
-  bottomHeight: conversationNavigationBottomPadding(context),
+  bottomHeight: conversationNavigationBottomPadding(context, detail: true),
   alignWithStatusRegion: true,
+  stackedFoldTitle: ConversationRailBackScope.enabledOf(context),
 );
