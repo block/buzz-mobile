@@ -1915,6 +1915,18 @@ void main() {
                   ['audience', 'agents'],
                 ],
               ),
+            // A direct mention older than thirty days: main's `#p` read has
+            // no window, so it shows whatever the relay advertises.
+            app.relay.sign(
+              kind: EventKind.streamMessage,
+              content: 'old direct',
+              createdAt: clock - 40 * 24 * 3600,
+              author: avery,
+              tags: [
+                ['h', launch],
+                ['p', app.relay.pubkey],
+              ],
+            ),
             // Sent before the launch, in the channel the phone is not in.
             _groupMention(
               app.relay,
@@ -1943,6 +1955,22 @@ void main() {
       );
       expect(app.badges.keys.where((name) => name.contains('launch')), isEmpty);
 
+      // A kind-1 note that mentions the phone, a kind the relay's mentions
+      // filter does not take: main's `#p` subscription still hears it, and
+      // Activity reads it.
+      app.relay.deliver(
+        app.relay.sign(
+          kind: 1,
+          content: 'kind one note',
+          createdAt: tick(),
+          author: avery,
+          tags: [
+            ['p', app.relay.pubkey],
+          ],
+        ),
+      );
+      await app.settle();
+
       // Left: the relay no longer returns the group's mentions.
       app.relay.readerGroups.remove(_eng);
       app.relay.deliver(
@@ -1964,17 +1992,16 @@ void main() {
           for (final item in row.groupItems)
             if (item.category == 'mention') item.content,
       };
-      expect(
-        mentions,
-        readerGroups
-            ? {
-                '@eng stored launch note',
-                '@eng behind quiet',
-                '@eng live general note',
-                '@eng live launch note',
-              }
-            : isEmpty,
-      );
+      expect(mentions, {
+        'old direct',
+        'kind one note',
+        if (readerGroups) ...{
+          '@eng stored launch note',
+          '@eng behind quiet',
+          '@eng live general note',
+          '@eng live launch note',
+        },
+      });
       expect([
         for (final row in inbox)
           for (final item in row.groupItems) item.content,
@@ -1986,26 +2013,33 @@ void main() {
       ];
       bool marked(Map<dynamic, dynamic> filter) =>
           (filter['#t'] as List?)?.contains('buzz:mentions') == true;
-      // Activity's own live subscription and history read of mentions of
-      // the phone: by `#p` alone (main), or with the pair in its place.
+      // Activity's own `#p` live subscription and history read stay as on
+      // main, its kinds and no window, with or without the relay's filter.
       bool addressed(Map<dynamic, dynamic> filter) =>
+          !marked(filter) &&
           filter['#p'] is List &&
           (filter['#p'] as List).contains(app.relay.pubkey) &&
-          ((filter['kinds'] as List?)?.contains(40002) ?? false);
-      final mentionReads = filters.where(addressed).toList();
-      expect(mentionReads, isNotEmpty);
-      // Once the relay's document is read, the live subscription is the
-      // pair; before, as on main, `#p` alone.
-      final liveMentionReqs = [
-        for (final req in app.relay.reqs)
-          for (final filter in req.skip(2).whereType<Map>())
-            if (addressed(filter) &&
-                ((filter['kinds'] as List?)?.contains(9) ?? false))
-              filter,
-      ];
-      expect(liveMentionReqs, isNotEmpty);
-      expect(marked(liveMentionReqs.last), readerGroups);
-      expect(mentionReads.any(marked), readerGroups);
+          ((filter['kinds'] as List?)?.contains(1) ?? false);
+      expect(
+        [
+          for (final req in app.relay.reqs)
+            for (final filter in req.skip(2).whereType<Map>())
+              if (addressed(filter) &&
+                  ((filter['kinds'] as List?)?.contains(43001) ?? false))
+                filter,
+        ],
+        isNotEmpty,
+        reason: 'live #p',
+      );
+      expect(
+        [
+          for (final query in app.relay.queries)
+            for (final filter in query)
+              if (addressed(filter) && filter['since'] == null) filter,
+        ],
+        isNotEmpty,
+        reason: 'history #p',
+      );
       if (readerGroups) {
         // Each with the pair for exactly the phone, and no group named.
         final pairs = filters.where(marked).toList();
