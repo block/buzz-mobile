@@ -1,5 +1,6 @@
 import 'package:buzz/shared/widgets/profile_workspace.dart';
 import '../../shared/widgets/reduce_motion.dart';
+import '../../shared/widgets/unread_exit.dart';
 import '../../shared/widgets/use_scroll_to_top_on.dart';
 
 import 'dart:async';
@@ -83,6 +84,7 @@ part 'catch_up_page/channel_unreads.dart';
 part 'catch_up_page/unread_thread_exchange.dart';
 part 'catch_up_page/motion.dart';
 part 'catch_up_page/swipe_gap.dart';
+part 'catch_up_page/retained_updates.dart';
 
 final _recapSpacing = TextStyle(
   letterSpacing: messageBodyTextStyle.letterSpacing,
@@ -105,9 +107,7 @@ final _recapSpacing = TextStyle(
 // Dark neutral 4 sits one palette step above the neutral 3 Home card.
 Color _homeMessageSurface(BuildContext context) =>
     context.theme.brightness == Brightness.dark
-    ? InboxSelection.of(context)
-          ? InboxSelection.cardDetailFill(context)
-          : const Color(0xFF232323)
+    ? const Color(0xFF232323)
     : context.colors.surface;
 
 const _caughtUpHeadline = 'You’re all caught up.';
@@ -195,48 +195,38 @@ class CatchUpPage extends HookConsumerWidget {
     // Hold the feed for the first load only. After that, a reconnect or
     // refresh keeps showing what Home already has.
     final scope = (viewer, ref.watch(relayConfigProvider).baseUrl);
-    // A read can remove an update while its conversation is still open.
-    // Keep only that card, scoped to this viewer and visit. The live feed
-    // continues to own counts, read markers and every other card.
-    final selectedId =
+    final splitIos =
+        defaultTargetPlatform == TargetPlatform.iOS &&
+        DuoToolbarScope.besideConversationOf(context);
+    final pane =
         visible &&
-            defaultTargetPlatform == TargetPlatform.iOS &&
-            DuoToolbarScope.besideConversationOf(context) &&
+            splitIos &&
             DuoToolbarScope.showsAdjacentConversationOf(context)
-        ? ConversationPaneScope.maybeOf(context)?.selectedId
+        ? ConversationPaneScope.maybeOf(context)
         : null;
-    final dismissed = useListenable(
-      useValueNotifier(false, [scope, selectedId]),
-    );
-    final held = useMemoized(() {
-      if (selectedId == null) return null;
-      final entries = ref.read(_feedIndexProvider);
-      for (final (index, row) in liveRows.indexed) {
-        final entry = entries[row.id];
-        if (entry != null &&
-            (entry.messageId == selectedId ||
-                entry.marks.containsKey(selectedId))) {
-          return (index: index, row: row, entry: entry);
+    final held = useMemoized(_RetainedUpdates.new, [scope, visible, splitIos]);
+    // Card callbacks are cached across selections. Always use the current
+    // visit so switching pane, account or relay clears pending departures.
+    final current = useRef(held)..value = held;
+    useListenable(held);
+    useEffect(() => held.dispose, [held]);
+
+    final digest = held.merge(liveRows, pane?.selectedId, ref);
+    final reducedMotion = reduceMotionOf(context);
+    final exits = useUnreadExits(
+      context,
+      visit: held,
+      leaving: held._opened.values
+          .where((item) => !held.selected(item, pane?.selectedId))
+          .map((item) => item.id),
+      reduce: reducedMotion,
+      onComplete: (id) {
+        final item = held._opened[id];
+        if (item != null && !held.selected(item, pane?.selectedId)) {
+          held.release(id);
         }
-      }
-      return null;
-    }, [scope, selectedId]);
-    // Cached card callbacks outlive a selection. Read the current dismissal
-    // target without invalidating every preview when the detail changes.
-    final release = useRef<void Function(String)>((_) {});
-    release.value = (id) {
-      if (id == held?.row.id) dismissed.value = true;
-    };
-    final retained =
-        held != null &&
-            !dismissed.value &&
-            !liveRows.any((row) => row.id == held.row.id)
-        ? held
-        : null;
-    final digest = retained == null
-        ? liveRows
-        : (liveRows.toList()
-            ..insert(retained.index.clamp(0, liveRows.length), retained.row));
+      },
+    );
     final settledScope = useRef<(String?, String)?>(null);
     if (ready || incomplete) settledScope.value = scope;
     final feedPending =
@@ -245,7 +235,6 @@ class CatchUpPage extends HookConsumerWidget {
         !incomplete &&
         !cached &&
         (settledScope.value != scope || digest.isEmpty);
-    final reducedMotion = reduceMotionOf(context);
     final reveal = useAnimationController(
       duration: _feedRevealDuration,
       initialValue: feedPending ? 0 : 1,
@@ -313,7 +302,6 @@ class CatchUpPage extends HookConsumerWidget {
       (sections[item.section] ??= []).add(item);
     }
     final ordered = sections.values.expand((rows) => rows).toList();
-    final ids = digest.map((item) => item.id).toSet();
     final theme = Theme.of(context);
     final dark = theme.brightness == Brightness.dark;
     final colors = _catchUpColors(theme);
@@ -352,7 +340,7 @@ class CatchUpPage extends HookConsumerWidget {
       theme,
       ref.watch(relayConfigProvider).baseUrl,
     ]);
-    cards.removeWhere((id, _) => !ids.contains(id));
+    cards.removeWhere((id, _) => !held.contains(id));
     // A swiped card that leaves hands its height to the card below it, which
     // closes the space instead of jumping up. The feed owns the one animation,
     // so it survives a row being disposed or changing slots.
@@ -385,7 +373,6 @@ class CatchUpPage extends HookConsumerWidget {
     }
     shownOrder.value = order;
     Widget buildCard(_FeedRow row) {
-      final fallback = retained?.row.id == row.id ? retained?.entry : null;
       return _VisibleHomeValue<CatchUpEntry?>(
         key: ValueKey(('card', row.id)),
         initial: null,
@@ -397,7 +384,7 @@ class CatchUpPage extends HookConsumerWidget {
                   ),
                 )
                 .entry ??
-            fallback,
+            current.value._opened[row.id],
         equals: (a, b) => _SelectedEntry(a) == _SelectedEntry(b),
         builder: (item) => _FeedCard(
           key: ValueKey(('card-body', row.id)),
@@ -406,8 +393,9 @@ class CatchUpPage extends HookConsumerWidget {
               ? colors.card
               : context.colors.surface,
           cardColor: colors.card,
+          onOpenInPane: (entry) => current.value.remember(entry),
           onSwipedRead: (height) {
-            release.value(row.id);
+            current.value.release(row.id);
             // Good for the feed update this read causes, and no later one.
             final pending = _SwipedCard(id: row.id, height: height);
             swiped.value = pending;
@@ -421,14 +409,23 @@ class CatchUpPage extends HookConsumerWidget {
       );
     }
 
-    Widget slot(_FeedRow row) => _SwipeGapAbove(
-      key: ValueKey(('slot', row.id)),
-      gap: gap.value?.below == row.id ? gap.value : null,
-      closing: closing,
-      child: retained?.row.id == row.id
-          ? buildCard(row)
-          : cards.putIfAbsent(row.id, () => buildCard(row)),
-    );
+    Widget slot(_FeedRow row) {
+      final card = cards.putIfAbsent(row.id, () => buildCard(row));
+      final exit = held.isRead(row.id) ? exits[row.id] : null;
+      return _SwipeGapAbove(
+        key: ValueKey(('slot', row.id)),
+        gap: gap.value?.below == row.id ? gap.value : null,
+        closing: closing,
+        // Preserve the preview and avatar while a departure starts or reverses.
+        child: !splitIos || reducedMotion
+            ? card
+            : UnreadExit(
+                animation: exit ?? kAlwaysDismissedAnimation,
+                child: card,
+              ),
+      );
+    }
+
     // Each card already contributes Grid.half below its painted edge.
     final feedBottomPadding = tabBarTopInset == null
         ? 190.0
@@ -611,9 +608,12 @@ class CatchUpPage extends HookConsumerWidget {
       );
     }
 
+    // The badge can reach zero before the final selected card leaves.
+    // Keep its top edge still until the caught-up view takes over.
+    final holdingLast = total == 0 && liveRows.isEmpty && digest.isNotEmpty;
     final countInTabs =
         segmentControl != null &&
-        (total ?? 0) > 0 &&
+        ((total ?? 0) > 0 || holdingLast) &&
         !incomplete &&
         !showLoadingHeader.value;
     // Keep the full greeting in the layout until the cards have faded in.

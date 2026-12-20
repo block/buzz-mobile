@@ -6,6 +6,7 @@ class _FeedCard extends HookConsumerWidget {
     required this.item,
     this.openOnStack = false,
     this.onSwipedRead,
+    this.onOpenInPane,
     required this.strokeColor,
     required this.cardColor,
   });
@@ -18,6 +19,7 @@ class _FeedCard extends HookConsumerWidget {
 
   /// A swipe marked this card read; the height is the slot it may vacate.
   final ValueChanged<double>? onSwipedRead;
+  final ValueChanged<CatchUpEntry>? onOpenInPane;
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final splitIos =
@@ -224,7 +226,12 @@ class _FeedCard extends HookConsumerWidget {
         selectionId: splitIos && messageId == item.replyRootId
             ? item.messageId
             : messageId,
-        onOpened: forumReply ? () => markRead(item) : null,
+        onOpened: () {
+          if (pane != null && !inCenteredRoute && !openOnStack) {
+            onOpenInPane?.call(item);
+          }
+          if (forumReply) markRead(item);
+        },
         // A split Duo opens cards in the detail pane. Compact threads push.
         usePane: !(inCenteredRoute || openOnStack || compactThread),
         routeBuilder: inCenteredRoute
@@ -441,9 +448,7 @@ class _FeedCard extends HookConsumerWidget {
               imageUrl: profile?.avatarUrl,
               radius: size / 2,
               isAgent: isAgent,
-              backgroundColor: InboxSelection.of(context)
-                  ? InboxSelection.cardDetailFill(context)
-                  : context.controlSurface,
+              backgroundColor: context.controlSurface,
               fallback: fallback,
             );
           },
@@ -600,14 +605,15 @@ class _FeedCard extends HookConsumerWidget {
           child: Card(
             margin: EdgeInsets.zero,
             elevation: 0,
-            color: isSelected == true
-                ? InboxSelection.cardFill(context)
-                : cardColor,
+            color: cardColor,
             shape: RoundedRectangleBorder(
               borderRadius: BorderRadius.circular(40),
+              side: isSelected == true
+                  ? BorderSide(color: context.colors.onSurface, width: 2)
+                  : BorderSide.none,
             ),
             clipBehavior: Clip.antiAlias,
-            child: InboxSelection(selected: isSelected == true, child: content),
+            child: content,
           ),
         ),
       ),

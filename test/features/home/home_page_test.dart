@@ -5645,6 +5645,20 @@ void main() {
         );
         expect(chipFill(), dark ? restingChip : const Color(0xFFE8E8E8));
         expect(chipFill(), isNot(ink.color));
+        final marker = find.byKey(const ValueKey('activity-marker-swipe'));
+        final color =
+            (tester.widget<Container>(marker).decoration! as ShapeDecoration)
+                .color!;
+        final indicator = color.computeLuminance() + .05;
+        final background = ink.color!.computeLuminance() + .05;
+        expect(
+          dark ? indicator / background : background / indicator,
+          greaterThanOrEqualTo(3),
+        );
+        expect(
+          tester.getRect(paint).contains(tester.getCenter(marker)),
+          isTrue,
+        );
         expect(ink.border, isNull);
         expect(ink.borderRadius, isNotNull);
         activityPane(

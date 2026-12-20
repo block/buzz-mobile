@@ -154,6 +154,23 @@ class _InboxRow extends HookConsumerWidget {
                       color: InboxSelection.fill(context),
                       borderRadius: radius,
                     ),
+                    child: Align(
+                      alignment: AlignmentDirectional.centerStart,
+                      child: Padding(
+                        padding: const EdgeInsetsDirectional.only(
+                          start: Grid.half,
+                        ),
+                        child: Container(
+                          key: ValueKey('activity-marker-${item.id}'),
+                          width: Grid.half,
+                          height: Grid.sm,
+                          decoration: ShapeDecoration(
+                            color: context.colors.onSurfaceVariant,
+                            shape: const StadiumBorder(),
+                          ),
+                        ),
+                      ),
+                    ),
                   ),
                 ),
               Padding(

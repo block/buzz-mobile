@@ -126,32 +126,6 @@ class _ActivityHeading extends StatelessWidget {
   );
 }
 
-/// Hold for 500 ms, then fade the row while the following rows slide up.
-class _LeavingUnread extends StatelessWidget {
-  const _LeavingUnread({required this.animation, required this.child});
-  final Animation<double> animation;
-  final Widget child;
-
-  @override
-  Widget build(BuildContext context) => AnimatedBuilder(
-    animation: animation,
-    child: child,
-    builder: (_, child) {
-      final t = const Interval(500 / 800, 1).transform(animation.value);
-      return ClipRect(
-        child: Align(
-          alignment: Alignment.topCenter,
-          heightFactor: 1 - Curves.easeOutCubic.transform(t),
-          child: Opacity(
-            opacity: 1 - const Interval(0, .6).transform(t),
-            child: child,
-          ),
-        ),
-      );
-    },
-  );
-}
-
 Widget _activityList(
   BuildContext context,
   List<({String? heading, InboxItem item, bool read})> sections, {
@@ -169,7 +143,7 @@ Widget _activityList(
         (sections.length == 1 || sections[1].heading != null);
     Widget collapse(Widget child) {
       if (exit == null || reduce || !read) return child;
-      return _LeavingUnread(animation: exit, child: child);
+      return UnreadExit(animation: exit, child: child);
     }
 
     final row = rowFor(item, read);
@@ -209,7 +183,7 @@ Widget _activityList(
           _PinnedDate(
             surface: context.colors.surface,
             child: leaving && exit != null
-                ? _LeavingUnread(animation: exit, child: heading)
+                ? UnreadExit(animation: exit, child: heading)
                 : heading,
           ),
           if (label == 'Unread' && manualRows.isNotEmpty)

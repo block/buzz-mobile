@@ -3,6 +3,7 @@ import 'package:buzz/shared/widgets/adaptive_conversation_pane.dart';
 
 import 'dart:async';
 import '../../shared/widgets/reduce_motion.dart';
+import '../../shared/widgets/unread_exit.dart';
 import 'dart:math' show max;
 
 import '../../shared/widgets/ios_message_create_button.dart';
@@ -374,44 +375,25 @@ class ActivityPage extends HookConsumerWidget {
         );
     }
 
-    // Own the exits above the lazy list so an offscreen row also settles.
-    // Each departure has its own clock, including during rapid selection.
     final reduce = reduceMotionOf(context);
-    final exits = useMemoized(() => <String, AnimationController>{}, [opened]);
-    useEffect(
-      () => () {
-        for (final controller in exits.values) {
-          controller.dispose();
-        }
-      },
-      [exits],
-    );
     final leaving = {
       for (final row in retained.keys)
         if (!matchesSelection(row)) row.id: row,
     };
-    useEffect(() {
-      for (final id in exits.keys.toList()) {
-        if (!leaving.containsKey(id)) exits.remove(id)?.dispose();
-      }
-      for (final row in leaving.values) {
-        if (exits.containsKey(row.id)) continue;
-        final controller = AnimationController(
-          vsync: Navigator.of(context),
-          duration: Duration(milliseconds: reduce ? 500 : 800),
-          animationBehavior: AnimationBehavior.preserve,
-        );
-        exits[row.id] = controller;
-        controller.forward().whenCompleteOrCancel(() {
-          if (controller.isCompleted &&
-              currentVisit.value == opened &&
-              !row.groupItems.any((e) => e.id == pane?.selectedId)) {
-            releaseRow(row);
-          }
-        });
-      }
-      return null;
-    }, [exits, ...leaving.keys]);
+    final exits = useUnreadExits(
+      context,
+      visit: opened,
+      leaving: leaving.keys,
+      reduce: reduce,
+      onComplete: (id) {
+        final row = leaving[id];
+        if (row != null &&
+            currentVisit.value == opened &&
+            !row.groupItems.any((e) => e.id == pane?.selectedId)) {
+          releaseRow(row);
+        }
+      },
+    );
 
     // Preload sender profiles for visible rows, and for every author while a
     // sender filter needs their agent ownership.

@@ -89,7 +89,7 @@ class MessageMentionPill extends ConsumerWidget {
         : neutral && InboxSelection.of(context)
         ? context.theme.brightness == Brightness.dark
               ? context.buzz.affordanceFloatingSelected
-              : InboxSelection.cardDetailFill(context)
+              : InboxSelection.detailFill(context)
         : (context.colors.brightness == Brightness.dark
               ? Colors.white.withValues(alpha: 0.16)
               : Colors.black.withValues(alpha: 0.10));

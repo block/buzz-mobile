@@ -3253,9 +3253,112 @@ void main() {
       ),
     );
   }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
+  testWidgets(
+    'Updates keeps the last read card in place without a zero headline',
+    (tester) async {
+      final pane = await _openDuoInbox(tester, inbox: const []);
+      final scope = ProviderScope.containerOf(
+        tester.element(find.byType(CatchUpPage)),
+        listen: false,
+      );
+      final item = scope.read(homeVisibleFeedProvider).single;
+      final card = find.byKey(ValueKey(('card-body', item.id)));
+      final top = tester.getTopLeft(card);
+      await tapDuoUpdate(tester, 'Update in Walkthrough prep');
+      // A read receipt may land before the first selected frame.
+      expect(pane.selectedId, item.messageId);
+      scope.read(readStateProvider.notifier).markMessagesRead(item.marks);
+      await tester.pumpAndSettle();
+      expect(scope.read(catchUpCountProvider), 0);
+      expect(scope.read(homeVisibleFeedProvider), isEmpty);
+      expect(find.text('0 updates.'), findsNothing);
+      expect(tester.getTopLeft(card), top);
+      pane.clear();
+      await tester.pumpAndSettle();
+      expect(card, findsNothing);
+      expect(find.text('You’re all caught up.'), findsOneWidget);
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.iOS),
+  );
+
+  testWidgets(
+    'Updates holds, fades and collapses a read card after selection changes',
+    (tester) async {
+      final pane = await _openDuoInbox(tester);
+      final scope = ProviderScope.containerOf(
+        tester.element(find.byType(CatchUpPage)),
+        listen: false,
+      );
+      final entries = scope.read(homeVisibleFeedProvider);
+      final first = entries.first;
+      final next = entries[1];
+      final last = entries[2];
+      Finder slot(CatchUpEntry entry) =>
+          find.byKey(ValueKey(('slot', entry.id)));
+      final top = tester.getTopLeft(slot(first)).dy;
+      final below = tester.getTopLeft(slot(next)).dy;
+      void select(CatchUpEntry entry) =>
+          pane.open(entry.messageId, (_) => Text('Open ${entry.messageId}'));
+      void read(CatchUpEntry entry) {
+        final reads = scope.read(readStateProvider.notifier);
+        reads.markMessagesRead(entry.marks);
+        if (entry.threadId case final thread?) {
+          reads.markContextRead(threadContextKey(thread), entry.at);
+        }
+      }
+
+      select(first);
+      await tester.pumpAndSettle();
+      read(first);
+      await tester.pumpAndSettle();
+      expect(
+        scope.read(homeVisibleFeedProvider).any((e) => e.id == first.id),
+        isFalse,
+      );
+      expect(tester.getTopLeft(slot(first)).dy, top);
+      select(next);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 450));
+      expect(tester.getTopLeft(slot(next)).dy, below);
+      select(first);
+      await tester.pumpAndSettle();
+      expect(tester.getTopLeft(slot(next)).dy, below);
+      select(next);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+      // Tap again before the second read receipt. Each card should keep its
+      // own delay, even while the first gap is closing.
+      final height = tester.getSize(slot(next)).height;
+      select(last);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 100));
+      read(next);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 230));
+      expect(tester.getSize(slot(next)).height, height);
+      expect(tester.getTopLeft(slot(next)).dy, inExclusiveRange(top, below));
+      expect(
+        tester
+            .widgetList<Opacity>(
+              find.descendant(of: slot(first), matching: find.byType(Opacity)),
+            )
+            .any((opacity) => opacity.opacity > 0 && opacity.opacity < 1),
+        isTrue,
+      );
+      await tester.pump(const Duration(milliseconds: 200));
+      await tester.pump();
+      expect(slot(first), findsNothing);
+      expect(tester.getSize(slot(next)).height, inExclusiveRange(0, height));
+      await tester.pumpAndSettle();
+      expect(slot(next), findsNothing);
+      expect(tester.getTopLeft(slot(last)).dy, closeTo(top, .1));
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.iOS),
+  );
+
   for (final summary in [false, true]) {
     testWidgets(
-      'split selection holds a read ${summary ? "card until another selection" : "row until the exit completes"}',
+      'split selection holds a read ${summary ? "card until the exit completes" : "row until the exit completes"}',
       (tester) async {
         final pane = await _openDuoInbox(
           tester,
@@ -3348,6 +3451,14 @@ void main() {
           .read(homeVisibleFeedProvider)
           .singleWhere((e) => e.messageId == id);
       final card = find.byKey(ValueKey(('card-body', entry.id)));
+      final surface = find.descendant(of: card, matching: find.byType(Card));
+      await tester.scrollUntilVisible(
+        card,
+        260,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.pumpAndSettle();
+      final original = tester.widget<Card>(surface).color!;
       await tapDuoUpdate(tester, text);
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 500));
@@ -3381,15 +3492,17 @@ void main() {
                   )
                   .shape!
               as RoundedRectangleBorder;
-      expect(shape.side, BorderSide.none);
-      expect(
-        tester
-            .widget<Card>(
-              find.descendant(of: card, matching: find.byType(Card)),
-            )
-            .color,
-        dark ? const Color(0xFF232323) : const Color(0xFFF5F5F6),
-      );
+      expect(shape.side.width, 2);
+      expect(shape.side.style, BorderStyle.solid);
+      expect(tester.widget<Card>(surface).color, original);
+      final ink = shape.side.color.computeLuminance() + .05;
+      for (final background in [
+        original,
+        Theme.of(tester.element(surface)).scaffoldBackgroundColor,
+      ]) {
+        final base = background.computeLuminance() + .05;
+        expect(ink > base ? ink / base : base / ink, greaterThanOrEqualTo(3));
+      }
       await tester.drag(card, const Offset(-320, 0));
       await tester.pumpAndSettle();
       expect(card, findsNothing);
@@ -4502,6 +4615,7 @@ void main() {
 
 Future<ConversationPaneController> _openDuoInbox(
   WidgetTester tester, {
+  List<InboxItem>? inbox,
   bool showPlaceholder = false,
   bool dark = false,
   Widget page = const CatchUpPage(segmentControl: SizedBox(height: 48)),
@@ -4515,6 +4629,7 @@ Future<ConversationPaneController> _openDuoInbox(
   addTearDown(pane.dispose);
   await _openHome(
     tester,
+    inbox: inbox,
     dark: dark,
     page: Builder(
       builder: (context) => AdaptiveConversationPane(
