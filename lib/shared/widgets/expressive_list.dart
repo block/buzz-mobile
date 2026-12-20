@@ -12,8 +12,8 @@ Color segmentFill(BuildContext context) {
 }
 
 BorderRadius segmentCorners(bool first, bool last) => BorderRadius.vertical(
-  top: Radius.circular(first ? 20 : 4),
-  bottom: Radius.circular(last ? 20 : 4),
+  top: Radius.circular(first ? Radii.control : Radii.xs),
+  bottom: Radius.circular(last ? Radii.control : Radii.xs),
 );
 
 Widget segmentedRow(

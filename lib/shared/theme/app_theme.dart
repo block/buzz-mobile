@@ -3,45 +3,16 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../widgets/reduce_motion.dart';
-import 'expressive.dart';
 import 'app_colors.dart';
 import 'buzz_tokens.dart';
 import 'color_scheme.dart';
+import 'expressive.dart';
 import 'grid.dart';
+import 'radii.dart';
 import 'text_theme.dart';
 import 'theme_extensions.dart';
 
-/// Border radius constants matching desktop shadcn "New York" style.
-/// Desktop uses --radius: 0.625rem (10px) as base:
-///   lg = 10px, md = 8px, sm = 6px
-class Radii {
-  /// Current desktop --corner-control (1.25rem at the default scale).
-  static const double control = 20.0;
-
-  /// Capsule radius for 56-point navigation controls.
-  static const double navigationCapsule = 28.0;
-
-  /// Desktop --radius-chip: filter and quick-choice chips.
-  static const double chip = 12.0;
-
-  /// Desktop --corner-row: navigation and list rows.
-  static const double row = 16.0;
-
-  /// Small radius for compact UI elements.
-  static const double xs = 4.0;
-  static const double lg = 10.0;
-  static const double md = 8.0;
-  static const double sm = 6.0;
-
-  /// Shared strong radius for grouped rows, fields, and utility containers.
-  static const double container = 22.0;
-  static const double card = container; // Backwards-compatible card alias.
-  static const double popover = container;
-  static const double dialog = 24.0; // desktop uses rounded-3xl for dialogs
-
-  /// Fully rounds pills, circles, and other capsule shapes.
-  static const double full = 999.0;
-}
+export 'radii.dart';
 
 class AppTheme {
   static ThemeData light({
@@ -300,7 +271,7 @@ class AppTheme {
               surfaceTintColor: Colors.transparent,
               elevation: 6,
               shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(28),
+                borderRadius: BorderRadius.circular(Radii.extraLarge),
               ),
               iconColor: scheme.secondary,
               titleTextStyle: textTheme.headlineSmall?.copyWith(
@@ -456,7 +427,9 @@ class AppTheme {
         clipBehavior: expressiveAndroid ? Clip.antiAlias : null,
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.vertical(
-            top: Radius.circular(expressiveAndroid ? 28 : Radii.dialog),
+            top: Radius.circular(
+              expressiveAndroid ? Radii.extraLarge : Radii.dialog,
+            ),
           ),
         ),
       ),

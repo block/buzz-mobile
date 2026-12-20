@@ -429,6 +429,9 @@ class _CreateMenuRoute extends PopupRoute<int> {
               .toDouble()
         : bottom - height;
     final destination = Rect.fromLTWH(left, top, width, height);
+    final menuRadius = BorderRadius.circular(
+      expressiveAndroid ? Radii.dialog : Radii.navigationCapsule,
+    );
     return AnimatedBuilder(
       animation: Listenable.merge([animation, snapshot]),
       builder: (context, _) {
@@ -451,11 +454,7 @@ class _CreateMenuRoute extends PopupRoute<int> {
             Positioned.fromRect(
               rect: rect,
               child: OuterShadow(
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(
-                    expressiveAndroid ? 24 : Radii.navigationCapsule,
-                  ),
-                ),
+                shape: RoundedRectangleBorder(borderRadius: menuRadius),
                 shadows:
                     BoxShadow.lerpList(
                       const [],
@@ -464,9 +463,7 @@ class _CreateMenuRoute extends PopupRoute<int> {
                     ) ??
                     const [],
                 child: ClipRRect(
-                  borderRadius: BorderRadius.circular(
-                    expressiveAndroid ? 24 : Radii.navigationCapsule,
-                  ),
+                  borderRadius: menuRadius,
                   child: BackdropFilter(
                     enabled: !expressiveAndroid,
                     filter: ui.ImageFilter.blur(
@@ -475,9 +472,7 @@ class _CreateMenuRoute extends PopupRoute<int> {
                     ),
                     child: Material(
                       shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(
-                          expressiveAndroid ? 24 : Radii.navigationCapsule,
-                        ),
+                        borderRadius: menuRadius,
                         side: expressiveAndroid
                             ? BorderSide.none
                             : BorderSide(color: context.buzz.rimLit),
@@ -558,7 +553,9 @@ class _CreateMenuRoute extends PopupRoute<int> {
                                             height: rowHeight,
                                             child: InkWell(
                                               borderRadius: expressiveAndroid
-                                                  ? BorderRadius.circular(16)
+                                                  ? BorderRadius.circular(
+                                                      Radii.row,
+                                                    )
                                                   : null,
                                               onTap:
                                                   actions[i].onPressed == null

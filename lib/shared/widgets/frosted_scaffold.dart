@@ -513,7 +513,7 @@ class _ConversationSheetClipper extends CustomClipper<RRect> {
 
   @override
   RRect getClip(Size size) {
-    final radius = Radius.circular(top > 0 ? 24 : 0);
+    final radius = top > 0 ? const Radius.circular(Radii.dialog) : Radius.zero;
     return RRect.fromRectAndCorners(
       Rect.fromLTRB(0, top.clamp(0.0, size.height), size.width, size.height),
       topLeft: radius,

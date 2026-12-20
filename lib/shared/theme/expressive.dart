@@ -1,6 +1,7 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'buzz_tokens.dart';
+import 'radii.dart';
 import 'theme_extensions.dart';
 
 // Allow 56dp for a hint-only field with a 20dp body line.
@@ -40,19 +41,19 @@ bool get expressiveAndroid =>
     !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
 
 const expressiveMenuShape = RoundedRectangleBorder(
-  borderRadius: BorderRadius.all(Radius.circular(24)),
+  borderRadius: BorderRadius.all(Radius.circular(Radii.dialog)),
 );
 
 // A non-outline border keeps the floating label inside the fill. BorderSide.none
 // suppresses Flutter's baseline indicator for every interaction state.
 const filledFieldShape = UnderlineInputBorder(
   borderSide: BorderSide.none,
-  borderRadius: BorderRadius.all(Radius.circular(16)),
+  borderRadius: BorderRadius.all(Radius.circular(Radii.row)),
 );
 
 InputDecoration connectedField(InputDecoration field, {required bool first}) {
-  const outside = Radius.circular(16);
-  const inside = Radius.circular(4);
+  const outside = Radius.circular(Radii.row);
+  const inside = Radius.circular(Radii.xs);
   final shape = filledFieldShape.copyWith(
     borderRadius: BorderRadius.vertical(
       top: first ? outside : inside,

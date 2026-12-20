@@ -5,6 +5,8 @@ import 'package:flutter/physics.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_hooks/flutter_hooks.dart';
 
+import '../theme/radii.dart';
+
 AnimationController useSpringController() {
   final vsync = useSingleTickerProvider();
   final controller = useMemoized(
@@ -141,7 +143,6 @@ class MagneticStack extends ChangeNotifier {
   // SystemUI rounds a wider set than it translates. Preserve Buzz's
   // resting radii, including the outside corners of each section.
   static const _roundness = [1.0, .9, .7, .5];
-  static const _fullRadius = 28.0;
   double _fromPull = 0, _fromGap = 0;
   bool _opening = false;
   double get _blend => Curves.fastOutSlowIn.transform(_corners.value);
@@ -172,7 +173,7 @@ class MagneticStack extends ChangeNotifier {
     double edge(bool top) {
       final facing = top ? delta >= 0 : delta <= 0;
       if (distance == 3 && !facing) return 0;
-      return _fullRadius *
+      return Radii.extraLarge *
           (pulling + (distance <= 1 && facing ? _gapShape : 0));
     }
 
