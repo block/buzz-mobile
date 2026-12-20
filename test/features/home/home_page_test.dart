@@ -4617,6 +4617,16 @@ void main() {
     expect(find.byTooltip('Search'), findsNothing);
   });
 
+  void checkMessagesHeading() {
+    final headings = find.semantics.byPredicate(
+      (node) => node.label == 'Messages' && node.flagsCollection.isHeader,
+    );
+    expect(headings, findsOne);
+    final heading = headings.evaluate().single;
+    expect(heading.headingLevel, 1);
+    expect(heading.flagsCollection.namesRoute, isTrue);
+  }
+
   testWidgets(
     'Phone Messages keeps controls clear at large text sizes and narrow widths',
     (tester) async {
@@ -4629,15 +4639,40 @@ void main() {
           await buildHome(
             longSolo: true,
             textScaler: const _NonlinearTextScaler(1.8),
+            overrides: [
+              meGroupsProvider.overrideWith(
+                (ref) => Stream.value(
+                  const MeGroups(
+                    groups: [
+                      {'id': 'project', 'name': 'Project'},
+                    ],
+                  ),
+                ),
+              ),
+            ],
           ),
         );
         await tester.pumpAndSettle();
         final scroll = tester
             .widget<CustomScrollView>(find.byType(CustomScrollView).first)
             .controller!;
-        for (final offset in [0.0, 60.0, 180.0]) {
-          scroll.jumpTo(offset);
+        // On phones the filters scroll with the list. Preserve their
+        // horizontal position as the row moves offscreen and returns.
+        ScrollableState filters() =>
+            Scrollable.of(tester.element(find.text('Workspace')));
+        final row = filters();
+        row.position.jumpTo(row.position.maxScrollExtent);
+        await tester.pumpAndSettle();
+        final offset = row.position.pixels;
+        if (width == 320) expect(offset, greaterThan(0));
+        for (final depth in [0.0, 60.0, 180.0, 0.0]) {
+          scroll.jumpTo(depth);
           await tester.pumpAndSettle();
+          checkMessagesHeading();
+          if (depth == 0) {
+            expect(filters(), same(row));
+            expect(row.position.pixels, offset);
+          }
           expect(
             find.descendant(
               of: find.byType(FrostedAppBar),
@@ -4674,6 +4709,7 @@ void main() {
         tester.view.devicePixelRatio = 1;
         tester.platformDispatcher.textScaleFactorTestValue = scenario.scale;
         await pumpMessages(tester, await buildHome(longSolo: true));
+        checkMessagesHeading();
         final label = '${scenario.size.width} dp at ${scenario.scale}x';
         final scroll = tester
             .widget<CustomScrollView>(find.byType(CustomScrollView).first)
@@ -4693,6 +4729,7 @@ void main() {
         for (final depth in [restHeader.height * 3, restHeader.height]) {
           scroll.jumpTo(depth.clamp(0, scroll.position.maxScrollExtent));
           await tester.pumpAndSettle();
+          checkMessagesHeading();
           expect(title, findsOneWidget, reason: '$label never collapses');
           expect(tester.getRect(title), restTitle, reason: label);
           expect(

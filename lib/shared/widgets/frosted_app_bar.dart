@@ -33,6 +33,7 @@ export 'ios_navigation_bar.dart' show IosNavigationAction;
 
 part 'frosted_app_bar/centered_navigation_layout.dart';
 part 'frosted_title_room.dart';
+part 'frosted_title_semantics.dart';
 
 /// Space below the Android conversation toolbar controls.
 double conversationNavigationBottomPadding(BuildContext context) =>
@@ -693,8 +694,7 @@ class FrostedAppBar extends StatelessWidget {
                             0.0,
                             1.0,
                           ),
-                          child: Semantics(
-                            header: true,
+                          child: _pageHeading(
                             child: Text(
                               nativeTitle ?? '',
                               key: const ValueKey('expanded-navigation-title'),
@@ -892,7 +892,6 @@ class FrostedAppBar extends StatelessWidget {
                     )
             : null);
 
-    final isPortraitHeading = portraitHeader != null && !useNativeNavigation;
     final rowEndInset =
         horizontalInset +
         (portraitHeader == null
@@ -902,7 +901,7 @@ class FrostedAppBar extends StatelessWidget {
                 MediaQuery.sizeOf(context).width - portraitHeader.right,
               ));
     final hasPortraits = stackedTitle || nativeTitleAvatars.isNotEmpty;
-    final titleRow = SizedBox(
+    final row = SizedBox(
       height: barContentHeight,
       child: Padding(
         padding: EdgeInsets.only(left: horizontalInset, right: rowEndInset),
@@ -919,9 +918,7 @@ class FrostedAppBar extends StatelessWidget {
             topAlignedActions: hasPortraits,
             title: title == null
                 ? null
-                : Semantics(
-                    header: isPortraitHeading ? true : null,
-                    headingLevel: isPortraitHeading ? 1 : null,
+                : _pageHeading(
                     child: DefaultTextStyle.merge(
                       style: effectiveTitleStyle,
                       overflow: TextOverflow.ellipsis,
@@ -971,6 +968,10 @@ class FrostedAppBar extends StatelessWidget {
           ),
         ),
       ),
+    );
+    final titleRow = _titleRowSemantics(
+      row,
+      title == null && collapsingTitle == null ? nativeTitle : null,
     );
     final contentBody = bottomHeight > 0
         ? SizedBox(

@@ -260,21 +260,19 @@ class ChannelsPage extends HookConsumerWidget {
       color: navigationPrimaryForeground(context),
     );
     final iosMessages = messages && defaultTargetPlatform == TargetPlatform.iOS;
+    final androidMessages =
+        messages && defaultTargetPlatform == TargetPlatform.android;
     final strip =
         DuoToolbarScope.maybeStripOf(context) ?? FoldGeometry.of(context).strip;
     final scrollingMessagesFilters =
         (iosMessages && (strip != null || usesPhoneHomeToolbar(context))) ||
-        (messages &&
-            defaultTargetPlatform == TargetPlatform.android &&
+        (androidMessages &&
             strip == null &&
             MediaQuery.sizeOf(context).shortestSide < 600 &&
             !DuoToolbarScope.besideConversationOf(context));
     final largeMessagesTitle = iosMessages && !scrollingMessagesFilters;
     final duoPins = iosMessages && strip != null && soloSliver != null;
-    final androidTitle =
-        messages &&
-        defaultTargetPlatform == TargetPlatform.android &&
-        !scrollingMessagesFilters;
+    final androidTitle = androidMessages && !scrollingMessagesFilters;
     // Beside a conversation, the list pane is too narrow for the title to
     // collapse into the controls' row, so the big title stays as it is at
     // rest while the list scrolls under it.
@@ -800,7 +798,9 @@ class ChannelsPage extends HookConsumerWidget {
           appBar: FrostedAppBar(
             key: headerKey,
             onNativeReadyChanged: (ready) => nativeHeaderReady.value = ready,
-            nativeTitle: messages && !scrollingMessagesFilters
+            // Android phones omit the visual title but still announce the page.
+            nativeTitle:
+                androidMessages || (messages && !scrollingMessagesFilters)
                 ? 'Messages'
                 : '',
             prefersSoftTopEdge: scrollingMessagesFilters,
@@ -917,6 +917,8 @@ class ChannelsPage extends HookConsumerWidget {
                           ),
                     child: IgnorePointer(
                       child: Semantics(
+                        namesRoute: true,
+                        headingLevel: 1,
                         header: true,
                         child: Text(
                           'Messages',
