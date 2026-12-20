@@ -124,9 +124,18 @@ class _InboxRow extends HookConsumerWidget {
     );
 
     final mutedColor = context.colors.onSurfaceVariant;
-    final labelColor = item.isActionRequired && !isDone
+    // Increase Contrast emphasizes the existing destination label.
+    final emphasize = selected == true && MediaQuery.highContrastOf(context);
+    final labelColor = emphasize
+        ? context.colors.surface
+        : item.isActionRequired && !isDone
         ? context.colors.tertiary
         : mutedColor;
+    final labelFill = emphasize
+        ? context.colors.onSurface
+        : selected == true && context.theme.brightness == Brightness.light
+        ? InboxSelection.detailFill(context)
+        : context.colors.surfaceContainerHighest;
 
     final splitDuo = selected != null;
     final radius = BorderRadius.circular(Radii.container);
@@ -153,23 +162,6 @@ class _InboxRow extends HookConsumerWidget {
                     decoration: BoxDecoration(
                       color: InboxSelection.fill(context),
                       borderRadius: radius,
-                    ),
-                    child: Align(
-                      alignment: AlignmentDirectional.centerStart,
-                      child: Padding(
-                        padding: const EdgeInsetsDirectional.only(
-                          start: Grid.half,
-                        ),
-                        child: Container(
-                          key: ValueKey('activity-marker-${item.id}'),
-                          width: Grid.half,
-                          height: Grid.sm,
-                          decoration: ShapeDecoration(
-                            color: context.colors.onSurfaceVariant,
-                            shape: const StadiumBorder(),
-                          ),
-                        ),
-                      ),
                     ),
                   ),
                 ),
@@ -229,16 +221,7 @@ class _InboxRow extends HookConsumerWidget {
                                             vertical: Grid.quarter / 2,
                                           ),
                                           decoration: BoxDecoration(
-                                            color:
-                                                selected == true &&
-                                                    context.theme.brightness ==
-                                                        Brightness.light
-                                                ? InboxSelection.detailFill(
-                                                    context,
-                                                  )
-                                                : context
-                                                      .colors
-                                                      .surfaceContainerHighest,
+                                            color: labelFill,
                                             borderRadius: BorderRadius.circular(
                                               Grid.half,
                                             ),

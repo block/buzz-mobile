@@ -55,6 +55,7 @@ import 'package:buzz/features/home/messages_navigation_bar.dart';
 import 'package:buzz/shared/widgets/ios_message_create_button.dart';
 import 'package:buzz/shared/widgets/ios_navigation_bar.dart';
 import 'package:buzz/features/search/search_page.dart';
+import 'package:buzz/shared/theme/profile_contrast.dart';
 import 'package:buzz/shared/theme/theme.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
@@ -5649,18 +5650,27 @@ void main() {
         expect(chipFill(), dark ? restingChip : const Color(0xFFE8E8E8));
         expect(chipFill(), isNot(ink.color));
         final marker = find.byKey(const ValueKey('activity-marker-swipe'));
-        final color =
-            (tester.widget<Container>(marker).decoration! as ShapeDecoration)
-                .color!;
-        final indicator = color.computeLuminance() + .05;
-        final background = ink.color!.computeLuminance() + .05;
+        expect(marker, findsNothing);
+        tester.platformDispatcher.accessibilityFeaturesTestValue =
+            const FakeAccessibilityFeatures(highContrast: true);
+        addTearDown(
+          tester.platformDispatcher.clearAccessibilityFeaturesTestValue,
+        );
+        await tester.pumpAndSettle();
+        expect(marker, findsNothing);
+        final label = tester.widget<Text>(
+          find.descendant(
+            of: find.byKey(const ValueKey('activity-destination-swipe')),
+            matching: find.byType(Text),
+          ),
+        );
         expect(
-          dark ? indicator / background : background / indicator,
+          profileContrast(chipFill()!, ink.color!),
           greaterThanOrEqualTo(3),
         );
         expect(
-          tester.getRect(paint).contains(tester.getCenter(marker)),
-          isTrue,
+          profileContrast(label.style!.color!, chipFill()!),
+          greaterThanOrEqualTo(4.5),
         );
         expect(ink.border, isNull);
         expect(ink.borderRadius, isNotNull);

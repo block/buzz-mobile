@@ -29,6 +29,7 @@ import 'package:buzz/features/channels/message_footer_layout.dart';
 import 'package:buzz/features/channels/message_mention_pill.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:buzz/shared/emoji/emoji_picker.dart';
+import 'package:buzz/shared/theme/profile_contrast.dart';
 import 'package:buzz/shared/theme/theme.dart';
 import 'package:buzz/features/activity/activity_page.dart';
 import 'package:buzz/features/activity/activity_provider.dart';
@@ -3559,28 +3560,29 @@ void main() {
         tester.getSemantics(card).flagsCollection.isSelected,
         ui.Tristate.isTrue,
       );
-      final shape =
-          tester
-                  .widget<Card>(
-                    find.descendant(of: card, matching: find.byType(Card)),
-                  )
-                  .shape!
-              as RoundedRectangleBorder;
-      expect(shape.side.width, 2);
-      expect(shape.side.style, BorderStyle.solid);
+      BorderSide outline() =>
+          (tester.widget<Card>(surface).shape! as RoundedRectangleBorder).side;
+      expect(outline().width, 2);
+      expect(outline().style, BorderStyle.solid);
       expect(tester.widget<Card>(surface).color, original);
-      expect(shape.side.color.a, closeTo(.3, .001));
+      expect(outline().color.a, closeTo(.3, .001));
       final marker = find.byKey(ValueKey('update-marker-${entry.id}'));
-      expect(tester.getSize(marker), const Size(2, 24));
-      expect(tester.getTopLeft(marker).dx, tester.getTopLeft(surface).dx);
-      final ink =
-          tester.widget<Container>(marker).color!.computeLuminance() + .05;
+      expect(marker, findsNothing);
+
+      tester.platformDispatcher.accessibilityFeaturesTestValue =
+          const FakeAccessibilityFeatures(highContrast: true);
+      addTearDown(
+        tester.platformDispatcher.clearAccessibilityFeaturesTestValue,
+      );
+      await tester.pumpAndSettle();
+      expect(marker, findsNothing);
+      expect(outline().width, 2);
       for (final background in [
         original,
         Theme.of(tester.element(surface)).scaffoldBackgroundColor,
       ]) {
-        final base = background.computeLuminance() + .05;
-        expect(ink > base ? ink / base : base / ink, greaterThanOrEqualTo(3));
+        final stroke = Color.alphaBlend(outline().color, background);
+        expect(profileContrast(stroke, background), greaterThanOrEqualTo(3));
       }
       await tester.drag(card, const Offset(-320, 0));
       await tester.pumpAndSettle();
