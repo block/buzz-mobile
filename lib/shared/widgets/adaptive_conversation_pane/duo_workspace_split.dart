@@ -28,15 +28,17 @@ class DuoWorkspaceSplit extends HookConsumerWidget {
     final book = rail == null ? null : bookDivisionOf(context);
     final left = rail?.side == FoldStripSide.left ? rail!.width : 0.0;
     final split = tablet || rail != null;
+    // Keep the native tabs and New comfortably spaced. On narrower iPads
+    // give the conversation at least half the space after the divider.
+    const tabletMinWidth = 444.5;
+    final halfWidth = (size.width - 1) / 2;
     final min = tablet
-        ? 280.0
+        ? math.min(tabletMinWidth, halfWidth)
         : math.min(
             duoMessagesListWidth,
             (size.width - (rail?.width ?? 0) - 1) / 2,
           );
-    final max = tablet
-        ? (size.width - 1) / 2
-        : math.max(min, size.width / 2 - left);
+    final max = tablet ? halfWidth : math.max(min, size.width / 2 - left);
     const tabletKey = 'ipad.listWidth.v1';
     const duoKey = 'duo.listWidth.v1';
     final widthKey = tablet ? tabletKey : duoKey;
@@ -44,9 +46,7 @@ class DuoWorkspaceSplit extends HookConsumerWidget {
     final duoWidth = useState(prefs.getDouble(duoKey));
     final tabletWidth = useState(prefs.getDouble(tabletKey));
     final preferred = tablet ? tabletWidth : duoWidth;
-    final defaultWidth = tablet
-        ? _splitListWidth(size.width, null, 0, null, null)
-        : duoMessagesListWidth;
+    final defaultWidth = tablet ? min : duoMessagesListWidth;
     final dragWidth = useState<double?>(null);
     final width = (dragWidth.value ?? preferred.value ?? defaultWidth).clamp(
       min,
