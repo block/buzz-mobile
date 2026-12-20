@@ -151,11 +151,7 @@ class _InboxRow extends HookConsumerWidget {
                   child: DecoratedBox(
                     key: ValueKey('activity-selection-${item.id}'),
                     decoration: BoxDecoration(
-                      color: context.colors.primaryContainer,
-                      border: Border.all(
-                        color: context.colors.onSurface,
-                        width: 2,
-                      ),
+                      color: InboxSelection.fill(context),
                       borderRadius: radius,
                     ),
                   ),
@@ -216,9 +212,16 @@ class _InboxRow extends HookConsumerWidget {
                                             vertical: Grid.quarter / 2,
                                           ),
                                           decoration: BoxDecoration(
-                                            color: context
-                                                .colors
-                                                .surfaceContainerHighest,
+                                            color:
+                                                selected == true &&
+                                                    context.theme.brightness ==
+                                                        Brightness.light
+                                                ? InboxSelection.detailFill(
+                                                    context,
+                                                  )
+                                                : context
+                                                      .colors
+                                                      .surfaceContainerHighest,
                                             borderRadius: BorderRadius.circular(
                                               Grid.half,
                                             ),
@@ -308,7 +311,12 @@ class _InboxRow extends HookConsumerWidget {
         ),
       ),
     );
-    return splitDuo ? Semantics(selected: selected, child: row) : row;
+    return splitDuo
+        ? Semantics(
+            selected: selected,
+            child: InboxSelection(selected: selected == true, child: row),
+          )
+        : row;
   }
 
   /// Messages, not other inbox activity, can start a Solo chat.
@@ -520,7 +528,9 @@ class _RowAvatar extends StatelessWidget {
       imageUrl: profile?.avatarUrl,
       radius: activityAvatarSize / 2,
       notificationSender: pubkey,
-      backgroundColor: context.controlSurface,
+      backgroundColor: InboxSelection.of(context)
+          ? InboxSelection.detailFill(context)
+          : context.controlSurface,
       fallback: Text(
         initial,
         style: TextStyle(
@@ -591,7 +601,9 @@ class _ActivityAvatarBadge extends StatelessWidget {
             child: DecoratedBox(
               decoration: ShapeDecoration(
                 shape: shape,
-                color: context.colors.surface,
+                color: InboxSelection.of(context)
+                    ? InboxSelection.fill(context)
+                    : context.colors.surface,
               ),
               child: Padding(
                 padding: const EdgeInsets.all(activityBadgeGap),
@@ -601,7 +613,9 @@ class _ActivityAvatarBadge extends StatelessWidget {
                   height: activityBadgeSize,
                   decoration: ShapeDecoration(
                     shape: shape,
-                    color: context.colors.surfaceContainerHighest,
+                    color: InboxSelection.of(context)
+                        ? InboxSelection.detailFill(context)
+                        : context.colors.surfaceContainerHighest,
                   ),
                   child: icon,
                 ),

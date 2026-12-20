@@ -20,15 +20,14 @@ class _FeedCard extends HookConsumerWidget {
   final ValueChanged<double>? onSwipedRead;
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final splitDuo =
+    final splitIos =
         defaultTargetPlatform == TargetPlatform.iOS &&
-        DuoToolbarScope.maybeStripOf(context) != null &&
         DuoToolbarScope.besideConversationOf(context);
     ConversationPaneController? readPane(BuildContext context) => context
         .getInheritedWidgetOfExactType<ConversationPaneScope>()
         ?.notifier;
     final duoRoute =
-        !splitDuo &&
+        !splitIos &&
         defaultTargetPlatform == TargetPlatform.iOS &&
         (FoldGeometry.of(context).strip != null ||
             context
@@ -186,8 +185,8 @@ class _FeedCard extends HookConsumerWidget {
       windowSize: ProfileWorkspace.windowSizeOf(context),
     );
     final replyOnTap = phone && !openOnStack;
-    // On an unfolded Duo, tapping opens the chat without focusing its composer.
-    final duoUpdate = !openOnStack && (splitDuo || duoRoute);
+    // In an iOS split view, tapping opens the chat without focusing its composer.
+    final duoUpdate = !openOnStack && (splitIos || duoRoute);
     final showReplyFooter = !replyOnTap && !duoUpdate;
     void openMessage(
       CatchUpEntry item, {
@@ -202,14 +201,14 @@ class _FeedCard extends HookConsumerWidget {
       final messageId = reply?.id ?? selectedId ?? item.messageId;
       final compactThread =
           thread != null &&
-          !splitDuo &&
+          !splitIos &&
           !usesConversationPanes(
             context,
             windowSize: MediaQuery.sizeOf(context),
           );
       final forumReply = item.channel.isForum && focusComposer;
       final phoneThread = phone && thread != null && !item.channel.isForum;
-      final pane = splitDuo ? readPane(context) : null;
+      final pane = splitIos ? readPane(context) : null;
       final preserveComposer =
           pane != null && pane.holdsWork && !pane.losesWorkWhenHidden;
       final inCenteredRoute = (duoRoute || preserveComposer) && !openOnStack;
@@ -222,7 +221,7 @@ class _FeedCard extends HookConsumerWidget {
           threadRootId: forumReply ? threadRootId ?? item.replyRootId : thread,
         ),
         // “See all replies” opens a root that may be absent from this card.
-        selectionId: splitDuo && messageId == item.replyRootId
+        selectionId: splitIos && messageId == item.replyRootId
             ? item.messageId
             : messageId,
         onOpened: forumReply ? () => markRead(item) : null,
@@ -442,7 +441,9 @@ class _FeedCard extends HookConsumerWidget {
               imageUrl: profile?.avatarUrl,
               radius: size / 2,
               isAgent: isAgent,
-              backgroundColor: context.controlSurface,
+              backgroundColor: InboxSelection.of(context)
+                  ? InboxSelection.cardDetailFill(context)
+                  : context.controlSurface,
               fallback: fallback,
             );
           },
@@ -599,15 +600,14 @@ class _FeedCard extends HookConsumerWidget {
           child: Card(
             margin: EdgeInsets.zero,
             elevation: 0,
-            color: cardColor,
+            color: isSelected == true
+                ? InboxSelection.cardFill(context)
+                : cardColor,
             shape: RoundedRectangleBorder(
               borderRadius: BorderRadius.circular(40),
-              side: isSelected == true
-                  ? BorderSide(color: context.colors.onSurface, width: 2)
-                  : BorderSide.none,
             ),
             clipBehavior: Clip.antiAlias,
-            child: content,
+            child: InboxSelection(selected: isSelected == true, child: content),
           ),
         ),
       ),
@@ -618,9 +618,9 @@ class _FeedCard extends HookConsumerWidget {
     return HookBuilder(
       builder: (context) {
         final pane = useListenable(
-          splitDuo && _HomeVisibility.of(context) ? readPane(context) : null,
+          splitIos && _HomeVisibility.of(context) ? readPane(context) : null,
         );
-        if (!splitDuo) return frame(context, null);
+        if (!splitIos) return frame(context, null);
         final active = pane?.selectedId;
         return frame(
           context,

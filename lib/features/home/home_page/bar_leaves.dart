@@ -20,11 +20,13 @@ class _NativeControlsGate extends HookWidget {
 /// Keep the native menu anchor fixed while the tabs behind it recede.
 class _BottomTabRow extends HookWidget {
   const _BottomTabRow({
+    required this.composeGap,
     required this.tabs,
     required this.extensions,
     required this.newButton,
   });
 
+  final double composeGap;
   final Widget tabs;
   final Widget extensions;
   final Widget Function(ValueChanged<bool>) newButton;
@@ -65,7 +67,7 @@ class _BottomTabRow extends HookWidget {
             ),
           ),
         ),
-        const SizedBox(width: Grid.xs),
+        SizedBox(width: composeGap),
         newButton((visible) => menuOpen.value = visible),
       ],
     );

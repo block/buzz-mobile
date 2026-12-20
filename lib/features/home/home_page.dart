@@ -156,6 +156,10 @@ class HomePage extends HookConsumerWidget {
         !hasRail &&
         bookDivisionOf(context) != null;
 
+    final tabletSplit =
+        ios && wide && !hasRail && bookDivisionOf(context) == null;
+    final splitInbox = (hasRail && wide) || tabletSplit;
+
     final communitySurfaceProgress = useState(0.0);
     final voiceScope = ref.watch(meSyncProvider);
     final prefs = ref.watch(savedPrefsProvider);
@@ -226,9 +230,10 @@ class HomePage extends HookConsumerWidget {
         agentsTabBuilder != null &&
         (ios || strip == null || wide);
     final phoneNavigation = strip == null && !wide;
-    final supportsInboxSlides = phoneNavigation || hasRail;
-    final searchTab = phoneNavigation || hasRail;
-    final showProfile = ios && phoneNavigation;
+    final supportsInboxSlides = phoneNavigation || hasRail || tabletSplit;
+    // iPad keeps the phone destinations in the list pane's own bar.
+    final searchTab = ios || phoneNavigation;
+    final showProfile = ios && !hasRail;
     final searchSelected =
         selectedTab.value == MobileTab.search &&
         (searchTab || searchConversations.selectedId != null);
@@ -242,7 +247,7 @@ class HomePage extends HookConsumerWidget {
       MobileTab.home => fullWidthHome || (hasRail && !wide),
       MobileTab.messages => false,
     };
-    final emptySummary = hasRail && wide && homeSelected && !openedOnHome.value;
+    final emptySummary = splitInbox && homeSelected && !openedOnHome.value;
     final expandHome =
         searchSelected ||
         activitySelected ||
@@ -351,7 +356,7 @@ class HomePage extends HookConsumerWidget {
       MobileTab.activity || MobileTab.agents || MobileTab.search => true,
       MobileTab.home =>
         expandsWorkspace(MobileTab.home) ||
-            ((!wide || hasRail) && !openedOnHome.value),
+            ((!wide || splitInbox) && !openedOnHome.value),
     };
     gate.value = (intent) => _mayDisturb(
       context,
@@ -401,7 +406,7 @@ class HomePage extends HookConsumerWidget {
         }
         settle(tab);
       }
-      if (hasRail && wide && homeSelected && openedOnHome.value) {
+      if (splitInbox && homeSelected && openedOnHome.value) {
         // This selection belongs to the Summary visit. Leave the route mounted
         // for Messages, including any work staged in its composer.
         openedOnHome.value = false;
@@ -616,7 +621,8 @@ class HomePage extends HookConsumerWidget {
         activitySort.value = ActivitySort.unreadFirst;
         trySelectTabLater.value(MobileTab.activity);
       },
-      segmentControl: tabless ? null : segmentControl(),
+      tabletHeader: tabletSplit,
+      segmentControl: tabless ? null : segmentControl(divider: !tabletSplit),
       fullWidth: fullWidthHome,
       tabBarTopInset: strip == null || (wide && !hasRail)
           ? mobileTabBarTop(context)
@@ -663,7 +669,7 @@ class HomePage extends HookConsumerWidget {
           if (!tabless) {
             return [
               if (showProfile) profileButton(),
-              if (!phoneNavigation) searchButton(),
+              if (!searchTab) searchButton(),
             ];
           }
           // Activity is a tab and New sits beside the tabs elsewhere, so the
@@ -762,9 +768,9 @@ class HomePage extends HookConsumerWidget {
     final footer = wide && !hasRail
         ? mobileTabBarHeight + mobileTabBarBottomGap
         : 0.0;
-    // Messages gives the hidden Inbox only its list width. Keep the Duo
+    // Messages gives the hidden Inbox only its list width. Keep the split
     // Activity workspace split so its detail never slides in from x=0.
-    final activityWidth = hasRail && wide ? window.width : null;
+    final activityWidth = splitInbox ? window.width : null;
     final pagingEnabled =
         showSummary.value &&
         supportsInboxSlides &&
@@ -811,7 +817,7 @@ class HomePage extends HookConsumerWidget {
           visible: homeSelected || activitySelected,
           activitySelected: activitySelected,
           progress: page,
-          split: hasRail && wide,
+          split: splitInbox,
           children: [
             if (!ios && strip != null && !wide)
               const SizedBox.shrink()
@@ -834,7 +840,10 @@ class HomePage extends HookConsumerWidget {
                   child: OverflowBox(
                     minWidth: fullWidthHome ? window.width : null,
                     maxWidth: fullWidthHome ? window.width : null,
-                    child: retiring.value ? null : slide(0, homeFeed),
+                    // Isolate Summary accessibility nodes when the hidden inbox resizes.
+                    child: retiring.value
+                        ? null
+                        : slide(0, Semantics(container: true, child: homeFeed)),
                   ),
                 ),
               ),
@@ -881,10 +890,14 @@ class HomePage extends HookConsumerWidget {
                         child: slide(
                           1,
                           ActivityPage(
+                            visible: activitySelected,
                             attentionGroups: attentionGroupsProvider,
                             manualChannels: manualInboxChannelsProvider,
                             showClose: false,
-                            segmentControl: segmentControl(),
+                            stickyDates: tabletSplit,
+                            segmentControl: segmentControl(
+                              divider: !tabletSplit,
+                            ),
                             showSegments: showSummary.value,
                             typeFilter: activityType,
                             senderFilter: activitySender,
@@ -961,15 +974,19 @@ class HomePage extends HookConsumerWidget {
       showSearch: searchTab || searchSelected,
       selectTab: trySelectTab,
     );
-    // Center the tabs and New as a group, including any visible extensions.
+    // Share the smaller gap between the two gutters to keep the tabs centered.
+    final composeGap = tabletSplit ? Grid.xxs : Grid.xs;
     Widget tabBarWithNew() => Padding(
-      padding: const EdgeInsets.symmetric(horizontal: Grid.gutter),
+      padding: EdgeInsets.symmetric(
+        horizontal: Grid.gutter + (Grid.xs - composeGap) / 2,
+      ),
       child: LayoutBuilder(
         builder: (_, constraints) => _BottomTabRow(
+          composeGap: composeGap,
           tabs: navigationBar(Axis.horizontal),
           extensions: ExtensionDestinationStrip(
             destinations: extensionDestinations
-                .take(_barExtensionRoom(constraints.maxWidth))
+                .take(_barExtensionRoom(constraints.maxWidth, composeGap))
                 .toList(),
             size: mobileTabBarHeight,
             floating: true,
@@ -1169,6 +1186,7 @@ class HomePage extends HookConsumerWidget {
       child: _InboxTouchGuard(
         child: DuoWorkspaceSplit(
           pane: emptySummary ? null : activePane,
+          tablet: tabletSplit,
           strip: hasRail && wide ? strip : null,
           child: workspace,
         ),

@@ -9,6 +9,40 @@ Color neutralControlSurface(Brightness brightness) =>
     (brightness == Brightness.dark ? BuzzTokens.dark : BuzzTokens.light)
         .surfaceApp;
 
+/// Local contrast for the contents of a selected Inbox row or update.
+class InboxSelection extends InheritedWidget {
+  const InboxSelection({
+    required this.selected,
+    required super.child,
+    super.key,
+  });
+  final bool selected;
+
+  static bool of(BuildContext context) =>
+      context.dependOnInheritedWidgetOfExactType<InboxSelection>()?.selected ??
+      false;
+
+  static Color fill(BuildContext context) => context.buzz.affordanceSubtle;
+
+  static Color detailFill(BuildContext context) =>
+      context.buzz.affordanceSelected;
+
+  // Dark Summary cards already rest on neutral 3, unlike black Activity.
+  static Color cardFill(BuildContext context) =>
+      context.theme.brightness == Brightness.dark
+      ? const Color(0xFF232323)
+      : fill(context);
+
+  static Color cardDetailFill(BuildContext context) =>
+      context.theme.brightness == Brightness.dark
+      ? context.buzz.affordanceFloatingHover
+      : detailFill(context);
+
+  @override
+  bool updateShouldNotify(InboxSelection oldWidget) =>
+      selected != oldWidget.selected;
+}
+
 extension AppThemeExtension on BuildContext {
   ThemeData get theme => Theme.of(this);
   ColorScheme get colors => theme.colorScheme;

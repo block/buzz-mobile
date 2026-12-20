@@ -86,6 +86,8 @@ double splitListContentWidth(
   double width, {
   double? preferred,
 }) {
+  final shared = DuoWorkspaceSplit.of(context);
+  if (shared != null) return shared.divider - (shared.book?.width ?? 0) / 2;
   final book = bookDivisionOf(context);
   return _splitListWidth(width, book, 0, preferred, null) -
       (book?.width ?? 0) / 2;
@@ -510,7 +512,9 @@ class AdaptiveConversationPane extends HookConsumerWidget {
                 (!requireFoldForSplit || strip != null) &&
                 usesConversationPanes(context, strip: strip);
             final workspace =
-                wide && strip != null && preferredListWidth != null
+                wide &&
+                    listWidthFraction == null &&
+                    (strip == null || preferredListWidth != null)
                 ? DuoWorkspaceSplit.of(context)
                 : null;
             final book =
@@ -548,7 +552,11 @@ class AdaptiveConversationPane extends HookConsumerWidget {
             Widget emptyDetail() => Material(
               color: context.colors.surface,
               child: Center(
-                child: strip != null && emptyLabel == null
+                child:
+                    (strip != null ||
+                            (wide &&
+                                defaultTargetPlatform == TargetPlatform.iOS)) &&
+                        emptyLabel == null
                     ? Padding(
                         padding: detailInsets,
                         child: const _DuoConversationPrompt(),

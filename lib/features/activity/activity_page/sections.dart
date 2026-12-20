@@ -1,17 +1,30 @@
 part of '../activity_page.dart';
 
+EdgeInsets _activityScrollPadding(
+  BuildContext context, {
+  double horizontal = 0,
+  double top = Grid.xxs,
+  double bottom = Grid.xxs,
+}) => EdgeInsets.fromLTRB(
+  horizontal,
+  top,
+  horizontal,
+  MediaQuery.paddingOf(context).bottom + bottom,
+);
+
 /// The feed is newest first. Partition once without sorting each section.
 List<({String? heading, InboxItem item, bool read})> _activitySections(
   List<InboxItem> items,
   bool Function(InboxItem) isDone,
   DateTime today, {
   required bool groupUnread,
+  Set<InboxItem> retained = const {},
 }) {
   final unread = <InboxItem>[];
   final dated = <({InboxItem item, bool read})>[];
   for (final item in items) {
     final read = isDone(item);
-    if (groupUnread && !read) {
+    if (groupUnread && (!read || retained.contains(item))) {
       unread.add(item);
     } else {
       dated.add((item: item, read: read));
@@ -22,7 +35,7 @@ List<({String? heading, InboxItem item, bool read})> _activitySections(
     result.add((
       heading: result.isEmpty ? 'Unread' : null,
       item: item,
-      read: false,
+      read: retained.contains(item) && isDone(item),
     ));
   }
   String? previous;
@@ -77,7 +90,12 @@ List<({String? heading, InboxItem item, bool read})> _activitySections(
 }
 
 class _ActivityHeading extends StatelessWidget {
-  const _ActivityHeading(this.label, {required this.first});
+  const _ActivityHeading(
+    this.label, {
+    required this.first,
+    this.compact = false,
+  });
+  final bool compact;
   final String label;
   final bool first;
 
@@ -89,17 +107,225 @@ class _ActivityHeading extends StatelessWidget {
         Grid.gutter,
         first ? Grid.half : Grid.gutter,
         Grid.gutter,
-        Grid.half,
+        compact ? Grid.xxs : Grid.half,
       ),
       child: Text(
         label,
         key: ValueKey('activity-section-$label'),
-        style: context.textTheme.titleLarge?.copyWith(
-          color: context.colors.onSurface,
-          fontWeight: FontWeight.w700,
-          letterSpacing: -0.5,
-        ),
+        style:
+            (compact
+                    ? context.textTheme.titleMedium
+                    : context.textTheme.titleLarge)
+                ?.copyWith(
+                  color: context.colors.onSurface,
+                  fontWeight: compact ? FontWeight.w600 : FontWeight.w700,
+                  letterSpacing: -0.5,
+                ),
       ),
     ),
   );
+}
+
+/// Hold for 500 ms, then fade the row while the following rows slide up.
+class _LeavingUnread extends StatelessWidget {
+  const _LeavingUnread({required this.animation, required this.child});
+  final Animation<double> animation;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) => AnimatedBuilder(
+    animation: animation,
+    child: child,
+    builder: (_, child) {
+      final t = const Interval(500 / 800, 1).transform(animation.value);
+      return ClipRect(
+        child: Align(
+          alignment: Alignment.topCenter,
+          heightFactor: 1 - Curves.easeOutCubic.transform(t),
+          child: Opacity(
+            opacity: 1 - const Interval(0, .6).transform(t),
+            child: child,
+          ),
+        ),
+      );
+    },
+  );
+}
+
+Widget _activityList(
+  BuildContext context,
+  List<({String? heading, InboxItem item, bool read})> sections, {
+  required bool stickyDates,
+  required List<Widget> manualRows,
+  required Map<String, AnimationController> exits,
+  required bool reduce,
+  required Widget Function(InboxItem, bool) rowFor,
+}) {
+  Widget buildRow(BuildContext context, int index) {
+    final (:heading, :item, :read) = sections[index];
+    final exit = exits[item.id];
+    final lastUnread =
+        heading == 'Unread' &&
+        (sections.length == 1 || sections[1].heading != null);
+    Widget collapse(Widget child) {
+      if (exit == null || reduce || !read) return child;
+      return _LeavingUnread(animation: exit, child: child);
+    }
+
+    final row = rowFor(item, read);
+    final content = Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        if (!stickyDates &&
+            heading != null &&
+            !(manualRows.isNotEmpty && heading == 'Unread'))
+          _ActivityHeading(heading, first: index == 0),
+        lastUnread ? row : collapse(row),
+      ],
+    );
+    return lastUnread ? collapse(content) : content;
+  }
+
+  if (stickyDates) {
+    final starts = [
+      for (var i = 0; i < sections.length; i++)
+        if (sections[i].heading != null) i,
+      sections.length,
+    ];
+    final hasUnread = sections.isNotEmpty && sections.first.heading == 'Unread';
+    Widget group(int start, int end) {
+      final first = sections[start];
+      final label = first.heading!;
+      final heading = _ActivityHeading(label, first: true, compact: true);
+      final exit = exits[first.item.id];
+      final leaving =
+          label == 'Unread' &&
+          manualRows.isEmpty &&
+          end - start == 1 &&
+          first.read &&
+          !reduce;
+      return SliverMainAxisGroup(
+        slivers: [
+          _PinnedDate(
+            surface: context.colors.surface,
+            child: leaving && exit != null
+                ? _LeavingUnread(animation: exit, child: heading)
+                : heading,
+          ),
+          if (label == 'Unread' && manualRows.isNotEmpty)
+            SliverList.list(children: manualRows),
+          SliverList.builder(
+            itemCount: end - start,
+            itemBuilder: (context, i) => buildRow(context, start + i),
+          ),
+        ],
+      );
+    }
+
+    return SliverMainAxisGroup(
+      slivers: [
+        if (!hasUnread && manualRows.isNotEmpty)
+          _manualUnreadSection(context, manualRows, true),
+        for (var i = 1; i < starts.length; i++) group(starts[i - 1], starts[i]),
+        SliverToBoxAdapter(
+          child: SizedBox(height: _activityScrollPadding(context).bottom),
+        ),
+      ],
+    );
+  } else {
+    return DecoratedSliver(
+      decoration: BoxDecoration(
+        color: context.colors.surface,
+        borderRadius: const BorderRadius.vertical(
+          top: Radius.circular(Radii.dialog),
+        ),
+      ),
+      sliver: SliverPadding(
+        padding: _activityScrollPadding(context),
+        sliver: SliverList.builder(
+          itemCount: sections.length,
+          itemBuilder: buildRow,
+        ),
+      ),
+    );
+  }
+}
+
+Widget _manualUnreadSection(
+  BuildContext context,
+  List<Widget> rows,
+  bool sticky,
+) {
+  final heading = _ActivityHeading('Unread', first: true, compact: sticky);
+  if (!sticky) return SliverList.list(children: [heading, ...rows]);
+  return SliverMainAxisGroup(
+    slivers: [
+      _PinnedDate(surface: context.colors.surface, child: heading),
+      SliverList.list(children: rows),
+    ],
+  );
+}
+
+/// SliverMainAxisGroup pushes its pinned child up *after* laying it out.
+/// Fade the title by that displacement, leaving the backing fully opaque.
+class _PinnedDate extends SingleChildRenderObjectWidget {
+  _PinnedDate({required this.surface, required Widget child})
+    : super(child: PinnedHeaderSliver(child: child));
+
+  final Color surface;
+
+  @override
+  _RenderPinnedDate createRenderObject(BuildContext context) =>
+      _RenderPinnedDate(surface);
+
+  @override
+  void updateRenderObject(
+    BuildContext context,
+    _RenderPinnedDate renderObject,
+  ) => renderObject.surface = surface;
+}
+
+class _RenderPinnedDate extends RenderProxySliver {
+  _RenderPinnedDate(this._surface);
+
+  Color _surface;
+  set surface(Color value) {
+    if (value == _surface) return;
+    _surface = value;
+    markNeedsPaint();
+  }
+
+  @override
+  bool get alwaysNeedsCompositing => true;
+
+  @override
+  void paint(PaintingContext context, Offset offset) {
+    final height = geometry!.scrollExtent;
+    if (height == 0) return;
+    final origin = geometry!.paintOrigin;
+    final actual = (parentData! as SliverPhysicalParentData).paintOffset.dy;
+    final pushed = (origin - actual).clamp(0.0, height);
+    final extension = origin > 0 ? inboxDateOverlap : 0.0;
+    context.canvas.drawRect(
+      Rect.fromLTWH(
+        offset.dx,
+        offset.dy - extension,
+        constraints.crossAxisExtent,
+        height + extension,
+      ),
+      Paint()..color = _surface,
+    );
+    if (pushed == 0 || pushed >= height) {
+      layer = null;
+      if (pushed == 0) super.paint(context, offset);
+      return;
+    }
+    final alpha = (255 * (1 - pushed / height)).round();
+    layer = context.pushOpacity(
+      offset,
+      alpha,
+      super.paint,
+      oldLayer: layer as OpacityLayer?,
+    );
+  }
 }

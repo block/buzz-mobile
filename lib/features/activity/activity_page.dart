@@ -2,6 +2,7 @@ import 'package:buzz/shared/widgets/feedback_snackbar.dart';
 import 'package:buzz/shared/widgets/adaptive_conversation_pane.dart';
 
 import 'dart:async';
+import '../../shared/widgets/reduce_motion.dart';
 import 'dart:math' show max;
 
 import '../../shared/widgets/ios_message_create_button.dart';
@@ -16,6 +17,8 @@ import '../../shared/widgets/top_level_page_header.dart';
 import 'package:duo_kit/duo_kit.dart' show FoldGeometry;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart'
+    show RenderProxySliver, SliverPhysicalParentData, OpacityLayer;
 import 'package:flutter/services.dart';
 import '../../shared/widgets/agent_navigation_icon.dart';
 import 'package:flutter_svg/flutter_svg.dart';
@@ -78,18 +81,6 @@ part 'activity_page/inbox_row.dart';
 part 'activity_page/lists.dart';
 part 'activity_page/status_views.dart';
 
-EdgeInsets _activityScrollPadding(
-  BuildContext context, {
-  double horizontal = 0,
-  double top = Grid.xxs,
-  double bottom = Grid.xxs,
-}) => EdgeInsets.fromLTRB(
-  horizontal,
-  top,
-  horizontal,
-  MediaQuery.paddingOf(context).bottom + bottom,
-);
-
 /// Conversation-oriented Activity inbox.
 ///
 /// Matches desktop's Home inbox item design and semantics (see
@@ -145,8 +136,10 @@ class _JoinedOpeners {
 class ActivityPage extends HookConsumerWidget {
   const ActivityPage({
     this.tabReselection,
+    this.visible = true,
     this.showClose = true,
     this.segmentControl,
+    this.stickyDates = false,
     this.showSegments = true,
     this.typeFilter,
     this.senderFilter,
@@ -158,10 +151,13 @@ class ActivityPage extends HookConsumerWidget {
     super.key,
   });
 
+  /// Hidden tabs stay mounted, but leaving ends the current unread grouping.
+  final bool visible;
   final ValueNotifier<InboxFilter>? typeFilter;
   final ValueNotifier<String>? senderFilter;
   final ValueListenable<ActivitySort>? sortOrder;
   final Widget? segmentControl;
+  final bool stickyDates;
   final bool showSegments;
   final Provider<List<AttentionGroup>?>? attentionGroups;
   final Provider<List<Channel>>? manualChannels;
@@ -211,13 +207,11 @@ class ActivityPage extends HookConsumerWidget {
     );
     final myPk = ref.watch(myPubkeyProvider);
     final strip = DuoToolbarScope.maybeStripOf(context);
-    final splitDuo =
+    final splitIos =
         defaultTargetPlatform == TargetPlatform.iOS &&
-        strip != null &&
         DuoToolbarScope.besideConversationOf(context);
-    final selectedId = splitDuo
-        ? ConversationPaneScope.maybeOf(context)?.selectedId
-        : null;
+    final pane = splitIos ? ConversationPaneScope.maybeOf(context) : null;
+    final selectedId = pane?.selectedId;
     InboxItem? selectedSolo;
 
     // The current read, whose `complete` says whether a source failed.
@@ -330,6 +324,92 @@ class ActivityPage extends HookConsumerWidget {
       for (final item in candidates)
         if (byThread || matchesInboxFilter(item, filter.value)) item,
     ];
+
+    // An unread group can disappear before the first selected frame. Keep
+    // its presentation separate from the live read state and badge count.
+    bool matchesSelection(InboxItem item) =>
+        item == selectedSolo || item.groupItems.any((e) => e.id == selectedId);
+    final opened = useListenable(
+      useValueNotifier<Map<String, InboxItem>>(const {}, [
+        myPk,
+        relay.baseUrl,
+        pane,
+        visible,
+        filter.value,
+        sender.value,
+        display,
+      ]),
+    );
+    // A closed DM may finish reopening after the filter or account changes.
+    final currentVisit = useRef(opened)..value = opened;
+    final retained = <InboxItem, int>{};
+    if (opened.value.isNotEmpty) {
+      // Prefer current content when an unread group merges into history.
+      final live = {
+        for (final row in visibleItems)
+          for (final event in row.groupItems) event.id: row,
+      };
+      for (final entry in opened.value.entries) {
+        final original = entry.value;
+        if (!channelById.containsKey(original.item.channelId)) continue;
+        final row = live[entry.key] ?? live[original.id] ?? original;
+        if (retained.containsKey(row)) continue;
+        retained[row] = original.latestActivityAt;
+        if (!live.containsKey(row.id)) visibleItems.add(row);
+      }
+      if (retained.isNotEmpty) {
+        int timestamp(InboxItem row) => retained[row] ?? row.latestActivityAt;
+        visibleItems.sort((a, b) => timestamp(b).compareTo(timestamp(a)));
+      }
+    }
+    void releaseRow(InboxItem item) {
+      if (!retained.containsKey(item)) return;
+      final ids = groupedInboxItemIds(item).toSet();
+      opened.value = {...opened.value}
+        ..removeWhere(
+          (id, row) =>
+              ids.contains(id) || ids.contains(row.id) || identical(item, row),
+        );
+    }
+
+    // Own the exits above the lazy list so an offscreen row also settles.
+    // Each departure has its own clock, including during rapid selection.
+    final reduce = reduceMotionOf(context);
+    final exits = useMemoized(() => <String, AnimationController>{}, [opened]);
+    useEffect(
+      () => () {
+        for (final controller in exits.values) {
+          controller.dispose();
+        }
+      },
+      [exits],
+    );
+    final leaving = {
+      for (final row in retained.keys)
+        if (!matchesSelection(row)) row.id: row,
+    };
+    useEffect(() {
+      for (final id in exits.keys.toList()) {
+        if (!leaving.containsKey(id)) exits.remove(id)?.dispose();
+      }
+      for (final row in leaving.values) {
+        if (exits.containsKey(row.id)) continue;
+        final controller = AnimationController(
+          vsync: Navigator.of(context),
+          duration: Duration(milliseconds: reduce ? 500 : 800),
+          animationBehavior: AnimationBehavior.preserve,
+        );
+        exits[row.id] = controller;
+        controller.forward().whenCompleteOrCancel(() {
+          if (controller.isCompleted &&
+              currentVisit.value == opened &&
+              !row.groupItems.any((e) => e.id == pane?.selectedId)) {
+            releaseRow(row);
+          }
+        });
+      }
+      return null;
+    }, [exits, ...leaving.keys]);
 
     // Preload sender profiles for visible rows, and for every author while a
     // sender filter needs their agent ownership.
@@ -491,6 +571,7 @@ class ActivityPage extends HookConsumerWidget {
     }
 
     void markItemRead(InboxItem item) {
+      releaseRow(item);
       final notifier = ref.read(readStateProvider.notifier);
       final inbox = ref.read(inboxLocalStateProvider.notifier);
       // Partial rows retain precise per-message marks.
@@ -576,6 +657,7 @@ class ActivityPage extends HookConsumerWidget {
     }
 
     void markItemUnread(InboxItem item) {
+      releaseRow(item);
       final readState = ref.read(readStateProvider);
       // Reconciliation compares the full conversation, even if a filter
       // exposed only an older message. Reopen only the visible IDs.
@@ -605,6 +687,11 @@ class ActivityPage extends HookConsumerWidget {
         );
         return;
       }
+      final hold =
+          pane != null &&
+          visible &&
+          display == ActivitySort.unreadFirst &&
+          !isDone(item);
       // Resolve the tap before a closed DM can suspend navigation.
       // Deep-link to the represented message: oldest unread in the group,
       // falling back to the latest event.
@@ -678,6 +765,15 @@ class ActivityPage extends HookConsumerWidget {
           messageId: target.id,
           threadRootId: threadRootId,
         ),
+        onOpened: hold
+            ? () {
+                if (context.mounted &&
+                    pane.selectedId == target.id &&
+                    currentVisit.value == opened) {
+                  opened.value = {...opened.value, target.id: item};
+                }
+              }
+            : null,
       );
     }
 
@@ -725,6 +821,7 @@ class ActivityPage extends HookConsumerWidget {
     }
 
     Future<void> refresh() async {
+      if (opened.value.isNotEmpty) opened.value = const {};
       await Future.wait([
         ref.read(activityProvider.notifier).refresh(),
         ref.read(remindersProvider.notifier).refresh(),
@@ -746,6 +843,25 @@ class ActivityPage extends HookConsumerWidget {
       }
     }
 
+    final manualRows = <Widget>[
+      for (final c in manual)
+        InboxReadSwipe(
+          id: 'manual-${c.id}',
+          onAction: () => clearManual(c),
+          child: ListTile(
+            title: Text(c.name),
+            subtitle: const Text('Marked unread'),
+            onTap: () =>
+                openConversation(context, ConversationTarget(channel: c)),
+            trailing: IconButton(
+              tooltip: 'Mark read',
+              icon: const Icon(Icons.done),
+              onPressed: () => clearManual(c),
+            ),
+          ),
+        ),
+    ];
+    var hasDates = false;
     late final Widget bodySliver;
     if (filter.value == InboxFilter.reminders) {
       bodySliver = _RemindersList(onOpen: openReminder);
@@ -776,49 +892,28 @@ class ActivityPage extends HookConsumerWidget {
         isDone,
         today,
         groupUnread: display == ActivitySort.unreadFirst,
+        retained: retained.keys.toSet(),
       );
-      bodySliver = DecoratedSliver(
-        decoration: BoxDecoration(
-          color: context.colors.surface,
-          borderRadius: const BorderRadius.vertical(
-            top: Radius.circular(Radii.dialog),
-          ),
-        ),
-        sliver: SliverPadding(
-          padding: _activityScrollPadding(context),
-          sliver: SliverList.builder(
-            itemCount: sections.length,
-            itemBuilder: (context, index) {
-              final (:heading, :item, :read) = sections[index];
-              final channel = item.item.channelId != null
-                  ? channelById[item.item.channelId]
-                  : null;
-              return Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  if (heading != null &&
-                      !(manual.isNotEmpty && heading == 'Unread'))
-                    _ActivityHeading(heading, first: index == 0),
-                  _InboxRow(
-                    today: today,
-                    key: ValueKey(item.id),
-                    item: item,
-                    channel: channel,
-                    currentPubkey: myPk,
-                    chronological: display == ActivitySort.chronological,
-                    isDone: read,
-                    selected: splitDuo
-                        ? item == selectedSolo ||
-                              item.groupItems.any((e) => e.id == selectedId)
-                        : null,
-                    onTap: () => unawaited(openItem(item)),
-                    onMarkRead: () => markItemRead(item),
-                    onMarkUnread: () => markItemUnread(item),
-                  ),
-                ],
-              );
-            },
-          ),
+      hasDates = stickyDates;
+      bodySliver = _activityList(
+        context,
+        sections,
+        stickyDates: stickyDates,
+        manualRows: manualRows,
+        exits: exits,
+        reduce: reduce,
+        rowFor: (item, read) => _InboxRow(
+          today: today,
+          key: ValueKey(item.id),
+          item: item,
+          channel: channelById[item.item.channelId],
+          currentPubkey: myPk,
+          chronological: display == ActivitySort.chronological,
+          isDone: read,
+          selected: splitIos ? matchesSelection(item) : null,
+          onTap: () => unawaited(openItem(item)),
+          onMarkRead: () => markItemRead(item),
+          onMarkUnread: () => markItemUnread(item),
         ),
       );
     }
@@ -834,30 +929,8 @@ class ActivityPage extends HookConsumerWidget {
         controller: scrollController,
         slivers: [
           ...header,
-          if (manual.isNotEmpty)
-            SliverList.list(
-              children: [
-                const _ActivityHeading('Unread', first: true),
-                for (final c in manual)
-                  InboxReadSwipe(
-                    id: 'manual-${c.id}',
-                    onAction: () => clearManual(c),
-                    child: ListTile(
-                      title: Text(c.name),
-                      subtitle: const Text('Marked unread'),
-                      onTap: () => openConversation(
-                        context,
-                        ConversationTarget(channel: c),
-                      ),
-                      trailing: IconButton(
-                        tooltip: 'Mark read',
-                        icon: const Icon(Icons.done),
-                        onPressed: () => clearManual(c),
-                      ),
-                    ),
-                  ),
-              ],
-            ),
+          if (!hasDates && manualRows.isNotEmpty)
+            _manualUnreadSection(context, manualRows, stickyDates),
           bodySliver,
         ],
       ),
@@ -929,7 +1002,8 @@ class ActivityPage extends HookConsumerWidget {
       final top = frostedAppBarHeight(context, alignWithStatusRegion: ios);
       final inset = MediaQuery.paddingOf(context).top;
       final toolbar = FrostedAppBar(
-        useNativeNavigation: !pinnedInbox,
+        useNativeNavigation: !pinnedInbox && !stickyDates,
+        externalBackdrop: stickyDates,
         prefersSoftTopEdge: pinnedInbox,
         seeThrough: pinnedInbox,
         nativeTitle: '',
@@ -940,6 +1014,23 @@ class ActivityPage extends HookConsumerWidget {
         leading: leading,
         actions: actions,
       );
+      if (stickyDates) {
+        return TabletInboxScaffold(
+          body: scrollView(
+            header: [
+              TabletInboxHeader(
+                hasDates: hasDates || manualRows.isNotEmpty,
+                toolbar: toolbar,
+                segments: showSegments ? control : null,
+                surface: context.colors.surface,
+              ),
+              const SliverToBoxAdapter(
+                child: SizedBox(height: inboxHeadingGap - Grid.half),
+              ),
+            ],
+          ),
+        );
+      }
       return ActivityScrollScaffold(
         toolbar: toolbar,
         backgroundColor: context.colors.surface,

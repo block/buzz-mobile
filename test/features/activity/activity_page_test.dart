@@ -155,6 +155,8 @@ void main() {
 
   Future<Widget> buildTestable({
     bool withPane = false,
+    bool stickyDates = false,
+    Provider<List<Channel>>? manualChannels,
     HomeFeedResponse? feed,
     ActivityNotifier Function()? activityNotifier,
     Map<String, UserProfile>? users,
@@ -225,6 +227,8 @@ void main() {
                 senderFilter: senderFilter,
                 sortOrder: sortOrder,
                 segmentControl: segments,
+                stickyDates: stickyDates,
+                manualChannels: manualChannels,
                 typeFilter: typeFilter,
                 leading: tab
                     ? const SizedBox.square(
@@ -1652,6 +1656,181 @@ void main() {
     await tester.pump();
     expect(find.text('Due now'), findsOneWidget);
   });
+
+  testWidgets('sticky dates hand off below the pinned Inbox segments', (
+    tester,
+  ) async {
+    final day = DateTime(2026, 12, 15, 12);
+    await withClock(Clock.fixed(day), () async {
+      await tester.pumpWidget(
+        await buildTestable(
+          tab: true,
+          stickyDates: true,
+          segments: const SizedBox(height: 60, child: Text('Segments')),
+          readContexts: {'ch1': day.millisecondsSinceEpoch ~/ 1000},
+          feed: HomeFeedResponse(
+            mentions: [
+              for (var i = 0; i < 20; i++)
+                FeedItem(
+                  id: 'm$i',
+                  kind: 9,
+                  pubkey: testMention.pubkey,
+                  content: 'Update $i',
+                  createdAt:
+                      day
+                          .subtract(Duration(days: i ~/ 4, minutes: i))
+                          .millisecondsSinceEpoch ~/
+                      1000,
+                  channelId: 'ch1',
+                  channelName: 'general',
+                  tags: const [],
+                  category: 'mention',
+                ),
+            ],
+            needsAction: const [],
+            activity: const [],
+            agentActivity: const [],
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final divider = find.byKey(const ValueKey('activity-rest-divider'));
+      expect(divider, findsOneWidget);
+      final control = find.text('Segments');
+      final blur = find.byKey(const ValueKey('inbox-toolbar-blur'));
+      bool blurred() => tester.widget<BackdropFilter>(blur).enabled;
+      expect(blurred(), isFalse);
+      final top = tester.getTopLeft(control);
+      final today = find.byKey(const ValueKey('activity-section-Today'));
+      final style = tester.widget<Text>(today).style!;
+      expect(style.fontSize, 20);
+      expect(style.fontWeight, FontWeight.w600);
+      final edge = tester.getBottomLeft(divider).dy;
+      expect(tester.getTopLeft(today).dy - edge, closeTo(30, 1));
+      final y = top.dy + 4;
+      final scroll = Scrollable.of(tester.element(today)).position;
+      scroll.jumpTo(24);
+      await tester.pumpAndSettle();
+      expect(blurred(), isTrue);
+      expect(tester.getTopLeft(control).dy, closeTo(top.dy - 24, 1));
+      final opacity = tester.widget<Opacity>(
+        find.ancestor(of: control, matching: find.byType(Opacity)).first,
+      );
+      expect(opacity.opacity, inExclusiveRange(0, 1));
+      scroll.jumpTo(120);
+      await tester.pumpAndSettle();
+      expect(divider, findsNothing);
+      expect(control.hitTestable(), findsNothing);
+      expect(tester.getTopLeft(today).dy, closeTo(y, 1));
+      final yesterday = find.byKey(
+        const ValueKey('activity-section-Yesterday'),
+      );
+      int titleAlpha(Finder title) {
+        final pinned = find.ancestor(
+          of: title,
+          matching: find.byType(PinnedHeaderSliver),
+        );
+        final layer = tester.renderObject(pinned).parent!.debugLayer;
+        return layer is OpacityLayer ? layer.alpha! : 255;
+      }
+
+      expect(titleAlpha(today), 255);
+      scroll.jumpTo(160);
+      await tester.pumpAndSettle();
+      expect(tester.getTopLeft(today).dy, closeTo(y, 1));
+      expect(titleAlpha(today), 255);
+      final handoff = scroll.pixels + tester.getTopLeft(yesterday).dy - y;
+      scroll.jumpTo(handoff - 17);
+      await tester.pumpAndSettle();
+      expect(tester.getTopLeft(today).dy, lessThan(top.dy));
+      expect(tester.getTopLeft(yesterday).dy, closeTo(y + 17, 1));
+      expect(
+        find.ancestor(of: today, matching: find.byType(BackdropFilter)),
+        findsNothing,
+      );
+      expect(tester.layers.whereType<ImageFilterLayer>(), isEmpty);
+      expect(tester.layers.whereType<BackdropFilterLayer>(), hasLength(1));
+      final transition = find.byKey(const ValueKey('inbox-date-transition'));
+      final band = tester.getRect(transition);
+      expect(band.top, closeTo(tester.getBottomLeft(blur).dy, .01));
+      expect(band.bottom, closeTo(top.dy, .01));
+      expect(tester.getRect(today).overlaps(band), isTrue);
+      final gradient =
+          (tester.widget<DecoratedBox>(transition).decoration as BoxDecoration)
+              .gradient!;
+      final material =
+          (tester
+                      .widget<DecoratedBox>(
+                        find
+                            .descendant(
+                              of: blur,
+                              matching: find.byType(DecoratedBox),
+                            )
+                            .first,
+                      )
+                      .decoration
+                  as BoxDecoration)
+              .gradient!;
+      expect(gradient.colors.first, material.colors.last);
+      expect(gradient.colors.last.a, 0);
+      final partial = titleAlpha(today);
+      expect(partial, inExclusiveRange(0, 255));
+      expect(titleAlpha(yesterday), 255);
+      final start = tester.getTopLeft(today);
+      scroll.jumpTo(handoff - 9);
+      await tester.pumpAndSettle();
+      expect(tester.getTopLeft(today).dy, closeTo(start.dy - 8, .01));
+      expect(titleAlpha(today), inExclusiveRange(0, partial));
+      scroll.jumpTo(handoff - 17);
+      await tester.pumpAndSettle();
+      expect(tester.getTopLeft(today), start);
+      expect(titleAlpha(today), partial);
+      scroll.jumpTo(handoff - 1);
+      await tester.pumpAndSettle();
+      expect(titleAlpha(today), lessThan(12));
+      scroll.jumpTo(handoff + 40);
+      await tester.pumpAndSettle();
+      expect(tester.getTopLeft(yesterday).dy, closeTo(y, 1));
+      await tester.timedDragFrom(
+        const Offset(200, 300),
+        const Offset(0, 170),
+        const Duration(milliseconds: 800),
+      );
+      await tester.pumpAndSettle();
+      expect(scroll.pixels, greaterThan(0));
+      expect(tester.getTopLeft(control), top);
+      scroll.jumpTo(0);
+      await tester.pumpAndSettle();
+      expect(blurred(), isFalse);
+      expect(divider, findsOneWidget);
+    });
+  });
+
+  testWidgets(
+    'manually marked rows share a sticky Unread heading with the feed',
+    (tester) async {
+      final manual = Provider<List<Channel>>((_) => [testChannels.first]);
+      await tester.pumpWidget(
+        await buildTestable(
+          tab: true,
+          stickyDates: true,
+          manualChannels: manual,
+          segments: const SizedBox(height: 60, child: Text('Segments')),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final unread = find.byKey(const ValueKey('activity-section-Unread'));
+      expect(unread, findsOneWidget);
+      expect(find.text('Marked unread'), findsOneWidget);
+      final y = tester.getTopLeft(find.text('Segments')).dy + Grid.half;
+      final scroll = Scrollable.of(tester.element(unread)).position;
+      for (final distance in [115.0, 205.0]) {
+        scroll.jumpTo(distance);
+        await tester.pump();
+        expect(tester.getTopLeft(unread).dy, closeTo(y, 1));
+      }
+    },
+  );
 
   testWidgets('older read activity groups by weekday, last week and month', (
     tester,

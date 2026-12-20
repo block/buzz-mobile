@@ -1,5 +1,9 @@
+import 'dart:ui' show ImageFilter;
+import 'top_level_page_header.dart';
+import 'filter_chip_bar.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart' show StandardMessageCodec;
 import 'package:flutter/semantics.dart' show OrdinalSortKey;
 
 import 'package:flutter_hooks/flutter_hooks.dart';
@@ -8,6 +12,7 @@ import 'duo_toolbar.dart';
 import 'ios_navigation_bar.dart';
 import 'ios_scroll_to_top.dart';
 import 'navigation_backdrop.dart';
+import 'reduce_motion.dart';
 
 /// Space to the first line box, allowing for the heading’s own leading.
 const inboxHeadingGap = Grid.md - Grid.quarter;
@@ -235,6 +240,253 @@ class _FixedDuringSwipe extends StatelessWidget {
           child: child,
         );
       },
+    );
+  }
+}
+
+class TabletInboxScaffold extends StatelessWidget {
+  const TabletInboxScaffold({
+    super.key,
+    required this.body,
+    this.backgroundColor,
+  });
+  final Widget body;
+  final Color? backgroundColor;
+  @override
+  Widget build(BuildContext context) => IosScrollToTop(
+    child: Scaffold(
+      backgroundColor: backgroundColor ?? context.colors.surface,
+      body: body,
+    ),
+  );
+}
+
+/// Shared by the pinned date's backing and the lower edge of the toolbar.
+const inboxDateOverlap = Grid.gutter;
+
+class TabletInboxHeader extends StatelessWidget {
+  const TabletInboxHeader({
+    super.key,
+    required this.toolbar,
+    required this.segments,
+    required this.surface,
+    this.hasDates = false,
+    this.isUpdates = false,
+  });
+  final bool hasDates;
+  final bool isUpdates;
+  final Widget toolbar;
+  final Widget? segments;
+  final Color surface;
+  @override
+  Widget build(BuildContext context) {
+    return SliverPersistentHeader(
+      pinned: true,
+      floating: true,
+      delegate: _TabletHeaderDelegate(
+        this,
+        phoneFilterToolbarHeight(context),
+        segments == null
+            ? 0
+            : Grid.half + FilterChipBar.slidingFilterHeight(context),
+      ),
+    );
+  }
+}
+
+class _TabletHeaderDelegate extends SliverPersistentHeaderDelegate {
+  _TabletHeaderDelegate(this.header, this.minExtent, this.strip);
+  final TabletInboxHeader header;
+  @override
+  final double minExtent;
+  final double strip;
+  @override
+  double get maxExtent => minExtent + strip;
+  @override
+  bool shouldRebuild(_TabletHeaderDelegate oldDelegate) =>
+      header != oldDelegate.header ||
+      minExtent != oldDelegate.minExtent ||
+      strip != oldDelegate.strip;
+
+  @override
+  Widget build(
+    BuildContext context,
+    double shrinkOffset,
+    bool overlapsContent,
+  ) {
+    final position = Scrollable.of(context).position;
+    final offset = position.hasPixels ? position.pixels : 0.0;
+    final depth = (offset / Grid.sm).clamp(0.0, 1.0);
+    final visible = strip == 0
+        ? 0.0
+        : (1 - shrinkOffset / strip).clamp(0.0, 1.0);
+    final tint = header.surface.withValues(alpha: .8 * depth);
+    // Keep a single blur. End it on the exact surface used by the date,
+    // then let the letters pass through a fixed band beneath the controls.
+    // The mask is spatial, so reversing the scroll also reverses the reveal.
+    final overlap = header.hasDates ? inboxDateOverlap * depth : 0.0;
+    final solid = header.surface.withValues(alpha: depth);
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        // A Flutter backdrop over a UIKit video creates a second, rectangular
+        // blur confined to the video. Sample the whole Updates pane in UIKit.
+        if (!header.hasDates && defaultTargetPlatform == TargetPlatform.iOS)
+          IgnorePointer(
+            child: ExcludeSemantics(
+              child: _ToolbarMaterialFade(
+                depth: depth,
+                animate: header.isUpdates && !reduceMotionOf(context),
+                child: Stack(
+                  fit: StackFit.expand,
+                  children: [
+                    UiKitView(
+                      key: ValueKey(context.theme.brightness),
+                      viewType: IosNavigationBar.viewType,
+                      creationParams: {
+                        'materialOnly': true,
+                        'dark': context.theme.brightness == Brightness.dark,
+                      },
+                      creationParamsCodec: const StandardMessageCodec(),
+                    ),
+                    ColoredBox(color: header.surface.withValues(alpha: .8)),
+                  ],
+                ),
+              ),
+            ),
+          )
+        else
+          Positioned.fill(
+            bottom: overlap,
+            child: IgnorePointer(
+              child: ClipRect(
+                child: BackdropFilter(
+                  key: const ValueKey('inbox-toolbar-blur'),
+                  enabled: depth > 0,
+                  filter: ImageFilter.blur(
+                    sigmaX: 16 * depth,
+                    sigmaY: 16 * depth,
+                  ),
+                  child: DecoratedBox(
+                    decoration: overlap == 0
+                        ? BoxDecoration(color: tint)
+                        : BoxDecoration(
+                            gradient: LinearGradient(
+                              begin: Alignment.topCenter,
+                              end: Alignment.bottomCenter,
+                              colors: [tint, solid],
+                              stops: const [.7, 1],
+                            ),
+                          ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        if (overlap > 0)
+          Positioned(
+            left: 0,
+            right: 0,
+            bottom: 0,
+            height: overlap,
+            child: IgnorePointer(
+              child: DecoratedBox(
+                key: const ValueKey('inbox-date-transition'),
+                decoration: BoxDecoration(
+                  gradient: LinearGradient(
+                    begin: Alignment.topCenter,
+                    end: Alignment.bottomCenter,
+                    colors: [solid, header.surface.withValues(alpha: 0)],
+                  ),
+                ),
+              ),
+            ),
+          ),
+        _FixedDuringSwipe(
+          child: Stack(
+            fit: StackFit.expand,
+            children: [
+              Positioned(
+                left: 0,
+                right: 0,
+                top: 0,
+                height: minExtent,
+                child: Stack(children: [header.toolbar]),
+              ),
+              if (header.segments case final control?)
+                Positioned(
+                  left: 0,
+                  right: 0,
+                  top: minExtent,
+                  bottom: 0,
+                  child: ClipRect(
+                    child: Stack(
+                      children: [
+                        Positioned(
+                          left: 0,
+                          right: 0,
+                          bottom: 0,
+                          height: strip,
+                          child: IgnorePointer(
+                            ignoring: visible < .5,
+                            child: Opacity(opacity: visible, child: control),
+                          ),
+                        ),
+                        if (offset <= 1)
+                          Positioned(
+                            left: 0,
+                            right: 0,
+                            bottom: 0,
+                            child: Container(
+                              key: const ValueKey('activity-rest-divider'),
+                              height:
+                                  1 / MediaQuery.devicePixelRatioOf(context),
+                              color: context.colors.outlineVariant,
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+/// A fling can skip the entire scroll-driven fade in one frame. Follow the
+/// finger on the way in and ease the material and tint out together.
+class _ToolbarMaterialFade extends HookWidget {
+  const _ToolbarMaterialFade({
+    required this.depth,
+    required this.animate,
+    required this.child,
+  });
+  final double depth;
+  final bool animate;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    final opacity = useAnimationController(initialValue: depth);
+    useEffect(() {
+      if (animate && depth < opacity.value) {
+        opacity.animateTo(
+          depth,
+          duration: const Duration(milliseconds: 200),
+          curve: Curves.easeOut,
+        );
+      } else {
+        opacity.value = depth;
+      }
+      return null;
+    }, [depth, animate]);
+    return FadeTransition(
+      key: const ValueKey('updates-toolbar-blur'),
+      opacity: opacity,
+      child: child,
     );
   }
 }
