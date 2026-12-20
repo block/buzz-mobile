@@ -24,6 +24,7 @@ import '../../shared/widgets/android_expanding_menu_button.dart';
 import 'package:flutter/material.dart';
 
 import '../../shared/widgets/pinned_activity_controls.dart';
+import '../../shared/widgets/inbox_page_offset.dart';
 import '../../shared/widgets/top_level_page_header.dart';
 import '../../shared/widgets/filter_chip_bar.dart';
 

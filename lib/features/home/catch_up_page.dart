@@ -51,6 +51,8 @@ import '../../shared/community/community_avatar.dart';
 import '../../shared/widgets/frosted_app_bar.dart';
 import '../../shared/widgets/frosted_scaffold.dart';
 import '../../shared/widgets/pinned_activity_controls.dart';
+import '../../shared/widgets/tablet_inbox_header.dart';
+import '../../shared/widgets/tablet_inbox_scaffold.dart';
 import '../../shared/widgets/top_level_page_header.dart';
 import '../../shared/animated_avatar.dart';
 import '../../shared/widgets/avatar_image.dart';

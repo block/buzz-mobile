@@ -42,6 +42,8 @@ import '../../shared/widgets/buzz_loading_indicator.dart';
 import '../../shared/widgets/duo_toolbar.dart';
 import '../../shared/widgets/frosted_app_bar.dart';
 import '../../shared/widgets/pinned_activity_controls.dart';
+import '../../shared/widgets/tablet_inbox_header.dart';
+import '../../shared/widgets/tablet_inbox_scaffold.dart';
 import '../../shared/widgets/modal_presentation.dart';
 import '../../shared/widgets/bottom_up_page_route.dart';
 import '../../shared/widgets/use_clock.dart';
