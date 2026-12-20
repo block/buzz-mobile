@@ -80,6 +80,7 @@ import 'reminders_provider.dart' hide ReminderTarget;
 
 part 'activity_page/header_actions.dart';
 part 'activity_page/sections.dart';
+part 'activity_page/retained_rows.dart';
 part 'activity_page/inbox_row.dart';
 part 'activity_page/lists.dart';
 part 'activity_page/status_views.dart';
@@ -333,7 +334,7 @@ class ActivityPage extends HookConsumerWidget {
     bool matchesSelection(InboxItem item) =>
         item == selectedSolo || item.groupItems.any((e) => e.id == selectedId);
     final opened = useListenable(
-      useValueNotifier<Map<String, InboxItem>>(const {}, [
+      useValueNotifier<Map<String, _HeldActivity>>(const {}, [
         myPk,
         relay.baseUrl,
         pane,
@@ -345,60 +346,45 @@ class ActivityPage extends HookConsumerWidget {
     );
     // A closed DM may finish reopening after the filter or account changes.
     final currentVisit = useRef(opened)..value = opened;
-    final retained = <InboxItem, int>{};
-    if (opened.value.isNotEmpty) {
-      // This build already follows the channel directory. Prune local
-      // snapshots before using a missing row as a fallback for a read.
-      final directory = ref.read(channelsProvider.notifier);
-      opened.value.removeWhere(
-        (_, item) => item.groupItems.any(
-          (event) =>
-              directory.isUnreadDeleted(event.id, channelId: event.channelId),
-        ),
-      );
-      // Prefer current content when an unread group merges into history.
-      final live = {
-        for (final row in visibleItems)
-          for (final event in row.groupItems) event.id: row,
-      };
-      for (final entry in opened.value.entries) {
-        final original = entry.value;
-        if (!channelById.containsKey(original.item.channelId)) continue;
-        final row = live[entry.key] ?? live[original.id] ?? original;
-        if (retained.containsKey(row)) continue;
-        retained[row] = original.latestActivityAt;
-        if (!live.containsKey(row.id)) visibleItems.add(row);
-      }
-      if (retained.isNotEmpty) {
-        int timestamp(InboxItem row) => retained[row] ?? row.latestActivityAt;
-        visibleItems.sort((a, b) => timestamp(b).compareTo(timestamp(a)));
-      }
-    }
+    final retained = _retainActivityRows(
+      opened.value,
+      visibleItems,
+      channelById,
+      ref.read(channelsProvider.notifier),
+    );
     void releaseRow(InboxItem item) {
       if (!retained.containsKey(item)) return;
       final ids = groupedInboxItemIds(item).toSet();
       opened.value = {...opened.value}
         ..removeWhere(
           (id, row) =>
-              ids.contains(id) || ids.contains(row.id) || identical(item, row),
+              ids.contains(id) ||
+              ids.contains(row.item.id) ||
+              identical(item, row.item),
         );
     }
 
     final reduce = reduceMotionOf(context);
+    final explicit = {
+      for (final entry in retained.entries)
+        if (entry.value.action != null) entry.key.id,
+    };
     final leaving = {
       for (final row in retained.keys)
-        if (!matchesSelection(row)) row.id: row,
+        if (explicit.contains(row.id) || !matchesSelection(row)) row.id: row,
     };
     final exits = useUnreadExits(
       context,
       visit: opened,
       leaving: leaving.keys,
+      immediate: explicit,
       reduce: reduce,
       onComplete: (id) {
         final row = leaving[id];
         if (row != null &&
             currentVisit.value == opened &&
-            !row.groupItems.any((e) => e.id == pane?.selectedId)) {
+            (explicit.contains(id) ||
+                !row.groupItems.any((e) => e.id == pane?.selectedId))) {
           releaseRow(row);
         }
       },
@@ -563,8 +549,16 @@ class ActivityPage extends HookConsumerWidget {
       return frontier;
     }
 
-    void markItemRead(InboxItem item) {
+    void markItemRead(InboxItem item, _ReadAction action) {
       releaseRow(item);
+      // Commit the read immediately. Only the old slot stays for the slide.
+      if (pane != null &&
+          visible &&
+          display == ActivitySort.unreadFirst &&
+          !reduce &&
+          currentVisit.value == opened) {
+        opened.value = {...opened.value, item.id: (item: item, action: action)};
+      }
       final notifier = ref.read(readStateProvider.notifier);
       final inbox = ref.read(inboxLocalStateProvider.notifier);
       // Partial rows retain precise per-message marks.
@@ -763,7 +757,10 @@ class ActivityPage extends HookConsumerWidget {
                 if (context.mounted &&
                     pane.selectedId == target.id &&
                     currentVisit.value == opened) {
-                  opened.value = {...opened.value, target.id: item};
+                  opened.value = {
+                    ...opened.value,
+                    target.id: (item: item, action: null),
+                  };
                 }
               }
             : null,
@@ -894,6 +891,7 @@ class ActivityPage extends HookConsumerWidget {
         stickyDates: stickyDates,
         manualRows: manualRows,
         exits: exits,
+        retained: retained,
         reduce: reduce,
         rowFor: (item, read) => _InboxRow(
           today: today,
@@ -905,7 +903,7 @@ class ActivityPage extends HookConsumerWidget {
           isDone: read,
           selected: splitIos ? matchesSelection(item) : null,
           onTap: () => unawaited(openItem(item)),
-          onMarkRead: () => markItemRead(item),
+          onMarkRead: (action) => markItemRead(item, action),
           onMarkUnread: () => markItemUnread(item),
         ),
       );

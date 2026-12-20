@@ -348,7 +348,9 @@ class CatchUpPage extends HookConsumerWidget {
     final shownOrder = useRef(const <String>[]);
     final gap = useRef<_SwipeGap?>(null);
     final closing = useAnimationController(
-      duration: const Duration(milliseconds: 220),
+      duration: splitIos
+          ? UnreadExit.collapseDuration
+          : const Duration(milliseconds: 220),
       initialValue: 1,
     );
     final order = [for (final row in ordered) row.id];
@@ -416,6 +418,7 @@ class CatchUpPage extends HookConsumerWidget {
         key: ValueKey(('slot', row.id)),
         gap: gap.value?.below == row.id ? gap.value : null,
         closing: closing,
+        curve: splitIos ? UnreadExit.collapseCurve : Curves.easeInOutCubic,
         // Preserve the preview and avatar while a departure starts or reverses.
         child: !splitIos || reducedMotion
             ? card

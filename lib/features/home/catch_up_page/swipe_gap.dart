@@ -22,10 +22,12 @@ class _SwipeGapAbove extends StatelessWidget {
     required super.key,
     required this.gap,
     required this.closing,
+    required this.curve,
     required this.child,
   });
   final _SwipeGap? gap;
   final Animation<double> closing;
+  final Curve curve;
   final Widget child;
 
   @override
@@ -38,8 +40,7 @@ class _SwipeGapAbove extends StatelessWidget {
         padding: EdgeInsets.only(
           top: gap == null
               ? 0
-              : gap.height *
-                    (1 - Curves.easeInOutCubic.transform(closing.value)),
+              : gap.height * (1 - curve.transform(closing.value)),
         ),
         child: child,
       ),

@@ -132,6 +132,7 @@ Widget _activityList(
   required bool stickyDates,
   required List<Widget> manualRows,
   required Map<String, AnimationController> exits,
+  required Map<InboxItem, _HeldActivity> retained,
   required bool reduce,
   required Widget Function(InboxItem, bool) rowFor,
 }) {
@@ -146,7 +147,14 @@ Widget _activityList(
       return UnreadExit(animation: exit, child: child);
     }
 
-    final row = rowFor(item, read);
+    // A completed swipe already moved the row offscreen. Keep its measured
+    // space but never paint it sliding back while that space closes.
+    final swiped =
+        read && exit != null && retained[item]?.action == _ReadAction.swipe;
+    final contentRow = rowFor(item, read);
+    final row = swiped
+        ? IgnorePointer(child: Opacity(opacity: 0, child: contentRow))
+        : contentRow;
     final content = Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [

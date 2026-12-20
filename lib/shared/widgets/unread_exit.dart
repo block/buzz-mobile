@@ -7,6 +7,7 @@ Map<String, AnimationController> useUnreadExits(
   BuildContext context, {
   required Object visit,
   required Iterable<String> leaving,
+  Set<String> immediate = const {},
   required bool reduce,
   required ValueChanged<String> onComplete,
 }) {
@@ -27,27 +28,42 @@ Map<String, AnimationController> useUnreadExits(
       if (!ids.contains(id)) exits.remove(id)?.dispose();
     }
     for (final id in ids) {
-      if (exits.containsKey(id)) continue;
+      // Explicit reads have already had their gesture feedback. Skip the
+      // grace period, including when a swipe overtakes a pending exit.
+      final start = immediate.contains(id) ? UnreadExit._holdFraction : 0.0;
+      final running = exits[id];
+      if (running != null) {
+        if (running.value >= start) continue;
+        running.dispose();
+      }
       final controller = AnimationController(
         vsync: Navigator.of(context),
-        duration: Duration(milliseconds: reduce ? 500 : 800),
+        duration: reduce ? UnreadExit._hold : UnreadExit._total,
         animationBehavior: AnimationBehavior.preserve,
       );
       exits[id] = controller;
-      controller.forward().then((_) {
+      controller.forward(from: start).then((_) {
         if (controller.isCompleted && exits[id] == controller) {
           complete.value(id);
         }
       });
     }
     return null;
-  }, [exits, ...leaving]);
+  }, [exits, ...leaving.map((id) => (id, immediate.contains(id)))]);
   return exits;
 }
 
-/// Hold for 500 ms, then fade the row while the following rows slide up.
+/// Fade the row while the following rows slide up. Only a change of
+/// selection waits 500 ms before starting the collapse.
 class UnreadExit extends StatelessWidget {
   const UnreadExit({super.key, required this.animation, required this.child});
+  static const collapseDuration = Duration(milliseconds: 300);
+  static const collapseCurve = Curves.easeOutCubic;
+  static const _hold = Duration(milliseconds: 500);
+  static final _total = _hold + collapseDuration;
+  static final _holdFraction = _hold.inMilliseconds / _total.inMilliseconds;
+  static final _collapse = Interval(_holdFraction, 1);
+
   final Animation<double> animation;
   final Widget child;
 
@@ -56,12 +72,12 @@ class UnreadExit extends StatelessWidget {
     animation: animation,
     child: child,
     builder: (_, child) {
-      final t = const Interval(500 / 800, 1).transform(animation.value);
+      final t = _collapse.transform(animation.value);
       return ClipRect(
         clipBehavior: t == 0 ? Clip.none : Clip.hardEdge,
         child: Align(
           alignment: Alignment.topCenter,
-          heightFactor: 1 - Curves.easeOutCubic.transform(t),
+          heightFactor: 1 - collapseCurve.transform(t),
           child: Opacity(
             opacity: 1 - const Interval(0, .6).transform(t),
             child: child,

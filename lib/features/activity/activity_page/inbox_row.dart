@@ -21,7 +21,7 @@ class _InboxRow extends HookConsumerWidget {
   final bool isDone;
   final bool? selected;
   final VoidCallback onTap;
-  final VoidCallback onMarkRead;
+  final ValueChanged<_ReadAction> onMarkRead;
   final VoidCallback onMarkUnread;
 
   const _InboxRow({
@@ -142,7 +142,7 @@ class _InboxRow extends HookConsumerWidget {
     final row = InboxReadSwipe(
       id: 'inbox-swipe-read-${item.id}',
       isRead: isDone,
-      onAction: isDone ? onMarkUnread : onMarkRead,
+      onAction: isDone ? onMarkUnread : () => onMarkRead(_ReadAction.swipe),
       backgroundKey: ValueKey('inbox-swipe-background-${item.id}'),
       child: Material(
         color: context.colors.surface,
@@ -371,7 +371,7 @@ class _InboxRow extends HookConsumerWidget {
                     title: Text(isDone ? 'Mark unread' : 'Mark as read'),
                     onTap: () {
                       Navigator.of(sheetContext).pop();
-                      isDone ? onMarkUnread() : onMarkRead();
+                      isDone ? onMarkUnread() : onMarkRead(_ReadAction.menu);
                     },
                   ),
                   if (followRootId != null)

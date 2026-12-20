@@ -3480,6 +3480,85 @@ void main() {
     );
   }
 
+  for (final (updates, menu, reduce) in [
+    (true, false, false),
+    (false, false, false),
+    (false, true, false),
+    (true, false, true),
+    (false, false, true),
+  ]) {
+    testWidgets(
+      '${updates ? "Updates" : "Activity"} marks read above the open conversation (${menu ? "menu" : "swipe"}, reduce motion $reduce)',
+      (tester) async {
+        if (reduce) {
+          tester.platformDispatcher.accessibilityFeaturesTestValue =
+              const FakeAccessibilityFeatures(reduceMotion: true);
+          addTearDown(
+            tester.platformDispatcher.clearAccessibilityFeaturesTestValue,
+          );
+        }
+        final pane = await _openDuoInbox(
+          tester,
+          page: updates
+              ? const CatchUpPage(segmentControl: SizedBox(height: 48))
+              : const ActivityPage(),
+        );
+        final scope = ProviderScope.containerOf(
+          tester.element(find.byType(AdaptiveConversationPane).first),
+          listen: false,
+        );
+        final feed = scope.read(homeVisibleFeedProvider);
+        final first = updates
+            ? find.byKey(ValueKey(('card-body', feed.first.id)))
+            : find.byKey(const ValueKey('inbox-row-reply'));
+        final below = updates
+            ? find.byKey(ValueKey(('card-body', feed[1].id)))
+            : find.byKey(const ValueKey('inbox-row-mention'));
+        final active = updates ? feed[1].messageId : 'mention';
+        pane.open(active, (_) => const Text('Still open'));
+        await tester.pumpAndSettle();
+        final start = tester.getTopLeft(below).dy;
+        final end = tester.getTopLeft(first).dy;
+        expect(start, greaterThan(end));
+        if (menu) {
+          await tester.longPress(first);
+          await tester.pumpAndSettle();
+          await tester.tap(find.text('Mark as read'));
+        } else {
+          await tester.drag(first, const Offset(-320, 0));
+        }
+        for (
+          var frame = 0;
+          frame < 30 && scope.read(readStateProvider).contexts.isEmpty;
+          frame++
+        ) {
+          await tester.pump(const Duration(milliseconds: 16));
+        }
+        expect(scope.read(readStateProvider).contexts, isNotEmpty);
+        await tester.pump();
+        if (!reduce) {
+          expect(tester.getTopLeft(below).dy, closeTo(start, 1));
+          await tester.pump(const Duration(milliseconds: 100));
+          final mid = tester.getTopLeft(below).dy;
+          expect(
+            mid,
+            closeTo(
+              start + (end - start) * Curves.easeOutCubic.transform(1 / 3),
+              2,
+            ),
+          );
+          await tester.pump(const Duration(milliseconds: 210));
+        }
+        expect(tester.getTopLeft(below).dy, closeTo(end, 1));
+        await tester.pumpAndSettle();
+        expect(tester.getTopLeft(below).dy, closeTo(end, 1));
+        expect(pane.selectedId, active);
+        expect(find.text('Still open'), findsOneWidget);
+      },
+      variant: TargetPlatformVariant.only(TargetPlatform.iOS),
+    );
+  }
+
   testWidgets('Duo Activity uses the standard read action on the open thread', (
     tester,
   ) async {
