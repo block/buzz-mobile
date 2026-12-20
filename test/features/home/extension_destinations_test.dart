@@ -181,16 +181,27 @@ void main() {
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
 
-    // An iPad in portrait keeps the tabs in the narrow list pane, with no
-    // room for a button beside them, so every destination is in the menu.
-    tester.view.physicalSize = const Size(820, 1180);
+    // Equal panes leave 319.5 pt in a narrow window and 409.5 pt in
+    // portrait. Only the latter fits two buttons beside full-size tabs.
     tester.view.viewPadding = const FakeViewPadding(top: 24, bottom: 20);
     tester.view.padding = tester.view.viewPadding;
-    await tester.pumpWidget(await extensionHome(const [_ManyExtension()]));
-    await tester.pumpAndSettle();
-    expect(find.byType(ExtensionDestinationButton), findsNothing);
-    await _openFromCommunityMenu(tester, 'Destination 5');
-    await tester.pumpWidget(const SizedBox.shrink());
+    for (final (width, buttons) in [(640.0, 0), (820.0, 2)]) {
+      tester.view.physicalSize = Size(width, 1180);
+      await tester.pumpWidget(await extensionHome(const [_ManyExtension()]));
+      await tester.pumpAndSettle();
+      expect(find.byType(ExtensionDestinationButton), findsNWidgets(buttons));
+      final tabs = tester.getRect(find.byType(MessagesNavigationBar).first);
+      final compose = tester.getRect(
+        find.byKey(const ValueKey('home-bottom-new')),
+      );
+      expect(
+        tabs.width,
+        greaterThanOrEqualTo(MessagesNavigationBar.minStretchedWidth),
+      );
+      expect(compose.right, lessThan(width / 2));
+      await _openFromCommunityMenu(tester, 'Destination 5');
+      await tester.pumpWidget(const SizedBox.shrink());
+    }
 
     // On an open Duo, a chat's three toolbar actions start below the rail's
     // buttons. The three-tab rail fits one extension at 669 points and
