@@ -2313,8 +2313,8 @@ void main() {
 
   for (final (device, size, sidebar) in [
     ('Duo', const Size(951, 669), 375.0),
-    ('iPad landscape', const Size(1180, 820), 444.5),
-    ('iPad portrait', const Size(820, 1180), 409.5),
+    ('iPad landscape', const Size(1180, 820), 394.5),
+    ('iPad portrait', const Size(820, 1180), 394.5),
   ]) {
     testWidgets('$device restores Activity already split on the first frame', (
       tester,
@@ -2410,8 +2410,7 @@ void main() {
       final detail = find.text('Activity detail');
       final rect = tester.getRect(detail);
       final divider = find.byKey(const ValueKey('duo-divider'));
-      final handle = device == 'iPad portrait' ? findsNothing : findsOneWidget;
-      expect(divider, handle);
+      expect(divider, findsOneWidget);
       Navigator.of(tester.element(detail)).push(
         ConversationPageRoute<void>(
           builder: (_) => const Scaffold(body: Text('Nested page')),
@@ -2425,7 +2424,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('Nested page'), findsNothing);
       expect(tester.getRect(detail), rect);
-      expect(divider, handle);
+      expect(divider, findsOneWidget);
       final tabs = tester.getRect(inboxTabs);
       expect(rect.left, greaterThanOrEqualTo(sidebar));
       for (final destination in ['messages', 'search']) {
@@ -2459,31 +2458,35 @@ void main() {
     await pumpMessages(tester, home);
     final divider = find.byKey(const ValueKey('duo-divider'));
     double width() => tester.getTopLeft(divider).dx;
-    expect(width(), 444.5);
+    expect(width(), 394.5);
     await tester.drag(divider, const Offset(-150, 0));
     await tester.pumpAndSettle();
-    expect(width(), 444.5);
+    expect(width(), 394.5);
     expect(prefs.getDouble('ipad.listWidth.v1'), 280);
     final drag = await tester.startGesture(tester.getCenter(divider));
     await drag.moveBy(const Offset(100, 0));
     await tester.pump();
-    expect(tester.getSize(find.byType(ChannelsPage)).width, 544.5);
+    expect(tester.getSize(find.byType(ChannelsPage)).width, 494.5);
     await drag.up();
     await tester.pumpAndSettle();
     await selectNativeTab('search');
     await tester.pumpAndSettle();
-    expect(tester.getSize(find.byType(SearchPage)).width, 544.5);
+    expect(tester.getSize(find.byType(SearchPage)).width, 494.5);
     expect(
       tester.getRect(find.byType(MessagesNavigationBar)).right,
-      lessThan(544.5),
+      lessThan(494.5),
     );
     tester.view.physicalSize = const Size(834, 1210);
     await tester.pumpAndSettle();
-    expect(divider, findsNothing);
+    expect(width(), 416.5);
     expect(tester.getSize(find.byType(SearchPage)).width, 416.5);
+    tester.view.physicalSize = const Size(768, 1024);
+    await tester.pumpAndSettle();
+    expect(divider, findsNothing);
+    expect(tester.getSize(find.byType(SearchPage)).width, 383.5);
     tester.view.physicalSize = const Size(1210, 834);
     await tester.pumpAndSettle();
-    expect(width(), 544.5);
+    expect(width(), 494.5);
     tester.view.physicalSize = const Size(500, 820);
     await tester.pumpAndSettle();
     expect(divider, findsNothing);
@@ -2491,7 +2494,7 @@ void main() {
     tester.view.physicalSize = const Size(1210, 834);
     await prefs.reload();
     await pumpMessages(tester, home);
-    expect(width(), 544.5);
+    expect(width(), 494.5);
   }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
 
   testWidgets('Duo remembers the shared divider and follows the book fold', (

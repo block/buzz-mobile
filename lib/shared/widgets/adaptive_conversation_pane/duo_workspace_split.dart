@@ -30,7 +30,7 @@ class DuoWorkspaceSplit extends HookConsumerWidget {
     final split = tablet || rail != null;
     // Keep the native tabs and New comfortably spaced. On narrower iPads
     // give the conversation at least half the space after the divider.
-    const tabletMinWidth = 444.5;
+    const tabletMinWidth = 394.5;
     final halfWidth = (size.width - 1) / 2;
     final min = tablet
         ? math.min(tabletMinWidth, halfWidth)
