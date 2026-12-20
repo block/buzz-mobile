@@ -832,12 +832,12 @@ class CatchUpPage extends HookConsumerWidget {
         ),
       if (ready &&
           total != null &&
-          total > ordered.length &&
+          total > liveRows.length &&
           showAllActivity != null)
         SliverToBoxAdapter(
           child: TextButton(
             onPressed: showAllActivity,
-            child: Text('View ${total - ordered.length} more in All Activity'),
+            child: Text('View ${total - liveRows.length} more in All Activity'),
           ),
         ),
       if (!feedPending && !caughtUp)

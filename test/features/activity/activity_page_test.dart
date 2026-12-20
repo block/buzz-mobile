@@ -1694,6 +1694,13 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
+      // Even the first row in a distant date must stay unmounted. Building
+      // it starts a channel member lookup and subscription.
+      final distant = find.byKey(
+        const ValueKey('inbox-row-m16'),
+        skipOffstage: false,
+      );
+      expect(distant, findsNothing);
       final divider = find.byKey(const ValueKey('activity-rest-divider'));
       expect(divider, findsOneWidget);
       final control = find.text('Segments');
@@ -1802,6 +1809,15 @@ void main() {
       scroll.jumpTo(0);
       await tester.pumpAndSettle();
       expect(blurred(), isFalse);
+      await tester.scrollUntilVisible(
+        distant,
+        280,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.pumpAndSettle();
+      expect(distant.hitTestable(), findsOneWidget);
+      scroll.jumpTo(0);
+      await tester.pumpAndSettle();
       expect(divider, findsOneWidget);
     });
   });

@@ -37,6 +37,24 @@ class _RetainedUpdates extends ChangeNotifier {
         }
       }
     }
+    // The live feed stops watching a card after a read. Continue to honor
+    // confirmed deletions for its preview until selection or the exit ends.
+    if (_opened.isNotEmpty) {
+      final directory = ref.watch(channelsProvider.notifier);
+      bool deleted(CatchUpEntry entry) {
+        bool removed(String id) =>
+            directory.isUnreadDeleted(id, channelId: entry.channel.id);
+        return removed(entry.messageId) ||
+            entry.marks.keys.any(removed) ||
+            entry.channelMessages.any((message) => removed(message.id));
+      }
+
+      if (ref.watch(
+        channelsProvider.select((_) => _opened.values.any(deleted)),
+      )) {
+        _opened.removeWhere((_, entry) => deleted(entry));
+      }
+    }
     _liveIds = live.map((row) => row.id).toSet();
     if (_opened.keys.every(_liveIds.contains)) return _previous = live;
 

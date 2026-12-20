@@ -178,6 +178,10 @@ Widget _activityList(
           end - start == 1 &&
           first.read &&
           !reduce;
+      final rows = SliverList.builder(
+        itemCount: end - start,
+        itemBuilder: (context, i) => buildRow(context, start + i),
+      );
       return SliverMainAxisGroup(
         slivers: [
           _PinnedDate(
@@ -188,9 +192,19 @@ Widget _activityList(
           ),
           if (label == 'Unread' && manualRows.isNotEmpty)
             SliverList.list(children: manualRows),
-          SliverList.builder(
-            itemCount: end - start,
-            itemBuilder: (context, i) => buildRow(context, start + i),
+          // SliverList builds its first row to estimate its extent even
+          // beyond the viewport cache. Use the minimum row height there
+          // so distant dates don't open channel member subscriptions.
+          SliverLayoutBuilder(
+            builder: (_, bounds) {
+              if (bounds.remainingCacheExtent > 0 || bounds.scrollOffset > 0) {
+                return rows;
+              }
+              final height = activityAvatarSize + _inboxRowPadding.vertical;
+              return SliverToBoxAdapter(
+                child: SizedBox(height: height * (end - start)),
+              );
+            },
           ),
         ],
       );

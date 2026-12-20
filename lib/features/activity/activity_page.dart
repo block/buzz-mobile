@@ -347,6 +347,15 @@ class ActivityPage extends HookConsumerWidget {
     final currentVisit = useRef(opened)..value = opened;
     final retained = <InboxItem, int>{};
     if (opened.value.isNotEmpty) {
+      // This build already follows the channel directory. Prune local
+      // snapshots before using a missing row as a fallback for a read.
+      final directory = ref.read(channelsProvider.notifier);
+      opened.value.removeWhere(
+        (_, item) => item.groupItems.any(
+          (event) =>
+              directory.isUnreadDeleted(event.id, channelId: event.channelId),
+        ),
+      );
       // Prefer current content when an unread group merges into history.
       final live = {
         for (final row in visibleItems)

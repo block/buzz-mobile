@@ -609,11 +609,38 @@ class _FeedCard extends HookConsumerWidget {
             shape: RoundedRectangleBorder(
               borderRadius: BorderRadius.circular(40),
               side: isSelected == true
-                  ? BorderSide(color: context.colors.onSurface, width: 2)
+                  ? BorderSide(
+                      color: context.colors.onSurface.withValues(alpha: .30),
+                      width: Grid.quarter,
+                    )
                   : BorderSide.none,
             ),
             clipBehavior: Clip.antiAlias,
-            child: content,
+            // Accent a short span of the outline for contrast. Keep the
+            // preview mounted and the full card tappable across selections.
+            child: !splitIos
+                ? content
+                : Stack(
+                    children: [
+                      content,
+                      if (isSelected == true)
+                        PositionedDirectional(
+                          start: 0,
+                          top: 0,
+                          bottom: 0,
+                          child: IgnorePointer(
+                            child: Center(
+                              child: Container(
+                                key: ValueKey('update-marker-${item.id}'),
+                                width: Grid.quarter,
+                                height: Grid.sm,
+                                color: context.colors.onSurfaceVariant,
+                              ),
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
           ),
         ),
       ),

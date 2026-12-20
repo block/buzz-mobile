@@ -3356,6 +3356,80 @@ void main() {
     variant: TargetPlatformVariant.only(TargetPlatform.iOS),
   );
 
+  for (final updates in [true, false]) {
+    testWidgets(
+      '${updates ? "Updates" : "Activity"} drops a deleted preview after it leaves the live feed',
+      (tester) async {
+        final relay = _SnapshotDeletionRelay();
+        final inbox = ValueNotifier(
+          inboxRows(
+            'Selected preview',
+          ).where((i) => i.id == 'mention').toList(),
+        );
+        final pane = await _openDuoInbox(
+          tester,
+          deletionRelay: relay,
+          liveInbox: inbox,
+          liveCount: ValueNotifier(1),
+          page: updates
+              ? CatchUpPage(
+                  segmentControl: const SizedBox(height: 48),
+                  showAllActivity: () {},
+                )
+              : const ActivityPage(),
+        );
+        final page = find.byType(updates ? CatchUpPage : ActivityPage);
+        final scope = ProviderScope.containerOf(
+          tester.element(page),
+          listen: false,
+        );
+        final preview = find.descendant(
+          of: page,
+          matching: find.text('Selected preview', findRichText: true),
+        );
+        if (updates) {
+          await tapDuoUpdate(tester, 'Selected preview');
+        } else {
+          await tester.tap(find.byKey(const ValueKey('inbox-row-mention')));
+        }
+        await tester.pumpAndSettle();
+        expect(pane.selectedId, 'mention');
+        // An unrelated manual unread still belongs in All Activity.
+        inbox.value = [];
+        await tester.pumpAndSettle();
+        expect(preview, findsOneWidget);
+        if (updates) {
+          expect(scope.read(homeVisibleFeedProvider), isEmpty);
+          expect(find.text('View 1 more in All Activity'), findsOneWidget);
+        }
+        relay.deliverChannelEvent!(
+          const NostrEvent(
+            id: 'remove-selected',
+            pubkey: author,
+            kind: EventKind.deletion,
+            createdAt: 102,
+            tags: [
+              ['h', 'mobile'],
+              ['e', 'mention'],
+            ],
+            content: '',
+            sig: '',
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(
+          scope
+              .read(channelsProvider.notifier)
+              .isUnreadDeleted('mention', channelId: 'mobile'),
+          isTrue,
+        );
+        expect(preview, findsNothing);
+        expect(pane.selectedId, 'mention');
+      },
+      variant: TargetPlatformVariant.only(TargetPlatform.iOS),
+    );
+  }
+
   for (final summary in [false, true]) {
     testWidgets(
       'split selection holds a read ${summary ? "card until the exit completes" : "row until the exit completes"}',
@@ -3495,7 +3569,12 @@ void main() {
       expect(shape.side.width, 2);
       expect(shape.side.style, BorderStyle.solid);
       expect(tester.widget<Card>(surface).color, original);
-      final ink = shape.side.color.computeLuminance() + .05;
+      expect(shape.side.color.a, closeTo(.3, .001));
+      final marker = find.byKey(ValueKey('update-marker-${entry.id}'));
+      expect(tester.getSize(marker), const Size(2, 24));
+      expect(tester.getTopLeft(marker).dx, tester.getTopLeft(surface).dx);
+      final ink =
+          tester.widget<Container>(marker).color!.computeLuminance() + .05;
       for (final background in [
         original,
         Theme.of(tester.element(surface)).scaffoldBackgroundColor,
@@ -4616,6 +4695,9 @@ void main() {
 Future<ConversationPaneController> _openDuoInbox(
   WidgetTester tester, {
   List<InboxItem>? inbox,
+  _SnapshotDeletionRelay? deletionRelay,
+  ValueNotifier<List<InboxItem>>? liveInbox,
+  ValueNotifier<int>? liveCount,
   bool showPlaceholder = false,
   bool dark = false,
   Widget page = const CatchUpPage(segmentControl: SizedBox(height: 48)),
@@ -4630,6 +4712,11 @@ Future<ConversationPaneController> _openDuoInbox(
   await _openHome(
     tester,
     inbox: inbox,
+    relay: deletionRelay,
+    restoreChannels: deletionRelay != null,
+    liveInbox: liveInbox,
+    liveCount: liveCount,
+    viewer: deletionRelay == null ? 'reader' : root,
     dark: dark,
     page: Builder(
       builder: (context) => AdaptiveConversationPane(
