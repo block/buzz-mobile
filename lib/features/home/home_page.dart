@@ -976,27 +976,12 @@ class HomePage extends HookConsumerWidget {
       showSearch: searchTab || searchSelected,
       selectTab: trySelectTab,
     );
-    // Share the smaller gap between the two gutters to keep the tabs centered.
-    final composeGap = tabletSplit ? Grid.xxs : Grid.xs;
-    Widget tabBarWithNew() => Padding(
-      padding: EdgeInsets.symmetric(
-        horizontal: Grid.gutter + (Grid.xs - composeGap) / 2,
-      ),
-      child: LayoutBuilder(
-        builder: (_, constraints) => _BottomTabRow(
-          composeGap: composeGap,
-          tabs: navigationBar(Axis.horizontal),
-          extensions: ExtensionDestinationStrip(
-            destinations: extensionDestinations
-                .take(_barExtensionRoom(constraints.maxWidth, composeGap))
-                .toList(),
-            size: mobileTabBarHeight,
-            floating: true,
-            canOpen: mayCover,
-          ),
-          newButton: newMessageButton,
-        ),
-      ),
+    Widget tabBarWithNew() => _bottomTabBar(
+      tabletSplit: tabletSplit,
+      navigationBar: navigationBar,
+      extensionDestinations: extensionDestinations,
+      mayCover: mayCover,
+      newMessageButton: newMessageButton,
     );
     final workspace = DuoWorkspaceScaffold(
       navigationBuilder: (context, placement) => _homeRail(

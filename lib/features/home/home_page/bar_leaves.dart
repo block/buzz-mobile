@@ -17,6 +17,37 @@ class _NativeControlsGate extends HookWidget {
   }
 }
 
+Widget _bottomTabBar({
+  required bool tabletSplit,
+  required Widget Function(Axis) navigationBar,
+  required List<HostedExtensionDestination> extensionDestinations,
+  required bool Function() mayCover,
+  required Widget Function(ValueChanged<bool>) newMessageButton,
+}) {
+  // Share the smaller gap between the two gutters to keep the tabs centered.
+  final composeGap = tabletSplit ? Grid.xxs : Grid.xs;
+  return Padding(
+    padding: EdgeInsets.symmetric(
+      horizontal: Grid.gutter + (Grid.xs - composeGap) / 2,
+    ),
+    child: LayoutBuilder(
+      builder: (_, constraints) => _BottomTabRow(
+        composeGap: composeGap,
+        tabs: navigationBar(Axis.horizontal),
+        extensions: ExtensionDestinationStrip(
+          destinations: extensionDestinations
+              .take(_barExtensionRoom(constraints.maxWidth, composeGap))
+              .toList(),
+          size: mobileTabBarHeight,
+          floating: true,
+          canOpen: mayCover,
+        ),
+        newButton: newMessageButton,
+      ),
+    ),
+  );
+}
+
 /// Keep the native menu anchor fixed while the tabs behind it recede.
 class _BottomTabRow extends HookWidget {
   const _BottomTabRow({
