@@ -12,6 +12,7 @@ import 'channel.dart';
 import 'channels_provider.dart';
 import 'open_conversation.dart';
 
+// Decided: block for one bounded lookup, then open or show an error without queuing a retry.
 const _lookupLimit = Duration(seconds: 5);
 
 Future<void> openChannelLink({
@@ -139,9 +140,16 @@ Future<Channel?> resolveChannelToOpen(
   bool active() =>
       progress.isCurrent && !interrupted.isCompleted && sameScope();
 
+  Object? failure;
   Future<Channel?> lookup() async {
     if (ref.read(channelsProvider).asData == null) {
-      await ref.read(channelsProvider.future);
+      try {
+        await ref.read(channelsProvider.future);
+      } catch (error) {
+        // Metadata can still open a public channel. If neither read finds
+        // it, the failed list means we cannot conclude it is missing.
+        failure = error;
+      }
       if (!active()) return null;
       final channel = notifier.channelForLink(channelId);
       if (channel != null) return channel;
@@ -157,7 +165,6 @@ Future<Channel?> resolveChannelToOpen(
   }
 
   Channel? channel;
-  Object? failure;
   bool current;
   try {
     channel = await Future.any([

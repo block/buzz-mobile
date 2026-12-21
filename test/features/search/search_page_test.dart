@@ -1712,6 +1712,12 @@ class _FakeChannelsNotifier extends ChannelsNotifier {
   @override
   Future<List<Channel>> build() async =>
       fails ? throw StateError('channel list failed') : channels;
+
+  @override
+  Future<List<Channel>> fetchFresh({
+    bool fetchDirectory = false,
+    bool fetchLastMessage = true,
+  }) async => channels;
 }
 
 class _FakeDmActions implements ChannelActions {
