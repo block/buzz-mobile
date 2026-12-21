@@ -205,8 +205,12 @@ Widget _activityList(
           first.read &&
           !reduce;
       final rows = SliverList.builder(
-        itemCount: end - start,
-        itemBuilder: (context, i) => buildRow(context, start + i),
+        // SliverList retains its last child above the cache. End with
+        // an empty child so the last channel can release its listeners.
+        itemCount: end - start + 1,
+        itemBuilder: (context, i) => start + i == end
+            ? const SizedBox.shrink()
+            : buildRow(context, start + i),
       );
       return SliverMainAxisGroup(
         slivers: [

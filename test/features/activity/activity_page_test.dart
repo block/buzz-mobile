@@ -1667,7 +1667,16 @@ void main() {
           tab: true,
           stickyDates: true,
           segments: const SizedBox(height: 60, child: Text('Segments')),
-          readContexts: {'ch1': day.millisecondsSinceEpoch ~/ 1000},
+          readContexts: {
+            for (final channel in testChannels)
+              channel.id: day.millisecondsSinceEpoch ~/ 1000,
+          },
+          overrides: [
+            for (final channel in testChannels)
+              channelMembersProvider(
+                channel.id,
+              ).overrideWith((ref) async => []),
+          ],
           feed: HomeFeedResponse(
             mentions: [
               for (var i = 0; i < 20; i++)
@@ -1681,8 +1690,8 @@ void main() {
                           .subtract(Duration(days: i ~/ 4, minutes: i))
                           .millisecondsSinceEpoch ~/
                       1000,
-                  channelId: 'ch1',
-                  channelName: 'general',
+                  channelId: i < 4 ? 'ch1' : 'ch2',
+                  channelName: i < 4 ? 'general' : 'engineering',
                   tags: const [],
                   category: 'mention',
                 ),
@@ -1694,6 +1703,12 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
+      final scope = ProviderScope.containerOf(
+        tester.element(find.byType(ActivityPage)),
+        listen: false,
+      );
+      final earlyMembers = channelMembersProvider('ch1');
+      expect(scope.exists(earlyMembers), isTrue);
       // Even the first row in a distant date must stay unmounted. Building
       // it starts a channel member lookup and subscription.
       final distant = find.byKey(
@@ -1821,8 +1836,18 @@ void main() {
       );
       await tester.pumpAndSettle();
       expect(distant.hitTestable(), findsOneWidget);
+      // The last row above the cache must release its subscriptions too.
+      final early = find.byKey(
+        const ValueKey('inbox-row-m3'),
+        skipOffstage: false,
+      );
+      expect(early, findsNothing);
+      expect(scope.exists(earlyMembers), isFalse);
+      expect(scope.exists(channelMembersProvider('ch2')), isTrue);
       scroll.jumpTo(0);
       await tester.pumpAndSettle();
+      expect(early, findsOneWidget);
+      expect(scope.exists(earlyMembers), isTrue);
       expect(divider, findsOneWidget);
     });
   });
@@ -1830,7 +1855,8 @@ void main() {
   testWidgets(
     'manually marked rows share a sticky Unread heading with the feed',
     (tester) async {
-      final manual = Provider<List<Channel>>((_) => [testChannels.first]);
+      var marked = testChannels;
+      final manual = Provider<List<Channel>>((_) => marked);
       await tester.pumpWidget(
         await buildTestable(
           tab: true,
@@ -1842,7 +1868,28 @@ void main() {
       await tester.pumpAndSettle();
       final unread = find.byKey(const ValueKey('activity-section-Unread'));
       expect(unread, findsOneWidget);
-      expect(find.text('Marked unread'), findsOneWidget);
+      final labels = find.text('Marked unread');
+      expect(labels, findsNWidgets(2));
+      final scope = ProviderScope.containerOf(
+        tester.element(unread),
+        listen: false,
+      );
+      final drag = await tester.startGesture(tester.getCenter(labels.first));
+      await drag.moveBy(const Offset(-30, 0));
+      await drag.moveBy(
+        Offset(-tester.getSize(find.byType(ListTile).first).width * .8, 0),
+      );
+      await tester.pump();
+      Finder fade() =>
+          find.ancestor(of: labels.first, matching: find.byType(Opacity)).first;
+      expect(tester.widget<Opacity>(fade()).opacity, lessThan(1));
+      // A live mention takes the first channel out of the manual list mid-drag.
+      marked = [testChannels.last];
+      scope.invalidate(manual);
+      await tester.pumpAndSettle();
+      await drag.up();
+      expect(labels, findsOneWidget);
+      expect(tester.widget<Opacity>(fade()).opacity, 1);
       final y = tester.getTopLeft(find.text('Segments')).dy + Grid.half;
       final scroll = Scrollable.of(tester.element(unread)).position;
       for (final distance in [115.0, 205.0]) {

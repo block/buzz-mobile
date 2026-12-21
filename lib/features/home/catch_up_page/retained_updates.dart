@@ -53,9 +53,14 @@ class _RetainedUpdates extends ChangeNotifier {
             entry.channelMessages.any((message) => removed(message.id));
       }
 
-      if (ref.watch(
-        channelsProvider.select((_) => _opened.values.any(deleted)),
-      )) {
+      // Two deletions can arrive on successive frames during an exit.
+      // A boolean would stay true and suppress the second notification.
+      final deletedId = ref.watch(
+        channelsProvider.select(
+          (_) => _opened.values.where(deleted).firstOrNull?.id,
+        ),
+      );
+      if (deletedId != null) {
         _opened.removeWhere((_, entry) => deleted(entry));
       }
     }

@@ -3452,7 +3452,7 @@ void main() {
         final inbox = ValueNotifier(
           inboxRows(
             'Selected preview',
-          ).where((i) => i.id == 'mention').toList(),
+          ).where((i) => updates || i.id == 'mention').toList(),
         );
         final pane = await _openDuoInbox(
           tester,
@@ -3476,34 +3476,54 @@ void main() {
           matching: find.text('Selected preview', findRichText: true),
         );
         if (updates) {
+          await tapDuoUpdate(tester, 'Keep the wide shot.');
+          await tester.pumpAndSettle();
+          inbox.value = inbox.value.where((i) => i.id == 'mention').toList();
+          await tester.pumpAndSettle();
           await tapDuoUpdate(tester, 'Selected preview');
         } else {
           await tester.tap(find.byKey(const ValueKey('inbox-row-mention')));
         }
-        await tester.pumpAndSettle();
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 50));
         expect(pane.selectedId, 'mention');
         // An unrelated manual unread still belongs in All Activity.
         inbox.value = [];
-        await tester.pumpAndSettle();
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 50));
         expect(preview, findsOneWidget);
         if (updates) {
           expect(scope.read(homeVisibleFeedProvider), isEmpty);
-          expect(find.text('View 1 more in All Activity'), findsOneWidget);
         }
-        relay.deliverChannelEvent!(
-          const NostrEvent(
-            id: 'remove-selected',
-            pubkey: author,
+        void remove(String id) => relay.deliverChannelEvent!(
+          NostrEvent(
+            id: 'remove-$id',
+            pubkey: id == 'reply' ? 'reply-author' : author,
             kind: EventKind.deletion,
             createdAt: 102,
             tags: [
               ['h', 'mobile'],
-              ['e', 'mention'],
+              ['e', id],
             ],
             content: '',
             sig: '',
           ),
         );
+        if (updates) {
+          // Delete the exiting card and the selected card on separate frames.
+          final previous = find.descendant(
+            of: page,
+            matching: find.text('Keep the wide shot.'),
+          );
+          expect(previous, findsOneWidget);
+          remove('reply');
+          await tester.pump();
+          await tester.pump();
+          expect(find.text('View 1 more in All Activity'), findsOneWidget);
+          expect(previous, findsNothing);
+          expect(preview, findsOneWidget);
+        }
+        remove('mention');
         await tester.pumpAndSettle();
         expect(
           scope

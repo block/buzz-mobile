@@ -102,6 +102,7 @@ Map<InboxItem, _HeldActivity> _retainActivityRows(
       );
     }
     return InboxReadSwipe(
+      key: ValueKey(id),
       id: 'manual-$id',
       fadeOnRead: true,
       onAction: () => read(swipe: true),

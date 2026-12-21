@@ -45,16 +45,16 @@ class InboxReadSwipe extends HookWidget {
     final android = defaultTargetPlatform == TargetPlatform.android;
     final gestures = MediaQuery.gestureSettingsOf(context);
     final label = isRead ? 'Mark unread' : 'Mark read';
-    final content = fadeOnRead && !isRead && !reducedMotion
-        ? ValueListenableBuilder<double>(
-            valueListenable: progress,
-            child: child,
-            builder: (_, value, child) => Opacity(
-              opacity: 1 - const Interval(threshold, 1).transform(value),
-              child: child,
-            ),
-          )
-        : child;
+    // Keep the child mounted when the read state changes mid-gesture.
+    final fade = fadeOnRead && !isRead && !reducedMotion;
+    final content = ValueListenableBuilder<double>(
+      valueListenable: progress,
+      child: child,
+      builder: (_, value, child) => Opacity(
+        opacity: fade ? 1 - const Interval(threshold, 1).transform(value) : 1,
+        child: child,
+      ),
+    );
     final swipe = Semantics(
       customSemanticsActions: {CustomSemanticsAction(label: label): onAction},
       child: Dismissible(
