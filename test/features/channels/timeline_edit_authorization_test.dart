@@ -1,4 +1,5 @@
 import 'package:buzz/features/channels/timeline_message.dart';
+import 'package:buzz/shared/channels/message_edit_rules.dart';
 import 'package:buzz/shared/relay/relay.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -267,7 +268,7 @@ void main() {
         for (final MapEntry(key: author, value: owner)
             in scenario.owners.entries) {
           if (scenario.applied && scenario.edit.pubkey == owner) {
-            expect(needs.owners, contains(author));
+            expect(needs.authorKeysForOwnerLookup, contains(author));
           }
         }
       });
@@ -367,8 +368,8 @@ void main() {
     for (final scenario in cases) {
       test(scenario.name, () {
         final needs = editAuthorityNeeds(scenario.events);
-        expect(needs.owners, scenario.owners);
-        expect(needs.relayKey, scenario.relayKey);
+        expect(needs.authorKeysForOwnerLookup, scenario.owners);
+        expect(needs.needsRelayKey, scenario.relayKey);
       });
     }
   });

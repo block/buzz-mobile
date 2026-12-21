@@ -3,6 +3,8 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 
+import '../../shared/channels/channel_history_source.dart';
+import '../../shared/channels/edit_authority_evidence.dart';
 import '../../shared/channels/saved_message_store.dart';
 import '../../shared/community/community_provider.dart';
 import '../../shared/home/home_feed_snapshot_storage.dart';
@@ -23,6 +25,7 @@ part 'channel_messages_provider/pagination.dart';
 part 'channel_messages_provider/timeline_snapshot.dart';
 part 'channel_messages_provider/notices.dart';
 part 'channel_messages_provider/live_delivery.dart';
+part 'channel_messages_provider/edit_evidence.dart';
 
 /// How long a chat nobody shows keeps its live subscription. A brief cover,
 /// such as a profile pushed over the chat, returns without a catch-up fetch.
@@ -38,7 +41,7 @@ const _channelLiveEventKinds = [
 /// window fast path, falling back to the legacy websocket history path when the
 /// relay does not return a valid NIP-CW bounds overlay.
 class ChannelMessagesNotifier extends Notifier<AsyncValue<List<NostrEvent>>>
-    with _SummaryEditAuthority {
+    with _SummaryEditAuthority, _LiveResumes, _EditEvidence {
   final String channelId;
   final bool flatTimeline;
   void Function()? _unsubscribe;
@@ -280,6 +283,7 @@ class ChannelMessagesNotifier extends Notifier<AsyncValue<List<NostrEvent>>>
       }
       _previewSnapshot = snapshot;
       listenSelf((_, next) {
+        _observeEditEvidence(snapshot, next.value ?? const []);
         if (isAccessDenied) {
           snapshot.value = null;
         } else if (next.asData case final data?) {
@@ -392,15 +396,16 @@ class ChannelMessagesNotifier extends Notifier<AsyncValue<List<NostrEvent>>>
       final session = ref.read(relaySessionProvider.notifier);
 
       try {
+        final filter = NostrFilter(
+          kinds: _channelLiveEventKinds,
+          tags: {
+            '#h': [channelId],
+          },
+          since: _currentUnixSeconds(),
+          limit: 200,
+        );
         final unsubscribe = await session.subscribe(
-          NostrFilter(
-            kinds: _channelLiveEventKinds,
-            tags: {
-              '#h': [channelId],
-            },
-            since: _currentUnixSeconds(),
-            limit: 200,
-          ),
+          filter,
           (event) {
             if (!_isCurrentInit(initVersion) || _accessDenial != null) return;
             _enqueueLiveEvent(initVersion, event, cacheScope);
@@ -430,7 +435,17 @@ class ChannelMessagesNotifier extends Notifier<AsyncValue<List<NostrEvent>>>
           unsubscribe();
           return;
         }
-        _unsubscribe = unsubscribe;
+        final stopCounting = _countLiveAnswers(
+          session,
+          filter,
+          initVersion,
+          publish: ref.notifyListeners,
+        );
+        _unsubscribe = () {
+          // First, while the session still holds the subscription.
+          stopCounting();
+          unsubscribe();
+        };
       } catch (error) {
         if (!_isCurrentInit(initVersion)) return;
         debugPrint(
@@ -631,67 +646,6 @@ class ChannelMessagesNotifier extends Notifier<AsyncValue<List<NostrEvent>>>
       }
     }
     return true;
-  }
-
-  List<NostrEvent> _boundedReplies(Iterable<NostrEvent> events) {
-    final sorted = events.toList()
-      ..sort((a, b) => compareThreadRepliesChronologically(b, a));
-    final counts = <String?, int>{};
-    final seen = <String>{};
-    final retained = <NostrEvent>[];
-    for (final event in sorted) {
-      if (!seen.add(event.id)) continue;
-      final root = event.threadReference.rootId;
-      final count = counts[root] ?? 0;
-      if (count >= _maxCachedRepliesPerRoot) continue;
-      retained.add(event);
-      counts[root] = count + 1;
-      if (retained.length == _maxCachedReplies) break;
-    }
-    return retained;
-  }
-
-  List<NostrEvent> _boundEventReplies(List<NostrEvent> events) {
-    if (flatTimeline) return events;
-    final replies = events.where(
-      (event) =>
-          EventKind.channelTimelineContentKinds.contains(event.kind) &&
-          event.threadReference.parentId != null,
-    );
-    final retained = _boundedReplies(replies).map((event) => event.id).toSet();
-    _reconcileEvictedReplies(replies, retained);
-    return events
-        .where(
-          (event) =>
-              !EventKind.channelTimelineContentKinds.contains(event.kind) ||
-              event.threadReference.parentId == null ||
-              retained.contains(event.id),
-        )
-        .toList();
-  }
-
-  void _trimReplyOverlay() {
-    final replies = _windowStore.liveOverlay
-        .where((event) => event.threadReference.parentId != null)
-        .toList();
-    if (replies.length <= _maxCachedRepliesPerRoot) return;
-    final retained = _boundedReplies(replies).map((event) => event.id).toSet();
-    if (retained.length == replies.length) return;
-    _reconcileEvictedReplies(replies, retained);
-    _updateWindowStore(
-      (store) => ChannelWindowStore(
-        pages: store.pages,
-        liveOverlay: store.liveOverlay
-            .where(
-              (event) =>
-                  event.threadReference.parentId == null ||
-                  retained.contains(event.id),
-            )
-            .toList(),
-        liveAux: store.liveAux,
-        liveThreadSummaries: store.liveThreadSummaries,
-      ),
-    );
   }
 
   void _confirmIndexedLocalReplies(Iterable<String> ids) {
@@ -1128,6 +1082,7 @@ class ChannelMessagesNotifier extends Notifier<AsyncValue<List<NostrEvent>>>
     _liveDetachTimer?.cancel();
     _liveDetachTimer = null;
     _liveDetached = true;
+    _liveClosedSinceAnswered = true;
     // Retire an unfinished init so its subscription can't install later.
     _initVersion++;
     _initInFlight = false;

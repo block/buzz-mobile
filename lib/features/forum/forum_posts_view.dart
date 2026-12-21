@@ -1,12 +1,13 @@
 import '../../shared/widgets/adaptive_conversation_pane.dart';
 import 'dart:async';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_hooks/flutter_hooks.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:buzz/shared/theme/buzz_icons.dart';
 
-import '../../shared/relay/relay_closed_policy.dart';
+import '../../shared/relay/relay.dart';
 import '../../shared/theme/theme.dart';
 import '../../shared/widgets/buzz_loading_indicator.dart';
 import '../../shared/widgets/frosted_app_bar.dart';
@@ -14,15 +15,37 @@ import '../../shared/widgets/load_error_view.dart';
 import '../../shared/widgets/bee_refresh_indicator.dart';
 import '../channels/channel.dart';
 import '../channels/compose_bar.dart';
+import 'forum_list_status.dart';
 import 'forum_models.dart';
 import 'forum_post_card.dart';
 import 'forum_provider.dart';
 import 'forum_thread_page.dart';
 
-/// Main forum view — replaces the old _ForumPlaceholder.
+part 'forum_posts_view/post_list.dart';
+part 'forum_posts_view/status_views.dart';
+
+/// The width the New post button takes at the end of the list's bottom edge:
+/// the button, its margin and a gap.
+const _newPostButtonExtent = kFloatingActionButtonMargin + 56.0 + Grid.xxs;
+
+/// Whether the New post button shows: to a member of a forum that is not
+/// archived, while the composer is closed.
+bool _showsNewPost({
+  required bool isMember,
+  required bool isArchived,
+  required bool composing,
+}) => isMember && !isArchived && !composing;
+
+/// What [_ListStatus] keeps clear at the right of the list's bottom edge: the
+/// New post button when it shows, the list's gutter when it does not.
+double _statusRightInset({required bool showsNewPost}) =>
+    showsNewPost ? _newPostButtonExtent : Grid.gutter;
+
+/// The body of a forum channel: its posts, newest first, with the state of
+/// the reads they come from.
 ///
-/// Shows a list of forum posts for the channel with a FAB to open the compose
-/// bar, and navigates to [ForumThreadPage] when a post is tapped.
+/// The New post button opens the composer, and a tap on a post opens its
+/// thread in [ForumThreadPage].
 class ForumPostsView extends HookConsumerWidget {
   final Channel channel;
   final String? currentPubkey;
@@ -37,7 +60,14 @@ class ForumPostsView extends HookConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final postsAsync = ref.watch(forumPostsProvider(channel.id));
+    final postsProvider = forumPostsProvider(channel.id);
+    final statusProvider = forumListStatusProvider(channel.id);
+    final posts = ref.watch(forumPostListProvider(channel.id));
+    // The reads report through [_NoPosts] and [_ListStatus], which watch the
+    // status themselves, so a change of it builds no card again.
+    final hidesPosts = ref.watch(
+      statusProvider.select((status) => status.hidesPosts),
+    );
     final isComposing = useState(false);
     // A queued attachment can finish after this view is popped. Capture the
     // app-level provider container instead of retaining the route's WidgetRef.
@@ -45,30 +75,80 @@ class ForumPostsView extends HookConsumerWidget {
     final forumDelivery = ForumEventDelivery.capture(providerContainer);
 
     final paneShown = ConversationPaneScope.isShownOf(context);
-    // Periodic refresh (every 15s, matching desktop). A settled deadline
-    // pauses polling; reopening the forum is the explicit retry.
+    // False while an opaque route covers the forum. Riverpod pauses what this
+    // view and the channel page watch for as long. A read from the timer
+    // would then resume the channel's provider, which requests its history
+    // again when its live subscription was closed or refused.
+    final routeShown = TickerMode.valuesOf(context).enabled;
+    // Poll the mobile forum-post request every 15 seconds while the forum is
+    // visible. Desktop and agent posts come from the channel subscription.
+    // Pause polling while another tab hides the conversation or another
+    // route covers the forum. Also pause while either source reports access
+    // denied or the mobile request has ended with a relay deadline error.
+    // When the forum is opened or becomes visible again, retry the mobile
+    // request once if either condition already holds. The Retry button can
+    // also retry a failed channel history request.
     useEffect(() {
-      // A conversation hidden behind another tab doesn't poll.
-      if (!paneShown) return null;
-      final provider = forumPostsProvider(channel.id);
-      // Only a deadline already settled when this surface mounts is a
-      // reopen; a first load that fails after mounting is not retried.
-      // Hooks run effects during build, so defer the invalidation past it.
-      if (isSettledRelayDeadline(ref.read(provider))) {
+      if (!paneShown || !routeShown) return null;
+      // Hooks run effects during build, so defer the read past it.
+      if (ref.read(statusProvider).hidesPosts ||
+          isSettledRelayDeadline(ref.read(postsProvider))) {
         Future.microtask(() {
-          if (context.mounted) ref.invalidate(provider);
+          if (context.mounted) ref.invalidate(postsProvider);
         });
       }
       final timer = Stream.periodic(const Duration(seconds: 15)).listen((_) {
-        if (!isSettledRelayDeadline(ref.read(provider))) {
-          ref.invalidate(provider);
+        if (ref.read(statusProvider).hidesPosts) return;
+        if (!isSettledRelayDeadline(ref.read(postsProvider))) {
+          ref.invalidate(postsProvider);
         }
       });
       return timer.cancel;
-    }, [channel.id, paneShown]);
+    }, [channel.id, paneShown, routeShown]);
+
+    // The forum posts are read again when the connection comes back after
+    // a read failed, as the channel reads its messages again.
+    ref.listen(
+      relaySessionProvider.select(
+        (session) => session.status == SessionStatus.connected,
+      ),
+      (_, connected) {
+        final posts = ref.read(postsProvider);
+        if (connected && posts.hasError && !isSettledRelayDeadline(posts)) {
+          ref.invalidate(postsProvider);
+        }
+      },
+    );
 
     final topInset = headerHeight ?? frostedAppBarHeight(context);
-    final canPost = channel.isMember && !channel.isArchived;
+    // The channel page builds this view again for every message the channel
+    // takes in. The same list widget is handed back until what it shows
+    // changes, so those builds reach no card.
+    final postList = useMemoized(
+      () => _PostList(
+        posts: posts,
+        channelId: channel.id,
+        isMember: channel.isMember,
+        isArchived: channel.isArchived,
+        currentPubkey: currentPubkey,
+        topInset: topInset,
+        composing: isComposing,
+      ),
+      [
+        posts,
+        channel.id,
+        channel.isMember,
+        channel.isArchived,
+        currentPubkey,
+        topInset,
+        isComposing,
+      ],
+    );
+    final showsNewPost = _showsNewPost(
+      isMember: channel.isMember,
+      isArchived: channel.isArchived,
+      composing: isComposing.value,
+    );
 
     return Column(
       children: [
@@ -76,7 +156,7 @@ class ForumPostsView extends HookConsumerWidget {
           child: Scaffold(
             // Transparent so the parent Scaffold's background shows through.
             backgroundColor: Colors.transparent,
-            floatingActionButton: canPost && !isComposing.value
+            floatingActionButton: showsNewPost
                 ? FloatingActionButton(
                     heroTag: 'forum-fab',
                     onPressed: () => isComposing.value = true,
@@ -100,77 +180,23 @@ class ForumPostsView extends HookConsumerWidget {
                     ),
                   )
                 : null,
-            body: postsAsync.when(
-              // A retry from an error shows loading, not the stale error and its Retry.
-              skipLoadingOnRefresh: !postsAsync.hasError,
-              loading: () => Padding(
-                padding: EdgeInsets.only(top: topInset),
-                child: const Center(
-                  child: BuzzLoadingIndicator(
-                    size: 44,
-                    semanticLabel: 'Loading posts',
-                  ),
-                ),
-              ),
-              error: (e, _) => Padding(
-                padding: EdgeInsets.only(top: topInset),
-                child: Center(
-                  child: SingleChildScrollView(
-                    child: LoadErrorView(
-                      message: 'Failed to load posts',
-                      onRetry: () =>
-                          ref.invalidate(forumPostsProvider(channel.id)),
-                    ),
-                  ),
-                ),
-              ),
-              data: (response) {
-                final posts = response.posts;
-                if (posts.isEmpty) {
-                  return Center(
-                    child: SingleChildScrollView(
-                      child: _EmptyState(
-                        isMember: channel.isMember,
-                        isArchived: channel.isArchived,
+            body: hidesPosts || posts.isEmpty
+                ? _NoPosts(channel: channel, topInset: topInset)
+                : Stack(
+                    fit: StackFit.expand,
+                    children: [
+                      postList,
+                      // Over the list, not a row of it: the status comes and
+                      // goes without moving a post.
+                      Positioned(
+                        left: Grid.gutter,
+                        right: _statusRightInset(showsNewPost: showsNewPost),
+                        bottom:
+                            MediaQuery.viewPaddingOf(context).bottom + Grid.xs,
+                        child: _ListStatus(channelId: channel.id),
                       ),
-                    ),
-                  );
-                }
-                return BeeRefreshIndicator(
-                  onRefresh: () async {
-                    ref.invalidate(forumPostsProvider(channel.id));
-                    await ref.read(forumPostsProvider(channel.id).future);
-                  },
-                  child: ListView.separated(
-                    padding: EdgeInsets.only(
-                      top: topInset,
-                      left: Grid.gutter,
-                      right: Grid.gutter,
-                      bottom:
-                          MediaQuery.viewPaddingOf(context).bottom + Grid.xs,
-                    ),
-                    itemCount: posts.length,
-                    separatorBuilder: (_, _) =>
-                        const SizedBox(height: Grid.xxs),
-                    itemBuilder: (context, index) {
-                      final post = posts[index];
-                      return ForumPostCard(
-                        post: post,
-                        currentPubkey: currentPubkey,
-                        onTap: () => _openThread(context, post),
-                        onDelete: (eventId) async {
-                          await deleteForumEvent(
-                            ref,
-                            channelId: channel.id,
-                            eventId: eventId,
-                          );
-                        },
-                      );
-                    },
+                    ],
                   ),
-                );
-              },
-            ),
           ),
         ),
         if (isComposing.value) ...[
@@ -195,65 +221,6 @@ class ForumPostsView extends HookConsumerWidget {
           ),
         ],
       ],
-    );
-  }
-
-  void _openThread(BuildContext context, ForumPost post) {
-    Navigator.of(context).push(
-      MaterialPageRoute<void>(
-        builder: (_) => ForumThreadPage(
-          channelId: channel.id,
-          postEventId: post.eventId,
-          currentPubkey: currentPubkey,
-          isMember: channel.isMember,
-          isArchived: channel.isArchived,
-        ),
-      ),
-    );
-  }
-}
-
-class _EmptyState extends StatelessWidget {
-  final bool isMember;
-  final bool isArchived;
-
-  const _EmptyState({required this.isMember, required this.isArchived});
-
-  @override
-  Widget build(BuildContext context) {
-    return Center(
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: Grid.sm),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(
-              BuzzIcons.messageSquareText,
-              size: Grid.xl,
-              color: context.colors.onSurfaceVariant,
-            ),
-            const SizedBox(height: Grid.xxs),
-            Text(
-              'No posts yet',
-              style: context.textTheme.bodyLarge?.copyWith(
-                color: context.colors.onSurfaceVariant,
-              ),
-            ),
-            const SizedBox(height: Grid.half),
-            Text(
-              isArchived
-                  ? 'This forum is archived.'
-                  : isMember
-                  ? 'Start a discussion by creating the first post.'
-                  : 'Join this forum to create posts.',
-              style: context.textTheme.bodySmall?.copyWith(
-                color: context.colors.onSurfaceVariant,
-              ),
-              textAlign: TextAlign.center,
-            ),
-          ],
-        ),
-      ),
     );
   }
 }

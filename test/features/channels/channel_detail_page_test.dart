@@ -2,6 +2,7 @@ import 'package:buzz/features/channels/text_outbox_provider.dart';
 import 'package:buzz/shared/outbox/text_outbox_store.dart';
 import 'package:buzz/shared/widgets/native_profile_sheet.dart';
 import 'package:buzz/features/forum/forum_thread_page.dart';
+import 'package:buzz/main.dart' show channelHistoryBinding;
 import 'package:buzz/features/home/messages_navigation_bar.dart';
 import 'package:buzz/shared/widgets/reply_connector_painter.dart';
 import 'package:duo_kit/duo_kit.dart';
@@ -470,6 +471,7 @@ Widget _buildTestable({
     observers: observers,
     retry: providerRetry ?? (disableRetries ? (_, _) => null : null),
     overrides: [
+      ...channelHistoryBinding,
       ownedCodexVoiceAgentsProvider.overrideWith((ref) async => voiceAgents),
       if (archived != null)
         identityArchivesProvider.overrideWith((ref) async => archived),

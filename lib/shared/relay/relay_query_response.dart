@@ -29,6 +29,10 @@ Future<List<NostrEvent>> _decodeInIsolate(
   String? contentType,
 ) => Isolate.run(() => parseRelayQueryEvents(bytes, contentType));
 
+/// The body of a relay response as received, which may still be gzip: read
+/// it with [relayResponseText].
+typedef RelayQueryBody = ({Uint8List bytes, String? contentType});
+
 /// A relay response that went past the byte cap given for it, as received or
 /// once inflated.
 class RelayResponseTooLarge extends FormatException {

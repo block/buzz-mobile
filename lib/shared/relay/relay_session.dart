@@ -41,6 +41,7 @@ part 'relay_session_background.dart';
 part 'relay_session_delivery.dart';
 part 'relay_session_diagnostics.dart';
 part 'relay_session_liveness.dart';
+part 'relay_session_query.dart';
 part 'relay_session_test_hooks.dart';
 part 'relay_session_subscriptions.dart';
 part 'relay_session_snapshot.dart';
@@ -206,6 +207,17 @@ class RelaySessionNotifier extends Notifier<SessionState> {
     timeout: timeout,
   );
 
+  /// Sends [filters] to the relay's HTTP bridge (`POST /query`) exactly as
+  /// written, for a query the relay answers with something other than an
+  /// event array. Returns the body as received, at most [maxBytes]: read
+  /// it with [relayResponseText].
+  Future<RelayQueryBody> queryRelayBody(
+    List<Map<String, Object?>> filters, {
+    required int maxBytes,
+    Duration timeout = const Duration(seconds: 8),
+  }) => _queryRelayBody(filters, maxBytes: maxBytes, timeout: timeout);
+
+  String? get _signingPubkey => ref.read(myPubkeyProvider);
   RelayConfig get _snapshotConfig => ref.read(relayConfigProvider);
   HostedRelayAuth get _snapshotAuth => ref.read(hostedRelayAuthProvider);
 
@@ -271,79 +283,6 @@ class RelaySessionNotifier extends Notifier<SessionState> {
   static const _profileSearchQueryMax = 100;
   static const _profileSearchLimitMax = 100;
   ({String relay, DateTime until})? _profileSearchFallback;
-
-  /// POSTs [payload] as JSON to relay [path] with NIP-98 auth and decodes
-  /// the event array it answers.
-  Future<List<NostrEvent>> _postForEvents(
-    String path,
-    Object payload, {
-    required Duration timeout,
-  }) async {
-    if (_disposed || _ageRestricted) {
-      throw StateError('Relay session is unavailable');
-    }
-    final generation = _contextGeneration;
-    final config = ref.read(relayConfigProvider);
-    final url = Uri.parse(config.baseUrl).resolve(path).toString();
-    final bodyBytes = utf8.encode(jsonEncode(payload));
-    // Reuse the session transport on success. A timeout rotates immediately
-    // for new queries, then closes the retired client after its peers finish.
-    final response = await _httpQueryClient.post(
-      Uri.parse(url),
-      headers: {
-        'Authorization': buildNip98AuthHeader(
-          method: 'POST',
-          url: url,
-          bodyBytes: bodyBytes,
-          nsec: config.nsec,
-          pubkey: ref.read(myPubkeyProvider),
-        ),
-        'Content-Type': 'application/json',
-      },
-      body: bodyBytes,
-      timeout: timeout,
-      decorate: (client, active) => HostedRelayHttpClient(
-        ref.read(hostedRelayAuthProvider),
-        config,
-        inner: client,
-        canSend: () =>
-            active() && !_disposed && generation == _contextGeneration,
-      ),
-    );
-    bool retired() =>
-        _disposed || _ageRestricted || generation != _contextGeneration;
-    if (retired()) {
-      throw StateError('Relay query belongs to a retired session');
-    }
-    if (response.statusCode < 200 || response.statusCode >= 300) {
-      final body = relayResponseText(
-        response.bodyBytes,
-        response.headers['content-type'],
-      );
-      _activateRateLimitGateFromHttpError(body);
-      throw RelayQueryException(response.statusCode, body);
-    }
-    // Decoding runs off the UI isolate, so the session can retire meanwhile.
-    // A retired session reports that, not whatever its bytes decoded to.
-    final List<NostrEvent> events;
-    try {
-      events = await _queryDecoder(response);
-    } catch (error, stackTrace) {
-      if (retired()) {
-        throw StateError('Relay query belongs to a retired session');
-      }
-      _diagnostics.reportError(
-        error,
-        stackTrace,
-        operation: DiagnosticOperation.relayQuery,
-      );
-      rethrow;
-    }
-    if (retired()) {
-      throw StateError('Relay query belongs to a retired session');
-    }
-    return events;
-  }
 
   /// Fetch historical events matching [filter]. Sends REQ, collects events
   /// until EOSE, then resolves. One-shot subscription.
@@ -466,13 +405,32 @@ class RelaySessionNotifier extends Notifier<SessionState> {
     return () => _unsubscribe(subId);
   }
 
-  /// Capture a fence for work whose authority must not cross a reconnect.
-  /// Invoke it after awaited work and immediately before publication.
-  void Function() captureConnectionFence() {
+  /// Pass the same [filter] object used in [subscribe]. Calls [onAnswered]
+  /// once when the relay answers that subscription with an event or
+  /// end-of-stored-events (`EOSE`). If the relay already answered on this
+  /// connection, calls [onAnswered] immediately. [subscribe] also returns
+  /// after a timeout or a retryable `CLOSED`, which answer nothing. Calls
+  /// nothing for a subscription this session does not hold.
+  void whenLiveAnswered(NostrFilter filter, void Function() onAnswered) =>
+      _whenLiveAnswered(filter, onAnswered);
+
+  /// Capture a check that the session is still on the connection it has
+  /// now. The check answers false once the session has reconnected, its
+  /// context has changed or it is disposed.
+  bool Function() captureConnectionCheck() {
     final generation = _connectionGeneration;
     final context = _contextGeneration;
+    return () =>
+        _isActiveConnection(generation) && context == _contextGeneration;
+  }
+
+  /// Capture a fence for work whose authority must not cross a reconnect.
+  /// Invoke it after awaited work and immediately before publication. It
+  /// throws once [captureConnectionCheck] answers false.
+  void Function() captureConnectionFence() {
+    final unchanged = captureConnectionCheck();
     return () {
-      if (!_isActiveConnection(generation) || context != _contextGeneration) {
+      if (!unchanged()) {
         throw StateError('Relay connection changed; fresh snapshot required');
       }
     };
@@ -768,6 +726,8 @@ class RelaySessionNotifier extends Notifier<SessionState> {
     final end = inbound == null || inbound.isAfter(now) ? now : inbound;
     final closedAt = end.millisecondsSinceEpoch ~/ 1000;
     for (final subscription in _liveSubscriptions.values) {
+      // What the relay answered belongs to the connection that closed.
+      subscription.answer = _LiveAnswer.none;
       if (!subscription.liveOnConnection) continue;
       subscription.liveOnConnection = false;
       subscription.liveUntil = closedAt;
@@ -834,6 +794,7 @@ class RelaySessionNotifier extends Notifier<SessionState> {
             continue;
           }
           _pendingClosedRetries.remove(entry.key);
+          entry.value.noteRetrySent();
         }
         _sendLiveReq(entry.key, entry.value);
       }
@@ -884,6 +845,7 @@ class RelaySessionNotifier extends Notifier<SessionState> {
     final liveSub = _liveSubscriptions[subId];
     if (liveSub != null) {
       _resetClosedRetry(liveSub);
+      _noteLiveAnswered(liveSub);
       // Track last seen timestamp for reconnect replay.
       if (liveSub.lastSeenCreatedAt == null ||
           event.createdAt > liveSub.lastSeenCreatedAt!) {
@@ -921,6 +883,7 @@ class RelaySessionNotifier extends Notifier<SessionState> {
       liveSub.liveOnConnection =
           liveSub.ambiguousGeneration != _connectionGeneration;
       _resetClosedRetry(liveSub);
+      _noteLiveAnswered(liveSub);
       _flushBufferedEventsNow();
       liveSub.onStatusChanged?.call(RelaySubscriptionStatus.ready);
     }
@@ -988,6 +951,7 @@ class RelaySessionNotifier extends Notifier<SessionState> {
       readyCompleter.complete();
       liveSub.readyCompleter = null;
     }
+    liveSub.noteClosedForRetry();
     liveSub.onStatusChanged?.call(RelaySubscriptionStatus.retrying);
     if (liveSub.closedRetryTimer != null) return;
 

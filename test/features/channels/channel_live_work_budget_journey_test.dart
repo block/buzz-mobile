@@ -13,7 +13,10 @@ import 'package:buzz/features/channels/text_outbox_rows.dart';
 import 'package:buzz/features/channels/thread_detail_page.dart';
 import 'package:buzz/features/channels/thread_replies_provider.dart';
 import 'package:buzz/features/channels/timeline_message.dart';
+import 'package:buzz/features/forum/forum_post_card.dart';
+import 'package:buzz/features/forum/forum_provider.dart';
 import 'package:buzz/features/home/catch_up_feed.dart';
+import 'package:buzz/main.dart' show channelHistoryBinding;
 import 'package:buzz/shared/identity_names/identity_names.dart';
 import 'package:buzz/shared/identity_names/identity_names_provider.dart';
 import 'package:buzz/shared/outbox/text_outbox_store.dart';
@@ -32,6 +35,8 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../../helpers/fake_relay.dart';
 import '../../journeys/app_journey.dart';
 import '../../journeys/quiet_agent_journey_support.dart';
+
+part 'channel_live_work_budget_journey_test/forum_list_budget.dart';
 
 const _channelId = '11111111-2222-4333-8444-555555555555';
 const _otherChannelId = '22222222-3333-4444-8555-666666666666';
@@ -1685,6 +1690,8 @@ void main() {
     expect(channelsPublishes, 0, reason: 'nothing to drop, nothing published');
     await app.quit();
   });
+
+  _forumListBudget();
 }
 
 class _Resumed extends AppLifecycleNotifier {

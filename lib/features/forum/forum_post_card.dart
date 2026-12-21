@@ -186,39 +186,49 @@ class ForumPostCard extends HookConsumerWidget {
             ),
             const SizedBox(height: Grid.xxs),
 
-            ShaderMask(
-              shaderCallback: (bounds) => const LinearGradient(
-                begin: Alignment.topCenter,
-                end: Alignment.bottomCenter,
-                colors: [Colors.white, Colors.white, Colors.transparent],
-                stops: [0.0, 0.75, 1.0],
-              ).createShader(bounds),
-              blendMode: BlendMode.dstIn,
-              child: ConstrainedBox(
-                constraints: const BoxConstraints(maxHeight: 120),
-                // Multi-block Markdown lays out as a column of blocks; a
-                // non-scrolling viewport clips it at the cap instead of
-                // overflowing.
-                child: IgnorePointer(
-                  child: SingleChildScrollView(
-                    physics: const NeverScrollableScrollPhysics(),
-                    child: IdentityLinkChannel(
-                      channelId: post.channelId,
-                      child: MessageContent(
-                        content: preview,
-                        mentionNames: mentionNames,
-                        mentionLabels: mentionLabels,
-                        agentMentionPubkeys: agentMentionPubkeys,
-                        tags: post.tags,
-                        baseStyle: messageBodyTextStyle.copyWith(
-                          color: context.colors.onSurface,
+            if (post.textUnavailable)
+              // The forum cannot tell which text applies to the post. The
+              // rest of the card stays as it is.
+              Text(
+                'Text unavailable',
+                style: messageBodyTextStyle.copyWith(
+                  color: context.colors.onSurfaceVariant,
+                ),
+              )
+            else
+              ShaderMask(
+                shaderCallback: (bounds) => const LinearGradient(
+                  begin: Alignment.topCenter,
+                  end: Alignment.bottomCenter,
+                  colors: [Colors.white, Colors.white, Colors.transparent],
+                  stops: [0.0, 0.75, 1.0],
+                ).createShader(bounds),
+                blendMode: BlendMode.dstIn,
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxHeight: 120),
+                  // Multi-block Markdown lays out as a column of blocks; a
+                  // non-scrolling viewport clips it at the cap instead of
+                  // overflowing.
+                  child: IgnorePointer(
+                    child: SingleChildScrollView(
+                      physics: const NeverScrollableScrollPhysics(),
+                      child: IdentityLinkChannel(
+                        channelId: post.channelId,
+                        child: MessageContent(
+                          content: preview,
+                          mentionNames: mentionNames,
+                          mentionLabels: mentionLabels,
+                          agentMentionPubkeys: agentMentionPubkeys,
+                          tags: post.tags,
+                          baseStyle: messageBodyTextStyle.copyWith(
+                            color: context.colors.onSurface,
+                          ),
                         ),
                       ),
                     ),
                   ),
                 ),
               ),
-            ),
 
             // Thread summary
             if (summary != null && summary.replyCount > 0) ...[
@@ -284,14 +294,15 @@ class ForumPostCard extends HookConsumerWidget {
             ),
             child: SheetActionSection(
               children: [
-                ListTile(
-                  leading: const AppListRowIcon(BuzzIcons.copy),
-                  title: const Text('Copy text'),
-                  onTap: () {
-                    Navigator.of(sheetContext).pop();
-                    Clipboard.setData(ClipboardData(text: post.content));
-                  },
-                ),
+                if (!post.textUnavailable)
+                  ListTile(
+                    leading: const AppListRowIcon(BuzzIcons.copy),
+                    title: const Text('Copy text'),
+                    onTap: () {
+                      Navigator.of(sheetContext).pop();
+                      Clipboard.setData(ClipboardData(text: post.content));
+                    },
+                  ),
                 if (isOwn && onDelete != null)
                   ListTile(
                     leading: AppListRowIcon(

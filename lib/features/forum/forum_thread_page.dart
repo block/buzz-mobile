@@ -27,6 +27,8 @@ import '../profile/user_profile_sheet.dart';
 import 'forum_models.dart';
 import 'forum_provider.dart';
 
+part 'forum_thread_page/agent_replies_notice.dart';
+
 /// Full-screen page showing a forum post and its replies.
 class ForumThreadPage extends HookConsumerWidget {
   final String channelId;
@@ -54,7 +56,8 @@ class ForumThreadPage extends HookConsumerWidget {
 
     final paneShown = ConversationPaneScope.isShownOf(context);
     // Periodic refresh (every 10s, matching desktop). A settled deadline
-    // pauses polling; reopening the thread is the explicit retry.
+    // pauses polling; reopening the thread is the explicit retry. A settled
+    // refusal of access to the channel pauses it until Retry is tapped.
     useEffect(() {
       // A conversation hidden behind another tab doesn't poll.
       if (!paneShown) return null;
@@ -71,7 +74,9 @@ class ForumThreadPage extends HookConsumerWidget {
         });
       }
       final timer = Stream.periodic(const Duration(seconds: 10)).listen((_) {
-        if (!isSettledRelayDeadline(ref.read(provider))) {
+        final thread = ref.read(provider);
+        if (!isSettledRelayDeadline(thread) &&
+            !_isSettledAccessRefusal(thread)) {
           ref.invalidate(provider);
         }
       });
@@ -219,6 +224,14 @@ class ForumThreadPage extends HookConsumerWidget {
   }
 }
 
+/// Whether [thread] has settled on a refusal of access to its channel. The
+/// page does not poll while it has: the refusal is of the whole channel, so
+/// another read would be refused too. Retry reads again.
+bool _isSettledAccessRefusal(AsyncValue<Object?> thread) =>
+    thread.hasError &&
+    !thread.isLoading &&
+    isRelayChannelAccessDenied(thread.error!);
+
 class _ThreadContent extends HookConsumerWidget {
   final ForumThreadResponse thread;
   final String channelId;
@@ -268,67 +281,30 @@ class _ThreadContent extends HookConsumerWidget {
       return null;
     }, [allPubkeysKey]);
 
+    // Without a composer, the last reply clears the safe area, which can
+    // include a tab bar.
+    final bottomInset = isMember && !isArchived
+        ? 0.0
+        : MediaQuery.viewPaddingOf(context).bottom;
+
     return Column(
       children: [
         Expanded(
-          child: ListView(
-            padding: EdgeInsets.only(
-              top: frostedAppBarHeight(context),
-              // Without a composer, the last reply clears the safe area,
-              // which can include a tab bar.
-              bottom:
-                  (isMember && !isArchived
-                      ? 0
-                      : MediaQuery.viewPaddingOf(context).bottom) +
-                  Grid.xs,
-            ),
+          child: Stack(
+            fit: StackFit.expand,
             children: [
-              _OriginalPost(post: post),
-
-              Padding(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: Grid.gutter,
-                  vertical: Grid.xxs,
-                ),
-                child: Row(
-                  children: [
-                    Icon(
-                      BuzzIcons.messageSquare,
-                      size: 16,
-                      color: context.colors.onSurfaceVariant,
-                    ),
-                    const SizedBox(width: Grid.half),
-                    Text(
-                      '${replies.length} ${replies.length == 1 ? 'reply' : 'replies'}',
-                      style: context.textTheme.labelMedium?.copyWith(
-                        color: context.colors.onSurfaceVariant,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-
-              // Reply list
-              if (replies.isEmpty)
-                Padding(
-                  padding: const EdgeInsets.all(Grid.sm),
-                  child: Text(
-                    'No replies yet. Be the first to respond.',
-                    style: context.textTheme.bodyMedium?.copyWith(
-                      color: context.colors.onSurfaceVariant,
-                    ),
-                    textAlign: TextAlign.center,
+              _replyList(context, bottomInset),
+              // Over the list, not a row of it: the notice comes and goes
+              // with each poll without moving a reply.
+              if (thread.agentRepliesUnavailable)
+                Positioned(
+                  left: Grid.gutter,
+                  right: Grid.gutter,
+                  bottom: bottomInset + Grid.xxs,
+                  child: const _AgentRepliesNotice(
+                    key: ValueKey('forum-thread-agent-replies-notice'),
                   ),
-                )
-              else
-                for (final reply in replies)
-                  _ReplyRow(
-                    reply: reply,
-                    currentPubkey: currentPubkey,
-                    channelId: channelId,
-                    rootEventId: post.eventId,
-                  ),
+                ),
             ],
           ),
         ),
@@ -354,6 +330,88 @@ class _ThreadContent extends HookConsumerWidget {
                   mediaTags: mediaTags,
                 ),
           ),
+      ],
+    );
+  }
+
+  /// The post, the count of replies and the replies, then room for
+  /// [_AgentRepliesNotice]. The room is there whether or not the notice
+  /// shows, so the list is the same length either way.
+  ///
+  /// If there are no replies to display and agent replies are unavailable,
+  /// the page keeps the failure notice and hides the reply count and empty
+  /// message.
+  Widget _replyList(BuildContext context, double bottomInset) {
+    final post = thread.post;
+    final replies = thread.replies;
+    final repliesUnknown = thread.agentRepliesUnavailable && replies.isEmpty;
+    return ListView(
+      padding: EdgeInsets.only(
+        top: frostedAppBarHeight(context),
+        bottom: bottomInset + Grid.xs,
+      ),
+      children: [
+        _OriginalPost(post: post),
+
+        if (!repliesUnknown)
+          Padding(
+            padding: const EdgeInsets.symmetric(
+              horizontal: Grid.gutter,
+              vertical: Grid.xxs,
+            ),
+            child: Row(
+              children: [
+                Icon(
+                  BuzzIcons.messageSquare,
+                  size: 16,
+                  color: context.colors.onSurfaceVariant,
+                ),
+                const SizedBox(width: Grid.half),
+                Text(
+                  '${replies.length} ${replies.length == 1 ? 'reply' : 'replies'}',
+                  style: context.textTheme.labelMedium?.copyWith(
+                    color: context.colors.onSurfaceVariant,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ],
+            ),
+          ),
+
+        // Reply list
+        if (replies.isEmpty && !repliesUnknown)
+          Padding(
+            padding: const EdgeInsets.all(Grid.sm),
+            child: Text(
+              'No replies yet. Be the first to respond.',
+              style: context.textTheme.bodyMedium?.copyWith(
+                color: context.colors.onSurfaceVariant,
+              ),
+              textAlign: TextAlign.center,
+            ),
+          )
+        else
+          for (final reply in replies)
+            _ReplyRow(
+              reply: reply,
+              currentPubkey: currentPubkey,
+              channelId: channelId,
+              rootEventId: post.eventId,
+            ),
+
+        // A copy of the notice that is laid out and never shown. It takes
+        // the height the notice has at this width and text size, so at the
+        // end of the list the last reply is clear of the notice.
+        const Padding(
+          padding: EdgeInsets.symmetric(horizontal: Grid.gutter),
+          child: Visibility(
+            visible: false,
+            maintainSize: true,
+            maintainAnimation: true,
+            maintainState: true,
+            child: _AgentRepliesNotice(),
+          ),
+        ),
       ],
     );
   }

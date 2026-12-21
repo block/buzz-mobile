@@ -1,7 +1,9 @@
 import 'package:flutter/foundation.dart';
 
 import '../../shared/mentions/mention_tags.dart';
+import '../../shared/relay/channel_event_order.dart';
 import '../../shared/relay/relay.dart';
+import '../../shared/relay/thread_reference.dart';
 
 /// A top-level forum post with an optional thread summary.
 @immutable
@@ -15,6 +17,11 @@ class ForumPost {
   final List<List<String>> tags;
   final ForumThreadSummary? threadSummary;
 
+  /// Whether the text that applies to the post is not known, so [content]
+  /// is empty and [tags] hold nothing. The list shows the post in its place
+  /// and says its text is unavailable.
+  final bool textUnavailable;
+
   const ForumPost({
     required this.eventId,
     required this.pubkey,
@@ -24,6 +31,7 @@ class ForumPost {
     required this.channelId,
     required this.tags,
     this.threadSummary,
+    this.textUnavailable = false,
   });
 
   factory ForumPost.fromJson(Map<String, dynamic> json) {
@@ -44,7 +52,8 @@ class ForumPost {
     );
   }
 
-  /// Build a [ForumPost] from a raw Nostr event (kind:45001).
+  /// Build a [ForumPost] from a raw Nostr event: a forum post (kind:45001),
+  /// or a top-level desktop (kind:9) or agent (kind:40002) message.
   factory ForumPost.fromEvent(NostrEvent event) {
     return ForumPost(
       eventId: event.id,
@@ -64,6 +73,57 @@ class ForumPost {
   /// `mention` references load through the rendered body instead, which
   /// backs off keys the relay said have no profile.
   List<String> get addressedPubkeys => readMentionTags(tags).mentions;
+
+  /// [posts] newest first, and posts created in the same second by
+  /// ascending id, which is the relay's order (NIP-CW: `created_at DESC,
+  /// id ASC`).
+  static List<ForumPost> newestFirst(Iterable<ForumPost> posts) =>
+      posts.toList()..sort((a, b) {
+        final newestFirst = b.createdAt.compareTo(a.createdAt);
+        return newestFirst != 0 ? newestFirst : a.eventId.compareTo(b.eventId);
+      });
+
+  /// Returns posts in [next] order. Reuses a post from [previous] when its
+  /// event ID, author, content, kind, timestamp, channel, tags, reply
+  /// summary and whether its text is unavailable all match. Returns
+  /// [previous] itself when every post matches and the order is unchanged.
+  /// The forum view uses list identity to skip rebuilding cards after an
+  /// unchanged refresh.
+  static List<ForumPost> keepUnchanged(
+    List<ForumPost> previous,
+    List<ForumPost> next,
+  ) {
+    final previousById = {for (final post in previous) post.eventId: post};
+    var unchanged = previous.length == next.length;
+    final kept = <ForumPost>[];
+    for (final (index, post) in next.indexed) {
+      final earlier = previousById[post.eventId];
+      final same = earlier != null && earlier._showsSameAs(post);
+      kept.add(same ? earlier : post);
+      unchanged = unchanged && same && identical(previous[index], earlier);
+    }
+    return unchanged ? previous : kept;
+  }
+
+  bool _showsSameAs(ForumPost other) =>
+      eventId == other.eventId &&
+      pubkey == other.pubkey &&
+      content == other.content &&
+      kind == other.kind &&
+      createdAt == other.createdAt &&
+      channelId == other.channelId &&
+      _sameTags(tags, other.tags) &&
+      threadSummary == other.threadSummary &&
+      textUnavailable == other.textUnavailable;
+}
+
+bool _sameTags(List<List<String>> a, List<List<String>> b) {
+  if (identical(a, b)) return true;
+  if (a.length != b.length) return false;
+  for (var index = 0; index < a.length; index++) {
+    if (!listEquals(a[index], b[index])) return false;
+  }
+  return true;
 }
 
 /// Summary of replies on a forum post.
@@ -93,6 +153,22 @@ class ForumThreadSummary {
           const [],
     );
   }
+
+  @override
+  bool operator ==(Object other) =>
+      other is ForumThreadSummary &&
+      replyCount == other.replyCount &&
+      descendantCount == other.descendantCount &&
+      lastReplyAt == other.lastReplyAt &&
+      listEquals(participants, other.participants);
+
+  @override
+  int get hashCode => Object.hash(
+    replyCount,
+    descendantCount,
+    lastReplyAt,
+    Object.hashAll(participants),
+  );
 }
 
 /// A reply within a forum thread.
@@ -171,7 +247,21 @@ class ForumPostsResponse {
   final List<ForumPost> posts;
   final int? nextCursor;
 
-  const ForumPostsResponse({required this.posts, this.nextCursor});
+  /// Whether the relay refused access to the channel. The forum view hides
+  /// the post list while this refusal is the latest result.
+  final bool accessDenied;
+
+  const ForumPostsResponse({required this.posts, this.nextCursor})
+    : accessDenied = false;
+
+  /// The forum-post read has no posts to show because access to the channel
+  /// is refused: the relay refused this read, or it refused an earlier one
+  /// and this read failed another way. Callers hide the post list and offer
+  /// Retry.
+  const ForumPostsResponse.accessDenied()
+    : posts = const [],
+      nextCursor = null,
+      accessDenied = true;
 
   factory ForumPostsResponse.fromJson(Map<String, dynamic> json) {
     final messages = json['messages'] as List<dynamic>? ?? const [];
@@ -184,11 +274,34 @@ class ForumPostsResponse {
     );
   }
 
-  /// Build from a list of kind:45001 events. Posts are sorted newest-first.
-  factory ForumPostsResponse.fromEvents(List<NostrEvent> events) {
-    final posts = events.map(ForumPost.fromEvent).toList()
-      ..sort((a, b) => b.createdAt.compareTo(a.createdAt));
-    return ForumPostsResponse(posts: posts, nextCursor: null);
+  /// Build the newest [limit] posts from events of the post kinds. See
+  /// [ForumPostsResponse.newest] for which events are posts.
+  factory ForumPostsResponse.fromEvents(
+    List<NostrEvent> events, {
+    required int limit,
+  }) =>
+      ForumPostsResponse.newest(events.map(ForumPost.fromEvent), limit: limit);
+
+  /// Build the newest [limit] posts from [candidates]: one [ForumPost] per
+  /// event of the post kinds (45001, 9 and 40002), replies included, in any
+  /// order, from one source or several.
+  ///
+  /// A candidate with a reply parent is a reply, never a post, whatever its
+  /// kind. A candidate that appears twice is one post. The posts of every
+  /// source are merged into one list in the order of [ForumPost.newestFirst].
+  factory ForumPostsResponse.newest(
+    Iterable<ForumPost> candidates, {
+    required int limit,
+  }) {
+    final postsById = {
+      for (final candidate in candidates)
+        if (parseThreadReference(candidate.tags).parentId == null)
+          candidate.eventId: candidate,
+    };
+    return ForumPostsResponse(
+      posts: ForumPost.newestFirst(postsById.values).take(limit).toList(),
+      nextCursor: null,
+    );
   }
 }
 
@@ -200,11 +313,17 @@ class ForumThreadResponse {
   final int totalReplies;
   final String? nextCursor;
 
+  /// Whether the last request for agent replies failed. [replies] then has
+  /// the agent replies of the last request that succeeded, if one did, and
+  /// may lack newer ones.
+  final bool agentRepliesUnavailable;
+
   const ForumThreadResponse({
     required this.post,
     required this.replies,
     required this.totalReplies,
     this.nextCursor,
+    this.agentRepliesUnavailable = false,
   });
 
   factory ForumThreadResponse.fromJson(Map<String, dynamic> json) {
@@ -220,19 +339,23 @@ class ForumThreadResponse {
     );
   }
 
-  /// Build from a root event and a list of reply events. Replies are sorted
-  /// oldest-first so the UI can render them top-down.
+  /// Build from a root event and the reply events of one read or several.
+  /// A reply that appears twice is one reply. Replies are in thread order,
+  /// oldest first, so the UI can render them top-down.
   factory ForumThreadResponse.fromEvents({
     required NostrEvent root,
     required List<NostrEvent> replies,
+    bool agentRepliesUnavailable = false,
   }) {
-    final sortedReplies = replies.map(ThreadReply.fromEvent).toList()
-      ..sort((a, b) => a.createdAt.compareTo(b.createdAt));
+    final repliesById = {for (final reply in replies) reply.id: reply};
+    final sortedReplies = repliesById.values.toList()
+      ..sort(compareThreadRepliesChronologically);
     return ForumThreadResponse(
       post: ForumPost.fromEvent(root),
-      replies: sortedReplies,
+      replies: sortedReplies.map(ThreadReply.fromEvent).toList(),
       totalReplies: sortedReplies.length,
       nextCursor: null,
+      agentRepliesUnavailable: agentRepliesUnavailable,
     );
   }
 }

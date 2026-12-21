@@ -1,7 +1,9 @@
 import 'package:path_provider/path_provider.dart';
 import 'features/channels/solo_queue_store.dart';
+import 'features/channels/channel_history_adapter.dart';
 import 'features/channels/channel_timeline_projection.dart';
 import 'shared/channels/cached_thread_summary.dart';
+import 'shared/channels/channel_history_source.dart';
 import 'shared/relay/thread_summary.dart';
 import 'shared/settings/name_preference.dart';
 import 'dart:async';
@@ -9,6 +11,7 @@ import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
+import 'package:hooks_riverpod/misc.dart' show Override;
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -86,6 +89,14 @@ Future<Directory?> _mediaCacheRoot() async {
   }
 }
 
+/// What gives another feature a channel's history: the channels feature's
+/// own read of it. Part of [buildRootProviderScope], and named so a test
+/// with its own scope takes the same binding.
+final channelHistoryBinding = <Override>[
+  watchChannelHistoryProvider.overrideWithValue(watchChannelMessagesHistory),
+  retryChannelHistoryProvider.overrideWithValue(retryChannelMessagesHistory),
+];
+
 /// The app's root scope, shared with tests so its production wiring is
 /// asserted rather than re-declared.
 ProviderScope buildRootProviderScope({
@@ -115,6 +126,7 @@ ProviderScope buildRootProviderScope({
       final summary = ref.watch(cache.select((values) => values[rootId]));
       return threadSummaryFromRelay(rootId, summary);
     }),
+    ...channelHistoryBinding,
     agentCreationSurfaceProvider.overrideWithValue(
       (context, link) async => unawaited(showAgents(context, draft: link)),
     ),
