@@ -113,12 +113,13 @@ extension WorkspaceFilingSync on ChannelSectionsManager {
     final owner = _relaySession?.liveSubscriptionOwner;
     final next = _filing.then((_) async {
       await _journal;
+      bool canQuery() =>
+          !_disposed &&
+          _servesThisCommunity &&
+          owner == _relaySession?.liveSubscriptionOwner;
+
       bool active() {
-        if (_disposed ||
-            !_servesThisCommunity ||
-            owner != _relaySession?.liveSubscriptionOwner) {
-          return false;
-        }
+        if (!canQuery()) return false;
         final moves = _pending;
         return moves.containsKey(id) &&
             moves[id]['token'] == token &&
@@ -128,7 +129,7 @@ extension WorkspaceFilingSync on ChannelSectionsManager {
       if (!active()) return;
       if ((_pending[id]['retryAt'] as int? ?? 0) > currentUnixSeconds()) return;
       try {
-        await _saveFiling(id, target, active);
+        await _saveFiling(id, target, active, canQuery: canQuery);
       } catch (error) {
         if (!active()) rethrow;
         final failures = (_pending[id]['failures'] as int? ?? 0) + 1;
@@ -170,7 +171,7 @@ extension WorkspaceFilingSync on ChannelSectionsManager {
           _servesThisCommunity &&
           _workspace != null;
       if (!active()) throw StateError('Connect to save your workspace.');
-      await _saveFiling(id, null, active, newName: name);
+      await _saveFiling(id, null, active, canQuery: active, newName: name);
     });
     _filing = next.catchError((Object _) {});
     return next;
@@ -180,12 +181,14 @@ extension WorkspaceFilingSync on ChannelSectionsManager {
     String id,
     String? target,
     bool Function() active, {
+    required bool Function() canQuery,
     String? newName,
   }) async {
     final session = _relaySession!;
 
     Future<NostrEvent?> head(String coordinate) async {
-      if (!active()) throw StateError('Workspace change expired.');
+      // Check session ownership without decrypting the move journal again.
+      if (!canQuery()) throw StateError('Workspace change expired.');
       final events = await session.queryRelay([
         NostrFilter(
           kinds: const [EventKind.readState],
