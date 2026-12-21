@@ -88,7 +88,21 @@ void main() {
           .map((v) => v.opacity),
       contains(inExclusiveRange(0, 1)),
     );
+    final caughtUp = find.text('You’re all caught up.');
+    final halfway = tester.getTopLeft(caughtUp).dy;
+    expect(
+      tester
+          .widgetList<SliverFadeTransition>(
+            find.ancestor(
+              of: caughtUp,
+              matching: find.byType(SliverFadeTransition),
+            ),
+          )
+          .map((v) => v.opacity.value),
+      contains(inExclusiveRange(0, 1)),
+    );
     await app.settle();
+    expect(tester.getTopLeft(caughtUp).dy, lessThan(halfway));
     expect(preview, findsNothing);
     expect(app.sees('You’re all caught up.'), isTrue);
 

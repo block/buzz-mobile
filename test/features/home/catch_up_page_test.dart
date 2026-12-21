@@ -3275,8 +3275,22 @@ void main() {
       expect(scope.read(homeVisibleFeedProvider), isEmpty);
       expect(find.text('0 updates.'), findsNothing);
       expect(tester.getTopLeft(card), top);
+      final height = tester.getSize(card).height;
+      final title = find.text('You’re all caught up.');
+      expect(title, findsNothing);
       pane.clear();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 600));
+      final mid = tester.getTopLeft(title).dy;
+      await tester.pump(const Duration(milliseconds: 185));
+      final almost = tester.getTopLeft(title).dy;
       await tester.pumpAndSettle();
+      final end = tester.getTopLeft(title).dy;
+      expect(
+        mid,
+        closeTo(end + height * (1 - Curves.easeOutCubic.transform(1 / 3)), 2),
+      );
+      expect(almost, closeTo(end, 1));
       expect(card, findsNothing);
       expect(find.text('You’re all caught up.'), findsOneWidget);
     },
@@ -3309,7 +3323,8 @@ void main() {
         for (var i = 0; i < 30 && scope.read(catchUpCountProvider) != 0; i++) {
           await tester.pump(const Duration(milliseconds: 16));
         }
-        await tester.pump();
+        // A slow first layout must not consume the start of the slide.
+        await tester.pump(const Duration(milliseconds: 80));
         expect(scope.read(catchUpCountProvider), 0);
         expect(find.text('0 updates.'), findsNothing);
         final title = find.text('You’re all caught up.');
@@ -3845,7 +3860,9 @@ void main() {
           await tester.pump(const Duration(milliseconds: 16));
         }
         expect(scope.read(readStateProvider).contexts, isNotEmpty);
-        await tester.pump();
+        await tester.pump(
+          updates ? const Duration(milliseconds: 80) : Duration.zero,
+        );
         if (!reduce) {
           if (!updates) await tester.pump();
           expect(tester.getTopLeft(below).dy, closeTo(start, 1));

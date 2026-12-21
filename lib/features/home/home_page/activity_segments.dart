@@ -82,7 +82,13 @@ class _ActivitySegments extends HookConsumerWidget {
         !reduced;
     useEffect(() {
       if (animateCount && count == 0 && (lastCount.value ?? 0) > 0) {
-        countExit.forward(from: 0);
+        // Start with the card after the read has laid out the new feed.
+        countExit.value = 0;
+        var active = true;
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (active) countExit.forward();
+        });
+        return () => active = false;
       } else {
         countExit.value = 1;
         lastCount.value = animateCount ? count : null;

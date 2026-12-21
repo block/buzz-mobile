@@ -5399,6 +5399,8 @@ void main() {
       expect(oldCount, findsOneWidget);
       count.value = 0;
       await tester.pump();
+      expect(oldCount, findsNothing);
+      await tester.pump(const Duration(milliseconds: 80));
       expect(activityLeft(), closeTo(start, .1));
       await tester.pump(const Duration(milliseconds: 100));
       final mid = activityLeft();

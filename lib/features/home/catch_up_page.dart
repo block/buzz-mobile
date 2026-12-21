@@ -308,9 +308,6 @@ class CatchUpPage extends HookConsumerWidget {
     final hasShownCards = useRef(false);
     final displayed = feedPending ? const <_FeedRow>[] : digest;
     if (displayed.isNotEmpty) hasShownCards.value = true;
-    final headline = caughtUp
-        ? _caughtUpHeadline
-        : '$total ${total == 1 ? 'update' : 'updates'}.';
     final sections = <String, List<_FeedRow>>{};
     for (final item in displayed) {
       (sections[item.section] ??= []).add(item);
@@ -386,8 +383,13 @@ class CatchUpPage extends HookConsumerWidget {
         );
         gap.value = opened;
         closing.value = 0;
-        closing.forward().whenCompleteOrCancel(() {
-          if (identical(gap.value, opened)) gap.value = null;
+        // Lay out the new feed before timing the slide. The read itself
+        // can take a long frame, especially when the last card leaves.
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!context.mounted || !identical(gap.value, opened)) return;
+          closing.forward().whenCompleteOrCancel(() {
+            if (identical(gap.value, opened)) gap.value = null;
+          });
         });
       }
     }
@@ -662,6 +664,21 @@ class CatchUpPage extends HookConsumerWidget {
             reveal.drive(CurveTween(curve: Curves.easeInOutCubic)),
           )
         : kAlwaysCompleteAnimation;
+    final showIntro = !countInTabs || showStaleNotice || foldingTitle;
+    // When Back or a selection change releases the last card, let the
+    // heading follow its shrinking slot, just like the final swipe.
+    final lastExit =
+        ready &&
+            holdingLast &&
+            digest.length == 1 &&
+            !showIntro &&
+            !reducedMotion
+        ? exits[digest.single.id]?.drive(UnreadExit.collapseProgress)
+        : null;
+    final caughtUpTitle = caughtUp || lastExit != null;
+    final headline = caughtUpTitle
+        ? _caughtUpHeadline
+        : '$total ${total == 1 ? 'update' : 'updates'}.';
     final intro = SliverLayoutBuilder(
       builder: (context, constraints) => SliverToBoxAdapter(
         child: Padding(
@@ -678,7 +695,7 @@ class CatchUpPage extends HookConsumerWidget {
                     Grid.sm,
                     cover || segmentControl != null ? 0 : Grid.sm,
                     Grid.sm,
-                    caughtUp ? (fullWidth ? Grid.xxs : 0) : Grid.sm,
+                    caughtUpTitle ? (fullWidth ? Grid.xxs : 0) : Grid.sm,
                   ),
                   child: _ScrollFade(
                     offset: sections.isEmpty ? 0 : constraints.scrollOffset,
@@ -702,7 +719,7 @@ class CatchUpPage extends HookConsumerWidget {
                                     'Some updates couldn’t be loaded.',
                                     style: heading,
                                   )
-                                : caughtUp
+                                : caughtUpTitle
                                 ? Text(headline, style: heading)
                                 : countInTabs || feedPending || total == null
                                 ? const SizedBox.shrink()
@@ -863,6 +880,18 @@ class CatchUpPage extends HookConsumerWidget {
           ),
         ),
       if (!caughtUp && tail != null) tail,
+      if (lastExit != null)
+        SliverFadeTransition(
+          opacity: lastExit,
+          sliver: SliverPadding(
+            // Keep the card at its normal inset and the heading at its
+            // resting inset so neither jumps when the other disappears.
+            padding: EdgeInsets.only(
+              top: tabletHeader ? 0 : titleGap - Grid.twelve,
+            ),
+            sliver: intro,
+          ),
+        ),
       if (ready &&
           total != null &&
           total > liveRows.length &&
@@ -917,7 +946,7 @@ class CatchUpPage extends HookConsumerWidget {
         if (caughtUp && tail != null) ...[
           tail,
           SliverFadeTransition(opacity: closing, sliver: intro),
-        ] else if (!countInTabs || showStaleNotice || foldingTitle)
+        ] else if (showIntro)
           intro,
         for (final (i, sliver) in cardSlivers.indexed)
           SliverIgnorePointer(

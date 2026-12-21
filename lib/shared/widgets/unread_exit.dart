@@ -80,7 +80,9 @@ class UnreadExit extends StatelessWidget {
   static const _hold = Duration(milliseconds: 500);
   static final _total = _hold + collapseDuration;
   static final _holdFraction = _hold.inMilliseconds / _total.inMilliseconds;
-  static final _collapse = Interval(_holdFraction, 1);
+
+  /// Linear progress after the hold, shared with the incoming heading.
+  static final collapseProgress = CurveTween(curve: Interval(_holdFraction, 1));
 
   final Animation<double> animation;
 
@@ -93,7 +95,7 @@ class UnreadExit extends StatelessWidget {
     animation: animation,
     child: child,
     builder: (_, child) {
-      final t = _collapse.transform(animation.value);
+      final t = collapseProgress.transform(animation.value);
       final slot = Align(
         alignment: AlignmentDirectional.topStart,
         heightFactor: 1 - collapseCurve.transform(t),
