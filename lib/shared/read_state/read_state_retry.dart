@@ -40,6 +40,7 @@ extension ReadStateRetry on ReadStateManager {
       _liveReady &&
       _lastSnapshotSucceeded &&
       !_unreadable &&
+      _deferredOverrides.isEmpty &&
       _newestSettledSnapshot > _staleThrough;
 
   void _mergeSnapshot(
@@ -69,7 +70,7 @@ extension ReadStateRetry on ReadStateManager {
 
   /// Retry now after a failed sync: the remote snapshot again if the last one
   /// failed, else any unpublished state. Does nothing while in sync.
-  Future<void> retrySync() async {
+  Future<void> retrySync({bool automatic = false}) async {
     if (_disposed ||
         !_remoteEnabled ||
         !_initialized ||
@@ -77,6 +78,9 @@ extension ReadStateRetry on ReadStateManager {
         !_isConnected()) {
       return;
     }
+    // A standing clear or publish error is not a failed download. Leave a
+    // successful but undecodable snapshot to explicit Retry or reconnect.
+    if (automatic && _lastSnapshotSucceeded && _unreadable) return;
     if (!_lastSnapshotSucceeded || _unreadable) {
       _snapshotRetryTimer?.cancel();
       _snapshotRetryTimer = null;
@@ -107,7 +111,7 @@ extension ReadStateRetry on ReadStateManager {
       Duration(seconds: min(seconds, _snapshotRetryMax.inSeconds)),
       () {
         _snapshotRetryTimer = null;
-        unawaited(retrySync());
+        unawaited(retrySync(automatic: true));
       },
     );
   }

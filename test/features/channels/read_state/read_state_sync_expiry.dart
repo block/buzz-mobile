@@ -101,7 +101,10 @@ extension on _SyncFixture {
         expect(phone.activeChannelOverrides, isEmpty);
         expect(phone.markChannelUnread(channel), isFalse);
 
+        expect(phone.snapshotRead, isFalse);
         clock += 100;
+        phone.maintainOverrideClock();
+        expect(phone.snapshotRead, isTrue);
         expect(phone.markChannelUnread(channel), isTrue);
         expect(phone.activeChannelOverrides, {channel, other});
       });

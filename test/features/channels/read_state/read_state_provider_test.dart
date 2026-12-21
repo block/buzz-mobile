@@ -625,19 +625,44 @@ void main() {
     bool markUnread() =>
         notifier.markContextUnread(otherChannelId, channelId: otherChannelId);
     expect(markUnread(), isFalse);
+    notifier.markContextRead(otherChannelId, now);
+    await notifier.flush();
+    await flushMicrotasks();
+    expect(state().syncError, isNotNull);
     final beforeRetry = session.fetchCount;
     session.retained[key] = published;
     session.deliver(published);
     final lifecycle =
         container.read(appLifecycleProvider.notifier) as _FakeAppLifecycle;
-    lifecycle.resume();
-    await flushMicrotasks();
+    for (var i = 0; i < 3; i++) {
+      lifecycle.resume();
+      await flushMicrotasks();
+    }
     expect(state().syncFailed, isTrue);
     expect(session.fetchCount, beforeRetry);
     await notifier.retrySync();
     await flushMicrotasks();
+    expect(session.fetchCount, beforeRetry + 1);
+    expect(container.read(nipRsSettledProvider), isTrue);
+    // The pending publication can now finish against the repaired slot.
+    await notifier.flush();
+    await flushMicrotasks();
     expect(state().syncFailed, isFalse);
     expect(container.read(nipRsSettledProvider), isTrue);
+
+    expect(markUnread(), isTrue);
+    await notifier.flush();
+    session.retained[key] = garbled(key.split(':').last);
+    await reread();
+    expect(notifier.clearForcedUnread(otherChannelId), isFalse);
+    final refusedAt = session.fetchCount;
+    lifecycle.resume();
+    await flushMicrotasks();
+    expect(session.fetchCount, refusedAt);
+    session.retained[key] = published;
+    await reread();
+    expect(state().isForcedUnread(otherChannelId), isFalse);
+    expect(state().syncFailed, isFalse);
 
     for (final tag in ['read-state', readStateUnreadTag]) {
       final event = nostr.Event.from(

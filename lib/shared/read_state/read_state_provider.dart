@@ -221,7 +221,7 @@ class ReadStateNotifier extends Notifier<ReadStateState> {
         // Decided: while an unreadable marker blocks Mark unread, keep Retry
         // visible. Recheck only on a Retry tap or reconnect. Network failures
         // can still retry on resume.
-        if (manager.syncError != null) unawaited(manager.retrySync());
+        unawaited(manager.retrySync(automatic: true));
       }
     });
 
