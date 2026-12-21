@@ -93,6 +93,7 @@ part 'activity_page/sections.dart';
 part 'activity_page/retained_rows.dart';
 part 'activity_page/inbox_row.dart';
 part 'activity_page/lists.dart';
+part 'activity_page/standalone_scaffold.dart';
 part 'activity_page/status_views.dart';
 
 /// Conversation-oriented Activity inbox.
@@ -200,11 +201,6 @@ class ActivityPage extends HookConsumerWidget {
     final profiles = ref.watch(userCacheProvider);
     final scrollController = useScrollController();
     useScrollToTopOn(tabReselection, scrollController);
-    final headerTitleStyle = context.textTheme.titleMedium?.copyWith(
-      fontSize: 22,
-      fontWeight: FontWeight.w600,
-      color: navigationPrimaryForeground(context),
-    );
     final filterHeight = topLevelFilterRowHeight(context);
 
     final readState = ref.watch(readStateProvider);
@@ -220,7 +216,6 @@ class ActivityPage extends HookConsumerWidget {
       hasLoaded ? inboxItemsProvider : observedInboxItemsProvider,
     );
     final myPk = ref.watch(myPubkeyProvider);
-    final strip = DuoToolbarScope.maybeStripOf(context);
     // Retain opened rows only while the list stays beside the conversation.
     // A compact chat uses the same controller but covers the list.
     final beside = DuoToolbarScope.besideConversationOf(context);
@@ -983,31 +978,6 @@ class ActivityPage extends HookConsumerWidget {
       ),
     );
 
-    final view = View.of(context);
-    final windowSize = view.physicalSize / view.devicePixelRatio;
-    final measurePortrait =
-        defaultTargetPlatform == TargetPlatform.iOS &&
-        windowSize.width >= 600 &&
-        windowSize.height > windowSize.width;
-    final portraitHeader = measurePortrait
-        ? IosNavigationMetrics.of(context).portraitHeaderFor(windowSize)
-        : null;
-    final closeInRail =
-        showClose &&
-        defaultTargetPlatform == TargetPlatform.iOS &&
-        strip != null &&
-        usesConversationPanes(
-          context,
-          strip: strip,
-          windowSize:
-              View.of(context).physicalSize / View.of(context).devicePixelRatio,
-        );
-    // Duo reports no top safe area beside its strip. Clear the window edge
-    // as the other Duo pane headers do, on the cover and the wide layout.
-    final headerTop =
-        defaultTargetPlatform == TargetPlatform.iOS && strip != null
-        ? duoHeaderTopClearance
-        : Grid.xxs;
     final filters = SizedBox(
       height: filterHeight,
       child: SingleChildScrollView(
@@ -1143,123 +1113,10 @@ class ActivityPage extends HookConsumerWidget {
         ),
       );
     }
-    return IosScrollToTop(
-      child: Scaffold(
-        backgroundColor: context.colors.surface,
-        body: SafeArea(
-          top: !measurePortrait,
-          bottom: false,
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Stack(
-                children: [
-                  if (measurePortrait)
-                    const Positioned.fill(
-                      child: IgnorePointer(
-                        child: ExcludeSemantics(
-                          child: IosNavigationBar(
-                            title: '',
-                            backdropOnly: true,
-                          ),
-                        ),
-                      ),
-                    ),
-                  if (closeInRail)
-                    FrostedAppBar(
-                      nativeTitle: '',
-                      railOnly: true,
-                      automaticallyImplyLeading: false,
-                      nativeLeading: IosNavigationAction(
-                        label: 'Close activity',
-                        symbol: 'xmark',
-                        onPressed: () => Navigator.of(context).pop(),
-                      ),
-                    ),
-                  Padding(
-                    padding: EdgeInsets.only(
-                      top:
-                          portraitHeader?.top ??
-                          (measurePortrait
-                              ? MediaQuery.paddingOf(context).top
-                              : 0),
-                    ),
-                    child: ConstrainedBox(
-                      constraints: BoxConstraints(
-                        minHeight:
-                            portraitHeader?.height ?? headerTop + 44 + Grid.xxs,
-                      ),
-                      child: Padding(
-                        padding: EdgeInsets.only(
-                          left: Grid.gutter,
-                          right:
-                              Grid.gutter +
-                              (portraitHeader == null
-                                  ? 0
-                                  : max(
-                                      0.0,
-                                      MediaQuery.sizeOf(context).width -
-                                          portraitHeader.right,
-                                    )),
-                          top: portraitHeader == null ? headerTop : 0,
-                          bottom: portraitHeader == null ? Grid.xxs : 0,
-                        ),
-                        child: Row(
-                          children: [
-                            if (showClose && !closeInRail)
-                              defaultTargetPlatform == TargetPlatform.iOS
-                                  ? Padding(
-                                      padding: const EdgeInsets.only(
-                                        right: Grid.twelve,
-                                      ),
-                                      child: IosGlassNavigationButton(
-                                        icon: IosGlassNavigationIcon.close,
-                                        semanticLabel: 'Close activity',
-                                        width: 44,
-                                        height: 44,
-                                        controlSize: 44,
-                                        foregroundColor:
-                                            navigationPrimaryForeground(
-                                              context,
-                                            ),
-                                        onPressed: () =>
-                                            Navigator.of(context).pop(),
-                                      ),
-                                    )
-                                  : IconButton(
-                                      tooltip: 'Close activity',
-                                      style: androidNavigationButtonStyle(
-                                        context,
-                                      ),
-                                      icon: const Icon(BuzzIcons.x),
-                                      onPressed: () =>
-                                          Navigator.of(context).pop(),
-                                    ),
-                            if (showClose &&
-                                !closeInRail &&
-                                defaultTargetPlatform == TargetPlatform.android)
-                              const SizedBox(width: Grid.twelve),
-                            Expanded(
-                              child: Text('Activity', style: headerTitleStyle),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-              filters,
-              Expanded(
-                child: TopEdgeFade(
-                  key: const ValueKey('activity-content-viewport'),
-                  child: scrollView(),
-                ),
-              ),
-            ],
-          ),
-        ),
-      ),
+    return _StandaloneActivityScaffold(
+      showClose: showClose,
+      filters: filters,
+      body: scrollView(),
     );
   }
 }
