@@ -80,7 +80,16 @@ extension ReadStateRetry on ReadStateManager {
     }
     // A standing clear or publish error is not a failed download. Leave a
     // successful but undecodable snapshot to explicit Retry or reconnect.
-    if (automatic && _lastSnapshotSucceeded && _unreadable) return;
+    if (automatic &&
+        _unreadable &&
+        (_lastSnapshotSucceeded || _snapshotError == null)) {
+      // A missing acknowledgement still needs exact journal replay. Let
+      // publication check ownership and capacity against a fresh snapshot.
+      if (syncError is RelayAckTimeoutError && _pending.isNotEmpty) {
+        await flush();
+      }
+      return;
+    }
     if (!_lastSnapshotSucceeded || _unreadable) {
       _snapshotRetryTimer?.cancel();
       _snapshotRetryTimer = null;
