@@ -5,11 +5,16 @@ import 'dart:isolate';
 import 'dart:math';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/widgets.dart' show AppLifecycleState;
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 
 import '../../shared/activity/thread_participation.dart';
+import '../../shared/background_refresh/background_refresh.dart'
+    show RefreshStop;
 import '../../shared/crypto/event_signing.dart';
 import '../../shared/relay/relay.dart';
+import '../../shared/relay/relay_query_response.dart'
+    show RelayResponseTooLarge;
 import '../../shared/channels/channel_list_snapshot.dart';
 import '../../shared/channels/open_channel_directory_storage.dart';
 import '../../shared/channels/saved_message_store.dart';
@@ -47,6 +52,7 @@ part 'channels_provider_lifecycle.dart';
 part 'channel_list_changes.dart';
 part 'channels_provider_joins.dart';
 part 'channel_thread_follows.dart';
+part 'channel_home_thread_roots.dart';
 part 'channel_latest_activity.dart';
 part 'channel_quiet_agents.dart';
 
@@ -153,10 +159,12 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
   bool _hasLoaded = false;
   bool _hasCachedSnapshot = false;
   bool _needsSnapshotRevalidation = false;
+  int _ordinaryListReads = 0;
+  final _deferredSenders = <String, Map<String, String?>>{};
   bool _backgroundRefreshInFlight = false;
   bool _backgroundRefreshQueued = false;
   int _buildGeneration = 0;
-  void Function(List<Channel>, Set<String>)? _saveSnapshot;
+  Future<bool> Function(List<Channel>, Set<String>)? _saveSnapshot;
   String? _memberSnapshotRelayBaseUrl;
   String? _memberSnapshotPubkey;
   Map<String, List<ChannelMember>> _memberSnapshotsByChannelId = const {};
@@ -288,6 +296,12 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
       ref.read(_openedAheadProvider.notifier).dropListed(listed);
     });
     _listenQuietAgentMessages();
+    ref.listen(appLifecycleProvider, (_, next) {
+      if (next == AppLifecycleState.resumed && _deferredSenders.isNotEmpty) {
+        // The lifecycle listener starts reconnect after publishing resume.
+        scheduleMicrotask(_requestDeferredSenders);
+      }
+    });
     _saveSnapshot = pubkey == null
         ? null
         : _captureSnapshotWriter(pubkey, relayBaseUrl);
@@ -363,6 +377,7 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
       _completeWindows.clear();
       _fullUnreadWindows.clear();
       _homeRoots.clear();
+      _deferredSenders.clear();
       _unreadDeletedIdsByChannel.clear();
       _unscopedUnreadDeletedIds.clear();
       _cancelListRead();
@@ -392,16 +407,22 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
     bool fetchLastMessage = true,
     bool fetchDirectory = false,
   }) async {
-    final channels = await _fetchChannels(
-      subscribeLive: subscribeLive,
-      fetchLastMessage: fetchLastMessage,
-      fetchDirectory: fetchDirectory,
-    );
-    _hasLoaded = true;
-    return channels;
+    _ordinaryListReads++;
+    try {
+      final channels = await _fetchChannels(
+        subscribeLive: subscribeLive,
+        fetchLastMessage: fetchLastMessage,
+        fetchDirectory: fetchDirectory,
+      );
+      _hasLoaded = true;
+      return channels;
+    } finally {
+      _ordinaryListReads--;
+    }
   }
 
   Future<List<Channel>> _fetchChannels({
+    _ChannelRefreshFence? background,
     bool subscribeLive = false,
     bool fetchLastMessage = true,
     bool fetchDirectory = false,
@@ -416,12 +437,14 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
     // Acquire request ownership before the first relay await. Every channel-list
     // path uses this fence so completion order cannot let an older ordinary,
     // directory, or reconnect refresh replace a newer membership list.
-    final fence = await _refreshCoordinator.beginRefresh(
-      fetchesDirectory: fetchDirectory,
-    );
+    final fence =
+        background ??
+        await _refreshCoordinator.beginRefresh(
+          fetchesDirectory: fetchDirectory,
+        );
 
     // Notices from here on arrive live, so this read covers everything before.
-    unawaited(_subscribeChannelListNotices(myPk));
+    if (background == null) unawaited(_subscribeChannelListNotices(myPk));
     // Live changes from here on may not be in this read.
     final listChanges = _channelListChanges;
 
@@ -438,12 +461,11 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
     final memberChannelIdList = memberChannelIds.toList();
     final memberMetasRequest = memberChannelIds.isEmpty
         ? Future.value(const <NostrEvent>[])
-        : session.fetchHistory(
-            NostrFilters.channelMetadata(memberChannelIdList),
-          );
-    final hiddenDmIdsRequest = _fetchHiddenDmIds(session, myPk);
+        : _memberMetadata(session, fence, memberChannelIdList);
+    final hiddenDmIdsRequest = _fetchHiddenDmIds(session, fence, myPk);
     final huddleStartsRequest = _fetchHuddleStarts(
       session,
+      fence,
       memberChannelIdList,
     );
     // The rosters are parsed in slices while these reads are in flight.
@@ -548,6 +570,7 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
       session,
       latestRequested,
       failedChannelIds: latestFailedIds,
+      fence: fence,
     );
     final (displayNames, latestEvents) = await _fenced(fence, () async {
       await Future.wait(eagerError: true, [
@@ -558,6 +581,11 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
     }());
     // Name resolution may return without a fenced read; check before writing.
     fence.ensureCurrent();
+    // Publishing a new row without its latest window would make the next
+    // targeted read skip it. Leave the previous list intact for a retry.
+    if (background != null && latestEvents == null) {
+      throw const _LatestWindowUnavailable();
+    }
     _memberSnapshotsByChannelId = Map.unmodifiable(rosters.members);
     _hasAuthoritativeMemberships = true;
     // Without the hidden-DM response, keep the DMs hidden before. The read is
@@ -676,7 +704,12 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
     // part of the provider's readiness path. Every refresh queues a generation;
     // a later refresh or scope switch retires older queued/in-flight work.
     if (subscribeLive) {
-      unawaited(_subscribeLive(channels, fence));
+      _ordinaryListReads++;
+      unawaited(
+        _subscribeLive(channels, fence).whenComplete(() {
+          _ordinaryListReads--;
+        }),
+      );
     }
     // Guard the provider-state write in `retryDirectory` and `build`: the
     // caller assigns whatever this returns, so the last check belongs here.
@@ -697,7 +730,9 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
     _needsSnapshotRevalidation =
         latestEvents == null ||
         (!fetchLastMessage && _needsSnapshotRevalidation);
-    if (latestEvents == null) _listReadRetry.schedule(_readListIfChanged);
+    if (latestEvents == null && !fence.forBackgroundRun) {
+      _listReadRetry.schedule(_readListIfChanged);
+    }
     if (hiddenDmIds != null) {
       _channelListChangesRead = max(_channelListChangesRead, listChanges);
     } else {
@@ -709,8 +744,9 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
           channel.visibility == 'private' &&
           _verifiedHuddleIds.contains(channel.id),
     );
-    saveSnapshot?.call(channels, _hiddenDmIds);
-    // Publish the list before optional immutable receipt reconciliation.
+    // Grants persist once catch-up has updated the displayed timestamps.
+    if (background != null) return channels;
+    unawaited(saveSnapshot?.call(channels, _hiddenDmIds));
     final generation = _buildGeneration;
     unawaited(
       Future(
@@ -731,26 +767,47 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
   /// The relay rejects a request whose filters name more than
   /// [kMaxExplicitChannelValues] channels in aggregate, so larger batches are
   /// split into requests within that cap. An [optional] batch has no
-  /// fallback: any failed request makes it unavailable.
+  /// fallback: any failed request makes it unavailable. [fence] is
+  /// checked before each wave, the fallback's included, so a retired read
+  /// sends nothing further.
   Future<List<NostrEvent>?> _fetchChannelHistoryBatch(
     RelaySessionNotifier session,
     List<NostrFilter> filters, {
     required String operation,
     Set<String>? failedChannelIds,
     bool optional = false,
+    required _ChannelRefreshFence fence,
+    int maxChannels = kMaxExplicitChannelValues,
   }) async {
     final requests = <List<NostrFilter>>[];
     var channelValues = 0;
     for (final filter in filters) {
       final values = filter.tags['#h']?.length ?? 0;
-      if (requests.isEmpty ||
-          channelValues + values > kMaxExplicitChannelValues) {
+      if (requests.isEmpty || channelValues + values > maxChannels) {
         requests.add([]);
         channelValues = 0;
       }
       requests.last.add(filter);
       channelValues += values;
     }
+    return _fetchHistoryRequests(
+      session,
+      requests,
+      operation: operation,
+      fence: fence,
+      optional: optional,
+      failedChannelIds: failedChannelIds,
+    );
+  }
+
+  Future<List<NostrEvent>?> _fetchHistoryRequests(
+    RelaySessionNotifier session,
+    List<List<NostrFilter>> requests, {
+    required String operation,
+    required _ChannelRefreshFence fence,
+    bool optional = false,
+    Set<String>? failedChannelIds,
+  }) async {
     final events = <NostrEvent>[];
     final fallback = <NostrFilter>[];
     var deadline = false;
@@ -759,6 +816,7 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
       start < requests.length;
       start += _historyRequestConcurrency
     ) {
+      fence.ensureCurrent();
       final wave = requests.sublist(
         start,
         min(start + _historyRequestConcurrency, requests.length),
@@ -766,9 +824,10 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
       final results = await Future.wait(
         wave.map((request) async {
           try {
-            return await session.queryRelay(request);
+            return await fence.query(session, request);
           } catch (error) {
             // Per-filter fallback would re-run the timed-out work another way.
+            if (fence.forBackgroundRun) return null;
             if (isRelayDeadlineError(error)) {
               deadline = true;
             } else {
@@ -786,6 +845,7 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
         debugPrint('[ChannelsNotifier] batched $operation hit the deadline');
         return null;
       }
+      if (fence.forBackgroundRun && results.contains(null)) return null;
       for (final (index, result) in results.indexed) {
         result == null ? fallback.addAll(wave[index]) : events.addAll(result);
       }
@@ -799,47 +859,9 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
       session,
       fallback,
       failedChannelIds,
+      fence.ensureCurrent,
     );
     return fallbackEvents == null ? null : [...events, ...fallbackEvents];
-  }
-
-  Future<List<NostrEvent>?> _fetchChannelHistoryFallback(
-    RelaySessionNotifier session,
-    List<NostrFilter> filters,
-    Set<String>? failedChannelIds,
-  ) async {
-    final events = <NostrEvent>[];
-    var deadline = false;
-    for (
-      var start = 0;
-      start < filters.length;
-      start += _historyRequestConcurrency
-    ) {
-      // Stop sending once a filter hit the deadline; partial events are not
-      // a result.
-      if (deadline) return null;
-      final end = min(start + _historyRequestConcurrency, filters.length);
-      final results = await Future.wait(
-        filters.sublist(start, end).map((filter) async {
-          try {
-            return await session.fetchHistory(filter);
-          } catch (error) {
-            // A timed-out filter makes the batch unavailable, not empty.
-            if (isRelayDeadlineError(error)) {
-              deadline = true;
-            } else {
-              failedChannelIds?.addAll(filter.tags['#h'] ?? const []);
-            }
-            return const <NostrEvent>[];
-          }
-        }),
-      );
-      for (final result in results) {
-        events.addAll(result);
-      }
-    }
-    if (deadline) return null;
-    return events;
   }
 
   /// Build a [Channel] from a kind:39000 metadata event.
@@ -974,6 +996,7 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
   void clearObservedUnreadForChannel(String channelId) {
     _latestObservedByChannel.remove(channelId);
     _fullUnreadWindows.remove(channelId);
+    _deferredSenders.remove(channelId);
     if (_observedUnreadEventsByChannel.remove(channelId) != null) {
       _observedUnreadRevisions.touch(channelId);
     }
@@ -1142,7 +1165,7 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
       final channels = await _loadDirectoryOnly(() => state.value);
       if (channels == null) return;
       state = AsyncData(channels);
-      saveSnapshot?.call(channels, _hiddenDmIds);
+      unawaited(saveSnapshot?.call(channels, _hiddenDmIds));
       return;
     }
     try {

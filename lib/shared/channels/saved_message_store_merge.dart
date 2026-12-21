@@ -8,6 +8,10 @@ part of 'saved_message_store.dart';
 /// caller has also left out messages that deletions removed.
 typedef SavedCatchUpWindow = ({int coveredFrom, List<NostrEvent> events});
 
+typedef _PageAdditions = ({List<NostrEvent> rows, List<NostrEvent> skipped});
+
+enum PageMerge { saved, ineligible, retry }
+
 /// Extends saved channel pages from what a reconnect catch-up already read.
 extension SavedMessageCatchUp on SavedMessageStore {
   /// Merges each channel's [windows] entry into its saved page, and returns
@@ -27,16 +31,23 @@ extension SavedMessageCatchUp on SavedMessageStore {
   /// or identity retired after this call is left alone, as in [save].
   Future<Set<String>> mergeCatchUp(
     SavedMessageScope scope,
-    Map<String, SavedCatchUpWindow> windows,
-  ) async {
-    if (windows.isEmpty) return const {};
+    Map<String, SavedCatchUpWindow> windows, {
+    bool Function()? active,
+    // Report each result before starting the next queued write.
+    // The last argument bounds the confirmed prefix when no write recorded a gap.
+    void Function(String, PageMerge, int? firstSkipped)? onPage,
+  }) async {
+    if (windows.isEmpty || active?.call() == false) return const {};
     final key = _scopeKey(scope);
     // Taken before any await, so a removal queued from now on retires them.
     final tickets = {
       for (final channelId in windows.keys)
         channelId: capture(scope, (channelId: channelId, rootId: '')),
     };
-    final newest = await _enqueueWithoutPurge((directory) async {
+    final newest = await _enqueueWithoutPurge(<String, _PageSpan>{}, (
+      directory,
+    ) async {
+      if (active?.call() == false) return null;
       final channelIds = [
         for (final channelId in windows.keys)
           if (isCurrent(tickets[channelId]!)) channelId,
@@ -48,36 +59,92 @@ extension SavedMessageCatchUp on SavedMessageStore {
       if (result.reset) _reportReset();
       return result.newest;
     });
-    if (newest == null) return const {};
-
+    if (active?.call() == false) return const {};
     final incorporated = <String>{};
-    for (final MapEntry(key: channelId, value: window) in windows.entries) {
-      final span = newest[channelId];
-      if (span == null || window.coveredFrom > span.newest + 1) continue;
-      final ticket = tickets[channelId]!;
-      final (:rows, :skipped) = _rowsToAdd(ticket, window.events, span);
-      // A skipped message is not on the page, so the window is not either.
-      if (rows.isEmpty) {
-        if (skipped.isEmpty && isCurrent(ticket)) incorporated.add(channelId);
-        continue;
+    void finish(String id, PageMerge result, [int? firstSkipped]) {
+      // A live edit can retire the ticket at any point, even during a
+      // reply-only check. Retry that interval with the last confirmed page
+      // coverage intact. Ordinary reads already advanced their cursor.
+      if (active != null && !isCurrent(tickets[id]!)) {
+        onPage?.call(id, PageMerge.retry, null);
+        return;
       }
-      final written = await _enqueueWithoutPurge((directory) async {
-        if (!isCurrent(ticket)) return null;
+      if (result == PageMerge.saved) incorporated.add(id);
+      onPage?.call(id, result, firstSkipped);
+    }
+
+    Future<void> write(String channelId, _PageAdditions additions) async {
+      final ticket = tickets[channelId]!;
+      // Edits and deletions retire the channel ticket synchronously. Check
+      // again on the queue before using rows classified before another write.
+      if (!isCurrent(ticket)) {
+        finish(channelId, PageMerge.ineligible);
+        return;
+      }
+      final window = windows[channelId]!;
+      final written = await _enqueueWithoutPurge(false, (directory) async {
+        if (active?.call() == false || !isCurrent(ticket)) return null;
         final result = await _runCatchUpOnWorker(
           _CatchUpRequest(
             path: _path(directory, key),
             channelIds: [channelId],
             coveredFrom: window.coveredFrom,
-            rows: rows,
-            skipped: skipped,
+            rows: additions.rows,
+            skipped: [for (final event in additions.skipped) event.id],
             payloadBudget: payloadBudget,
             databasePageLimit: databasePageLimit,
           ),
         );
         if (result.reset) _reportReset();
-        return result.written;
+        return result.retryable ? null : result.written;
       });
-      if (written == true) incorporated.add(channelId);
+      finish(channelId, switch (written) {
+        // Ordinary catch-up keeps credit for a completed write. A deletion
+        // queued during the write applies afterwards, even for unrelated IDs.
+        true => PageMerge.saved,
+        null when isCurrent(ticket) => PageMerge.retry,
+        _ => PageMerge.ineligible,
+      });
+    }
+
+    // Only a background grant needs all no-write results before a slow save.
+    // In the foreground, yield at each write before scanning the next page.
+    final eligible = <String, _PageAdditions>{};
+    for (final MapEntry(key: channelId, value: window) in windows.entries) {
+      final ticket = tickets[channelId]!;
+      final span = newest?[channelId];
+      if (span == null || window.coveredFrom > span.newest + 1) {
+        finish(
+          channelId,
+          newest == null && isCurrent(ticket)
+              ? PageMerge.retry
+              : PageMerge.ineligible,
+        );
+        continue;
+      }
+      final (:rows, :skipped) = _rowsToAdd(ticket, window.events, span);
+      // A skipped message is not on the page, so the window is not either.
+      if (rows.isEmpty) {
+        final current = isCurrent(ticket);
+        finish(
+          channelId,
+          skipped.isEmpty && current ? PageMerge.saved : PageMerge.ineligible,
+          skipped.isNotEmpty && current
+              ? skipped.map((event) => event.createdAt).reduce(min)
+              : null,
+        );
+        continue;
+      }
+      final additions = (rows: rows, skipped: skipped);
+      if (active == null) {
+        await write(channelId, additions);
+      } else {
+        eligible[channelId] = additions;
+      }
+    }
+    for (final MapEntry(key: channelId, value: additions) in eligible.entries) {
+      if (active?.call() == false) break;
+      await write(channelId, additions);
     }
     return incorporated;
   }
@@ -87,7 +154,7 @@ extension SavedMessageCatchUp on SavedMessageStore {
   /// on, other than the targets of edits and deletions this store has seen,
   /// which come back as [skipped]. One older than the page's newest message
   /// reached the relay late, as a retried send or a skewed clock does.
-  ({List<NostrEvent> rows, List<String> skipped}) _rowsToAdd(
+  _PageAdditions _rowsToAdd(
     SavedMessageTicket ticket,
     List<NostrEvent> events,
     _PageSpan span,
@@ -111,7 +178,7 @@ extension SavedMessageCatchUp on SavedMessageStore {
       ],
       skipped: [
         for (final event in candidates)
-          if (removed(event)) event.id,
+          if (removed(event)) event,
       ],
     );
   }
@@ -119,13 +186,14 @@ extension SavedMessageCatchUp on SavedMessageStore {
   /// Runs [operation] on the serial queue unless a purge is pending, which
   /// must finish, by a later save, before anything is read or written.
   Future<T?> _enqueueWithoutPurge<T>(
+    T blocked,
     Future<T?> Function(String directory) operation,
   ) => _enqueue<T?>((directory) async {
     final marker = (await _purgeMarker(directory))!;
     final needsReset = await _withPurgeMarker(
       () async => _needsReset ??= await _purgePending(marker),
     );
-    return needsReset ? null : await operation(directory);
+    return needsReset ? blocked : await operation(directory);
   });
 }
 
@@ -161,6 +229,7 @@ final class _CatchUpResult {
   const _CatchUpResult({
     this.newest = const {},
     this.written = false,
+    this.retryable = false,
     this.reset = false,
   });
 
@@ -169,6 +238,7 @@ final class _CatchUpResult {
 
   /// Whether the page holds the merged rows.
   final bool written;
+  final bool retryable;
   final bool reset;
 }
 
@@ -284,7 +354,7 @@ _CatchUpResult _runCatchUp(_CatchUpRequest request) {
     } on SqliteException catch (error) {
       // Still full after evicting the pages it may: keep the page as it was.
       if (error.resultCode != SqlError.SQLITE_FULL) rethrow;
-      return const _CatchUpResult();
+      return const _CatchUpResult(retryable: true);
     }
     return const _CatchUpResult(written: true);
   } on SqliteException catch (error) {

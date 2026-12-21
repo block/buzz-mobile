@@ -64,12 +64,15 @@ class FakeRelay {
       <({bool Function(Map<String, dynamic>) match, String message})>[];
   final _stalls = <({bool Function(Map<String, dynamic>) match, int after})>[];
   final _queryFailures =
-      <({bool Function(Map<String, dynamic>) match, String body})>[];
+      <
+        ({bool Function(Map<String, dynamic>) match, String body, int status})
+      >[];
   Completer<void>? _okHold;
   Completer<void>? _echoHold;
   Completer<void>? _reqHold;
   Completer<void>? _authHold;
   Completer<void>? _queryHold;
+  bool Function(Map<String, dynamic> filter)? _queryHoldMatch;
   final DateTime Function()? _now;
   final Duration Function()? _elapsed;
 
@@ -143,12 +146,13 @@ class FakeRelay {
     }
   }
 
-  /// Fails the next HTTP query with a filter [match] accepts, answering 503
+  /// Fails the next HTTP query with a filter [match] accepts, answering [status]
   /// with [body].
   void failQuery(
     bool Function(Map<String, dynamic> filter) match, {
     String body = 'unavailable',
-  }) => _queryFailures.add((match: match, body: body));
+    int status = 503,
+  }) => _queryFailures.add((match: match, body: body, status: status));
 
   void seed(Iterable<NostrEvent> events) => stored.addAll(events);
 
@@ -199,8 +203,14 @@ class FakeRelay {
   /// once admitted. Events committed meanwhile reach them only through replay.
   Completer<void> holdReq() => _reqHold = Completer<void>();
 
-  /// Holds HTTP queries until the completer completes, as a slow relay would.
-  Completer<void> holdQuery() => _queryHold = Completer<void>();
+  /// Holds HTTP queries until the completer completes, as a slow relay would:
+  /// those with a filter [match] accepts, or all of them.
+  Completer<void> holdQuery({
+    bool Function(Map<String, dynamic> filter)? match,
+  }) {
+    _queryHoldMatch = match;
+    return _queryHold = Completer<void>();
+  }
 
   /// Keeps the next connection unauthenticated until the completer completes.
   /// Like the relay, it answers a REQ sent before AUTH with CLOSED.
@@ -426,13 +436,15 @@ class FakeRelay {
         .cast<Map<String, dynamic>>();
     queries.add(filters);
     final hold = _queryHold;
-    if (hold != null) {
+    final holdMatch = _queryHoldMatch;
+    if (hold != null && (holdMatch == null || filters.any(holdMatch))) {
       await hold.future;
       if (identical(_queryHold, hold)) _queryHold = null;
     }
     final failure = _queryFailures.indexWhere((f) => filters.any(f.match));
     if (failure >= 0) {
-      return http.Response(_queryFailures.removeAt(failure).body, 503);
+      final answer = _queryFailures.removeAt(failure);
+      return http.Response(answer.body, answer.status);
     }
     if (filters.length == 1 && filters.single['read_state_snapshot'] == 1) {
       // Recorded, not `expect`ed: this runs inside a `pump`, where the test

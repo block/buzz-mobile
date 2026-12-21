@@ -52,6 +52,7 @@ import 'features/profile/profile_edit_page.dart';
 import 'features/profile/profile_text_editor.dart';
 import 'features/settings/settings_page.dart';
 import 'shared/auth/auth.dart';
+import 'shared/background_refresh/background_refresh_provider.dart';
 import 'shared/deeplink/pending_deep_link_provider.dart';
 import 'shared/emoji/emoji_burst.dart';
 import 'shared/push/verified_names_push_export.dart';
@@ -469,6 +470,9 @@ class App extends HookConsumerWidget {
     // Unconditional: iOS may launch the app in the background only to send a
     // notification reply, and no later frame may come to rebuild this.
     ref.listen(notificationReplySenderProvider, (_, _) {});
+    // Likewise unconditional: iOS may launch the app in the background only
+    // to refresh it.
+    ref.listen(backgroundRefreshProvider, (_, _) {});
 
     void applyBadge(int? count) {
       if (count != null) AppBadgePlus.updateBadge(count);

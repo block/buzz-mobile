@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:collection' show ListBase;
 import 'dart:convert';
 import 'dart:math';
 import 'dart:io';
@@ -13,6 +14,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:shared_preferences_platform_interface/shared_preferences_platform_interface.dart';
 import 'package:buzz/shared/theme/theme.dart';
 import 'package:buzz/features/activity/activity_page.dart';
+import 'package:buzz/shared/background_refresh/background_refresh.dart';
 import 'package:buzz/features/channels/channel.dart';
 import 'package:buzz/features/channels/channel_actions_sheet.dart';
 import 'package:buzz/features/channels/channel_link_navigation.dart';
@@ -23,6 +25,7 @@ import 'package:buzz/features/channels/channel_detail_page.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:hooks_riverpod/misc.dart';
+import 'package:buzz/shared/channels/channel_list_snapshot.dart';
 import 'package:buzz/shared/channels/open_channel_directory_storage.dart';
 import 'package:buzz/shared/channels/saved_message_store.dart';
 import 'package:buzz/shared/crypto/event_signing.dart';
@@ -67,6 +70,7 @@ part 'channels_provider_saved_directory_cases.dart';
 part 'channels_provider_thread_interest_cases.dart';
 part 'channels_provider_unread_revision_cases.dart';
 part 'channels_provider_saved_page_cases.dart';
+part 'channels_provider_page_overlap_cases.dart';
 
 FutureProvider<ChannelDetails> _detailsFor(ProviderContainer container) =>
     channelDetailsProvider((
@@ -5772,6 +5776,8 @@ class _FakeRelaySession extends RelaySessionNotifier {
   // Holds the next latest-message batch, which a list refresh awaits after it
   // has merged the directory.
   Completer<void>? latestBatchGate;
+  // Holds the next batch of profile reads.
+  Completer<void>? profileBatchGate;
   final List<List<NostrFilter>> queryBatches = [];
   Object? messageBatchError;
   // Fails batches made only of the catch-up's activity gap reads.
@@ -5999,6 +6005,11 @@ class _FakeRelaySession extends RelaySessionNotifier {
     Duration timeout = const Duration(seconds: 8),
   }) async {
     historyFilters.add(filter);
+    if (filter.kinds.contains(0)) {
+      final gate = profileBatchGate;
+      profileBatchGate = null;
+      await gate?.future;
+    }
     if ((filter.tags['#h']?.length ?? 0) > kMaxExplicitChannelValues) {
       throw Exception('restricted: too many explicit channels');
     }
@@ -6428,6 +6439,7 @@ class _ActivityReadState extends ReadStateNotifier {
 
 class _FakeAppLifecycleNotifier extends AppLifecycleNotifier {
   void pause() => state = AppLifecycleState.paused;
+  void resume() => state = AppLifecycleState.resumed;
   @override
   AppLifecycleState build() => AppLifecycleState.resumed;
 }

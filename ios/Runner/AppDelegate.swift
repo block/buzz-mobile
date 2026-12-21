@@ -20,6 +20,7 @@ import os.log
   private let apnsRegistrationBuffer = APNsRegistrationBuffer()
   private let pushNavigationBuffer = BuzzPushNavigationBuffer()
   private var apnsDeviceToken: Data?
+  private let backgroundRefresh = BuzzBackgroundRefresh()
   private lazy var endpointGrantStore = BuzzPushEndpointGrantKeychainStore(
     accessGroup: Bundle.main.object(forInfoDictionaryKey: "BuzzKeychainAccessGroup") as? String
   )
@@ -84,6 +85,9 @@ import os.log
     UNUserNotificationCenter.current().delegate = self
     BuzzNotificationReplyBridge.registerCategory()
     QuickSendBridge.shared.startEngine = { [weak self] in self?.ensureEngine() }
+    // iOS requires every background task handler to be registered before
+    // launch finishes.
+    backgroundRefresh.register()
     // Starting Flutter before a window scene connects can stall frame delivery
     // on an unfolded iPhone Duo. Let makeFlutterViewController start the engine
     // during scene connection. Quick sends and notification actions can still
@@ -103,7 +107,7 @@ import os.log
   }
 
   /// Stops the engine when its scene disconnects. Dart work still running
-  /// ends with it. A pending age check and quick send calls fail now, held
+  /// ends with it. Pending age checks, quick sends and refreshes fail now. Held
   /// notification replies end at their deadline, and updates for Dart wait
   /// for the next engine.
   func discardEngine() {
@@ -111,6 +115,7 @@ import os.log
     cancelAgeSignalRequest()
     apnsRegistrationBuffer.detach()
     QuickSendBridge.shared.detach()
+    backgroundRefresh.detach()
     HomeScreenShortcuts.shared.detach()
     if let observer = communityKeyboardObserver {
       NotificationCenter.default.removeObserver(observer)
@@ -250,6 +255,7 @@ import os.log
     apnsRegistrationBuffer.attach { [weak self] update in
       self?.pushChannel?.invokeMethod(update.method, arguments: update.arguments)
     }
+    backgroundRefresh.attach(messenger: messenger)
     notificationReplyBridge.notifyFlutter = { [weak self] in
       self?.pushChannel?.invokeMethod("notificationReplyAvailable", arguments: nil)
     }

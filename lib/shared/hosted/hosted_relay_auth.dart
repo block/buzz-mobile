@@ -165,7 +165,12 @@ class HostedRelayAuth extends ChangeNotifier {
   final _cached =
       <
         ({String relay, String pubkey}),
-        ({String token, CachedReceipt receipt, BuilderlabAccount account})
+        ({
+          String token,
+          CachedReceipt receipt,
+          BuilderlabAccount account,
+          bool backupPending,
+        })
       >{};
   // Per account client, so a stalled issuer never delays an unrelated one.
   // A foreground refusal belongs to its login, relay and key even when
@@ -178,6 +183,7 @@ class HostedRelayAuth extends ChangeNotifier {
           String relay,
           String pubkey,
           bool background,
+          List<bool Function()> callers,
           int login,
         })
       >{};
@@ -292,7 +298,10 @@ class HostedRelayAuth extends ChangeNotifier {
     bool Function()? isCurrentSocket,
     bool background = false,
     bool fresh = false,
+    bool refreshOnly = false,
+    bool Function()? canSend,
   }) async {
+    if (canSend?.call() == false) throw StateError('Relay request expired');
     final client = _accountFor(config);
     if (client == null) return const {};
     var login = client.relayLogin;
@@ -313,7 +322,14 @@ class HostedRelayAuth extends ChangeNotifier {
     }
     for (var retried = false; ; retried = true) {
       try {
-        return await _headers(config, client, background, login);
+        return await _headers(
+          config,
+          client,
+          background,
+          canSend ?? () => true,
+          refreshOnly,
+          login,
+        );
       } on AccountFailure catch (failure) {
         // Cleanup still reaches a relay that does not enforce assertions; an
         // enforcing relay refuses, and the caller's durable retry tries again.
@@ -389,12 +405,39 @@ class HostedRelayAuth extends ChangeNotifier {
     RelayConfig config,
     BuilderlabAccountClient client,
     bool background,
+    bool Function() active,
+    bool refreshOnly,
     int login,
   ) async {
     final relay = _relayScope(config);
     final pubkey = pubkeyFromNsec(config.nsec);
     if (pubkey == null) throw AccountFailure.denied;
+    // A key backup belongs to the account. Start it on first ordinary use,
+    // outside the assertion's cancellation scope, even for a fresh token.
+    Map<String, String> useToken(String token) {
+      final key = (relay: relay, pubkey: pubkey);
+      final cached = _cached[key];
+      if (!background &&
+          !refreshOnly &&
+          cached != null &&
+          cached.backupPending &&
+          cached.token == token &&
+          identical(cached.account, client.account) &&
+          active() &&
+          !_disposed) {
+        _cached[key] = (
+          token: token,
+          receipt: cached.receipt,
+          account: cached.account,
+          backupPending: false,
+        );
+        unawaited(organizationBackup?.afterAssertion(config.nsec!, pubkey));
+      }
+      return {'Nostr-Federated-Identity': 'Bearer $token'};
+    }
+
     while (!_disposed) {
+      if (!active()) throw StateError('Relay request expired');
       // Never retry a previous login's key or take a new login's cached token.
       if (login != client.relayLogin) {
         throw AccountFailure.denied;
@@ -405,10 +448,18 @@ class HostedRelayAuth extends ChangeNotifier {
       if (cached != null &&
           identical(cached.account, client.account) &&
           cached.receipt.usable(_elapsed(), _now())) {
-        return {'Nostr-Federated-Identity': 'Bearer ${cached.token}'};
+        return useToken(cached.token);
       }
       final pending = _pending[client];
       if (pending != null) {
+        // Only callers that can consume this assertion keep issuance alive.
+        if (!background &&
+            !pending.background &&
+            pending.login == login &&
+            pending.relay == relay &&
+            pending.pubkey == pubkey) {
+          pending.callers.add(active);
+        }
         // Different communities share account restoration, never assertions.
         // A background failure is never recorded, so it is never inherited.
         try {
@@ -423,9 +474,18 @@ class HostedRelayAuth extends ChangeNotifier {
         }
         continue;
       }
-      final operation = _issue(config, client, relay, pubkey, background);
+      final callers = [active];
+      final operation = _issue(
+        config,
+        client,
+        relay,
+        pubkey,
+        background,
+        () => !_disposed && callers.any((caller) => caller()),
+      );
       _pending[client] = (
         operation: operation,
+        callers: callers,
         login: login,
         relay: relay,
         pubkey: pubkey,
@@ -433,7 +493,7 @@ class HostedRelayAuth extends ChangeNotifier {
       );
       try {
         final token = await operation;
-        return {'Nostr-Federated-Identity': 'Bearer $token'};
+        if (token != null) return useToken(token);
       } finally {
         if (identical(_pending[client]?.operation, operation)) {
           _pending.remove(client);
@@ -443,38 +503,53 @@ class HostedRelayAuth extends ChangeNotifier {
     throw AccountFailure.unavailable;
   }
 
-  Future<String> _issue(
+  Future<String?> _issue(
     RelayConfig config,
     BuilderlabAccountClient account,
     String relay,
     String pubkey,
     bool background,
-  ) => BuilderlabAccountClient.observingRefusals(
-    (clockHint) =>
-        _acquire(config, account, relay, pubkey, background, clockHint),
+    bool Function() active,
+  ) => BuilderlabAccountClient.whileActive(
+    active,
+    () => BuilderlabAccountClient.observingRefusals(
+      (clockHint) => _acquire(
+        config,
+        account,
+        relay,
+        pubkey,
+        background,
+        active,
+        clockHint,
+      ),
+    ),
   );
 
   // Only a refusal to this acquisition's own requests supplies [clockHint].
-  Future<String> _acquire(
+  Future<String?> _acquire(
     RelayConfig config,
     BuilderlabAccountClient account,
     String relay,
     String pubkey,
     bool background,
+    bool Function() active,
     int? Function() clockHint,
   ) async {
     final issuingLogin = account.relayLogin;
     try {
       if (account.account == null && await account.restore() == null) {
+        if (!active()) return null;
         // A push stop pending at sign-out still gets a few attempts.
         if (!background) throw AccountFailure.signedOut;
         final value = await account.pushStopAssertion(relay, config.nsec!);
         if (_disposed) throw AccountFailure.unavailable;
         return _token(value, pubkey).token;
       }
+      if (!active()) return null;
       if (issuingLogin != account.relayLogin) throw AccountFailure.denied;
       final session = account.account!;
       final current = await account.currentIdentity(signer: pubkey);
+      if (!active()) return null;
       if (issuingLogin != account.relayLogin) {
         throw AccountFailure.denied;
       }
@@ -512,6 +587,7 @@ class HostedRelayAuth extends ChangeNotifier {
       late Duration receipt;
       late Duration deadline;
       for (var attempt = 0; token == null; attempt++) {
+        if (!active()) return null;
         if (attempt == _acquireAttempts) throw AccountFailure.unavailable;
         if (issuingLogin != account.relayLogin) {
           throw AccountFailure.denied;
@@ -524,6 +600,7 @@ class HostedRelayAuth extends ChangeNotifier {
           config.nsec!,
           expectedSubject: session.subject,
         );
+        if (!active()) return null;
         final issued = _token(value, pubkey);
         final iat = issuedAt(issued.token);
         if (iat == null) throw AccountFailure.invalidResponse;
@@ -554,6 +631,7 @@ class HostedRelayAuth extends ChangeNotifier {
         token: token,
         receipt: CachedReceipt(receipt, wall, refreshAt - receipt),
         account: account.account!,
+        backupPending: identical(account, organization),
       );
       if (_clockHint != null && _matchesFailure(config, pubkey)) {
         _clockHint = null;
@@ -563,11 +641,9 @@ class HostedRelayAuth extends ChangeNotifier {
       if (!_needsConnection && failure != AccountFailure.denied) {
         connected(config);
       }
-      if (identical(account, organization)) {
-        unawaited(organizationBackup?.afterAssertion(config.nsec!, pubkey));
-      }
       return token;
     } on AccountFailure catch (error) {
+      if (!active()) return null;
       // A browser switch leaves no account until the callback arrives.
       // Only a session expiry belongs in organization recovery during that gap.
       final expired =
@@ -726,11 +802,13 @@ class HostedRelayHttpClient extends http.BaseClient {
     this.config, {
     http.Client? inner,
     this.canSend,
+    this.refreshOnly = false,
   }) : _inner = inner ?? newAppHttpClient();
   final HostedRelayAuth auth;
   final RelayConfig config;
   final http.Client _inner;
   final bool Function()? canSend;
+  final bool refreshOnly;
 
   @override
   Future<http.StreamedResponse> send(http.BaseRequest request) async {
@@ -738,11 +816,15 @@ class HostedRelayHttpClient extends http.BaseClient {
     final scoped = request.url.origin == origin.origin && auth.protects(config);
     if (scoped) {
       request.followRedirects = false;
-      request.headers.addAll(await auth.headers(config));
+      request.headers.addAll(
+        await auth.headers(config, canSend: canSend, refreshOnly: refreshOnly),
+      );
     }
     if (canSend != null && !canSend!()) throw HostedRequestExpired();
     final response = await _inner.send(request);
-    if (scoped && (response.statusCode == 401 || response.statusCode == 403)) {
+    if (scoped &&
+        (canSend?.call() ?? true) &&
+        (response.statusCode == 401 || response.statusCode == 403)) {
       auth.rejected(config, request.headers['Nostr-Federated-Identity']);
     }
     return response;

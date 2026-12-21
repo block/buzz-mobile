@@ -69,7 +69,31 @@ extension _ChannelSnapshots on ChannelsNotifier {
     }
   }
 
-  void Function(List<Channel>, Set<String>)? _captureSnapshotWriter(
+  // Unread notifications may republish a shallow copy of the same list.
+  // Share its acknowledgement, including when other groups are still saving.
+  Future<bool> _saveGrantSnapshot(_ChannelRefreshFence fence) {
+    fence.ensureCurrent();
+    final save = _saveSnapshot;
+    if (save == null) return Future.value(true);
+    final channels = _listState.requireValue;
+    final last = fence.lastSave;
+    if (last != null &&
+        identical(last.hidden, _hiddenDmIds) &&
+        setEquals(last.huddles, _verifiedHuddleIds) &&
+        listEquals(last.channels, channels)) {
+      return last.result;
+    }
+    final result = save(channels, _hiddenDmIds);
+    fence.lastSave = (
+      channels: channels,
+      hidden: _hiddenDmIds,
+      huddles: Set.of(_verifiedHuddleIds),
+      result: result,
+    );
+    return result;
+  }
+
+  Future<bool> Function(List<Channel>, Set<String>)? _captureSnapshotWriter(
     String pubkey,
     String relay,
   ) {
@@ -87,20 +111,20 @@ extension _ChannelSnapshots on ChannelsNotifier {
         hiddenDmIds: hiddenDmIds,
         verifiedHuddleIds: Set.of(_verifiedHuddleIds),
       );
-      unawaited(
-        storage
-            .write(token, snapshot)
-            .then(
-              (saved) {
-                if (!saved) {
-                  debugPrint('[ChannelsNotifier] snapshot was not saved');
-                }
-              },
-              onError: (Object error, StackTrace stack) {
-                debugPrint('[ChannelsNotifier] snapshot write failed: $error');
-              },
-            ),
-      );
+      return storage
+          .writeResult(token, snapshot)
+          .then<bool>(
+            (result) {
+              if (result == SnapshotWrite.failed) {
+                debugPrint('[ChannelsNotifier] snapshot was not saved');
+              }
+              return result != SnapshotWrite.failed;
+            },
+            onError: (Object error, StackTrace stack) {
+              debugPrint('[ChannelsNotifier] snapshot write failed: $error');
+              return false;
+            },
+          );
     };
   }
 }
