@@ -4811,9 +4811,7 @@ void main() {
             body: Consumer(
               builder: (context, ref, _) => TextButton(
                 onPressed: () async {
-                  opened.add(
-                    await resolveChannelToOpen(context, ref, _channelA),
-                  );
+                  opened.add(await resolveChannelToOpen(context, _channelA));
                 },
                 child: const Text('Search hit'),
               ),
@@ -6088,6 +6086,9 @@ class _FakeRelaySession extends RelaySessionNotifier {
     List<NostrFilter> filters, {
     Duration timeout = const Duration(seconds: 8),
   }) async {
+    if (filters.length > 1 && filters.first.kinds.contains(39000)) {
+      return fetchHistory(filters.first, timeout: timeout);
+    }
     if (filters case [final filter]
         when filter.kinds.length == 1 &&
             filter.kinds.single == 39002 &&

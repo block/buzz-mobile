@@ -12,37 +12,67 @@ void main() {
       const garden = '33333333-3333-4333-8333-333333333333';
       const planning = '44444444-4444-4444-8444-444444444444';
       const missing = '55555555-5555-4555-8555-555555555555';
+      const joined = '66666666-6666-4666-8666-666666666666';
+      const hidden = '77777777-7777-4777-8777-777777777777';
       const base = 'https://relay.test/open';
       final app = await AppJourney.start(
         tester,
         channels: {source: 'general', listed: 'design'},
       );
       final message = app.teammatePosts(listed, 'Review these icons');
+      final target = app.teammatePosts(joined, 'From another device');
+      final reply = app.teammatePosts(joined, 'Thread update', replyTo: target);
       app.teammatePosts(
         source,
         '[Icons]($base/message?channel=$listed&id=${message.id}) '
         '[Garden]($base/channel/$garden) [Planning]($base/channel/$planning) '
-        '[Missing]($base/channel/$missing)',
+        '[Missing]($base/channel/$missing) [Hidden]($base/channel/$hidden) '
+        '[Thread](buzz://message?channel=$joined&id=${reply.id}&thread=${target.id}) '
+        '[Joined](buzz://message?channel=$joined&id=${target.id})',
       );
       await app.openTab('Messages');
       await app.tapText('general');
       final relay = app.relay;
       relay.seed([
         relay.sign(
-          kind: 39002,
+          kind: 30622,
           tags: [
-            ['d', planning],
             ['p', relay.pubkey],
+            ['h', hidden],
           ],
         ),
-        for (final id in [garden, planning])
+        relay.sign(
+          kind: 39000,
+          tags: [
+            ['d', hidden],
+            ['name', 'Hidden DM'],
+            ['t', 'dm'],
+            ['private'],
+          ],
+        ),
+        for (final id in [planning, joined, hidden])
+          relay.sign(
+            kind: 39002,
+            tags: [
+              ['d', id],
+              ['p', relay.pubkey],
+            ],
+          ),
+        for (final id in [garden, planning, joined])
           relay.sign(
             kind: 39000,
             tags: [
               ['d', id],
-              ['name', id == garden ? 'garden' : 'planning'],
+              [
+                'name',
+                id == garden
+                    ? 'garden'
+                    : id == joined
+                    ? 'welcome'
+                    : 'planning',
+              ],
               ['t', 'stream'],
-              [id == garden ? 'public' : 'private'],
+              [id == planning ? 'private' : 'public'],
             ],
           ),
       ]);
@@ -57,7 +87,16 @@ void main() {
       await app.settle();
       app.expectSees(['Review these icons']);
       await app.back();
-      final hold = relay.holdReq();
+      await tap('Thread');
+      await app.settle();
+      app.expectSees(['Thread update', 'Reply']);
+      await app.back();
+      await tap('Joined');
+      await app.settle();
+      app.expectSees(['From another device']);
+      expect(app.screen, contains('Message'));
+      await app.back();
+      final hold = relay.holdQuery();
       await tap('Garden');
       expect(loading, findsOneWidget);
       await tester.binding.handlePopRoute();
@@ -71,6 +110,10 @@ void main() {
       await app.settle();
       app.expectSees(['planning']);
       await app.back();
+      await tap('Hidden');
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(find.text('Conversation not found here'), findsOneWidget);
+      await app.settle(const Duration(seconds: 5));
       await tap('Missing');
       await tester.pump(const Duration(milliseconds: 300));
       expect(find.text('Conversation not found here'), findsOneWidget);

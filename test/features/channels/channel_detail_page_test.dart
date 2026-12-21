@@ -1,3 +1,4 @@
+import 'package:buzz/shared/widgets/app_route_observer.dart';
 import 'package:buzz/features/channels/text_outbox_provider.dart';
 import 'package:buzz/shared/outbox/text_outbox_store.dart';
 import 'package:buzz/shared/widgets/native_profile_sheet.dart';
@@ -7682,7 +7683,6 @@ void main() {
                           }
                           final channel = await resolveChannelToOpen(
                             context,
-                            ref,
                             _channelId,
                           );
                           expect(channel!.membershipAuthority, a);
@@ -24225,6 +24225,57 @@ void main() {
   });
 
   group('Channel links', () {
+    testWidgets('native profile links open after the full screen returns', (
+      tester,
+    ) async {
+      const bridge = MethodChannel('buzz/profile_sheet');
+      final restored = Completer<bool>();
+      final messenger = tester.binding.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(bridge, (call) async {
+        if (call.method == 'dismiss') return restored.future;
+        return true;
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(bridge, null));
+      await tester.pumpWidget(
+        _buildTestable(
+          messages: const [],
+          channels: [
+            _channel(
+              id: _ChannelMetadataRelaySession.unlistedId,
+              name: 'garden',
+            ),
+          ],
+          home: const Scaffold(body: Text('Home')),
+        ),
+      );
+      await tester.pumpAndSettle();
+      unawaited(
+        showNativeProfileSheet<void>(
+          context: tester.element(find.text('Home')),
+          builder: (_) => const Center(
+            child: MessageContent(
+              content:
+                  '[Garden](buzz://channel/${_ChannelMetadataRelaySession.unlistedId})',
+            ),
+          ),
+          fallback: () async {},
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tapAt(linkCenter(tester, 'Garden'));
+      await tester.pumpAndSettle();
+      expect(find.text('Home'), findsOneWidget);
+      restored.complete(false);
+      await tester.pumpAndSettle();
+      expect(
+        tester
+            .widget<ChannelDetailPage>(find.byType(ChannelDetailPage))
+            .channel
+            .name,
+        'garden',
+      );
+    });
+
     testWidgets('tapping a channel link opens that channel', (tester) async {
       final randomChannel = _channel(id: 'random-channel', name: 'random');
       final observer = _TestNavigatorObserver();
@@ -29690,6 +29741,12 @@ class _ChannelMetadataRelaySession extends _IdentityUpdateRelaySession {
   final gate = Completer<void>();
 
   static const unlistedId = '8c1d2e3f-0000-4000-8000-00000000000a';
+
+  @override
+  Future<List<NostrEvent>> queryRelay(
+    List<NostrFilter> filters, {
+    Duration timeout = const Duration(seconds: 8),
+  }) => fetchHistory(filters.first, timeout: timeout);
 
   @override
   Future<List<NostrEvent>> fetchHistory(

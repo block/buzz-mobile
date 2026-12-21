@@ -5,6 +5,8 @@ import 'package:buzz/shared/deeplink/deep_link.dart';
 import 'package:buzz/shared/relay/relay.dart';
 import 'package:buzz/shared/widgets/feedback_snackbar.dart';
 import 'package:buzz/shared/widgets/adaptive_conversation_pane.dart';
+import 'package:buzz/shared/widgets/native_profile_sheet.dart';
+import 'package:clock/clock.dart';
 import 'package:flutter/material.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 
@@ -41,8 +43,29 @@ Future<void> openConversationLink(
     MessageDeepLink(:final channelId) => channelId,
     _ => throw ArgumentError.value(link),
   };
-  if (reuseShownChannel(context, ref, id, link)) return;
-  final channel = await resolveChannelToOpen(context, ref, id);
+  if (NativeProfileSheet.maybeOf(context) != null) {
+    // The sheet's context and WidgetRef go away when UIKit restores the app.
+    final restored = Navigator.of(
+      context,
+      rootNavigator: true,
+    ).overlay!.context;
+    final connection = ref.read(relayConfigProvider);
+    await dismissNativeProfilesForNavigation();
+    if (!restored.mounted) return;
+    final container = ProviderScope.containerOf(restored, listen: false);
+    if (!identical(container.read(relayConfigProvider), connection)) return;
+    return _openLink(restored, id, link);
+  }
+  return _openLink(context, id, link);
+}
+
+Future<void> _openLink(
+  BuildContext context,
+  String id,
+  BuzzDeepLink link,
+) async {
+  if (reuseShownChannel(context, id, link)) return;
+  final channel = await resolveChannelToOpen(context, id);
   if (channel == null || !context.mounted) return;
 
   await openConversation(
@@ -59,12 +82,11 @@ Future<void> openConversationLink(
 
 bool reuseShownChannel(
   BuildContext context,
-  WidgetRef ref,
   String channelId,
   BuzzDeepLink link,
 ) {
   if (link is! ChannelDeepLink && link is! MessageDeepLink) return false;
-  final open = ref
+  final open = ProviderScope.containerOf(context, listen: false)
       .read(openChannelRoutesProvider)
       .latest(channelId, shownOn: Navigator.of(context));
   if (open == null) return false;
@@ -85,19 +107,20 @@ final _resolving = <(Object?, RelayConfig, String)>{};
 
 Future<Channel?> resolveChannelToOpen(
   BuildContext context,
-  WidgetRef ref,
   String channelId,
 ) async {
-  final notifier = ref.read(channelsProvider.notifier);
+  final container = ProviderScope.containerOf(context, listen: false);
+  final notifier = container.read(channelsProvider.notifier);
   final listed = notifier.channelForLink(channelId);
   if (listed != null) return listed;
 
+  final navigator = Navigator.of(context, rootNavigator: true);
+  if (!mayCoverConversation(context, navigator: navigator)) return null;
   final page = ModalRoute.of(context);
-  final connection = ref.read(relayConfigProvider);
+  final connection = container.read(relayConfigProvider);
   final key = (page, connection, channelId);
   if (!_resolving.add(key)) return null;
-  final signer = ref.read(myPubkeyProvider);
-  final navigator = Navigator.of(context, rootNavigator: true);
+  final signer = container.read(myPubkeyProvider);
   final progress = RawDialogRoute<void>(
     barrierDismissible: false,
     transitionDuration: Duration.zero,
@@ -119,7 +142,6 @@ Future<Channel?> resolveChannelToOpen(
     }
   }
 
-  final container = ProviderScope.containerOf(context, listen: false);
   final session = container.listen(
     relaySessionProvider.select((s) => s.status),
     (_, status) {
@@ -135,20 +157,19 @@ Future<Channel?> resolveChannelToOpen(
   final identity = container.listen(myPubkeyProvider, (_, _) => stop());
   bool sameScope() =>
       context.mounted &&
-      identical(ref.read(relayConfigProvider), connection) &&
-      ref.read(myPubkeyProvider) == signer;
+      identical(container.read(relayConfigProvider), connection) &&
+      container.read(myPubkeyProvider) == signer;
   bool active() =>
       progress.isCurrent && !interrupted.isCompleted && sameScope();
 
+  final deadline = clock.now().add(_lookupLimit);
   Object? failure;
   Future<Channel?> lookup() async {
-    if (ref.read(channelsProvider).asData == null) {
+    if (container.read(channelsProvider).asData == null) {
       try {
-        await ref.read(channelsProvider.future);
-      } catch (error) {
-        // Metadata can still open a public channel. If neither read finds
-        // it, the failed list means we cannot conclude it is missing.
-        failure = error;
+        await container.read(channelsProvider.future);
+      } catch (_) {
+        // The targeted read can still resolve the conversation.
       }
       if (!active()) return null;
       final channel = notifier.channelForLink(channelId);
@@ -156,12 +177,10 @@ Future<Channel?> resolveChannelToOpen(
     }
     await connected.future;
     if (!active()) return null;
-    final channel =
-        notifier.channelForLink(channelId) ??
-        await notifier.fetchOpenChannel(channelId);
-    if (channel != null || !active()) return channel;
-    final members = await notifier.fetchFresh(fetchLastMessage: false);
-    return members.where((c) => c.id == channelId).firstOrNull;
+    final remaining = deadline.difference(clock.now());
+    if (remaining <= Duration.zero) throw TimeoutException('Lookup expired');
+    return notifier.channelForLink(channelId) ??
+        await notifier.fetchLinkedChannel(channelId, remaining);
   }
 
   Channel? channel;

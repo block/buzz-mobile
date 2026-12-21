@@ -323,7 +323,7 @@ class _DeepLinkDispatcherState extends ConsumerState<DeepLinkDispatcher> {
       ShareDeepLink() => _shares[link]!.target!.channelId,
       _ => throw StateError('unsupported navigable deep link: $link'),
     };
-    if (reuseShownChannel(context, ref, channelId, link)) {
+    if (reuseShownChannel(context, channelId, link)) {
       ref.read(pendingDeepLinkProvider.notifier).consume();
       return;
     }
@@ -436,7 +436,7 @@ class _DeepLinkDispatcherState extends ConsumerState<DeepLinkDispatcher> {
 
   void _pushChannel(Channel channel, BuzzDeepLink link) {
     // A channel may have opened while metadata or an invite was resolving.
-    if (reuseShownChannel(context, ref, channel.id, link)) return;
+    if (reuseShownChannel(context, channel.id, link)) return;
     final navigator = Navigator.of(context);
     if (link is ShareDeepLink) {
       ref

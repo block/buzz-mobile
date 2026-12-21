@@ -15,6 +15,78 @@ final channelByIdProvider = Provider.autoDispose.family<Channel?, String>(
 );
 
 extension ChannelLinkLookup on ChannelsNotifier {
+  /// Read the target and our membership together. Public metadata on its
+  /// own cannot tell a recent join from a read-only preview.
+  Future<Channel?> fetchLinkedChannel(String id, Duration timeout) async {
+    final me = _lifecycleRef.read(myPubkeyProvider);
+    final session = _lifecycleRef.read(relaySessionProvider.notifier);
+    final authorities = _lifecycleRef.read(membershipAuthorityStoreProvider);
+    final events = await session.queryRelay([
+      NostrFilters.channelMetadata([id]),
+      if (me != null) ...[
+        NostrFilter(
+          kinds: const [39002],
+          tags: {
+            '#d': [id],
+            '#p': [me],
+          },
+          limit: 1,
+        ),
+        NostrFilters.hiddenDms(me),
+        NostrFilter(
+          kinds: const [9007],
+          tags: {
+            '#h': [id],
+          },
+          limit: 1,
+        ),
+      ],
+    ], timeout: timeout);
+    final meta = _latestChannelEvents(events, kind: 39000)[id];
+    if (meta == null) return null;
+    final data = ChannelData.fromEvent(meta);
+    final roster = _latestChannelEvents(events, kind: 39002)[id];
+    final member =
+        me != null &&
+        roster != null &&
+        membersFromEvent(roster).any((entry) => entry.pubkey == me);
+    if (!member && (data.visibility == 'private' || data.channelType == 'dm')) {
+      return null;
+    }
+    if (data.channelType == 'dm' &&
+        hiddenDmIdsFromEvents(
+          events.where((e) => e.kind == EventKind.dmVisibility).toList(),
+        ).contains(id)) {
+      return null;
+    }
+    if (_verifiedHuddleIds.contains(id) ||
+        createdHuddleChannelIds(events, [data]).contains(id) ||
+        isGeneratedHuddleChannel(
+          id: id,
+          name: data.name,
+          channelType: data.channelType,
+          visibility: data.visibility,
+          ttlSeconds: data.ttlSeconds,
+        )) {
+      return null;
+    }
+    final names = <String, String>{};
+    if (data.channelType == 'dm' && _lifecycleRef.mounted) {
+      final cache = _lifecycleRef.read(userCacheProvider);
+      for (final pk in data.participantPubkeys) {
+        final profile = cache[pk.toLowerCase()];
+        if (profile != null) names[pk.toLowerCase()] = _dmDisplayName(profile);
+      }
+    }
+    return _channelFromMeta(
+      meta,
+      data,
+      authorities,
+      isMember: member,
+      displayNames: names,
+    );
+  }
+
   /// A failed list can still have successful opens. During a switch only
   /// the independently scoped remembered channels are safe to use.
   Channel? channelForLink(String id) => _listState.asData == null

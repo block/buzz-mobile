@@ -1293,12 +1293,12 @@ void main() {
     ),
     // A failed channel list still leaves the channel's own metadata.
     ('opens its channel when the channel list failed', true, true, null),
-    // Without the list, a missing channel may be one the user belongs to.
+    // A successful targeted read settles a miss even if the list failed.
     (
-      'reports a failure when the channel list failed',
+      'reports a missing channel when the channel list failed',
       false,
       true,
-      'Could not open the conversation',
+      'Conversation not found here',
     ),
   ]) {
     testWidgets('a message result $name', (tester) async {
@@ -1654,6 +1654,12 @@ class _ChannelMetadataRelaySession extends RelaySessionNotifier {
 
   @override
   SessionState build() => const SessionState(status: SessionStatus.connected);
+
+  @override
+  Future<List<NostrEvent>> queryRelay(
+    List<NostrFilter> filters, {
+    Duration timeout = const Duration(seconds: 8),
+  }) => fetchHistory(filters.first, timeout: timeout);
 
   @override
   Future<List<NostrEvent>> fetchHistory(
