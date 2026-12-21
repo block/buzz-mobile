@@ -5,6 +5,7 @@ import 'dart:ui' as ui show Tristate;
 
 import 'package:duo_kit/duo_kit.dart';
 import 'package:flutter_hooks/flutter_hooks.dart' show HookBuilder;
+import 'package:buzz/shared/widgets/unread_exit.dart';
 import 'package:buzz/shared/widgets/profile_workspace.dart';
 import 'package:buzz/shared/widgets/native_profile_sheet.dart';
 
@@ -3282,9 +3283,12 @@ void main() {
     variant: TargetPlatformVariant.only(TargetPlatform.iOS),
   );
 
-  for (final reduce in [false, true]) {
+  for (final (layout, reduce) in [
+    for (final layout in ['phone', 'folded', 'unfolded'])
+      for (final reduce in [false, true]) (layout, reduce),
+  ]) {
     testWidgets(
-      'last Updates swipe fades into caught up (reduce motion $reduce)',
+      '$layout last Updates swipe fades into caught up (reduce motion $reduce)',
       (tester) async {
         if (reduce) {
           tester.platformDispatcher.accessibilityFeaturesTestValue =
@@ -3293,7 +3297,7 @@ void main() {
             tester.platformDispatcher.clearAccessibilityFeaturesTestValue,
           );
         }
-        await _openDuoInbox(tester, inbox: const []);
+        await _openDuoInbox(tester, layout: layout, inbox: const []);
         final scope = ProviderScope.containerOf(
           tester.element(find.byType(CatchUpPage)),
           listen: false,
@@ -3548,15 +3552,147 @@ void main() {
     );
   }
 
-  for (final (updates, menu, reduce) in [
-    (true, false, false),
-    (false, false, false),
-    (false, true, false),
-    (true, false, true),
-    (false, false, true),
+  for (final layout in ['phone', 'folded', 'unfolded']) {
+    testWidgets(
+      '$layout Activity last unread swipe fades the check and heading together',
+      (tester) async {
+        await _openDuoInbox(
+          tester,
+          layout: layout,
+          page: const ActivityPage(),
+          inbox: inboxRows(
+            'Which frame?',
+          ).where((row) => row.id == 'reply').toList(),
+        );
+        final heading = find.byKey(const ValueKey('activity-section-Unread'));
+        final row = find.byKey(const ValueKey('inbox-row-reply'));
+        final check = find.text('Mark read');
+        final scope = ProviderScope.containerOf(
+          tester.element(row),
+          listen: false,
+        );
+        await tester.drag(row, const Offset(-320, 0));
+        for (
+          var i = 0;
+          i < 30 && scope.read(readStateProvider).contexts.isEmpty;
+          i++
+        ) {
+          await tester.pump(const Duration(milliseconds: 16));
+        }
+        await tester.pump();
+        expect(scope.read(readStateProvider).contexts, isNotEmpty);
+        await tester.pump(const Duration(milliseconds: 100));
+        final gap = find.ancestor(of: check, matching: find.byType(UnreadExit));
+        expect(
+          tester.getBottomLeft(check).dy,
+          lessThanOrEqualTo(tester.getBottomLeft(gap).dy + 1),
+        );
+        for (final element in [heading, check]) {
+          expect(element, findsOneWidget);
+          expect(
+            tester
+                .widgetList<Opacity>(
+                  find.ancestor(of: element, matching: find.byType(Opacity)),
+                )
+                .map((o) => o.opacity),
+            contains(inExclusiveRange(0, 1)),
+          );
+        }
+        await tester.pumpAndSettle();
+        expect(heading, findsNothing);
+        expect(check, findsNothing);
+        expect(row, findsOneWidget);
+      },
+      variant: TargetPlatformVariant.only(TargetPlatform.iOS),
+    );
+    if (layout == 'unfolded') continue;
+    for (final updates in [true, false]) {
+      testWidgets(
+        '$layout ${updates ? "Updates" : "Activity"} slides a read item away after compact Back',
+        (tester) async {
+          final pane = await _openDuoInbox(
+            tester,
+            layout: layout,
+            page: updates
+                ? const CatchUpPage(segmentControl: SizedBox(height: 48))
+                : const ActivityPage(),
+          );
+          final scope = ProviderScope.containerOf(
+            tester.element(find.byType(AdaptiveConversationPane).first),
+            listen: false,
+          );
+          final feed = scope.read(homeVisibleFeedProvider);
+          final target = updates
+              ? find.byKey(
+                  ValueKey((
+                    'slot',
+                    feed.singleWhere((e) => e.messageId == 'reply').id,
+                  )),
+                )
+              : find.byKey(const ValueKey('inbox-row-reply'));
+          if (updates) {
+            await tester.scrollUntilVisible(
+              find.text('Keep the wide shot.'),
+              180,
+              scrollable: find.byType(Scrollable).first,
+            );
+            await tester.pumpAndSettle();
+            await tester.tap(find.text('Keep the wide shot.'));
+          } else {
+            await tester.tap(target);
+          }
+          await tester.pumpAndSettle();
+          scope
+              .read(readStateProvider.notifier)
+              .markContextRead(threadContextKey(root), 100);
+          await tester.pumpAndSettle();
+          await tester.pump(const Duration(seconds: 1));
+          if (pane.selectedId == null) {
+            await tester.binding.handlePopRoute();
+          } else {
+            expect(pane.popCompactConversation(), isTrue);
+          }
+          await tester.pump();
+          await tester.pump(const Duration(milliseconds: 400));
+          expect(target, findsOneWidget);
+          final top = tester.getTopLeft(target).dy;
+          final height = tester.getSize(target).height;
+          await tester.pump(const Duration(milliseconds: 200));
+          if (updates) {
+            expect(tester.getSize(target).height, inExclusiveRange(0, height));
+          } else {
+            expect(
+              tester
+                  .widgetList<Opacity>(
+                    find.ancestor(of: target, matching: find.byType(Opacity)),
+                  )
+                  .map((o) => o.opacity),
+              contains(inExclusiveRange(0, 1)),
+            );
+          }
+          await tester.pumpAndSettle();
+          if (updates) {
+            expect(target, findsNothing);
+          } else {
+            expect(tester.getTopLeft(target).dy, greaterThan(top));
+          }
+        },
+        variant: TargetPlatformVariant.only(TargetPlatform.iOS),
+      );
+    }
+  }
+
+  for (final (layout, updates, menu, reduce) in [
+    for (final layout in ['phone', 'folded', 'unfolded']) ...[
+      (layout, true, false, false),
+      (layout, false, false, false),
+      (layout, false, true, false),
+      (layout, true, false, true),
+      (layout, false, false, true),
+    ],
   ]) {
     testWidgets(
-      '${updates ? "Updates" : "Activity"} marks read above the open conversation (${menu ? "menu" : "swipe"}, reduce motion $reduce)',
+      '$layout ${updates ? "Updates" : "Activity"} marks read above the next item (${menu ? "menu" : "swipe"}, reduce motion $reduce)',
       (tester) async {
         if (reduce) {
           tester.platformDispatcher.accessibilityFeaturesTestValue =
@@ -3567,6 +3703,7 @@ void main() {
         }
         final pane = await _openDuoInbox(
           tester,
+          layout: layout,
           page: updates
               ? const CatchUpPage(segmentControl: SizedBox(height: 48))
               : const ActivityPage(),
@@ -3583,7 +3720,9 @@ void main() {
             ? find.byKey(ValueKey(('card-body', feed[1].id)))
             : find.byKey(const ValueKey('inbox-row-mention'));
         final active = updates ? feed[1].messageId : 'mention';
-        pane.open(active, (_) => const Text('Still open'));
+        if (layout == 'unfolded') {
+          pane.open(active, (_) => const Text('Still open'));
+        }
         await tester.pumpAndSettle();
         final start = tester.getTopLeft(below).dy;
         final end = tester.getTopLeft(first).dy;
@@ -3635,8 +3774,12 @@ void main() {
         expect(tester.getTopLeft(below).dy, closeTo(end, 1));
         await tester.pumpAndSettle();
         expect(tester.getTopLeft(below).dy, closeTo(end, 1));
-        expect(pane.selectedId, active);
-        expect(find.text('Still open'), findsOneWidget);
+        if (layout == 'unfolded') {
+          expect(pane.selectedId, active);
+          expect(find.text('Still open'), findsOneWidget);
+        } else {
+          expect(pane.selectedId, isNull);
+        }
       },
       variant: TargetPlatformVariant.only(TargetPlatform.iOS),
     );
@@ -4858,6 +5001,7 @@ void main() {
 
 Future<ConversationPaneController> _openDuoInbox(
   WidgetTester tester, {
+  String layout = 'unfolded',
   List<InboxItem>? inbox,
   _SnapshotDeletionRelay? deletionRelay,
   ValueNotifier<List<InboxItem>>? liveInbox,
@@ -4867,8 +5011,12 @@ Future<ConversationPaneController> _openDuoInbox(
   Widget page = const CatchUpPage(segmentControl: SizedBox(height: 48)),
 }) async {
   tester.view.devicePixelRatio = 1;
-  tester.view.physicalSize = const Size(951, 669);
-  tester.view.viewPadding = const FakeViewPadding(right: 76);
+  tester.view.physicalSize = switch (layout) {
+    'phone' => const Size(402, 874),
+    'folded' => const Size(466, 678),
+    _ => const Size(951, 669),
+  };
+  tester.view.viewPadding = FakeViewPadding(right: layout == 'phone' ? 0 : 76);
   tester.view.padding = tester.view.viewPadding;
   addTearDown(tester.view.reset);
   final pane = ConversationPaneController();

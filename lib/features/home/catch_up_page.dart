@@ -204,7 +204,14 @@ class CatchUpPage extends HookConsumerWidget {
             DuoToolbarScope.showsAdjacentConversationOf(context)
         ? ConversationPaneScope.maybeOf(context)
         : null;
-    final held = useMemoized(_RetainedUpdates.new, [scope, visible, splitIos]);
+    // Covering a compact list is still the same visit. Home pauses the
+    // feed while a chat covers it, and threads can also push a route.
+    final held = useMemoized(_RetainedUpdates.new, [scope, splitIos]);
+    final covered =
+        !splitIos &&
+        held._opened.isNotEmpty &&
+        ConversationPaneScope.listCoveredOf(context);
+    if (!visible && !covered) held._opened.clear();
     // Card callbacks are cached across selections. Always use the current
     // visit so switching pane, account or relay clears pending departures.
     final current = useRef(held)..value = held;
@@ -212,13 +219,20 @@ class CatchUpPage extends HookConsumerWidget {
     useEffect(() => held.dispose, [held]);
 
     final digest = held.merge(liveRows, pane?.selectedId, ref);
+    final behindChat =
+        covered ||
+        (!splitIos &&
+            held._opened.isNotEmpty &&
+            ModalRoute.isCurrentOf(context) == false);
     final reducedMotion = reduceMotionOf(context);
     final exits = useUnreadExits(
       context,
       visit: held,
-      leaving: held._opened.values
-          .where((item) => !held.selected(item, pane?.selectedId))
-          .map((item) => item.id),
+      leaving: behindChat
+          ? const <String>[]
+          : held._opened.values
+                .where((item) => !held.selected(item, pane?.selectedId))
+                .map((item) => item.id),
       reduce: reducedMotion,
       onComplete: (id) {
         final item = held._opened[id];
@@ -411,7 +425,7 @@ class CatchUpPage extends HookConsumerWidget {
               ? colors.card
               : context.colors.surface,
           cardColor: colors.card,
-          onOpenInPane: (entry) => current.value.remember(entry),
+          onOpened: (entry) => current.value.open(entry),
           onSwipedRead: (height) {
             current.value.release(row.id);
             // Good for the feed update this read causes, and no later one.
@@ -437,7 +451,7 @@ class CatchUpPage extends HookConsumerWidget {
           if (gap.value case final space? when space.below == row.id)
             _ClosingSwipe(height: space.height, closing: closing),
           // Preserve the preview and avatar while a departure starts or reverses.
-          if (!splitIos || reducedMotion)
+          if (reducedMotion)
             card
           else
             UnreadExit(

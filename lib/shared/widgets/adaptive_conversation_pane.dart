@@ -308,6 +308,12 @@ class ConversationPaneScope
          child: _ConversationPaneActive(active: active, child: child),
        );
 
+  /// Whether a compact detail is covering its list. A selection alone doesn't
+  /// imply a cover: another workspace can be using the same controller.
+  static bool listCoveredOf(BuildContext context) =>
+      context.dependOnInheritedWidgetOfExactType<_ListCovered>()?.covered ??
+      false;
+
   /// Only the selected page owns the pane's implicit root navigation.
   /// Imperatively pushed pages retain ordinary Back navigation.
   static bool isBaseRouteOf(BuildContext context) {
@@ -845,10 +851,7 @@ class PauseWhenCovered extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => TickerMode(
-    enabled:
-        !enabled ||
-        context.dependOnInheritedWidgetOfExactType<_ListCovered>()?.covered !=
-            true,
+    enabled: !enabled || !ConversationPaneScope.listCoveredOf(context),
     child: child,
   );
 }

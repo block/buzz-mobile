@@ -6,7 +6,7 @@ class _FeedCard extends HookConsumerWidget {
     required this.item,
     this.openOnStack = false,
     this.onSwipedRead,
-    this.onOpenInPane,
+    this.onOpened,
     required this.strokeColor,
     required this.cardColor,
   });
@@ -19,7 +19,7 @@ class _FeedCard extends HookConsumerWidget {
 
   /// A swipe marked this card read; the height is the slot it may vacate.
   final ValueChanged<double>? onSwipedRead;
-  final ValueChanged<CatchUpEntry>? onOpenInPane;
+  final ValueChanged<CatchUpEntry>? onOpened;
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final splitIos =
@@ -227,8 +227,9 @@ class _FeedCard extends HookConsumerWidget {
             ? item.messageId
             : messageId,
         onOpened: () {
-          if (pane != null && !inCenteredRoute && !openOnStack) {
-            onOpenInPane?.call(item);
+          if (!openOnStack &&
+              (phone || duoRoute || (pane != null && !inCenteredRoute))) {
+            onOpened?.call(item);
           }
           if (forumReply) markRead(item);
         },

@@ -131,6 +131,7 @@ Widget _activityList(
   List<({String? heading, InboxItem item, bool read})> sections, {
   required bool stickyDates,
   required List<Widget> manualRows,
+  required Animation<double>? headingExit,
   required Map<String, AnimationController> exits,
   required Map<InboxItem, _HeldActivity> retained,
   required bool reduce,
@@ -138,34 +139,35 @@ Widget _activityList(
 }) {
   Widget buildRow(BuildContext context, int index) {
     final (:heading, :item, :read) = sections[index];
-    final exit = exits[item.id];
+    final exit = read && !reduce ? exits[item.id] : null;
     final lastUnread =
         heading == 'Unread' &&
         (sections.length == 1 || sections[1].heading != null);
-    Widget collapse(Widget child) {
-      if (exit == null || reduce || !read) return child;
-      return UnreadExit(animation: exit, child: child);
+    final action = retained[item]?.action;
+    Widget row = rowFor(item, read);
+    if (exit != null) {
+      row = action == null
+          ? UnreadExit(animation: exit, child: row)
+          : _explicitReadExit(
+              context,
+              exit,
+              row,
+              swiped: action == _ReadAction.swipe,
+            );
     }
-
-    // A completed swipe already moved the row offscreen. Keep its measured
-    // space but never paint it sliding back while that space closes.
-    final swiped =
-        read && exit != null && retained[item]?.action == _ReadAction.swipe;
-    final contentRow = rowFor(item, read);
-    final row = swiped
-        ? IgnorePointer(child: Opacity(opacity: 0, child: contentRow))
-        : contentRow;
-    final content = Column(
+    Widget? label;
+    if (!stickyDates &&
+        heading != null &&
+        !(manualRows.isNotEmpty && heading == 'Unread')) {
+      label = _ActivityHeading(heading, first: index == 0);
+      if (lastUnread && exit != null) {
+        label = UnreadExit(animation: exit, child: label);
+      }
+    }
+    return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        if (!stickyDates &&
-            heading != null &&
-            !(manualRows.isNotEmpty && heading == 'Unread'))
-          _ActivityHeading(heading, first: index == 0),
-        lastUnread ? row : collapse(row),
-      ],
+      children: [?label, row],
     );
-    return lastUnread ? collapse(content) : content;
   }
 
   if (stickyDates) {
@@ -221,7 +223,7 @@ Widget _activityList(
     return SliverMainAxisGroup(
       slivers: [
         if (!hasUnread && manualRows.isNotEmpty)
-          _manualUnreadSection(context, manualRows, true),
+          _manualUnreadSection(context, manualRows, true, headingExit),
         for (var i = 1; i < starts.length; i++) group(starts[i - 1], starts[i]),
         SliverToBoxAdapter(
           child: SizedBox(height: _activityScrollPadding(context).bottom),
@@ -251,8 +253,12 @@ Widget _manualUnreadSection(
   BuildContext context,
   List<Widget> rows,
   bool sticky,
+  Animation<double>? exit,
 ) {
-  final heading = _ActivityHeading('Unread', first: true, compact: sticky);
+  final label = _ActivityHeading('Unread', first: true, compact: sticky);
+  final heading = exit == null
+      ? label
+      : UnreadExit(animation: exit, child: label);
   if (!sticky) return SliverList.list(children: [heading, ...rows]);
   return SliverMainAxisGroup(
     slivers: [

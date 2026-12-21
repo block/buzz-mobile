@@ -142,6 +142,7 @@ class _InboxRow extends HookConsumerWidget {
     final row = InboxReadSwipe(
       id: 'inbox-swipe-read-${item.id}',
       isRead: isDone,
+      fadeOnRead: !chronological,
       onAction: isDone ? onMarkUnread : () => onMarkRead(_ReadAction.swipe),
       backgroundKey: ValueKey('inbox-swipe-background-${item.id}'),
       child: Material(

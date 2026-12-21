@@ -14,7 +14,11 @@ class _RetainedUpdates extends ChangeNotifier {
   // Never collapse a live card (including new activity with the same id).
   bool isRead(String id) => !_liveIds.contains(id);
 
-  void remember(CatchUpEntry entry) => _opened[entry.id] = entry;
+  void open(CatchUpEntry entry) {
+    _opened[entry.id] = entry;
+    notifyListeners();
+  }
+
   void release(String id) {
     if (_opened.remove(id) != null) notifyListeners();
   }
@@ -31,7 +35,7 @@ class _RetainedUpdates extends ChangeNotifier {
         for (final row in live) {
           final entry = index[row.id];
           if (entry != null && selected(entry, selection)) {
-            remember(entry);
+            _opened[entry.id] = entry;
             break;
           }
         }

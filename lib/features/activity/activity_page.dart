@@ -214,7 +214,7 @@ class ActivityPage extends HookConsumerWidget {
     final splitIos =
         defaultTargetPlatform == TargetPlatform.iOS &&
         DuoToolbarScope.besideConversationOf(context);
-    final pane = splitIos ? ConversationPaneScope.maybeOf(context) : null;
+    final pane = visible ? ConversationPaneScope.maybeOf(context) : null;
     final selectedId = pane?.selectedId;
     InboxItem? selectedSolo;
 
@@ -552,8 +552,7 @@ class ActivityPage extends HookConsumerWidget {
     void markItemRead(InboxItem item, _ReadAction action) {
       releaseRow(item);
       // Commit the read immediately. Only the old slot stays for the slide.
-      if (pane != null &&
-          visible &&
+      if (visible &&
           display == ActivitySort.unreadFirst &&
           !reduce &&
           currentVisit.value == opened) {
@@ -833,24 +832,15 @@ class ActivityPage extends HookConsumerWidget {
       }
     }
 
-    final manualRows = <Widget>[
-      for (final c in manual)
-        InboxReadSwipe(
-          id: 'manual-${c.id}',
-          onAction: () => clearManual(c),
-          child: ListTile(
-            title: Text(c.name),
-            subtitle: const Text('Marked unread'),
-            onTap: () =>
-                openConversation(context, ConversationTarget(channel: c)),
-            trailing: IconButton(
-              tooltip: 'Mark read',
-              icon: const Icon(Icons.done),
-              onPressed: () => clearManual(c),
-            ),
-          ),
-        ),
-    ];
+    final (rows: manualRows, :headingExit) = _useManualRows(
+      context,
+      manual,
+      channelById,
+      visit: opened,
+      animate: visible && !reduce,
+      clear: clearManual,
+    );
+    var unreadInFeed = false;
     var hasDates = false;
     late final Widget bodySliver;
     if (filter.value == InboxFilter.reminders) {
@@ -872,7 +862,7 @@ class ActivityPage extends HookConsumerWidget {
       bodySliver = _FillSurface(child: _ErrorView(onRetry: refresh));
     } else if (!hasLoaded && allItems.isEmpty && visibleItems.isEmpty) {
       bodySliver = const _LoadingSkeleton();
-    } else if (visibleItems.isEmpty && manual.isNotEmpty) {
+    } else if (visibleItems.isEmpty && manualRows.isNotEmpty) {
       bodySliver = const SliverToBoxAdapter();
     } else if (visibleItems.isEmpty) {
       bodySliver = _FillSurface(child: _EmptyFilterState(filter: filter.value));
@@ -885,11 +875,13 @@ class ActivityPage extends HookConsumerWidget {
         retained: retained.keys.toSet(),
       );
       hasDates = stickyDates;
+      unreadInFeed = sections.first.heading == 'Unread';
       bodySliver = _activityList(
         context,
         sections,
         stickyDates: stickyDates,
         manualRows: manualRows,
+        headingExit: headingExit,
         exits: exits,
         retained: retained,
         reduce: reduce,
@@ -921,7 +913,12 @@ class ActivityPage extends HookConsumerWidget {
         slivers: [
           ...header,
           if (!hasDates && manualRows.isNotEmpty)
-            _manualUnreadSection(context, manualRows, stickyDates),
+            _manualUnreadSection(
+              context,
+              manualRows,
+              stickyDates,
+              unreadInFeed ? null : headingExit,
+            ),
           bodySliver,
         ],
       ),

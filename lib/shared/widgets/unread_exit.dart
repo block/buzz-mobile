@@ -56,7 +56,12 @@ Map<String, AnimationController> useUnreadExits(
 /// Fade the row while the following rows slide up. Only a change of
 /// selection waits 500 ms before starting the collapse.
 class UnreadExit extends StatelessWidget {
-  const UnreadExit({super.key, required this.animation, required this.child});
+  const UnreadExit({
+    super.key,
+    required this.animation,
+    this.confirmation,
+    required this.child,
+  });
   static const collapseDuration = Duration(milliseconds: 300);
   static const collapseCurve = Curves.easeOutCubic;
   static const fadeCurve = Interval(0, .6);
@@ -66,6 +71,9 @@ class UnreadExit extends StatelessWidget {
   static final _collapse = Interval(_holdFraction, 1);
 
   final Animation<double> animation;
+
+  /// Fit swipe feedback to the closing space. The original row only sizes it.
+  final Widget? confirmation;
   final Widget child;
 
   @override
@@ -74,13 +82,24 @@ class UnreadExit extends StatelessWidget {
     child: child,
     builder: (_, child) {
       final t = _collapse.transform(animation.value);
-      return ClipRect(
-        clipBehavior: t == 0 ? Clip.none : Clip.hardEdge,
-        child: Align(
-          alignment: Alignment.topCenter,
-          heightFactor: 1 - collapseCurve.transform(t),
-          child: Opacity(opacity: 1 - fadeCurve.transform(t), child: child),
-        ),
+      final slot = Align(
+        alignment: Alignment.topCenter,
+        heightFactor: 1 - collapseCurve.transform(t),
+        child: child,
+      );
+      return Opacity(
+        opacity: 1 - fadeCurve.transform(t),
+        child: confirmation == null
+            ? ClipRect(
+                clipBehavior: t == 0 ? Clip.none : Clip.hardEdge,
+                child: slot,
+              )
+            : Stack(
+                children: [
+                  Opacity(opacity: 0, child: slot),
+                  Positioned.fill(child: confirmation!),
+                ],
+              ),
       );
     },
   );
