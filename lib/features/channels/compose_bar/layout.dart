@@ -286,16 +286,17 @@ class _ComposeBarLayout extends HookWidget {
         final size = MediaQuery.sizeOf(context);
         final portrait = size.height > size.width;
         // Follow the expansion animation from half the resting row height.
-        final restingRadius = portrait ? 27.0 : 22.0;
+        const portraitInset = 5.0;
+        final restingRadius = Radii.container + (portrait ? portraitInset : 0);
         final composerRadius =
             expressiveToolbar &&
                 voiceNoteRecorder == null &&
                 !hasVoiceNoteAttachment
             ? fixedTextCorners
-                  ? 16.0 + (restingRadius - 16.0) * (1 - progress)
-                  : 16.0
+                  ? Radii.row + (restingRadius - Radii.row) * (1 - progress)
+                  : Radii.row
             : fixedTextCorners
-            ? 22.0
+            ? Radii.container
             : usesCapsule
             ? Radii.full
             : Radii.dialog + Grid.quarter * (1 - progress);
@@ -314,7 +315,7 @@ class _ComposeBarLayout extends HookWidget {
         // Give the resting portrait row 54dp. Yield the extra padding as
         // the controls stack or recording takes over the composer.
         final extraInset = expressiveToolbar && portrait
-            ? 5.0 * (1 - progress) * (1 - voiceNoteInsetProgress)
+            ? portraitInset * (1 - progress) * (1 - voiceNoteInsetProgress)
             : 0.0;
         final composer = KeyedSubtree(
           key: surfaceKey,

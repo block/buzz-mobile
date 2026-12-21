@@ -112,7 +112,7 @@ class _PairingCodeEntry extends HookConsumerWidget {
                             : context._onboardingInputSurface,
                         borderRadius: expressiveAndroid
                             ? filledFieldShape.borderRadius
-                            : BorderRadius.circular(12),
+                            : BorderRadius.circular(Radii.chip),
                         border: expressiveAndroid
                             ? null
                             : Border.all(

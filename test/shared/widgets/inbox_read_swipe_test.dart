@@ -177,6 +177,13 @@ void main() {
                   )
                   .borderRadius!
               as BorderRadius;
+      const outer = Radius.circular(Radii.control);
+      const inner = Radius.circular(Radii.xs);
+      expect(shape(0), const BorderRadius.vertical(top: outer, bottom: inner));
+      expect(shape(1), const BorderRadius.all(inner));
+      expect(shape(6), const BorderRadius.vertical(top: inner, bottom: outer));
+      expect(shape(7), const BorderRadius.all(outer));
+
       final origin = left(3);
       Future<TestGesture> start() =>
           tester.startGesture(tester.getCenter(row(3)));
@@ -194,7 +201,7 @@ void main() {
         expect(left(i), closeTo(origin - 6, .1));
         expect(
           (i == 2 ? shape(i).bottomLeft : shape(i).topLeft).x,
-          greaterThan(4),
+          greaterThan(Radii.xs),
         );
       }
       await short.up();
@@ -214,9 +221,9 @@ void main() {
       await tester.pump();
       expect(left(4), origin);
       expect(shape(4).topLeft.x, closeTo(6.52, .01));
-      expect(shape(4).bottomLeft.x, 4);
-      expect(shape(5), BorderRadius.circular(4));
-      expect(shape(0).topLeft.x, 20);
+      expect(shape(4).bottomLeft, inner);
+      expect(shape(5), const BorderRadius.all(inner));
+      expect(shape(0).topLeft, outer);
       expect(shape(2).topLeft.x, greaterThan(shape(3).topLeft.x));
       expect(shape(3).topLeft.x, greaterThan(shape(4).topLeft.x));
       await second.cancel();
@@ -236,7 +243,7 @@ void main() {
       final boundary = await tester.startGesture(tester.getCenter(row(6)));
       await boundary.moveBy(const Offset(-50, 0));
       await tester.pump();
-      expect(shape(7), BorderRadius.circular(20));
+      expect(shape(7), const BorderRadius.all(outer));
       expect(left(7), origin, reason: 'Today stays still beside Unread');
       expect(left(2), origin);
       expect(left(1), origin, reason: 'Five rows away stays still');
@@ -256,14 +263,14 @@ void main() {
       await reverse.moveBy(const Offset(-1, 0));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 65));
-      expect(shape(3).topLeft.x, inExclusiveRange(14, 28));
+      expect(shape(3).topLeft.x, inExclusiveRange(14, Radii.extraLarge));
       await tester.pumpAndSettle();
-      expect(shape(3), BorderRadius.circular(28));
-      expect(shape(2).bottomRight.x, 28);
-      expect(shape(2).topRight.x, 4);
-      expect(shape(4).topRight.x, 28);
-      expect(shape(4).bottomRight.x, 4);
-      expect(shape(5), BorderRadius.circular(4));
+      expect(shape(3), BorderRadius.circular(Radii.extraLarge));
+      expect(shape(2).bottomRight.x, Radii.extraLarge);
+      expect(shape(2).topRight, inner);
+      expect(shape(4).topRight.x, Radii.extraLarge);
+      expect(shape(4).bottomRight, inner);
+      expect(shape(5), const BorderRadius.all(inner));
       expect(haptics, ['HapticFeedbackType.lightImpact']);
       expect(left(3), closeTo(origin - 88, .1));
       for (final i in [0, 1, 2, 4, 5, 6]) {
@@ -286,13 +293,13 @@ void main() {
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 80));
       final mid = shape(2).bottomLeft.x;
-      expect(mid, inExclusiveRange(12, 28));
+      expect(mid, inExclusiveRange(12, Radii.extraLarge));
       await interrupted.moveBy(const Offset(32, 0));
       await tester.pump();
       expect(shape(2).bottomLeft.x, closeTo(mid, .001));
       await interrupted.cancel();
       await tester.pumpAndSettle();
-      expect(shape(2), BorderRadius.circular(4));
+      expect(shape(2), const BorderRadius.all(inner));
       expect(actions, 0);
       haptics.clear();
       final slow = await start();
@@ -319,7 +326,7 @@ void main() {
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 150));
       expect(shape(2).bottomLeft.x, greaterThan(25));
-      expect(shape(2).topLeft.x, 4);
+      expect(shape(2).topLeft, inner);
       expect(shape(3).topLeft.x, greaterThan(25));
       await tester.pumpAndSettle();
       expect(actions, 2);

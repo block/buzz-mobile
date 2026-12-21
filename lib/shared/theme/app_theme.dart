@@ -2,45 +2,17 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
-import 'package:buzz/shared/theme/expressive.dart';
+import '../widgets/reduce_motion.dart';
 import 'app_colors.dart';
 import 'buzz_tokens.dart';
 import 'color_scheme.dart';
+import 'expressive.dart';
 import 'grid.dart';
+import 'radii.dart';
 import 'text_theme.dart';
 import 'theme_extensions.dart';
 
-/// Border radius constants matching desktop shadcn "New York" style.
-/// Desktop uses --radius: 0.625rem (10px) as base:
-///   lg = 10px, md = 8px, sm = 6px
-class Radii {
-  /// Current desktop --corner-control (1.25rem at the default scale).
-  static const double control = 20.0;
-
-  /// Capsule radius for 56-point navigation controls.
-  static const double navigationCapsule = 28.0;
-
-  /// Desktop --radius-chip: filter and quick-choice chips.
-  static const double chip = 12.0;
-
-  /// Desktop --corner-row: navigation and list rows.
-  static const double row = 16.0;
-
-  /// Small radius for compact UI elements.
-  static const double xs = 4.0;
-  static const double lg = 10.0;
-  static const double md = 8.0;
-  static const double sm = 6.0;
-
-  /// Shared strong radius for grouped rows, fields, and utility containers.
-  static const double container = 22.0;
-  static const double card = container; // Backwards-compatible card alias.
-  static const double popover = container;
-  static const double dialog = 24.0; // desktop uses rounded-3xl for dialogs
-
-  /// Fully rounds pills, circles, and other capsule shapes.
-  static const double full = 999.0;
-}
+export 'radii.dart';
 
 class AppTheme {
   static ThemeData light({
@@ -113,6 +85,7 @@ class AppTheme {
     final menuElevation = expressiveAndroid ? 3.0 : 8.0;
     return ThemeData(
       useMaterial3: true,
+      pageTransitionsTheme: const _PageTransitions(),
       colorScheme: scheme,
       splashFactory: NoSplash.splashFactory,
       scaffoldBackgroundColor: scheme.surface,
@@ -298,7 +271,7 @@ class AppTheme {
               surfaceTintColor: Colors.transparent,
               elevation: 6,
               shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(28),
+                borderRadius: BorderRadius.circular(Radii.extraLarge),
               ),
               iconColor: scheme.secondary,
               titleTextStyle: textTheme.headlineSmall?.copyWith(
@@ -454,7 +427,9 @@ class AppTheme {
         clipBehavior: expressiveAndroid ? Clip.antiAlias : null,
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.vertical(
-            top: Radius.circular(expressiveAndroid ? 28 : Radii.dialog),
+            top: Radius.circular(
+              expressiveAndroid ? Radii.extraLarge : Radii.dialog,
+            ),
           ),
         ),
       ),
@@ -498,6 +473,59 @@ class AppTheme {
           borderRadius: BorderRadius.circular(Radii.lg),
         ),
       ),
+    );
+  }
+}
+
+class _PageTransitions extends PageTransitionsTheme {
+  const _PageTransitions();
+
+  // Flutter also lets the incoming route animate the page underneath it.
+  @override
+  DelegatedTransitionBuilder? delegatedTransition(TargetPlatform platform) {
+    final delegate = super.delegatedTransition(platform);
+    if (delegate == null) return null;
+    return (context, animation, secondaryAnimation, allowSnapshotting, child) =>
+        reduceMotionOf(context)
+        ? null
+        : delegate(
+            context,
+            animation,
+            secondaryAnimation,
+            allowSnapshotting,
+            child,
+          );
+  }
+
+  @override
+  Widget buildTransitions<T>(
+    PageRoute<T> route,
+    BuildContext context,
+    Animation<double> animation,
+    Animation<double> secondaryAnimation,
+    Widget child,
+  ) {
+    // Removing the Android Back detector mid-swipe leaves the navigator
+    // ignoring taps because it never receives the cancel or commit.
+    final android = Theme.of(context).platform == TargetPlatform.android;
+    if (!reduceMotionOf(context) || (android && route.popGestureInProgress)) {
+      return super.buildTransitions(
+        route,
+        context,
+        animation,
+        secondaryAnimation,
+        child,
+      );
+    }
+    if (android) return child;
+    // Keep the iOS back gesture detector, but hold both pages in
+    // place. Only the top page fades, including during an interactive pop.
+    return super.buildTransitions(
+      route,
+      context,
+      kAlwaysCompleteAnimation,
+      kAlwaysDismissedAnimation,
+      FadeTransition(opacity: animation, child: child),
     );
   }
 }

@@ -85,7 +85,7 @@ class _AndroidProfileButton extends StatelessWidget {
                 height: 52,
                 decoration: BoxDecoration(
                   color: context.buzz.surfacePopover,
-                  borderRadius: BorderRadius.circular(16),
+                  borderRadius: BorderRadius.circular(Radii.row),
                 ),
                 child: const Row(
                   children: [
