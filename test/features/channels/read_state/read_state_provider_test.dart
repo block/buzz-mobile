@@ -583,6 +583,81 @@ void main() {
     expect(container.read(nipRsSettledProvider), isTrue);
   });
 
+  NostrEvent unreadablePeer() => NostrEvent.fromJson(
+    nostr.Event.from(
+      kind: 30078,
+      secretKey: viewer.secret,
+      content: 'not a ciphertext',
+      createdAt: now,
+      tags: [
+        ['d', 'read-state:${'a' * 32}'],
+        ['t', 'read-state'],
+      ],
+    ).toMap(),
+  );
+
+  test(
+    'cold resume during the first read with a refused clear does not queue a second read',
+    () async {
+      final notifier = await pumpNotifier();
+      session.setStatus(SessionStatus.connected);
+      await flushMicrotasks();
+      expect(
+        notifier.markContextUnread(channelId, channelId: channelId),
+        isTrue,
+      );
+      await notifier.flush();
+      await flushMicrotasks();
+      final first = Completer<List<NostrEvent>>();
+      session.pending.add(first);
+      final before = session.fetchCount;
+      container.invalidate(readStateProvider);
+      final restarted = container.read(readStateProvider.notifier);
+      await flushMicrotasks();
+      expect(session.fetchCount, before + 1);
+      expect(state().isForcedUnread(channelId), isTrue);
+      final peer = unreadablePeer();
+      session.deliver(peer);
+      expect(restarted.clearForcedUnread(channelId), isFalse);
+      expect(state().syncError, isNotNull);
+      (container.read(appLifecycleProvider.notifier) as _FakeAppLifecycle)
+          .resume();
+      await flushMicrotasks();
+      first.complete([...session.retained.values, peer]);
+      await flushMicrotasks();
+      expect(session.fetchCount, before + 1);
+      expect(container.read(nipRsSettledProvider), isFalse);
+    },
+  );
+
+  for (final live in [false, true]) {
+    test('resume replays a timed out publish with an unreadable '
+        '${live ? "live" : "snapshot"} peer slot', () async {
+      final notifier = await pumpNotifier();
+      final peer = unreadablePeer();
+      if (!live) session.retained['peer'] = peer;
+      session.setStatus(SessionStatus.connected);
+      await flushMicrotasks();
+      session.timeoutAck = true;
+      notifier.markContextRead(channelId, now);
+      await notifier.flush();
+      await flushMicrotasks();
+      final pending = session.attempted.single;
+      if (live) {
+        session.retained['peer'] = peer;
+        session.deliver(peer);
+      }
+      await flushMicrotasks();
+      expect(container.read(nipRsSettledProvider), isFalse);
+      session.timeoutAck = false;
+      (container.read(appLifecycleProvider.notifier) as _FakeAppLifecycle)
+          .resume();
+      await flushMicrotasks();
+      expect(session.attempted.map((e) => e.id), [pending.id, pending.id]);
+      expect(session.attempted.last.toJson(), pending.toJson());
+    });
+  }
+
   test('a snapshot with an own record that does not decrypt leaves NIP-RS '
       'unsettled until one that does', () async {
     final notifier = await pumpNotifier();
@@ -935,6 +1010,8 @@ class _FakeRelaySession extends RelaySessionNotifier {
 
   /// Makes every publish fail.
   bool failPublishes = false;
+  bool timeoutAck = false;
+  final attempted = <NostrEvent>[];
 
   /// Makes every connection fence captured from now on throw, as when the
   /// socket changes while a snapshot is out.
@@ -953,6 +1030,8 @@ class _FakeRelaySession extends RelaySessionNotifier {
     Duration timeout = const Duration(seconds: 8),
     Future<bool> Function()? mayPublish,
   }) async {
+    attempted.add(event);
+    if (timeoutAck) throw RelayAckTimeoutError('no acknowledgement', timeout);
     if (failPublishes) throw StateError('publish refused');
     retained[event.tags.firstWhere((tag) => tag.first == 'd')[1]] = event;
     return event;
