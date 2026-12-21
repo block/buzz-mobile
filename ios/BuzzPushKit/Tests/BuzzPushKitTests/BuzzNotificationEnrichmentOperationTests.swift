@@ -259,6 +259,7 @@ final class BuzzNotificationEnrichmentOperationTests: XCTestCase {
     let cache = BuzzNotificationCache(directory: root, isCurrent: { $0 == scope })
     try cache.save(event: profile, scope: scope)
     let read = FakeVerifiedNameRead(name: nil)
+    let begun = LockedBox(0)
     let delivered = expectation(description: "Delivered without waiting for the name")
     delivered.assertForOverFulfill = true
     var titles: [String?] = []
@@ -266,7 +267,10 @@ final class BuzzNotificationEnrichmentOperationTests: XCTestCase {
       event: message, community: community, scope: scope, cache: cache, avatarLoader: nil,
       now: Date.init, isCurrent: { true },
       scheduleDeadline: { _, _ in },
-      verifiedName: read,
+      beginVerifiedName: {
+        begun.value += 1
+        return read
+      },
       refresh: { _, _, _ in XCTFail("Fresh profile must not trigger a metadata request") },
       completion: { resolution in
         titles.append(resolution?.title)
@@ -276,8 +280,49 @@ final class BuzzNotificationEnrichmentOperationTests: XCTestCase {
     wait(for: [delivered], timeout: 2)
     read.finish(with: "Alice Verified")
     XCTAssertEqual(titles, ["Alice"])
-    XCTAssertEqual(read.takes, 1)
-    XCTAssertEqual(read.cancels, 1)
+    XCTAssertEqual(begun.value, 0, "a fresh cached name means no verified-name read begins")
+    XCTAssertEqual(read.takes, 0)
+  }
+
+  func testVerifiedNameReadBeginsOnceOnlyWhenTheCacheHasNoFreshName() throws {
+    let message = try signedEvent(kind: 9, content: "Hello")
+    let community = PushLeaseCommunity(
+      id: "community", name: "Test", relayUrl: "wss://relay.example",
+      pubkey: message.pubkey, policies: [], notificationSessionID: "session")
+    let scope = try XCTUnwrap(BuzzNotificationCacheScope(community: community))
+    // Cached profile content, or nil for none; the refresh answers with a named profile.
+    // The clock is read after the save, so a case's age is its offset from then.
+    let cases: [(name: String, cached: String?, age: TimeInterval, begins: Int)] = [
+      ("fresh name", #"{"name":"Alice"}"#, 0, 0),
+      ("fresh, no name", "{}", 0, 1),
+      ("stale name", #"{"name":"Alice"}"#, 2 * 24 * 60 * 60, 1),
+      ("no profile", nil, 0, 1),
+    ]
+    for testCase in cases {
+      let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+      defer { try? FileManager.default.removeItem(at: root) }
+      let cache = BuzzNotificationCache(directory: root, isCurrent: { $0 == scope })
+      if let cached = testCase.cached {
+        try cache.save(event: try signedEvent(kind: 0, content: cached), scope: scope)
+      }
+      let named = try signedEvent(kind: 0, content: #"{"name":"Alice"}"#)
+      let begun = LockedBox(0)
+      let delivered = expectation(description: "Delivered: \(testCase.name)")
+      let operation = BuzzNotificationEnrichmentOperation(
+        event: message, community: community, scope: scope, cache: cache, avatarLoader: nil,
+        now: { Date().addingTimeInterval(testCase.age) }, isCurrent: { true },
+        scheduleDeadline: { _, _ in },
+        scheduleVerifiedNameWait: { queue, action in queue.async(execute: action) },
+        beginVerifiedName: {
+          begun.value += 1
+          return FakeVerifiedNameRead(name: nil)
+        },
+        refresh: { _, _, done in done(.profile(named)) },
+        completion: { _ in delivered.fulfill() })
+      operation.start()
+      wait(for: [delivered], timeout: 2)
+      XCTAssertEqual(begun.value, testCase.begins, testCase.name)
+    }
   }
 
   func testProfileNameWinsAndAReadyVerifiedNameFillsOnlyAMissingOne() throws {
@@ -301,7 +346,7 @@ final class BuzzNotificationEnrichmentOperationTests: XCTestCase {
         event: message, community: community, scope: scope, cache: cache, avatarLoader: nil,
         now: Date.init, isCurrent: { true },
         scheduleDeadline: { _, _ in },
-        verifiedName: read,
+        beginVerifiedName: { read },
         refresh: { _, _, _ in XCTFail("Fresh profile must not trigger a metadata request") },
         completion: { resolution in
           title = resolution?.title
@@ -334,7 +379,7 @@ final class BuzzNotificationEnrichmentOperationTests: XCTestCase {
       now: Date.init, isCurrent: { true },
       scheduleDeadline: { operationQueue, _ in queue.value = operationQueue },
       scheduleVerifiedNameWait: { _, _ in },
-      verifiedName: read,
+      beginVerifiedName: { read },
       refresh: { _, _, _ in XCTFail("Fresh profile must not trigger a metadata request") },
       completion: { resolution in
         titles.value.append(resolution?.title)
@@ -368,7 +413,7 @@ final class BuzzNotificationEnrichmentOperationTests: XCTestCase {
       event: message, community: community, scope: scope, cache: cache, avatarLoader: nil,
       now: Date.init, isCurrent: { true },
       scheduleDeadline: { _, _ in },
-      verifiedName: read,
+      beginVerifiedName: { read },
       refresh: { _, _, _ in XCTFail("Fresh profile must not trigger a metadata request") },
       completion: { resolution in
         title = resolution?.title
@@ -407,7 +452,7 @@ final class BuzzNotificationEnrichmentOperationTests: XCTestCase {
           deadline.value = action
         },
         scheduleVerifiedNameWait: { _, action in verifiedNameWait.value = action },
-        verifiedName: read,
+        beginVerifiedName: { read },
         refresh: { _, _, _ in XCTFail("Fresh profile must not trigger a metadata request") },
         completion: { resolution in
           titles.value.append(resolution?.title)
@@ -449,7 +494,7 @@ final class BuzzNotificationEnrichmentOperationTests: XCTestCase {
       event: message, community: community, scope: scope, cache: cache, avatarLoader: nil,
       now: { later }, isCurrent: { true },
       scheduleDeadline: { _, _ in },
-      verifiedName: read,
+      beginVerifiedName: { read },
       refresh: { needsProfile, _, completion in
         XCTAssertTrue(needsProfile)
         completion(.profile(nil))
@@ -489,7 +534,7 @@ final class BuzzNotificationEnrichmentOperationTests: XCTestCase {
         event: message, community: community, scope: scope, cache: cache, avatarLoader: nil,
         now: Date.init, isCurrent: { true },
         scheduleDeadline: { _, _ in },
-        verifiedName: read,
+        beginVerifiedName: { read },
         refresh: { needsProfile, _, completion in
           XCTAssertTrue(needsProfile)
           completion(testCase.result)
@@ -526,7 +571,7 @@ final class BuzzNotificationEnrichmentOperationTests: XCTestCase {
         operationQueue = queue
         deadlineAction = deadline
       },
-      verifiedName: read,
+      beginVerifiedName: { read },
       refresh: { _, _, _ in
         // The profile request stays pending; only the deadline can deliver.
         if let deadlineAction {
@@ -548,7 +593,8 @@ final class BuzzNotificationEnrichmentOperationTests: XCTestCase {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: root) }
     let message = try signedEvent(kind: 9, content: "Hello")
-    let profile = try signedEvent(kind: 0, content: #"{"name":"Alice"}"#)
+    // An unnamed profile, so the verified-name read begins and the revoked scope discards it.
+    let profile = try signedEvent(kind: 0, content: "{}")
     let community = PushLeaseCommunity(
       id: "community", name: "Test", relayUrl: "wss://relay.example",
       pubkey: message.pubkey, policies: [], notificationSessionID: "session")
@@ -561,7 +607,7 @@ final class BuzzNotificationEnrichmentOperationTests: XCTestCase {
       event: message, community: community, scope: scope, cache: cache, avatarLoader: nil,
       now: Date.init, isCurrent: { false },
       scheduleDeadline: { _, _ in },
-      verifiedName: read,
+      beginVerifiedName: { read },
       refresh: { _, _, _ in XCTFail("Fresh profile must not trigger a metadata request") },
       completion: { resolution in
         XCTAssertNil(resolution)

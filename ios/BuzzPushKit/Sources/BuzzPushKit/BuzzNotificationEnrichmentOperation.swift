@@ -24,7 +24,11 @@ final class BuzzNotificationEnrichmentOperation {
   private let now: () -> Date
   private let isCurrent: () -> Bool
   private let refresh: Refresh
-  private let verifiedName: (any BuzzVerifiedNameRead)?
+  typealias BeginVerifiedName = () -> (any BuzzVerifiedNameRead)?
+  private let beginVerifiedName: BeginVerifiedName?
+  /// Begun only once the first cache read leaves no fresh ordinary name, so a sender
+  /// whose cached profile already names them costs no verified-name read.
+  private var verifiedName: (any BuzzVerifiedNameRead)?
   private var completion: ((BuzzPushResolution?) -> Void)?
   private let queue = DispatchQueue(label: "buzz.notification.enrichment")
   private let workQueue = DispatchQueue(
@@ -54,7 +58,7 @@ final class BuzzNotificationEnrichmentOperation {
         deadline: .now() + BuzzNotificationEnrichmentOperation.verifiedNameWait,
         execute: DispatchWorkItem(block: action))
     },
-    verifiedName: (any BuzzVerifiedNameRead)? = nil,
+    beginVerifiedName: BeginVerifiedName? = nil,
     refresh: @escaping Refresh, completion: @escaping (BuzzPushResolution?) -> Void
   ) {
     self.event = event
@@ -73,7 +77,7 @@ final class BuzzNotificationEnrichmentOperation {
     self.now = now
     self.isCurrent = isCurrent
     self.refresh = refresh
-    self.verifiedName = verifiedName
+    self.beginVerifiedName = beginVerifiedName
     self.completion = completion
   }
 
@@ -81,6 +85,8 @@ final class BuzzNotificationEnrichmentOperation {
     queue.async { [self] in
       scheduleDeadline(queue) { [self] in deliver() }
       readCache { [self] in
+        // Nothing begins once the deadline has delivered.
+        if completion != nil && !cachedOrdinaryNameIsFresh { verifiedName = beginVerifiedName?() }
         verifiedName?.whenSettled(on: queue) { [self] in
           verifiedNameSettled = true
           deliverIfReady()
@@ -236,6 +242,13 @@ final class BuzzNotificationEnrichmentOperation {
     guard let profile else { return profileMissing }
     return profile.isFresh(at: now())
       && BuzzPushPresentationCacheStore.profileMetadata(profile.event).displayName == nil
+  }
+
+  /// The cached profile is fresh and names the sender, so no verified name can label
+  /// this delivery: a fresh profile isn't refreshed, and its own name always wins.
+  private var cachedOrdinaryNameIsFresh: Bool {
+    guard let profile, profile.isFresh(at: now()) else { return false }
+    return BuzzPushPresentationCacheStore.profileMetadata(profile.event).displayName != nil
   }
 
   private func deliver() {

@@ -1,7 +1,8 @@
 import Foundation
 
 /// The notification extension's reader for names the app already verified and
-/// published. `begin` only enqueues one bounded file read. Delivery waits for it
+/// published. `begin` only enqueues one bounded file read, and isn't called when the
+/// cached profile already names the sender. Delivery waits for it
 /// only when the sender has no ordinary name, and never past its deadline; a read
 /// that isn't finished by then is dropped.
 public final class BuzzVerifiedNameStore: BuzzVerifiedNameReading, @unchecked Sendable {

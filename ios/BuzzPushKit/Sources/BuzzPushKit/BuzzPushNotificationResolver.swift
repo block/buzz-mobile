@@ -350,8 +350,9 @@ public final class BuzzPushNotificationResolver: BuzzPushNotificationResolving {
   }
 
   /// Begins the optional local read of a name the app has already verified for this
-  /// sender and sign-in. A snapshot that predates the app's first sync has no
-  /// notification sign-in to match, so it gets none.
+  /// sender and sign-in. The enrichment operation asks for it only once its first cache
+  /// read leaves no fresh ordinary name. A snapshot that predates the app's first sync
+  /// has no notification sign-in to match, so it gets none.
   private func beginVerifiedNameRead(
     event: VerifiedNostrEvent, community: PushLeaseCommunity, scope: BuzzNotificationCacheScope
   ) -> (any BuzzVerifiedNameRead)? {
@@ -545,7 +546,9 @@ public final class BuzzPushNotificationResolver: BuzzPushNotificationResolving {
         isCurrent: { [self] in
           matchingPrivateKey(for: community) != nil && isStillAuthorized()
         },
-        verifiedName: beginVerifiedNameRead(event: event, community: community, scope: scope),
+        beginVerifiedName: { [self] in
+          beginVerifiedNameRead(event: event, community: community, scope: scope)
+        },
         refresh: { [self] profile, channel, done in
           refreshPresentation(event: event, community: community,
             refreshProfile: profile, refreshChannel: channel, completion: done)

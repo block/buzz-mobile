@@ -1002,8 +1002,9 @@ final class BuzzPushNotificationResolverTests: XCTestCase {
   func testExpiryJustBeforeOptionalAdmissionBeginsNoRead() throws {
     let message = try Self.signedEvent(privateKey: Self.profilePrivateKey,
       createdAt: Self.now, kind: 9, tags: [["h", Self.channelID]], content: "Hello")
+    // Unnamed, so the read would otherwise begin after the first cache read.
     let profile = try Self.signedEvent(privateKey: Self.profilePrivateKey,
-      createdAt: Self.now, kind: 0, content: #"{"name":"Alice"}"#)
+      createdAt: Self.now, kind: 0, content: "{}")
     let scope = try XCTUnwrap(BuzzNotificationCacheScope(community: community()))
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     addTeardownBlock { try? FileManager.default.removeItem(at: root) }
@@ -1045,7 +1046,7 @@ final class BuzzPushNotificationResolverTests: XCTestCase {
     let triggered = cancelledAtGate
     lock.unlock()
     XCTAssertTrue(triggered)
-    XCTAssertEqual(result.title, "Alice")
+    XCTAssertEqual(result.title, "")
     XCTAssertEqual(URLProtocolStub.requests.count, 1)
     XCTAssertTrue(names.begins.isEmpty, "no optional read begins after the cutoff")
   }
