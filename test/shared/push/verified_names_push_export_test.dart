@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'package:buzz/shared/community/community.dart';
 import 'package:buzz/shared/community/community_provider.dart';
 import 'package:buzz/shared/push/push_bridge.dart';
+import 'package:buzz/shared/push/push_subscription.dart';
 import 'package:buzz/shared/push/verified_names_push_export.dart';
 import 'package:buzz/shared/relay/nip11_document.dart';
 import 'package:buzz/shared/relay/nostr_models.dart';
@@ -1194,6 +1195,50 @@ void main() {
     h.settle(verifiedNamesPushExportDebounce);
     expect(h.sent, isEmpty);
   }, pushNotificationsEnabled: false);
+
+  _exportTest('an unconfirmed opt-out keeps getting corrections', (h) {
+    h.relay.seed([signedProjection(profileTags(subjectA), createdAt: 2000)]);
+    h.start([subjectA]);
+    h.settle(verifiedNamesPushExportDebounce);
+    expect(h.sent, hasLength(1));
+
+    // Turning notifications off keeps the sign-in until the relay confirms
+    // the opt-out, and the extension can still show notifications meanwhile.
+    h.switchTo(
+      h.community.copyWith(
+        pushNotificationsEnabled: false,
+        pushSubscriptionState: h.community.pushSubscriptionState
+            .withPendingTombstone(1),
+      ),
+    );
+    h.relay.deliver(
+      signedProjection(retractionTags(subjectA), createdAt: 2200),
+    );
+    h.settle(); // Let the relay event arrive before timing the debounce.
+    h.settle(verifiedNamesPushExportDebounce);
+    expect(
+      h.sent,
+      hasLength(2),
+      reason: 'the withdrawal reaches the extension',
+    );
+    final head = (h.sent.last['heads']! as List).single as Map;
+    expect((head['event'] as Map)['created_at'], 2200);
+    expect(h.sent.last['notificationSessionId'], 'session-1');
+
+    // Once the relay confirms the opt-out, the community leaves the
+    // extension's snapshot, and with it its notification session.
+    h.switchTo(
+      h.community.copyWith(
+        pushNotificationsEnabled: false,
+        pushSubscriptionState: const BuzzPushLeaseSubscriptionState.desired(),
+      ),
+    );
+    buzzPushNotificationSessions.value = const {};
+    h.relay.deliver(signedProjection(profileTags(subjectA), createdAt: 2400));
+    h.settle();
+    h.settle(verifiedNamesPushExportDebounce);
+    expect(h.sent, hasLength(2), reason: 'a confirmed opt-out gets nothing');
+  });
 
   _exportTest('nothing is shared for a community the session does not follow', (
     h,

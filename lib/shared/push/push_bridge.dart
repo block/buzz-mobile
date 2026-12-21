@@ -573,19 +573,22 @@ Future<void> purgeAgeRestrictedBuzzNotifications() async {
   await _channel.invokeMethod<void>('purgeAgeRestrictedNotifications');
 }
 
+/// Whether the notification extension may still resolve [community]'s
+/// pushes: notifications are on, or an opt-out is not yet confirmed. Until
+/// the relay confirms it, notifications may still arrive, so the community
+/// stays in the extension's snapshot and keeps its notification session.
+bool buzzPushExtensionResolves(Community community) =>
+    community.pushNotificationsEnabled ||
+    community.pushSubscriptionState.pendingTombstoneGeneration != null;
+
 Future<void> registerBuzzPushCommunitySnapshot(
   List<Community> communities,
 ) async {
   if (defaultTargetPlatform != TargetPlatform.iOS) return;
   try {
-    // An unconfirmed opt-out stays in: until the relay confirms it,
-    // notifications may still arrive, and the extension must resolve them.
-    bool exported(Community community) =>
-        community.pushNotificationsEnabled ||
-        community.pushSubscriptionState.pendingTombstoneGeneration != null;
     final snapshots = [
       for (final community in communities)
-        if (exported(community))
+        if (buzzPushExtensionResolves(community))
           BuzzPushCommunitySnapshot(
             id: community.id,
             name: community.name,
@@ -598,7 +601,7 @@ Future<void> registerBuzzPushCommunitySnapshot(
     ];
     final signingKeys = <String, String>{};
     for (final community in communities) {
-      if (!exported(community)) continue;
+      if (!buzzPushExtensionResolves(community)) continue;
       final nsec = community.nsec;
       if (nsec == null || nsec.isEmpty) continue;
       try {

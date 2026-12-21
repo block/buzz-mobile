@@ -305,9 +305,11 @@ _SentName _sentName(
 /// notification extension, so a push can name its sender without a request
 /// of its own. Held while the user is signed in.
 ///
-/// Only a push-enabled community whose relay session the notifier follows,
-/// and whose sign-in the extension has confirmed with a notification
-/// session, is shared, and only what the relay confirmed on that session.
+/// Only a community whose pushes the extension may still resolve (push
+/// enabled, or an opt-out not yet confirmed), whose relay session the
+/// notifier follows, and whose sign-in the extension has confirmed with a
+/// notification session, is shared, and only what the relay confirmed on
+/// that session.
 /// Facts and the discovery observation are bound to that sign-in: when the
 /// session or the active community changes, including the first session
 /// after startup, they are forgotten and new confirmations supply them,
@@ -360,7 +362,11 @@ final verifiedNamesPushExportProvider = Provider<void>((ref) {
   _Target? target() {
     if (defaultTargetPlatform != TargetPlatform.iOS) return null;
     final community = ref.read(activeCommunityProvider).value;
-    if (community == null || !community.pushNotificationsEnabled) return null;
+    // An unconfirmed opt-out keeps the sign-in, and the extension can still
+    // show its notifications, so corrections keep going until it settles.
+    if (community == null || !buzzPushExtensionResolves(community)) {
+      return null;
+    }
     final config = ref.read(relayConfigProvider);
     final communityConfig = RelayConfig(
       baseUrl: community.relayUrl,
