@@ -204,14 +204,10 @@ class CatchUpPage extends HookConsumerWidget {
             DuoToolbarScope.showsAdjacentConversationOf(context)
         ? ConversationPaneScope.maybeOf(context)
         : null;
-    // Covering a compact list is still the same visit. Home pauses the
-    // feed while a chat covers it, and threads can also push a route.
+    // Only adjacent conversations retain a preview. A compact list
+    // resumes directly from the live feed when the chat closes.
     final held = useMemoized(_RetainedUpdates.new, [scope, splitIos]);
-    final covered =
-        !splitIos &&
-        held._opened.isNotEmpty &&
-        ConversationPaneScope.listCoveredOf(context);
-    if (!visible && !covered) held._opened.clear();
+    if (!visible) held._opened.clear();
     // Card callbacks are cached across selections. Always use the current
     // visit so switching pane, account or relay clears pending departures.
     final current = useRef(held)..value = held;
@@ -219,20 +215,13 @@ class CatchUpPage extends HookConsumerWidget {
     useEffect(() => held.dispose, [held]);
 
     final digest = held.merge(liveRows, pane?.selectedId, ref);
-    final behindChat =
-        covered ||
-        (!splitIos &&
-            held._opened.isNotEmpty &&
-            ModalRoute.isCurrentOf(context) == false);
     final reducedMotion = reduceMotionOf(context);
     final exits = useUnreadExits(
       context,
       visit: held,
-      leaving: behindChat
-          ? const <String>[]
-          : held._opened.values
-                .where((item) => !held.selected(item, pane?.selectedId))
-                .map((item) => item.id),
+      leaving: held._opened.values
+          .where((item) => !held.selected(item, pane?.selectedId))
+          .map((item) => item.id),
       reduce: reducedMotion,
       onComplete: (id) {
         final item = held._opened[id];
@@ -307,7 +296,7 @@ class CatchUpPage extends HookConsumerWidget {
     final caughtUp = ready && total == 0 && digest.isEmpty;
     final hasShownCards = useRef(false);
     final displayed = feedPending ? const <_FeedRow>[] : digest;
-    if (displayed.isNotEmpty) hasShownCards.value = true;
+    if (!visible || displayed.isNotEmpty) hasShownCards.value = visible;
     final sections = <String, List<_FeedRow>>{};
     for (final item in displayed) {
       (sections[item.section] ??= []).add(item);
@@ -665,7 +654,7 @@ class CatchUpPage extends HookConsumerWidget {
           )
         : kAlwaysCompleteAnimation;
     final showIntro = !countInTabs || showStaleNotice || foldingTitle;
-    // When Back or a selection change releases the last card, let the
+    // When a selection change releases the last card, let the
     // heading follow its shrinking slot, just like the final swipe.
     final lastExit =
         ready &&

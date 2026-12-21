@@ -227,8 +227,7 @@ class _FeedCard extends HookConsumerWidget {
             ? item.messageId
             : messageId,
         onOpened: () {
-          if (!openOnStack &&
-              (phone || duoRoute || (pane != null && !inCenteredRoute))) {
+          if (pane != null && !openOnStack && !inCenteredRoute) {
             onOpened?.call(item);
           }
           if (forumReply) markRead(item);

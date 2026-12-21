@@ -3711,7 +3711,7 @@ void main() {
     if (layout == 'unfolded') continue;
     for (final updates in [true, false]) {
       testWidgets(
-        '$layout ${updates ? "Updates" : "Activity"} slides a read item away after compact Back',
+        '$layout ${updates ? "Updates" : "Activity"} shows the settled list on compact Back',
         (tester) async {
           final pane = await _openDuoInbox(
             tester,
@@ -3756,28 +3756,14 @@ void main() {
             expect(pane.popCompactConversation(), isTrue);
           }
           await tester.pump();
-          await tester.pump(const Duration(milliseconds: 400));
-          expect(target, findsOneWidget);
-          final top = tester.getTopLeft(target).dy;
-          final height = tester.getSize(target).height;
-          await tester.pump(const Duration(milliseconds: 200));
-          if (updates) {
-            expect(tester.getSize(target).height, inExclusiveRange(0, height));
-          } else {
-            expect(
-              tester
-                  .widgetList<Opacity>(
-                    find.ancestor(of: target, matching: find.byType(Opacity)),
-                  )
-                  .map((o) => o.opacity),
-              contains(inExclusiveRange(0, 1)),
-            );
-          }
-          await tester.pumpAndSettle();
           if (updates) {
             expect(target, findsNothing);
           } else {
-            expect(tester.getTopLeft(target).dy, greaterThan(top));
+            final unread = find.byKey(const ValueKey('inbox-row-mention'));
+            final top = tester.getTopLeft(target).dy;
+            expect(top, greaterThan(tester.getTopLeft(unread).dy));
+            await tester.pumpAndSettle();
+            expect(tester.getTopLeft(target).dy, top);
           }
         },
         variant: TargetPlatformVariant.only(TargetPlatform.iOS),

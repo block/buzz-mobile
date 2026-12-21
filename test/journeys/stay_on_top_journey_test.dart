@@ -63,8 +63,8 @@ void main() {
     expect(app.sees('You’re all caught up.'), isTrue);
     expect(app.sees('Activity'), isTrue);
 
-    // Read a mention through the phone's compact chat. The count clears
-    // straight away, but the preview must still be there to slide out on Back.
+    // A full-screen conversation replaces Updates. Back should reveal
+    // the current list without replaying a card or count exit.
     const mention = 'Check the agenda';
     app.teammatePosts(_general, mention, mentionsMe: true);
     await app.settle();
@@ -76,35 +76,11 @@ void main() {
     await app.settle();
     await tester.pageBack();
     await tester.pump();
-    await app.settle(const Duration(milliseconds: 400));
-    expect(preview, findsOneWidget);
-    expect(app.sees('1 unread'), isFalse);
-    await app.settle(const Duration(milliseconds: 200));
-    expect(
-      tester
-          .widgetList<Opacity>(
-            find.ancestor(of: preview, matching: find.byType(Opacity)),
-          )
-          .map((v) => v.opacity),
-      contains(inExclusiveRange(0, 1)),
-    );
-    final caughtUp = find.text('You’re all caught up.');
-    final halfway = tester.getTopLeft(caughtUp).dy;
-    expect(
-      tester
-          .widgetList<SliverFadeTransition>(
-            find.ancestor(
-              of: caughtUp,
-              matching: find.byType(SliverFadeTransition),
-            ),
-          )
-          .map((v) => v.opacity.value),
-      contains(inExclusiveRange(0, 1)),
-    );
-    await app.settle();
-    expect(tester.getTopLeft(caughtUp).dy, lessThan(halfway));
     expect(preview, findsNothing);
+    expect(app.sees('1 unread'), isFalse);
     expect(app.sees('You’re all caught up.'), isTrue);
+    await app.settle();
+    expect(preview, findsNothing);
 
     // A conversation marked unread by hand also appears in Activity without
     // an unread mention or reply. Both ways of clearing it use the same exit.

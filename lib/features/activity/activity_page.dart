@@ -211,10 +211,13 @@ class ActivityPage extends HookConsumerWidget {
     );
     final myPk = ref.watch(myPubkeyProvider);
     final strip = DuoToolbarScope.maybeStripOf(context);
-    final splitIos =
-        defaultTargetPlatform == TargetPlatform.iOS &&
-        DuoToolbarScope.besideConversationOf(context);
-    final pane = visible ? ConversationPaneScope.maybeOf(context) : null;
+    // Retain opened rows only while the list stays beside the conversation.
+    // A compact chat uses the same controller but covers the list.
+    final beside = DuoToolbarScope.besideConversationOf(context);
+    final splitIos = defaultTargetPlatform == TargetPlatform.iOS && beside;
+    final pane = visible && beside
+        ? ConversationPaneScope.maybeOf(context)
+        : null;
     final selectedId = pane?.selectedId;
     InboxItem? selectedSolo;
 
@@ -674,10 +677,7 @@ class ActivityPage extends HookConsumerWidget {
         return;
       }
       final hold =
-          pane != null &&
-          visible &&
-          display == ActivitySort.unreadFirst &&
-          !isDone(item);
+          pane != null && display == ActivitySort.unreadFirst && !isDone(item);
       // Resolve the tap before a closed DM can suspend navigation.
       // Deep-link to the represented message: oldest unread in the group,
       // falling back to the latest event.
