@@ -46,6 +46,7 @@ class AppMenuRow extends StatelessWidget {
     this.trailing,
     this.selected = false,
     this.useSelectionCheckmark = false,
+    this.leadingGap = Grid.twelve,
     super.key,
   });
 
@@ -53,6 +54,7 @@ class AppMenuRow extends StatelessWidget {
   final Widget? leading;
   final Widget? trailing;
   final bool selected;
+  final double leadingGap;
 
   /// Mark the current choice at the trailing edge instead of filling the row.
   final bool useSelectionCheckmark;
@@ -88,10 +90,7 @@ class AppMenuRow extends StatelessWidget {
             ),
             child: Row(
               children: [
-                if (leading != null) ...[
-                  leading!,
-                  const SizedBox(width: Grid.twelve),
-                ],
+                if (leading != null) ...[leading!, SizedBox(width: leadingGap)],
                 // The label wraps rather than hiding text at large sizes.
                 Expanded(
                   child: Text(

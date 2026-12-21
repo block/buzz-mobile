@@ -1,5 +1,15 @@
 part of '../compose_bar.dart';
 
+Future<void> Function() _hardwareSubmit(
+  ValueNotifier<_AttachmentSurface> surface,
+  bool Function() canSend,
+  Future<void> Function() send,
+) => () async {
+  if (surface.value == _AttachmentSurface.closed && canSend()) {
+    _runComposerAction(() => unawaited(send()));
+  }
+};
+
 // Hardware keyboards only: software Return keeps its newline. While the
 // suggestion picker is shown, Tab and Enter accept its first selectable row
 // (or do nothing when it has none); otherwise Enter sends and Tab traverses.
@@ -11,6 +21,8 @@ KeyEventResult _handleComposerHardwareKey(
   KeyEvent event,
   TextEditingController controller, {
   required bool inputOwned,
+  Widget? audience,
+  ValueNotifier<bool>? audienceOpen,
   required (String?, String?) query,
   required (String?, String?) renderedQuery,
   required bool pickerVisible,
@@ -19,6 +31,40 @@ KeyEventResult _handleComposerHardwareKey(
   void Function(String prefix, [String? suffix])? format,
 }) {
   if (inputOwned) return KeyEventResult.handled;
+  final navigateAudience = audience is _AudiencePicker
+      ? audience.navigate
+      : null;
+  final VoidCallback? dismissAudience = audienceOpen?.value == true
+      ? () => audienceOpen!.value = false
+      : null;
+  if (dismissAudience != null) {
+    final key = event.logicalKey;
+    if (key == LogicalKeyboardKey.escape || key == LogicalKeyboardKey.tab) {
+      if (event is KeyDownEvent) dismissAudience();
+      return key == LogicalKeyboardKey.escape
+          ? KeyEventResult.handled
+          : KeyEventResult.ignored;
+    }
+    // Never submit behind the picker. Ordinary editing belongs to the field.
+    if (key == LogicalKeyboardKey.arrowDown ||
+        key == LogicalKeyboardKey.arrowUp) {
+      final keyboard = HardwareKeyboard.instance;
+      if (event is KeyUpEvent ||
+          !controller.value.composing.isCollapsed ||
+          keyboard.isShiftPressed ||
+          keyboard.isControlPressed ||
+          keyboard.isAltPressed ||
+          keyboard.isMetaPressed) {
+        return KeyEventResult.ignored;
+      }
+      if (event is KeyDownEvent) navigateAudience?.call(key);
+      return KeyEventResult.handled;
+    }
+    if (key != LogicalKeyboardKey.enter &&
+        key != LogicalKeyboardKey.numpadEnter) {
+      return KeyEventResult.ignored;
+    }
+  }
   // A new query must render its own rows before a key can select one.
   if (query != renderedQuery) {
     pickerVisible = query != (null, null);
@@ -58,6 +104,10 @@ KeyEventResult _handleComposerHardwareKey(
       event.physicalKey != PhysicalKeyboardKey.enter &&
       event.physicalKey != PhysicalKeyboardKey.numpadEnter) {
     return KeyEventResult.ignored;
+  }
+  if (dismissAudience != null) {
+    if (event is KeyDownEvent) navigateAudience?.call(key);
+    return KeyEventResult.handled;
   }
   if (!pickerVisible && send == null) return KeyEventResult.ignored;
   if (event is KeyDownEvent) {

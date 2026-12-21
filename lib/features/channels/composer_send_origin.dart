@@ -8,6 +8,59 @@ import '../../shared/relay/nostr_models.dart';
 class ComposerSendOrigin {
   static final _zoneKey = Object();
 
+  // Preserve the submitted selection through upload, offline fallback and
+  // queued delivery, even if the next composer has a different selection.
+  static final _audienceKey = Object();
+  static List<String>? get implicitAgents =>
+      Zone.current[_audienceKey] as List<String>?;
+  static Future<void> withAudience(
+    List<String>? agents,
+    Future<void> Function() send,
+  ) => runZoned(send, zoneValues: {_audienceKey: agents});
+
+  // Let Solo check ordering with the resolved draft and recipient keys
+  // before an independent outbox claims a new offline send.
+  static final _reserveKey = Object();
+  static Future<String> Function(String)? get reserveDraft =>
+      Zone.current[_reserveKey] as Future<String> Function(String)?;
+  static final _offlineKey = Object();
+  static Future<void> Function()? get offlineOutbox =>
+      Zone.current[_offlineKey] as Future<void> Function()?;
+  static final _claimKey = Object();
+  static String? get offlineDraftId => Zone.current[_claimKey] as String?;
+  static final _orderedKey = Object();
+  static bool get orderedSend => Zone.current[_orderedKey] == true;
+  static Future<void> ordered(Future<void> Function() send) =>
+      runZoned(send, zoneValues: {_orderedKey: true});
+
+  static final _recoveryKey = Object();
+  static bool get behindRecovery => Zone.current[_recoveryKey] == true;
+  static final _retryKey = Object();
+  static bool get retryingOfflineDraft => Zone.current[_retryKey] == true;
+  static Future<void> withOfflineOutbox(
+    String id,
+    Future<void> Function() enqueue,
+    VoidCallback saved,
+    Future<void> Function() submit, {
+    required bool retry,
+    bool behindRecovery = false,
+    Future<String> Function(String)? reserve,
+  }) => runZoned(
+    submit,
+    zoneValues: {
+      _reserveKey: reserve,
+      _retryKey: retry,
+      _recoveryKey: behindRecovery,
+      _claimKey: id,
+      _offlineKey: enqueue,
+      _insertionKey: saved,
+    },
+  );
+
+  static final _rangeKey = Object();
+  static List<List<Object>>? get schedulingRanges =>
+      Zone.current[_rangeKey] as List<List<Object>>?;
+
   static final _draftKey = Object();
   static final _mediaKey = Object();
   static String? get mediaFingerprint => Zone.current[_mediaKey] as String?;
@@ -25,10 +78,12 @@ class ComposerSendOrigin {
     String wireText,
     Future<void> Function() send, {
     String? mediaFingerprint,
+    List<List<Object>>? schedulingRanges,
   }) => runZoned(
     send,
     zoneValues: {
       _mediaKey: mediaFingerprint,
+      _rangeKey: schedulingRanges,
       _draftKey: (text: text, bindings: bindings, wireText: wireText),
     },
   );
@@ -43,6 +98,7 @@ class ComposerSendOrigin {
     VoidCallback inserted,
     Future<void> Function() send, {
     Future<void> Function(NostrEvent?)? connectionFallback,
+    Future<String> Function(String)? reserve,
   }) async {
     try {
       await runZoned(
@@ -50,6 +106,7 @@ class ComposerSendOrigin {
         zoneValues: {
           _insertionKey: inserted,
           _connectionFallbackKey: connectionFallback,
+          _reserveKey: reserve,
         },
       );
     } on _ComposerSendQueued {

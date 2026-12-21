@@ -209,14 +209,17 @@ bool _startsSelectedMention(List<_ComposerMention> mentions, int start) =>
 /// [_qualifiedMentionContent] reads to see a chip that would draw as someone
 /// else. A name known only as a chip recipient's current name notifies
 /// nobody by being typed, and no shorter name inside it does either.
-({List<MentionCandidate> recipients, Map<int, int> nameEnds})
-_resolveComposerMentions(
+///
+/// `placed` is every mention that notifies, chip or typed name, with where
+/// it starts in [text], for rules that read where a tag sits.
+_ResolvedMentions _resolveComposerMentions(
   String text,
   List<_ComposerMention> mentions, {
   required bool mentionsInvalid,
   required _MemberMentions members,
   required List<MentionCandidate> restoredCandidates,
-  required List<TextRange> code,
+  required List<TextRange> Function() code,
+  bool reserveAmbiguous = false,
 }) {
   // A broken record cannot fall back to a same-name roster entry.
   if (mentionsInvalid || mentions.any((m) => m.candidate.pubkey.isEmpty)) {
@@ -247,6 +250,8 @@ _resolveComposerMentions(
         mention.candidate;
   }
   final nameEnds = <int, int>{};
+  List<TextRange>? ranges;
+  final notifies = typedMentionFilter(text);
   final typed = <({int start, int end, String label})>[];
   for (final range in mentionOccurrences(text, {
     ...byName.keys,
@@ -254,8 +259,12 @@ _resolveComposerMentions(
   }, known: members.labels)) {
     nameEnds[range.start] = range.end;
     if (mentions.any((m) => m.start == range.start)) continue;
-    if (!typedMentionNotifies(text, range.start, range.end)) continue;
-    if (code.any((c) => c.start < range.start && range.end < c.end)) continue;
+    if (!notifies(range.start, range.end)) continue;
+    if ((ranges ??= code()).any(
+      (c) => c.start < range.start && range.end < c.end,
+    )) {
+      continue;
+    }
     typed.add(range);
   }
   // One parse for the whole draft, and none without code or link syntax.
@@ -267,19 +276,28 @@ _resolveComposerMentions(
     final folded = foldMentionLabel(range.label);
     final identities = {...?members.byName[folded], ...?byName[folded]};
     if (identities.isEmpty) continue;
-    if (identities.length > 1) {
+    if (identities.length > 1 && !reserveAmbiguous) {
       throw FormatException(
         'The mention @${range.label} is ambiguous. Choose a recipient from the mention picker.',
       );
     }
-    found.add((range.start, resolve(identities.values.single)));
+    for (final candidate in identities.values) {
+      found.add((range.start, resolve(candidate)));
+    }
   }
   found.sort((a, b) => a.$1.compareTo(b.$1));
   final winners = <String, MentionCandidate>{};
   for (final (_, candidate) in found) {
     winners[candidate.pubkey.toLowerCase()] ??= candidate;
   }
-  return (recipients: winners.values.toList(), nameEnds: nameEnds);
+  return (
+    recipients: winners.values.toList(),
+    nameEnds: nameEnds,
+    placed: [
+      for (final (start, candidate) in found)
+        (start: start, pubkey: candidate.pubkey.toLowerCase()),
+    ],
+  );
 }
 
 /// The content sent for [text]. A bound mention is written `@Name (<key>)`
@@ -318,4 +336,127 @@ String _qualifiedMentionContent(
     );
   }
   return content;
+}
+
+// Recheck held drafts against a refreshed directory with the same literal
+// exclusions as Send. A longer name can supersede a partial roster match.
+({Set<String> labels, bool unresolved, Set<String> partial, Set<int> excluded})
+queueProseNames(
+  String text,
+  MentionLabelIndex index,
+  Map<int, int> ends, [
+  MentionLabelIndex? aliases,
+  List<String> remembered = const [],
+  Map<int, int> picked = const {},
+]) {
+  final editor = _MarkdownEditingController();
+  try {
+    final code = text.contains('`')
+        ? editor._styledCodeRanges(text)
+        : const <TextRange>[];
+    final spans = {...ends};
+    // Inventory may contribute additional keys, but must never extend
+    // a member match when checking for missing profile names.
+    final memberEnds = <int, int>{};
+    final aliasStarts = <int>{};
+    final rememberedEnds = <int, int>{};
+    final found = <MentionRange>[];
+    final labels = <String>{};
+    // Each saved spelling may become the longest match when its profile
+    // loads first. Keep different lengths independent until then.
+    final groups = <int, List<String>>{};
+    for (final label in remembered) {
+      (groups[label.length] ??= []).add(label);
+    }
+    for (final source in [
+      index,
+      ?aliases,
+      for (final group in groups.values) MentionLabelIndex(group),
+    ]) {
+      final notifies = typedMentionFilter(text);
+      final occurrences = mentionOccurrences(text, const [], known: source);
+      final typed = <MentionRange>[];
+      var cursor = 0;
+      for (final m in occurrences) {
+        // An invalid boundary can be part of a longer name such as Bo++.
+        if (picked.containsKey(m.start) || !notifies(m.start, m.end)) continue;
+        if (identical(source, index)) memberEnds[m.start] = m.end;
+        if (identical(source, aliases)) aliasStarts.add(m.start);
+        if (!identical(source, index) && !identical(source, aliases)) {
+          rememberedEnds[m.start] = math.max(
+            rememberedEnds[m.start] ?? 0,
+            m.end,
+          );
+        }
+        if ((spans[m.start] ?? 0) < m.end) spans[m.start] = m.end;
+        while (cursor < code.length && code[cursor].end <= m.start) {
+          cursor++;
+        }
+        if (cursor < code.length &&
+            code[cursor].start < m.start &&
+            m.end < code[cursor].end) {
+          continue;
+        }
+        typed.add((start: m.start, end: m.end));
+      }
+      final literal = mentionsInsideMarkdownLinks(text, typed);
+      for (final (i, m) in typed.indexed) {
+        if (!literal.contains(i)) {
+          found.add(m);
+        }
+      }
+    }
+    for (final entry in memberEnds.entries) {
+      spans[entry.key] = math.max(
+        entry.value,
+        math.max(ends[entry.key] ?? 0, rememberedEnds[entry.key] ?? 0),
+      );
+    }
+    spans.addAll(picked);
+    // A following word can extend a name seen in another queued message.
+    // Internal punctuation may instead be part of an unknown single token.
+    final internal = RegExp(r'[^\s\p{L}\p{N}]+[\p{L}\p{N}]', unicode: true);
+    final more = RegExp(r'[ \t]+\S');
+    final pending = _unresolvedOpeners(text, {}, spans, code);
+    for (final m in found) {
+      if (!pending.contains(m.start)) continue;
+      final rememberedEnd = rememberedEnds[m.start];
+      if (rememberedEnd != null &&
+          m.end < rememberedEnd &&
+          !aliasStarts.contains(m.start) &&
+          !RegExp(r'\s').hasMatch(text[m.end])) {
+        continue;
+      }
+      labels.add(foldMentionLabel(text.substring(m.start + 1, m.end)));
+    }
+    final excluded = {
+      for (final start in ends.keys)
+        if (!pending.contains(start)) start,
+    };
+    return (
+      labels: labels,
+      excluded: excluded,
+      unresolved: pending.any((start) {
+        if (picked.containsKey(start)) return false;
+        final end = spans[start];
+        return end == null || internal.matchAsPrefix(text, end) != null;
+      }),
+      partial: {
+        for (final start in pending)
+          if (!picked.containsKey(start))
+            if (spans[start] case final end?
+                // An inventory name cannot establish a channel member's
+                // spelling, even when the alias reaches the end of the draft.
+                when more.matchAsPrefix(text, end) != null ||
+                    (rememberedEnds.containsKey(start) &&
+                        !memberEnds.containsKey(start) &&
+                        text.substring(start + 1, end).contains(' ')) ||
+                    (aliasStarts.contains(start) &&
+                        !memberEnds.containsKey(start)))
+              foldMentionLabel(text.substring(start + 1, end)),
+      },
+    );
+  } finally {
+    editor.dispose();
+  }
 }

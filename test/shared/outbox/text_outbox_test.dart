@@ -1,3 +1,17 @@
+import 'dart:typed_data';
+import 'package:buzz/shared/me/me_assistants.dart';
+import 'package:buzz/shared/auth/auth_provider.dart';
+import 'package:buzz/shared/drafts/compose_drafts_provider.dart';
+import 'package:buzz/features/channels/channel_typing_provider.dart';
+import 'package:buzz/features/channels/agent_activity/observer_subscription.dart';
+import 'package:buzz/features/channels/compose_bar.dart';
+import 'package:buzz/features/channels/mentions/mention_ranking.dart';
+import 'package:buzz/features/channels/text_outbox_rows.dart';
+import 'package:buzz/shared/theme/theme.dart';
+import 'package:flutter/material.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:buzz/features/channels/solo_queue_store.dart';
+import 'package:buzz/features/channels/solo_follow_ups.dart';
 import 'dart:async';
 import 'dart:io';
 
@@ -32,6 +46,8 @@ const _expired = 'invalid: event timestamp too far from server time';
 TextOutboxDraft _draft(
   String text, {
   String channelId = 'channel',
+  bool personal = false,
+  List<String> implicit = const [],
   List<String> recipients = const [],
   List<String>? dmPartners,
   List<String>? mentions,
@@ -45,8 +61,8 @@ TextOutboxDraft _draft(
   tags: [
     ['mention', _reference],
   ],
-  personal: false,
-  implicitSoloAgent: null,
+  personal: personal,
+  implicitSoloAgents: implicit,
   dmPartners: dmPartners,
   mentions: mentions,
 );
@@ -85,10 +101,14 @@ class _Relay extends RelaySessionNotifier {
   final stored = <NostrEvent>[];
 
   /// Holds each publish where the session waits on the relay's rate limit.
+  bool cancelAtSocket = false;
+  bool failLookup = false;
+  Future<void>? lookup;
   Future<void>? gate;
 
   /// Completes when a publish reaches the rate limit.
   final atGate = Completer<void>();
+  final checked = Completer<void>();
 
   /// Runs once the event is on the wire, before the outcome.
   FutureOr<void> Function(NostrEvent)? onPublish;
@@ -104,9 +124,14 @@ class _Relay extends RelaySessionNotifier {
   }) async {
     if (!atGate.isCompleted) atGate.complete();
     await gate;
-    if (mayPublish != null && !await mayPublish()) {
-      throw StateError('Event no longer wanted');
+    try {
+      if (mayPublish != null && !await mayPublish()) {
+        throw StateError('Event no longer wanted');
+      }
+    } finally {
+      if (!checked.isCompleted) checked.complete();
     }
+    if (cancelAtSocket) throw RelayPublishCancelled();
     published.add(event);
     await onPublish?.call(event);
     final outcome = outcomes.isEmpty ? null : outcomes.removeAt(0);
@@ -122,12 +147,53 @@ class _Relay extends RelaySessionNotifier {
     Duration timeout = const Duration(seconds: 8),
   }) async {
     queries.add(filters);
+    if (failLookup) throw TimeoutException('lookup');
+    await lookup;
     // Like the relay, a deleted event no longer reads.
     return [
       for (final filter in filters)
         ...stored.where((event) => filter.ids!.contains(event.id)),
     ];
   }
+}
+
+class _Auth extends AuthNotifier {
+  @override
+  Future<AuthState> build() async =>
+      const AuthState(status: AuthStatus.authenticated);
+}
+
+class _Drafts extends ComposeDraftsNotifier {
+  void Function(String)? releasing;
+  @override
+  List<ComposeDraft> build() => [];
+  @override
+  Future<bool> releaseOutboxDraft(String key, String id) async {
+    releasing?.call(id);
+    return true;
+  }
+}
+
+class _Idle extends ChannelTypingNotifier {
+  _Idle() : super('channel');
+  @override
+  List<TypingEntry> build() => [];
+}
+
+class _Observer extends ObserverRelayNotifier {
+  @override
+  ObserverRelayState build() => const ObserverRelayState.initial();
+}
+
+class _WaitingView implements SoloQueueView {
+  bool failed = true;
+  @override
+  void retryNames() => failed = false;
+  @override
+  bool holds(Set<String> keys) => failed || !rosterReady;
+  bool rosterReady = false;
+  @override
+  void restored() {}
 }
 
 void main() {
@@ -140,7 +206,11 @@ void main() {
   });
 
   tearDown(() async {
+    // The runner can start a final SQLite read after the removal event.
+    // The change stream closes only after all scheduled disk work settles.
+    final closed = store.changes.drain<void>();
     store.close();
+    await closed;
     await directory.delete(recursive: true);
   });
 
@@ -151,14 +221,22 @@ void main() {
 
   TextOutboxDelivery delivery(
     _Relay relay, {
+    OutboxReceipts? receipts,
+    VoidCallback? wake,
     List<NostrEvent>? accepted,
+    Future<bool> Function(TextOutboxMessage)? soloReady,
+    bool Function(TextOutboxMessage)? idle,
     List<ChannelMember> members = const [],
     Future<void> Function(TextOutboxMessage)? prepare,
     Future<List<ChannelMember>> Function(String)? fetchMembers,
     Map<String, UserProfile> profiles = const {},
   }) => TextOutboxDelivery(
     store: store,
+    receipts: receipts,
+    wake: wake,
     releaseDraft: (_) async => true,
+    soloReady: soloReady,
+    idle: idle,
     sender: SendMessage(
       signedEventRelay: SignedEventRelay(session: relay, nsec: _keys.nsec),
       fetchMembers: fetchMembers ?? (_) async => members,
@@ -169,6 +247,1513 @@ void main() {
     ),
     prepare: prepare,
     showAccepted: (_, event) => accepted?.add(event!),
+  );
+
+  testWidgets('Retry reaches the selected Solo queue during another publish', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({});
+    final key = 'https://relay.example/${_scope.pubkey}/channel';
+    final container = ProviderContainer();
+    addTearDown(container.dispose);
+    final queue = SoloQueueStore(
+      key,
+      await SharedPreferences.getInstance(),
+      () => Uint8List(32),
+      container.read(queueDatabase),
+    );
+    addTearDown(queue.dispose);
+    final view = _WaitingView();
+    queue.views.add(view);
+    var rosterReads = 0;
+    final roster = channelMembersProvider('channel');
+    late _Relay relay;
+    late Completer<void> gate;
+    late Future<bool> drain;
+    late List<TextOutboxMessage> messages;
+    await tester.runAsync(() async {
+      relay = _Relay();
+      gate = Completer<void>();
+      relay.gate = gate.future;
+      await store.enqueue(_scope, 'first', _draft('other', channelId: 'other'));
+      await store.enqueue(
+        _scope,
+        'ordered-later',
+        _draft('pending', recipients: [_reference]),
+      );
+      messages = await store.list(_scope);
+      drain = delivery(
+        relay,
+        soloReady: (m) => queue.readyForOrderedOutbox({_reference}),
+        members: [
+          ChannelMember(
+            pubkey: _reference,
+            role: 'bot',
+            joinedAt: DateTime(2026),
+          ),
+        ],
+      ).drain(_scope, () => true);
+      await relay.atGate.future.timeout(const Duration(seconds: 5));
+    });
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          relayConfigProvider.overrideWith(_Config.new),
+          textOutboxScopeProvider.overrideWithValue(_scope),
+          soloQueueStore(key).overrideWithValue(queue),
+          roster.overrideWith((_) async {
+            if (++rosterReads == 1) throw StateError('deadline');
+            return [
+              ChannelMember(
+                pubkey: _reference,
+                role: 'bot',
+                joinedAt: DateTime(2026),
+              ),
+            ];
+          }),
+          textOutboxMessagesProvider(
+            _scope,
+          ).overrideWith((ref) async => messages),
+        ],
+        retry: (_, _) => null,
+        child: Consumer(
+          builder: (context, ref, _) {
+            final members = ref.watch(roster);
+            view.rosterReady = members.asData?.value.isNotEmpty == true;
+            return MaterialApp(
+              theme: AppTheme.light(),
+              home: Scaffold(
+                body: TextOutboxRows(
+                  scope: _scope,
+                  channelId: 'channel',
+                  parentId: 'parent',
+                  visibleEventIds: const [],
+                ),
+              ),
+            );
+          },
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(rosterReads, 1);
+    await tester.tap(find.text('Retry'));
+    await tester.pumpAndSettle();
+    expect(rosterReads, 2);
+    await tester.runAsync(() async {
+      gate.complete();
+      await drain;
+    });
+    expect(relay.published.map((e) => e.content), ['other', 'pending']);
+  });
+
+  testWidgets('Retry after another failed restore resumes the same Solo', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({});
+    final prefs = await SharedPreferences.getInstance();
+    final key = 'https://relay.example/${_scope.pubkey}/channel';
+    final path = p.join(directory.path, 'blocked');
+    final relay = _Relay();
+    late SoloQueueStore queue;
+    late ProviderContainer container;
+    late WidgetRef widget;
+    late Completer<void> sent;
+    relay.onPublish = (_) => sent.complete();
+    Future<void> restoredAttempt() async {
+      final done = Completer<void>();
+      void observe() {
+        if (!queue.loading && !done.isCompleted) done.complete();
+      }
+
+      queue.releaseListeners.add(observe);
+      try {
+        await done.future.timeout(const Duration(seconds: 5));
+      } finally {
+        queue.releaseListeners.remove(observe);
+      }
+    }
+
+    await tester.runAsync(() async {
+      sent = Completer<void>();
+      await Directory(path).create();
+      queue = SoloQueueStore(key, prefs, () => Uint8List(32), null, path: path);
+      await expectLater(queue.ready, throwsA(anything));
+      await store.enqueue(_scope, 'ordered-retry', _draft('recover'));
+      container = ProviderContainer(
+        overrides: [
+          authProvider.overrideWith(_Auth.new),
+          relaySessionProvider.overrideWith(() => relay),
+          relayConfigProvider.overrideWith(_Config.new),
+          textOutboxScopeProvider.overrideWithValue(_scope),
+          textOutboxStoreProvider.overrideWithValue(store),
+          soloQueueStore(key).overrideWithValue(queue),
+          channelTypingProvider('channel').overrideWith(_Idle.new),
+          observerRelayProvider.overrideWith(_Observer.new),
+          composeDraftsProvider.overrideWith(_Drafts.new),
+          outboxSendMessageProvider.overrideWithValue(delivery(relay).sender),
+        ],
+      );
+      await container.read(authProvider.future);
+      container.read(textOutboxRunnerProvider);
+      await restoredAttempt();
+    });
+    addTearDown(queue.dispose);
+    addTearDown(container.dispose);
+    await tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: container,
+        child: Consumer(
+          builder: (_, ref, _) {
+            widget = ref;
+            return const SizedBox();
+          },
+        ),
+      ),
+    );
+    await tester.runAsync(() async {
+      retryOrderedText(widget, _scope, 'channel', 'ordered-retry');
+      await restoredAttempt();
+      expect(queue.restoreFailed, isTrue);
+      await Directory(path).delete();
+      retryOrderedText(widget, _scope, 'channel', 'ordered-retry');
+      await restoredAttempt();
+      expect(queue.restoreFailed, isFalse);
+      await sent.future.timeout(const Duration(seconds: 5));
+      await store.changes.first.timeout(const Duration(seconds: 5));
+      expect(relay.published.single.content, 'recover');
+    });
+  });
+
+  test(
+    'Solo opened during the publish wait rechecks a renamed recipient',
+    () async {
+      SharedPreferences.setMockInitialValues({});
+      final key = 'https://relay.example/${_scope.pubkey}/channel';
+      final storage = ProviderContainer();
+      addTearDown(storage.dispose);
+      final queue = SoloQueueStore(
+        key,
+        await SharedPreferences.getInstance(),
+        () => Uint8List(32),
+        storage.read(queueDatabase),
+      );
+      addTearDown(queue.dispose);
+      for (var index = 0; index < 20; index++) {
+        queue.rows.add({
+          'held': true,
+          'text': 'ask @Bo Smith',
+          'implicit': ['scout'],
+          'mentions': ['scout'],
+          'media': [],
+        });
+      }
+      queue.rows.add({
+        'held': true,
+        'text': '@Bo ask @Sam',
+        'bindings': [
+          {'start': 0, 'end': 3, 'pubkey': 'a' * 64},
+        ],
+        'implicit': <String>[],
+        'mentions': ['a' * 64],
+        'media': [],
+      });
+      await queue.save();
+      final relay = _Relay();
+      final gate = Completer<void>();
+      relay.gate = gate.future;
+      final bo = 'a' * 64;
+      Future<List<ChannelMember>>? pendingRoster;
+      final cache = _Cache({
+        _reference: UserProfile(pubkey: _reference, displayName: 'Carol'),
+      });
+      final members = [
+        ChannelMember(
+          pubkey: 'c' * 64,
+          displayName: '',
+          role: 'bot',
+          joinedAt: DateTime(2026),
+        ),
+        ChannelMember(
+          pubkey: bo,
+          displayName: 'Bo',
+          role: 'bot',
+          joinedAt: DateTime(2026),
+        ),
+        ChannelMember(
+          pubkey: _reference,
+          displayName: 'Carol',
+          role: 'bot',
+          joinedAt: DateTime(2026),
+        ),
+      ];
+      await store.enqueue(
+        _scope,
+        'ordered-carol',
+        _draft('later', recipients: [_reference]),
+      );
+      final container = ProviderContainer(
+        overrides: [
+          authProvider.overrideWith(_Auth.new),
+          relaySessionProvider.overrideWith(() => relay),
+          relayConfigProvider.overrideWith(_Config.new),
+          textOutboxScopeProvider.overrideWithValue(_scope),
+          textOutboxStoreProvider.overrideWithValue(store),
+          soloQueueStore(key).overrideWithValue(queue),
+          userCacheProvider.overrideWith(() => cache),
+          recoveryMembersProvider(
+            'channel',
+          ).overrideWith((_) async => pendingRoster ?? Future.value(members)),
+          channelTypingProvider('channel').overrideWith(_Idle.new),
+          observerRelayProvider.overrideWith(_Observer.new),
+          composeDraftsProvider.overrideWith(_Drafts.new),
+        ],
+      );
+      addTearDown(container.dispose);
+      await container.read(authProvider.future);
+      container.read(textOutboxRunnerProvider);
+      await relay.atGate.future.timeout(const Duration(seconds: 8));
+      queue.views.add(
+        _WaitingView()
+          ..failed = false
+          ..rosterReady = true,
+      );
+      cache.put(UserProfile(pubkey: _reference, displayName: 'Bo Smith'));
+      final nextWrite = relay.checked.future;
+      gate.complete();
+      await nextWrite.timeout(const Duration(seconds: 8));
+      expect(relay.published, isEmpty);
+      expect((await store.list(_scope)).single.signedEvent, isNull);
+      final sent = Completer<void>();
+      relay.onPublish = (_) => sent.complete();
+      cache.put(UserProfile(pubkey: _reference, displayName: 'Carol'));
+      await sent.future.timeout(const Duration(seconds: 8));
+      expect(relay.published.single.content, 'later');
+      await store.changes.first.timeout(const Duration(seconds: 8));
+
+      // A picked recipient is known even if a refresh never answers.
+      queue.views.clear();
+      queue.rows
+        ..clear()
+        ..add({
+          'held': true,
+          'text': '@Bo ping',
+          'bindings': [
+            {'start': 0, 'end': 3, 'pubkey': bo},
+          ],
+          'implicit': <String>[],
+          'mentions': [bo],
+          'media': [],
+        });
+      await queue.save();
+      final stalled = Completer<List<ChannelMember>>();
+      pendingRoster = stalled.future;
+      container.invalidate(recoveryMembersProvider('channel'));
+      final independent = Completer<void>();
+      final other = Completer<void>();
+      relay.onPublish = (event) =>
+          event.content == 'other' ? other.complete() : independent.complete();
+      await store.enqueue(
+        _scope,
+        'ordered-independent',
+        _draft('independent', recipients: [_reference]),
+      );
+      await store.enqueue(_scope, 'other', _draft('other', channelId: 'other'));
+      await other.future.timeout(const Duration(seconds: 8));
+      expect(independent.isCompleted, isFalse);
+      stalled.complete(members);
+      await independent.future.timeout(const Duration(seconds: 8));
+      expect(relay.published.last.content, 'independent');
+      await store.changes.first.timeout(const Duration(seconds: 8));
+    },
+  );
+
+  test(
+    'ordinary mentions stay ordered and outages pause after two failures',
+    () async {
+      final checks = OutboxReceipts();
+      addTearDown(checks.dispose);
+      final relay = _Relay(
+        List.generate(
+          5,
+          (_) => RelayEventRejectedException('error: unavailable'),
+        ),
+      );
+      final runner = delivery(
+        relay,
+        receipts: checks,
+        wake: () {},
+        members: [
+          for (final key in [_reference, 'f' * 64])
+            ChannelMember(
+              pubkey: key,
+              displayName: key[0],
+              role: 'member',
+              joinedAt: DateTime(2026),
+            ),
+        ],
+      );
+      await store.enqueue(
+        _scope,
+        'a',
+        _draft('first', recipients: [_reference]),
+      );
+      await store.enqueue(
+        _scope,
+        'b',
+        _draft('second', recipients: ['f' * 64]),
+      );
+      for (final chat in ['x', 'y', 'z', 'w']) {
+        await store.enqueue(_scope, chat, _draft(chat, channelId: chat));
+      }
+      for (var i = 0; i < 2; i++) {
+        await runner.drain(_scope, () => true, retryDeferred: false);
+        expect(relay.published.map((e) => e.content), ['first', 'x']);
+      }
+    },
+  );
+
+  testWidgets('Retry button releases the local delay before its timer fires', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({});
+    final key = 'https://relay.example/${_scope.pubkey}/channel';
+    final relay = _Relay([
+      RelayEventRejectedException('error: temporarily unavailable'),
+    ]);
+    late ProviderContainer container;
+    late Completer<void> delayed;
+    late Future<int> removed;
+    late Timer delay;
+    await tester.runAsync(() async {
+      delayed = Completer<void>();
+      final prefs = await SharedPreferences.getInstance();
+      final queue = SoloQueueStore(
+        key,
+        prefs,
+        () => Uint8List(32),
+        null,
+        path: p.join(directory.path, 'tap.sqlite'),
+      );
+      addTearDown(queue.dispose);
+      await queue.ready;
+      await store.enqueue(_scope, 'ordered-tap', _draft('retry me'));
+      final messages = await store.list(_scope);
+      await runZoned(
+        () async {
+          container = ProviderContainer(
+            overrides: [
+              authProvider.overrideWith(_Auth.new),
+              relaySessionProvider.overrideWith(() => relay),
+              relayConfigProvider.overrideWith(_Config.new),
+              textOutboxScopeProvider.overrideWithValue(_scope),
+              textOutboxStoreProvider.overrideWithValue(store),
+              textOutboxMessagesProvider(
+                _scope,
+              ).overrideWith((_) async => messages),
+              soloQueueStore(key).overrideWithValue(queue),
+              channelTypingProvider('channel').overrideWith(_Idle.new),
+              observerRelayProvider.overrideWith(_Observer.new),
+              composeDraftsProvider.overrideWith(_Drafts.new),
+              outboxSendMessageProvider.overrideWithValue(
+                delivery(relay).sender,
+              ),
+            ],
+          );
+          await container.read(authProvider.future);
+          container.read(textOutboxRunnerProvider);
+          await delayed.future.timeout(const Duration(seconds: 5));
+          removed = store.changes.first;
+        },
+        zoneSpecification: ZoneSpecification(
+          createTimer: (self, parent, zone, duration, callback) {
+            if (duration == const Duration(seconds: 2) &&
+                relay.published.length == 1 &&
+                !delayed.isCompleted) {
+              delay = parent.createTimer(
+                zone,
+                const Duration(minutes: 1),
+                callback,
+              );
+              delayed.complete();
+              return delay;
+            }
+            return parent.createTimer(zone, duration, callback);
+          },
+        ),
+      );
+    });
+    addTearDown(container.dispose);
+    await tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: container,
+        child: MaterialApp(
+          theme: AppTheme.light(),
+          home: Scaffold(
+            body: TextOutboxRows(
+              scope: _scope,
+              channelId: 'channel',
+              parentId: 'parent',
+              visibleEventIds: [],
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(delay.isActive, isTrue);
+    await tester.tap(find.text('Retry'));
+    await tester.runAsync(() async {
+      await removed.timeout(const Duration(seconds: 5));
+      expect(await store.list(_scope), isEmpty);
+    });
+    expect(delay.isActive, isFalse);
+    expect(relay.published, hasLength(2));
+    expect(relay.published.last.id, relay.published.first.id);
+  });
+
+  test('manual retry wakes only the tapped row during a delay', () async {
+    final checks = OutboxReceipts();
+    addTearDown(checks.dispose);
+    final relay = _Relay([RelayEventRejectedException('error: unavailable')]);
+    final runner = delivery(
+      relay,
+      receipts: checks,
+      wake: () {},
+      soloReady: (_) async => true,
+    );
+    await store.enqueue(_scope, 'ordered-a', _draft('a'));
+    await store.enqueue(_scope, 'ordered-b', _draft('b', channelId: 'b'));
+    checks.defer('ordered-b', () {});
+    await runner.drain(_scope, () => true, retryDeferred: false);
+    expect(checks.waiting('ordered-a'), isTrue);
+    checks.retry('ordered-a');
+    await runner.drain(_scope, () => true, retryDeferred: false);
+    await runner.drain(_scope, () => true, retryDeferred: false);
+    expect(relay.published.map((e) => e.content), ['a', 'a']);
+    expect(relay.published.first.id, relay.published.last.id);
+    expect(checks.waiting('ordered-b'), isTrue);
+  });
+
+  testWidgets(
+    'shared outage delay grows across chats and Retry targets one row',
+    (tester) async {
+      final checks = OutboxReceipts(schedule: Zone.current.createTimer);
+      addTearDown(checks.dispose);
+      final relay = _Relay(
+        List.generate(
+          8,
+          (_) => RelayEventRejectedException('error: unavailable'),
+        ),
+      );
+      final runner = delivery(relay, receipts: checks, wake: () {});
+      Future<void> pass() async {
+        await tester.runAsync(() async {
+          await runner.drain(_scope, () => true, retryDeferred: false);
+        });
+      }
+
+      await tester.runAsync(() async {
+        await store.enqueue(_scope, 'x', _draft('x', channelId: 'x'));
+        await store.setStatus(_scope, 'x', TextOutboxStatus.failed);
+        await store.enqueue(_scope, 'y', _draft('y', channelId: 'y'));
+        await store.setStatus(_scope, 'y', TextOutboxStatus.unconfirmed);
+        for (final chat in ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i', 'j']) {
+          await store.enqueue(_scope, chat, _draft(chat, channelId: chat));
+        }
+      });
+      await pass();
+      await tester.pump(const Duration(seconds: 2));
+      await pass();
+      await tester.pump(const Duration(seconds: 2));
+      await pass();
+      expect(relay.published.map((e) => e.content), ['a', 'b', 'c']);
+      await tester.pump(const Duration(seconds: 2));
+      await pass();
+      expect(relay.published.map((e) => e.content), ['a', 'b', 'c', 'a']);
+      await tester.runAsync(() => store.retry(_scope, 'x'));
+      await pass();
+      expect(relay.published.last.content, 'x');
+      await tester.runAsync(() => store.retry(_scope, 'y'));
+      await pass();
+      expect(relay.published.last.content, 'y');
+      checks.retry('e');
+      await pass();
+      expect(relay.published.map((e) => e.content), [
+        'a',
+        'b',
+        'c',
+        'a',
+        'x',
+        'y',
+        'e',
+      ]);
+      checks.dispose();
+    },
+  );
+
+  test(
+    'closed Solo bounds rosters and recovers capacity without pausing peers',
+    () async {
+      final relay = _Relay();
+      final gate = Completer<void>();
+      final started = Completer<void>();
+      final sent = Completer<void>();
+      final reads = <String, int>{};
+      final chats = ['a', 'b', 'c', 'd', 'e'];
+      for (final id in chats) {
+        await store.enqueue(
+          _scope,
+          id,
+          _draft(id, channelId: id, personal: true, recipients: [_reference]),
+        );
+      }
+      await store.enqueue(_scope, 'other', _draft('other', channelId: 'other'));
+      final container = ProviderContainer(
+        retry: (_, _) => null,
+        overrides: [
+          authProvider.overrideWith(_Auth.new),
+          relaySessionProvider.overrideWith(() => relay),
+          relayConfigProvider.overrideWith(_Config.new),
+          textOutboxScopeProvider.overrideWithValue(_scope),
+          textOutboxStoreProvider.overrideWithValue(store),
+          composeDraftsProvider.overrideWith(_Drafts.new),
+          userCacheProvider.overrideWith(() => _Cache({})),
+          for (final id in chats)
+            channelMembersProvider(id).overrideWith((ref) async {
+              final n = reads.update(id, (v) => v + 1, ifAbsent: () => 1);
+              await gate.future;
+              if (id == 'a' && n == 1) {
+                throw RelayClosedException(
+                  RelayCall.history,
+                  'error: too many subscriptions',
+                );
+              }
+              return [
+                ChannelMember(
+                  pubkey: _reference,
+                  displayName: 'Agent',
+                  role: 'bot',
+                  joinedAt: DateTime(2026),
+                ),
+              ];
+            }),
+        ],
+      );
+      addTearDown(container.dispose);
+      relay.onPublish = (event) {
+        if (event.content == 'other') started.complete();
+        if (relay.published.length == 6) sent.complete();
+      };
+      await container.read(authProvider.future);
+      container.read(textOutboxRunnerProvider);
+      await started.future.timeout(const Duration(seconds: 5));
+      expect(reads.length, 3);
+      gate.complete();
+      await sent.future.timeout(const Duration(seconds: 10));
+      expect(reads['a'], 2);
+      expect(
+        relay.published.map((e) => e.content),
+        unorderedEquals([...chats, 'other']),
+      );
+      await store.changes.first;
+    },
+  );
+
+  test(
+    'a new roster during draft release and pending ownership let a DM retry',
+    () async {
+      final relay = _Relay([RelayEventRejectedException('error: unavailable')]);
+      final ownership = Completer<bool>();
+      final refresh = Completer<List<ChannelMember>>();
+      final retried = Completer<void>();
+      final all = Completer<void>();
+      final drafts = _Drafts();
+      final members = [
+        ChannelMember(
+          pubkey: _reference,
+          displayName: 'Agent',
+          role: 'bot',
+          joinedAt: DateTime(2026),
+        ),
+      ];
+      await store.enqueue(_scope, 'dm', _draft('dm', channelId: 'dm'));
+      for (final id in ['release', 'owns']) {
+        await store.enqueue(
+          _scope,
+          id,
+          _draft(
+            id,
+            channelId: id,
+            personal: true,
+            recipients: [_reference],
+            implicit: id == 'owns' ? [_reference] : [],
+          ),
+        );
+      }
+      var reads = 0;
+      final roster = channelMembersProvider('release');
+      final container = ProviderContainer(
+        overrides: [
+          authProvider.overrideWith(_Auth.new),
+          relaySessionProvider.overrideWith(() => relay),
+          relayConfigProvider.overrideWith(_Config.new),
+          textOutboxScopeProvider.overrideWithValue(_scope),
+          textOutboxStoreProvider.overrideWithValue(store),
+          composeDraftsProvider.overrideWith(() => drafts),
+          userCacheProvider.overrideWith(() => _Cache({})),
+          roster.overrideWith(
+            (_) => ++reads == 1 ? Future.value(members) : refresh.future,
+          ),
+          channelMembersProvider('owns').overrideWith((_) async => members),
+          meAssistantOwnershipProvider(
+            _reference,
+          ).overrideWith((_) => ownership.future),
+        ],
+      );
+      addTearDown(container.dispose);
+      drafts.releasing = (id) {
+        if (id == 'release' && reads == 1) container.invalidate(roster);
+      };
+      relay.onPublish = (event) {
+        if (relay.published.length == 2) retried.complete();
+        if (relay.published.length == 4) all.complete();
+      };
+      await container.read(authProvider.future);
+      container.read(textOutboxRunnerProvider);
+      await retried.future.timeout(const Duration(seconds: 6));
+      expect(relay.published.map((e) => e.content), ['dm', 'dm']);
+      expect(reads, 2);
+      refresh.complete(members);
+      ownership.complete(true);
+      await all.future.timeout(const Duration(seconds: 5));
+      await store.changes.first;
+    },
+  );
+
+  testWidgets('a single delayed retry skips the empty cooldown wake', (
+    tester,
+  ) async {
+    final checks = OutboxReceipts(schedule: Zone.current.createTimer);
+    addTearDown(checks.dispose);
+    final relay = _Relay(
+      List.generate(
+        2,
+        (_) => RelayEventRejectedException('error: unavailable'),
+      ),
+    );
+    var wakes = 0;
+    final runner = delivery(relay, receipts: checks, wake: () => wakes++);
+    Future<void> pass() async {
+      await tester.runAsync(() async {
+        await runner.drain(_scope, () => true, retryDeferred: false);
+      });
+    }
+
+    await tester.runAsync(() => store.enqueue(_scope, 'one', _draft('one')));
+    await pass();
+    await tester.pump(const Duration(seconds: 2));
+    expect(wakes, 1);
+    await pass();
+    await tester.pump(const Duration(seconds: 2));
+    expect(wakes, 1);
+    await tester.pump(const Duration(seconds: 2));
+    expect(wakes, 2);
+    await pass();
+    expect(relay.stored.single.content, 'one');
+    checks.dispose();
+  });
+
+  test('closed Solo retains one roster across two pauses', () async {
+    final relay = _Relay(
+      List.generate(
+        3,
+        (_) => RelayEventRejectedException('error: unavailable'),
+      ),
+    );
+    final roster = Completer<List<ChannelMember>>();
+    final sent = Completer<void>();
+    var reads = 0;
+    for (final id in ['a', 'b']) {
+      await store.enqueue(_scope, id, _draft(id, channelId: id));
+    }
+    await store.enqueue(
+      _scope,
+      'c',
+      _draft('c', personal: true, recipients: [_reference]),
+    );
+    final container = ProviderContainer(
+      overrides: [
+        authProvider.overrideWith(_Auth.new),
+        relaySessionProvider.overrideWith(() => relay),
+        relayConfigProvider.overrideWith(_Config.new),
+        textOutboxScopeProvider.overrideWithValue(_scope),
+        textOutboxStoreProvider.overrideWithValue(store),
+        composeDraftsProvider.overrideWith(_Drafts.new),
+        userCacheProvider.overrideWith(() => _Cache({})),
+        channelMembersProvider('channel').overrideWith((ref) {
+          reads++;
+          return roster.future;
+        }),
+      ],
+    );
+    addTearDown(container.dispose);
+    relay.onPublish = (event) {
+      if (relay.published.length == 3) {
+        roster.complete([
+          ChannelMember(
+            pubkey: _reference,
+            displayName: 'C',
+            role: 'bot',
+            joinedAt: DateTime(2026),
+          ),
+        ]);
+      }
+      if (event.content == 'c') sent.complete();
+    };
+    await container.read(authProvider.future);
+    container.read(textOutboxRunnerProvider);
+    await sent.future.timeout(const Duration(seconds: 12));
+    expect(relay.published.take(4).map((e) => e.content), ['a', 'b', 'a', 'c']);
+    expect(reads, 1);
+    await store.changes.first.timeout(const Duration(seconds: 5));
+  });
+
+  testWidgets('a failed row cannot starve recovering chats', (tester) async {
+    final checks = OutboxReceipts(schedule: Zone.current.createTimer);
+    addTearDown(checks.dispose);
+    final relay = _Relay(
+      List.generate(
+        10,
+        (i) => i == 6 || i == 8
+            ? null
+            : RelayEventRejectedException('error: unavailable'),
+      ),
+    );
+    final runner = delivery(relay, receipts: checks, wake: () {});
+    await tester.runAsync(() async {
+      for (final chat in ['x', 'a', 'b', 'c', 'd']) {
+        await store.enqueue(_scope, chat, _draft(chat, channelId: chat));
+      }
+      await store.setStatus(_scope, 'x', TextOutboxStatus.failed);
+    });
+    for (final seconds in [0, 2, 4, 8, 16, 32]) {
+      await tester.pump(Duration(seconds: seconds));
+      await tester.runAsync(() async {
+        await runner.drain(_scope, () => true, retryDeferred: false);
+      });
+    }
+    expect(relay.published.map((e) => e.content), [
+      'a',
+      'b',
+      'c',
+      'a',
+      'd',
+      'b',
+      'c',
+      'a',
+      'd',
+      'b',
+    ]);
+    expect(relay.stored.map((e) => e.content), ['c', 'd']);
+    checks.dispose();
+  });
+
+  testWidgets('independent agents rotate while overlapping sends stay behind', (
+    tester,
+  ) async {
+    final checks = OutboxReceipts(schedule: Zone.current.createTimer);
+    addTearDown(checks.dispose);
+    final relay = _Relay(
+      List.generate(
+        6,
+        (_) => RelayEventRejectedException('error: unavailable'),
+      ),
+    );
+    final keys = ['a' * 64, 'b' * 64, 'c' * 64];
+    var busy = true;
+    final runner = delivery(
+      relay,
+      receipts: checks,
+      wake: () {},
+      soloReady: (_) async => true,
+      idle: (row) => row.id != 'ordered-manual' || !busy,
+      members: [
+        for (final key in keys)
+          ChannelMember(
+            pubkey: key,
+            displayName: key[0],
+            role: 'bot',
+            joinedAt: DateTime(2026),
+          ),
+      ],
+    );
+    Future<void> pass() async {
+      await tester.runAsync(() async {
+        await runner.drain(_scope, () => true, retryDeferred: false);
+      });
+    }
+
+    await tester.runAsync(() async {
+      for (final name in ['a', 'b', 'again', 'c']) {
+        await store.enqueue(
+          _scope,
+          name,
+          _draft(name, personal: true, recipients: [name[0] * 64]),
+        );
+      }
+      await store.enqueue(
+        _scope,
+        'ordered-manual',
+        _draft('manual', channelId: 'elsewhere'),
+      );
+    });
+    await pass();
+    expect(relay.published.map((e) => e.content), ['a', 'b']);
+    checks.retry('ordered-manual');
+    await pass();
+    busy = false;
+    await pass();
+    expect(relay.published.last.content, 'manual');
+    await tester.pump(const Duration(seconds: 2));
+    await pass();
+    expect(relay.published.map((e) => e.content), ['a', 'b', 'manual', 'c']);
+    checks.dispose();
+  });
+
+  testWidgets('independent retry timers preserve 2, 4, 8 seconds', (
+    tester,
+  ) async {
+    final clock = Zone.current;
+    final checks = OutboxReceipts(schedule: clock.createTimer);
+    addTearDown(checks.dispose);
+    final relay = _Relay(
+      List.generate(
+        8,
+        (_) => RelayEventRejectedException('error: temporarily unavailable'),
+      ),
+    );
+    final runner = delivery(
+      relay,
+      receipts: checks,
+      wake: () {},
+      soloReady: (_) async => true,
+    );
+    Future<void> pass() async {
+      await tester.runAsync(() async {
+        await runner.drain(_scope, () => true, retryDeferred: false);
+      });
+    }
+
+    await tester.runAsync(() async {
+      for (final chat in ['a', 'b']) {
+        await store.enqueue(
+          _scope,
+          'ordered-$chat',
+          _draft(chat, channelId: chat),
+        );
+      }
+    });
+    await pass();
+    var attempts = 2;
+    for (final delay in [2, 4, 8]) {
+      expect(relay.published, hasLength(attempts));
+      await tester.pump(Duration(seconds: delay - 1));
+      await pass();
+      expect(relay.queries.length, lessThanOrEqualTo(attempts));
+      expect(relay.published, hasLength(attempts));
+      await tester.pump(const Duration(seconds: 1));
+      await pass();
+      await pass();
+      expect(relay.published, hasLength(++attempts));
+    }
+    expect(relay.published.map((e) => e.content), ['a', 'b', 'a', 'b', 'a']);
+    checks.dispose();
+  });
+
+  test('subscription capacity retries are bounded', () {
+    final error = RelayClosedException(
+      RelayCall.history,
+      'error: too many subscriptions',
+    );
+    expect(recoveryRosterRetry(0, error), isNotNull);
+    expect(recoveryRosterRetry(20, error), isNull);
+  });
+
+  test('marker-only reservation leaves pending orders in place', () async {
+    await store.enqueue(
+      _scope,
+      'ordered-existing',
+      _draft('existing', recipients: [_reference]),
+    );
+    await store.reserveOrder(_scope, () async {
+      expect(await store.hasOrderedSend(_scope, 'channel'), isTrue);
+    });
+    expect((await store.list(_scope)).single.id, 'ordered-existing');
+  });
+
+  test('a rollback can reuse a draft ID after an unrelated write', () async {
+    await store.enqueue(_scope, 'plain-before', _draft('before'));
+    await store.reserveOrder(_scope, () async {
+      await store.remove(_scope, 'plain-before');
+    });
+    store.close();
+    store = TextOutboxStore(
+      directory: () async => directory,
+      keepClaim: (_) => true,
+    );
+    expect(await store.hasOrderedSend(_scope, 'channel'), isFalse);
+    final file = File(p.join(directory.path, 'outbox.sqlite'));
+    await file.writeAsString('damaged');
+    reopen();
+    await expectLater(
+      store.hasOrderedSend(_scope, 'channel'),
+      throwsA(isA<SqliteException>()),
+    );
+  });
+
+  test('a background roster stops on a terminal refusal', () {
+    expect(
+      recoveryMembersProvider('channel'),
+      channelMembersProvider('channel'),
+    );
+    expect(
+      recoveryRosterRetry(
+        0,
+        RelayClosedException(
+          RelayCall.history,
+          'restricted: membership required',
+        ),
+      ),
+      isNull,
+    );
+    expect(recoveryRosterRetry(0, TimeoutException('socket')), isNotNull);
+  });
+
+  test('unreadable legacy outbox cannot have ordered predecessors', () async {
+    // A database from main has neither positive nor empty sidecars.
+    expect(directory.listSync(), isEmpty);
+    await File(
+      p.join(directory.path, 'outbox.sqlite'),
+    ).writeAsString('damaged');
+    expect(await store.hasOrderedSend(_scope, 'channel'), isFalse);
+  });
+
+  test('Retry reconciles a failed receipt while still busy', () async {
+    final relay = _Relay([TimeoutException('ack')]);
+    relay.onPublish = relay.stored.add;
+    await store.enqueue(_scope, 'ordered-ack', _draft('ack'));
+    await delivery(
+      relay,
+      soloReady: (_) async => true,
+    ).drain(_scope, () => true);
+    final checks = OutboxReceipts();
+    final runner = delivery(
+      relay,
+      receipts: checks,
+      soloReady: (_) async => false,
+    );
+    relay.failLookup = true;
+    await runner.drain(_scope, () => true);
+    relay.failLookup = false;
+    checks.retry('ordered-ack');
+    await runner.drain(_scope, () => true);
+    expect(await store.list(_scope), isEmpty);
+    expect(relay.published, hasLength(1));
+    expect(relay.queries, hasLength(2));
+  });
+
+  test(
+    'a socket cancellation after authorization still requires a fresh check',
+    () async {
+      final relay = _Relay()..cancelAtSocket = true;
+      var count = 0;
+      await store.enqueue(_scope, 'ordered-cancel', _draft('cancel'));
+      final runner = delivery(
+        relay,
+        soloReady: (_) async => true,
+        prepare: (_) async {
+          count++;
+        },
+      );
+      await runner.drain(_scope, () => true);
+      relay.cancelAtSocket = false;
+      await runner.drain(_scope, () => true);
+      await runner.drain(_scope, () => true);
+      expect(count, 2);
+      expect(relay.queries, isEmpty);
+      expect(relay.published, hasLength(1));
+    },
+  );
+
+  test(
+    'disconnect during first signature forces ownership preparation again',
+    () async {
+      store.close();
+      var saving = false;
+      var connected = true;
+      store = TextOutboxStore(
+        directory: () async {
+          if (saving) {
+            connected = false;
+            saving = false;
+          }
+          return directory;
+        },
+      );
+      await store.enqueue(_scope, 'ordered-cut', _draft('cut'));
+      final relay = _Relay();
+      var prepared = 0;
+      final runner = delivery(
+        relay,
+        soloReady: (_) async => true,
+        prepare: (_) async {
+          if (++prepared == 1) {
+            saving = true;
+          } else {
+            throw StateError('ownership revoked');
+          }
+        },
+      );
+      await runner.drain(_scope, () => connected);
+      connected = true;
+      await runner.drain(_scope, () => connected);
+      await runner.drain(_scope, () => connected);
+      expect(prepared, 2);
+      expect(relay.published, isEmpty);
+      expect(relay.queries, isEmpty);
+    },
+  );
+
+  test(
+    'ordered lost acknowledgement reconciles before waiting on the agent',
+    () async {
+      final relay = _Relay([TimeoutException('ack')]);
+      await store.enqueue(_scope, 'ordered-ack', _draft('ack'));
+      relay.onPublish = relay.stored.add;
+      await delivery(
+        relay,
+        soloReady: (_) async => true,
+      ).drain(_scope, () => true);
+      expect(relay.published, hasLength(1));
+      await store.enqueue(
+        _scope,
+        'independent',
+        _draft('other', channelId: 'other'),
+      );
+      final lookup = Completer<void>();
+      relay.lookup = lookup.future;
+      relay.onPublish = (_) => lookup.complete();
+      await delivery(
+        relay,
+        soloReady: (_) async => false,
+      ).drain(_scope, () => true).timeout(const Duration(seconds: 5));
+      expect(relay.published.removeLast().content, 'other');
+      expect(await store.list(_scope), isEmpty);
+      expect(relay.published, hasLength(1));
+    },
+  );
+
+  test(
+    'failed stop preserves recipient order and lets another DM through',
+    () async {
+      store.close();
+      var fail = false;
+      store = TextOutboxStore(
+        directory: () async {
+          if (fail) {
+            fail = false;
+            throw FileSystemException('delete failed');
+          }
+          return directory;
+        },
+      );
+      final relay = _Relay();
+      final gate = Completer<void>();
+      relay.gate = gate.future;
+      for (final id in ['first', 'second']) {
+        await store.enqueue(
+          _scope,
+          'ordered-$id',
+          _draft(id, recipients: [_reference]),
+        );
+      }
+      await store.enqueue(
+        _scope,
+        'independent',
+        _draft('other', channelId: 'other'),
+      );
+      final runner = delivery(
+        relay,
+        soloReady: (_) async => true,
+        members: [
+          ChannelMember(
+            pubkey: _reference,
+            role: 'bot',
+            joinedAt: DateTime(2026),
+          ),
+        ],
+      );
+      final sending = runner.drain(_scope, () => true);
+      await relay.atGate.future;
+      final wake = store.changes.first;
+      fail = true;
+      await expectLater(
+        store.stopRetrying(_scope, 'ordered-first'),
+        throwsA(isA<FileSystemException>()),
+      );
+      await wake.timeout(const Duration(seconds: 5));
+      gate.complete();
+      await sending;
+      expect(relay.published.map((event) => event.content), ['other']);
+      await runner.drain(_scope, () => true);
+      expect(relay.published.map((event) => event.content), [
+        'other',
+        'first',
+        'second',
+      ]);
+    },
+  );
+
+  test('stopping a pending ordered send fences a delayed publish', () async {
+    final relay = _Relay();
+    final gate = Completer<void>();
+    relay.gate = gate.future;
+    await store.enqueue(_scope, 'ordered-stop', _draft('stop'));
+    final sending = delivery(
+      relay,
+      soloReady: (_) async => true,
+    ).drain(_scope, () => true);
+    await relay.atGate.future;
+    await store.stopRetrying(_scope, 'ordered-stop');
+    gate.complete();
+    await sending;
+    expect(relay.published, isEmpty);
+    expect(await store.list(_scope), isEmpty);
+  });
+
+  test(
+    'upgrade establishes scoped evidence only after a readable check',
+    () async {
+      const other = (communityId: 'second', pubkey: 'other');
+      await store.enqueue(other, 'ordered-other', _draft('other'));
+      reopen();
+      final file = File(p.join(directory.path, 'outbox.sqlite'));
+      final bytes = await file.readAsBytes();
+      await file.writeAsString('damaged');
+      expect(await store.hasOrderedSend(_scope, 'channel'), isFalse);
+      await file.writeAsBytes(bytes);
+      reopen();
+      expect(await store.hasOrderedSend(_scope, 'channel'), isFalse);
+      await file.writeAsString('damaged');
+      await expectLater(
+        store.retry(_scope, 'failed-dm'),
+        throwsA(isA<SqliteException>()),
+      );
+      reopen();
+      expect(await store.hasOrderedSend(_scope, 'channel'), isFalse);
+      await expectLater(
+        store.hasOrderedSend(other, 'channel'),
+        throwsA(isA<SqliteException>()),
+      );
+    },
+  );
+
+  test(
+    'a failed order can be requeued on rollback but an ordinary retry cannot create one',
+    () async {
+      const other = (communityId: 'second', pubkey: 'other');
+      await store.enqueue(_scope, 'ordered-a', _draft('a'));
+      await store.setStatus(_scope, 'ordered-a', TextOutboxStatus.failed);
+      await store.enqueue(other, 'dm', _draft('dm'));
+      await store.setStatus(other, 'dm', TextOutboxStatus.failed);
+      await store.retry(other, 'dm');
+      reopen();
+      await File(
+        p.join(directory.path, 'outbox.sqlite'),
+      ).writeAsString('damaged');
+      await expectLater(
+        store.hasOrderedSend(_scope, 'channel'),
+        throwsA(isA<SqliteException>()),
+      );
+      expect(await store.hasOrderedSend(other, 'channel'), isFalse);
+      expect(
+        await store.hasOrderedSend((
+          communityId: 'third',
+          pubkey: 'other',
+        ), 'channel'),
+        isFalse,
+      );
+    },
+  );
+
+  test('Solo ordering checks reuse the committed recipient index', () async {
+    var reads = 0;
+    final local = TextOutboxStore(
+      directory: () async {
+        reads++;
+        return directory;
+      },
+    );
+    addTearDown(local.close);
+    await local.enqueue(
+      _scope,
+      'solo-X',
+      _draft('X', recipients: [_reference]),
+      ordered: true,
+    );
+    final afterWrite = reads;
+    expect(await local.hasOrderedSend(_scope, 'channel', [_reference]), isTrue);
+    expect(await local.hasOrderedSend(_scope, 'other'), isFalse);
+    expect(await local.hasOrderedSend(_scope, 'channel', ['other']), isFalse);
+    expect(reads, afterWrite);
+    await local.remove(_scope, 'solo-X');
+    expect(await local.hasOrderedSend(_scope, 'channel'), isFalse);
+    expect(reads, afterWrite + 1);
+    final file = File(p.join(directory.path, 'outbox.sqlite'));
+    final clean = await file.readAsBytes();
+    await file.writeAsString('damaged database');
+    reopen();
+    await expectLater(
+      store.removeOrphans({_scope}),
+      throwsA(isA<SqliteException>()),
+    );
+    expect(await store.hasOrderedSend(_scope, 'channel'), isFalse);
+    await file.writeAsBytes(clean);
+    await store.enqueue(_scope, 'ordered-new', _draft('later'));
+    await file.writeAsString('damaged database');
+    reopen();
+    await expectLater(
+      store.hasOrderedSend(_scope, 'channel'),
+      throwsA(isA<SqliteException>()),
+    );
+  });
+
+  test(
+    'Solo recovery gates only the affected conversation after reopen',
+    () async {
+      SharedPreferences.setMockInitialValues({});
+      final container = ProviderContainer();
+      addTearDown(container.dispose);
+      final queue = SoloQueueStore(
+        'chat',
+        await SharedPreferences.getInstance(),
+        () => Uint8List(32),
+        container.read(queueDatabase),
+      );
+      addTearDown(queue.dispose);
+      queue.rows.add({
+        'held': true,
+        'text': 'Consult @Bo Smith tomorrow',
+        'mentions': ['old'],
+        'reserved': ['bo'],
+        'reservedRanges': [
+          [8, 11, 'bo'],
+        ],
+        'possibleNames': [_reference],
+        'media': [],
+      });
+      await queue.save();
+      final restored = SoloQueueStore(
+        'chat',
+        await SharedPreferences.getInstance(),
+        () => Uint8List(32),
+        container.read(queueDatabase),
+      );
+      expect(await restored.readyForOrderedOutbox({_reference}), isFalse);
+      expect(await restored.readyForOrderedOutbox({'old'}), isTrue);
+      expect(
+        await restored.readyForOrderedOutbox({
+          _reference,
+        }, (row, possible) async => true),
+        isTrue,
+      );
+      restored.dispose();
+      queue.editing = {
+        'text': 'ask @Bo Smith today',
+        'resolving': true,
+        'position': 0,
+        'implicit': ['scout'],
+        'reserved': ['stale'],
+        'mentions': ['stale'],
+        'media': [],
+        'reservedRanges': [],
+      };
+      await queue.save();
+      final interrupted = SoloQueueStore(
+        'chat',
+        await SharedPreferences.getInstance(),
+        () => Uint8List(32),
+        container.read(queueDatabase),
+      );
+      final roster = QueueNames([
+        ('stale', 'Carol'),
+        ('smith', 'Bo Smith'),
+      ], loading: false);
+      addTearDown(roster.dispose);
+      Future<bool> unrelated(QueueRow row, Set<String> keys) async =>
+          !roster.forRow(row)!.any(keys.contains);
+      expect(
+        await interrupted.readyForOrderedOutbox({'stale'}, unrelated),
+        isTrue,
+      );
+      expect(
+        await interrupted.readyForOrderedOutbox({'smith'}, unrelated),
+        isFalse,
+      );
+      expect(
+        await interrupted.readyForOrderedOutbox({'scout'}, unrelated),
+        isFalse,
+      );
+      interrupted.editing!.addAll({
+        'text': 'plain prose',
+        'possibleNames': ['carol'],
+      });
+      interrupted.rows.clear();
+      await interrupted.save();
+      final plain = SoloQueueStore(
+        'chat',
+        await SharedPreferences.getInstance(),
+        () => Uint8List(32),
+        container.read(queueDatabase),
+      );
+      expect(
+        await plain.readyForOrderedOutbox(
+          {'carol'},
+          null,
+          (_) => fail('plain text should not need a roster'),
+        ),
+        isTrue,
+      );
+      expect(
+        await plain.readyForOrderedOutbox(
+          {'scout'},
+          null,
+          (_) => fail('plain text should not need a roster'),
+        ),
+        isFalse,
+      );
+      plain.editing!['text'] = 'send to name@example.org';
+      expect(
+        await plain.readyForOrderedOutbox(
+          {'carol'},
+          null,
+          (_) => fail('email should not need a roster'),
+        ),
+        isTrue,
+      );
+      plain.dispose();
+      interrupted.editing!.addAll({
+        'text': '@Bo Smith today',
+        'bindings': [
+          {'pubkey': 'smith', 'start': 0, 'end': 9},
+        ],
+      });
+      expect(
+        await interrupted.readyForOrderedOutbox({'scout'}, unrelated),
+        isTrue,
+      );
+      expect(
+        await interrupted.readyForOrderedOutbox({'smith'}, unrelated),
+        isFalse,
+      );
+      final paused = Completer<bool>();
+      final check = interrupted.readyForOrderedOutbox({
+        'stale',
+      }, (_, _) => paused.future);
+      interrupted.editing!['implicit'] = ['stale'];
+      interrupted.editing!['bindings'] = [];
+      await interrupted.save();
+      paused.complete(true);
+      expect(await check, isFalse);
+      interrupted.dispose();
+      queue.editing = null;
+      final gate = Completer<void>();
+      queue.pending = gate.future;
+      final saving = queue.save();
+      final released = Completer<void>();
+      queue.releaseListeners.add(released.complete);
+      expect(await queue.readyForOrderedOutbox({_reference}), isFalse);
+      expect(released.isCompleted, isFalse);
+      gate.complete();
+      await saving;
+      await released.future;
+      queue.releaseListeners.clear();
+      await store.enqueue(
+        _scope,
+        'ordered-B',
+        _draft('B', recipients: [_reference]),
+      );
+      reopen();
+      expect(await store.hasOrderedSend(_scope, 'channel'), isTrue);
+      expect(await store.hasOrderedSend(_scope, 'other'), isFalse);
+      await store.enqueue(
+        _scope,
+        'solo-C',
+        _draft('C', recipients: [_reference]),
+        ordered: true,
+      );
+      await store.setStatus(_scope, 'solo-C', TextOutboxStatus.failed);
+      await store.retry(_scope, 'solo-C');
+      final carol = 'c' * 64;
+      expect(await store.hasOrderedSend(_scope, 'channel', [carol]), isFalse);
+      await store.enqueue(
+        _scope,
+        'carol',
+        _draft('independent', recipients: [carol], personal: true),
+      );
+      await store.enqueue(_scope, 'third', _draft('third', channelId: 'other'));
+      reopen();
+      final relay = _Relay([]);
+      var typing = false;
+      final runner = delivery(
+        relay,
+        prepare: (message) async {
+          if (message.id == 'ordered-B') typing = true;
+        },
+        idle: (message) => message.id != 'ordered-B' || !typing,
+        soloReady: (row) =>
+            queue.readyForOrderedOutbox(row.draft.recipients.toSet()),
+        members: [
+          ChannelMember(pubkey: carol, role: 'bot', joinedAt: DateTime(2026)),
+          ChannelMember(
+            pubkey: _reference,
+            role: 'bot',
+            joinedAt: DateTime(2026),
+          ),
+        ],
+      );
+      expect(await runner.drain(_scope, () => true), isTrue);
+      expect(relay.published.map((m) => m.content), ['independent', 'third']);
+      final remaining = await store.list(_scope);
+      expect(remaining.last.id, 'solo-C');
+      expect(remaining.last.ordered, isTrue);
+      queue.rows.clear();
+      await queue.save();
+      expect(await runner.drain(_scope, () => true), isTrue);
+      expect(relay.published.map((m) => m.content), ['independent', 'third']);
+      expect(
+        await delivery(
+          relay,
+          soloReady: (_) async => true,
+          members: [
+            ChannelMember(
+              pubkey: _reference,
+              role: 'bot',
+              joinedAt: DateTime(2026),
+            ),
+          ],
+        ).drain(_scope, () => true),
+        isFalse,
+      );
+      expect(await store.hasOrderedSend(_scope, 'channel'), isFalse);
+      expect(relay.published.map((m) => m.content), [
+        'independent',
+        'third',
+        'B',
+        'C',
+      ]);
+    },
   );
 
   test('a DM queued before the app knew its partner keeps the partner '
@@ -827,6 +2412,142 @@ void main() {
     }
   }
 
+  test(
+    'the first socket fence can defer an ordered signature without losing the draft',
+    () async {
+      store.close();
+      var failNext = false;
+      var failures = 0;
+      var duringCommit = false;
+      var busy = false;
+      store = TextOutboxStore(
+        directory: () async {
+          if (duringCommit) {
+            busy = true;
+            duringCommit = false;
+            failNext = true;
+          } else if (failNext) {
+            failNext = false;
+            failures++;
+            throw FileSystemException('transient write');
+          }
+          return directory;
+        },
+      );
+      await store.enqueue(_scope, 'ordered-socket', _draft('held at the gate'));
+      final relay = _Relay();
+      final gate = Completer<void>();
+      relay.gate = gate.future;
+      var available = true;
+      var preparations = 0;
+      final runner = delivery(
+        relay,
+        soloReady: (_) async => available,
+        prepare: (_) async {
+          preparations++;
+        },
+        idle: (_) => !busy,
+      );
+      final drained = runner.drain(_scope, () => true);
+      await relay.atGate.future;
+      available = false;
+      expect((await store.list(_scope)).single.signedEvent, isNull);
+      gate.complete();
+      expect(await drained, isTrue);
+
+      expect(relay.published, isEmpty);
+      expect((await store.list(_scope)).single.signedEvent, isNull);
+      available = true;
+      relay.gate = null;
+      final delayed = delivery(
+        relay,
+        soloReady: (_) async => available,
+        prepare: (_) async {
+          duringCommit = true;
+        },
+        idle: (_) => !busy,
+      );
+      expect(await delayed.drain(_scope, () => true), isTrue);
+      expect(failures, 1);
+      expect(relay.published, isEmpty);
+      busy = false;
+      expect(await runner.drain(_scope, () => true), isTrue);
+      expect((await store.list(_scope)).single.signedEvent, isNull);
+      expect(preparations, 1);
+      expect(await runner.drain(_scope, () => true), isFalse);
+      expect(preparations, 2);
+      expect(relay.published.single.content, 'held at the gate');
+    },
+  );
+
+  test(
+    'closed Solo recovery applies Send precedence to the complete roster',
+    () {
+      final bo = 'a' * 64;
+      final smith = 'b' * 64;
+      final members = [
+        MentionCandidate(pubkey: '1' * 64, displayName: 'Sam', isMember: true),
+        MentionCandidate(pubkey: '2' * 64, displayName: 'Sam', isMember: true),
+        MentionCandidate(
+          pubkey: '3' * 64,
+          displayName: 'Carol',
+          isMember: true,
+        ),
+        MentionCandidate(pubkey: bo, displayName: 'Bo', isMember: true),
+        MentionCandidate(
+          pubkey: smith,
+          displayName: 'Bo Smith',
+          isMember: true,
+        ),
+      ];
+      Set<String> resolve(String text, [List bindings = const []]) =>
+          recoveredSoloRecipients((text, bindings, ['scout'], members));
+      final picked = [
+        {'start': 0, 'end': 3, 'pubkey': bo},
+      ];
+      expect(
+        recoveredSoloRecipients((
+          '@Bo ping',
+          picked,
+          ['scout'],
+          members,
+        ), bindingsOnly: true),
+        {bo},
+      );
+      expect(
+        () => recoveredSoloRecipients((
+          '@Bo @Sam',
+          picked,
+          ['scout'],
+          members,
+        ), bindingsOnly: true),
+        throwsFormatException,
+      );
+      expect(resolve('ask @Sam and @Bo'), {'scout', '1' * 64, '2' * 64, bo});
+      expect(resolve('@Sam ping'), {'1' * 64, '2' * 64});
+      expect(resolve('ask @Bo Smith [link](https://example.org)'), {
+        'scout',
+        smith,
+      });
+      expect(
+        resolve('[ping @Bo Smith]\n\n[ping @Bo smith]: https://example.org'),
+        contains(smith),
+      );
+      expect(
+        resolve('@Bo ping', [
+          {'start': 0, 'end': 3, 'pubkey': bo},
+        ]),
+        {bo},
+      );
+      expect(
+        resolve('`@Bo` ping', [
+          {'start': 1, 'end': 4, 'pubkey': bo},
+        ]),
+        {'scout'},
+      );
+    },
+  );
+
   test('sign-out confirmed while a send waits on the rate limit stops it at '
       'the socket', () async {
     await store.enqueue(_scope, 'send', _draft('held at the gate'));
@@ -1125,6 +2846,43 @@ void main() {
     });
   }
 
+  test('Solo agents the viewer did not type survive a restart, and a row '
+      'saved with one agent still reads', () async {
+    final draft = _draft('to the stack');
+    await store.enqueue(_scope, 'stack', (
+      channelId: draft.channelId,
+      parentId: draft.parentId,
+      rootId: draft.rootId,
+      text: draft.text,
+      content: draft.content,
+      recipients: const ['a', 'b'],
+      tags: draft.tags,
+      personal: true,
+      implicitSoloAgents: const ['a', 'b'],
+      dmPartners: null,
+      mentions: null,
+    ));
+    await store.enqueue(_scope, 'typed', _draft('typed only'));
+    reopen();
+    final byId = {
+      for (final message in await store.list(_scope)) message.id: message,
+    };
+    expect(byId['stack']!.draft.implicitSoloAgents, ['a', 'b']);
+    expect(byId['typed']!.draft.implicitSoloAgents, isEmpty);
+
+    // Earlier releases stored the single header agent in the same column.
+    final database = sqlite3.open(p.join(directory.path, 'outbox.sqlite'));
+    database.execute("UPDATE outbox SET solo_agent = 'legacy' WHERE id = ?", [
+      'stack',
+    ]);
+    database.close();
+    reopen();
+    final legacy = (await store.list(
+      _scope,
+    )).firstWhere((message) => message.id == 'stack');
+    expect(legacy.draft.implicitSoloAgents, ['legacy']);
+  });
+
   test('a newer schema retains the database and its original text', () async {
     await store.enqueue(_scope, 'first', _draft('keep this'));
     final database = sqlite3.open(p.join(directory.path, 'outbox.sqlite'));
@@ -1169,6 +2927,10 @@ class _RecordingMessages extends ChannelMessagesNotifier {
 
 class _Cache extends UserCacheNotifier {
   _Cache(this._profiles);
+
+  @override
+  Future<Set<String>> unverifiedQueueNames(List<String> keys) async =>
+      keys.toSet();
 
   final Map<String, UserProfile> _profiles;
 

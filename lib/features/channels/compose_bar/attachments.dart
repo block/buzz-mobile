@@ -1077,3 +1077,80 @@ VoidCallback _useClipboardImage(
     }),
   );
 }, [context, ref, queueAttachment, uploadError]);
+
+_IOSAttachmentPopoverController _useIosAttachmentPopover() {
+  final iosAttachmentPopover = useMemoized(_IOSAttachmentPopoverController.new);
+  useEffect(
+    () =>
+        () => unawaited(iosAttachmentPopover.dispose()),
+    [iosAttachmentPopover],
+  );
+  return iosAttachmentPopover;
+}
+
+_AttachmentSurfacePanel Function(_AttachmentSurface) _composerOverlayBuilder(
+  BuildContext context,
+  WidgetRef ref,
+  ValueNotifier<_InputTool?> inputTool,
+  ValueNotifier<bool> isComposerExpanded,
+  FocusNode focusNode,
+  ValueNotifier<_AttachmentSurface> attachmentSurface,
+  Future<T> Function<T>(Future<T> Function()) prepare,
+  Widget suggestionPanel,
+  bool Function(bool Function()) reserveCamera,
+  void Function(DraftAttachmentKind) pick,
+  _ComposerVoiceNote voiceNote,
+  _DraftAttachments attachments,
+  bool Function(List<XFile>, {bool deleteAfterUse}) queueImages,
+  Future<void> Function(List<XFile>) retainAndQueueImages,
+) {
+  void openMedia(_AttachmentSurface surface) => _openComposerMedia(
+    surface,
+    inputTool,
+    isComposerExpanded,
+    focusNode,
+    attachmentSurface,
+  );
+  return (_AttachmentSurface surface) {
+    return _composerAttachmentPanel(
+      preparePhotos: prepare,
+      surface: surface,
+      suggestionPanel: suggestionPanel,
+      onBack: () => attachmentSurface.value = _AttachmentSurface.menu,
+      onCamera: () {
+        if (reserveCamera(
+          () => attachmentSurface.value == _AttachmentSurface.camera,
+        )) {
+          openMedia(_AttachmentSurface.camera);
+        } else {
+          attachmentSurface.value = _AttachmentSurface.closed;
+        }
+      },
+      onPhotos: () => openMedia(_AttachmentSurface.photos),
+      onVideo: () => pick(DraftAttachmentKind.video),
+      onVoiceNote: () {
+        inputTool.value = null;
+        attachmentSurface.value = _AttachmentSurface.closed;
+        voiceNote.start();
+      },
+      onFiles: () => pick(DraftAttachmentKind.file),
+      onCapture: (image) async {
+        inputTool.value = null;
+        attachmentSurface.value = _AttachmentSurface.closed;
+        await prepare(() => attachments.capture(image, queueImages));
+      },
+      onPickAllPhotos: () =>
+          prepare(ref.read(mediaUploadServiceProvider).pickGalleryImages),
+      onChoosePhotos: (photos) async {
+        inputTool.value = null;
+        attachmentSurface.value = _AttachmentSurface.closed;
+        await retainAndQueueImages(photos);
+      },
+      onChooseAllPhotos: (photos) async {
+        inputTool.value = null;
+        attachmentSurface.value = _AttachmentSurface.closed;
+        queueImages(photos);
+      },
+    );
+  };
+}

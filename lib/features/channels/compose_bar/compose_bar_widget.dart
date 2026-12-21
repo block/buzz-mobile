@@ -6,14 +6,17 @@ class ComposeBar extends HookConsumerWidget {
   final String? queuedEditText;
   final List<dynamic> queuedBindings;
   final ValueChanged<List<Map<String, dynamic>>>? onQueuedBindingsChanged;
-  final ValueChanged<String>? onQueuedEditChanged;
+  final QueueEditChanged? onQueuedEditChanged;
   final String channelId;
   final String channelName;
   final String? hintText;
   final ComposeBarOnSend onSend;
   final ComposeBarOnQueueText? onQueueText;
+  final bool soloFollowUps;
   final String? soloDestination;
   final Future<void> Function()? onMissingRecipient;
+
+  final ComposerAudience? audience;
 
   /// Temporarily freezes composition while its destination is being changed.
   final bool interactionLocked;
@@ -79,8 +82,10 @@ class ComposeBar extends HookConsumerWidget {
     this.textStyle,
     required this.onSend,
     this.onQueueText,
+    this.soloFollowUps = false,
     this.soloDestination,
     this.onMissingRecipient,
+    this.audience,
   });
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -111,21 +116,16 @@ class ComposeBar extends HookConsumerWidget {
       [focusNode],
     );
     final isEmojiPickerOpen = useState(false);
+    final (audienceOpen, audienceRef) = _useAudienceState(audience);
     final inputTool = useState<_InputTool?>(null);
     useEffect(() {
+      audienceOpen.value = false;
       inputTool.value = null;
       isEmojiPickerOpen.value = false;
       return null;
     }, [draftIdentity, draftKey]);
     final attachmentSurface = useState(_AttachmentSurface.closed);
-    final iosAttachmentPopover = useMemoized(
-      _IOSAttachmentPopoverController.new,
-    );
-    useEffect(
-      () =>
-          () => unawaited(iosAttachmentPopover.dispose()),
-      [iosAttachmentPopover],
-    );
+    final iosAttachmentPopover = _useIosAttachmentPopover();
     final isSending = useState(false);
     final uploadError = useState<String?>(null);
     final uploadingCount = useState(0);
@@ -141,8 +141,10 @@ class ComposeBar extends HookConsumerWidget {
     );
     final lockedNow = useRef(interactionLocked);
     lockedNow.value = interactionLocked;
+    attachments.editLocked = interactionLocked && queuedEditText != null;
     bool rejectsAttachment() =>
         !attachments.current ||
+        attachments.editLocked ||
         draftMembers != null &&
             (isSending.value || uploadingCount.value > 0 || lockedNow.value);
     Future<T> prepare<T>(Future<T> Function() action) =>
@@ -186,6 +188,7 @@ class ComposeBar extends HookConsumerWidget {
     );
     final prefillText = useRef<String?>(null);
     final outbox = _useComposeDraftLifecycle(
+      audienceRef: audienceRef,
       queuedEditText: queuedEditText,
       queuedBindings: queuedBindings,
       onQueuedBindingsChanged: onQueuedBindingsChanged,
@@ -221,6 +224,7 @@ class ComposeBar extends HookConsumerWidget {
 
     void collapseComposer() {
       if (!isComposerExpanded.value || inputTool.value != null) return;
+      audienceOpen.value = false;
       isComposerExpanded.value = false;
     }
 
@@ -251,7 +255,6 @@ class ComposeBar extends HookConsumerWidget {
       clipboardHasImage: clipboardHasImage,
     );
 
-    // Channel autocomplete state ----------------------------------------------
     final emojiQuery = useState<String?>(null);
     final channelQuery = useState<String?>(null);
     final channelStartIdx = useState(-1);
@@ -502,6 +505,7 @@ class ComposeBar extends HookConsumerWidget {
     );
 
     void clearComposer() {
+      audienceOpen.value = false;
       draftRevision.value += 1;
       controller.replaceDraft(TextEditingValue.empty, mentions: const []);
       attachments.value = [];
@@ -525,25 +529,28 @@ class ComposeBar extends HookConsumerWidget {
         !isSending.value &&
         uploadingCount.value == 0;
 
-    Future<void> send([ComposeDraft? retry]) async {
+    final latestSend = useRef<Future<void> Function(ComposeDraft?)?>(null);
+    final submitting = useRef(false);
+    Future<void> send([ComposeDraft? retry]) => _submitOnce(
+      submitting,
+      controller,
+      draftRevision,
+      context,
+      latestSend,
+      retry,
+    );
+    Future<void> submit(ComposeDraft? retry) async {
       if (retry == null
           ? !canSend()
           : interactionLocked || isSending.value || uploadingCount.value > 0) {
         return;
       }
-      if (retry != null && retry.soloDestination != soloDestination) {
-        showBuzzToast(
-          context,
-          'Select the original Solo agent and workspace or edit the message first.',
-        );
-        return;
-      }
       final input = retry == null ? controller : _retryInput(retry);
-      // A draft saved by an earlier Buzz yields to member names first.
       input.settleLegacyMentions(memberMentions, complete: false);
       final draft = input.text;
       final mentions = input.mentions;
-      final code = input._styledCodeRanges(draft);
+      final submitted = _submittedAudience(audience, retry);
+      final route = _audienceRoute(input, submitted, retry);
       final submittedOrigin = ComposerSendOrigin.capture(sendSurfaceKey);
       final bindings = [for (final m in input.bindings) m.toDraft().toJson()];
       final fingerprint =
@@ -555,47 +562,47 @@ class ComposeBar extends HookConsumerWidget {
       final invalid = input.mentionsInvalid;
       final originalText = input.value;
       final originalBindings = input.bindings;
-      if (retry != null) input.dispose();
       final cleanupStoredDraft = attachments.drafts.cleanupAfterSend(draftKey);
-      // Resolved before any await: see
-      // `_reportSendCancelledByCommunitySwitch`.
       final messenger = ScaffoldMessenger.maybeOf(context);
 
-      // The recipients: every chip, then typed names the fallback resolves.
-      final List<MentionCandidate> selectedMentions;
-      final Map<int, int> nameEnds;
+      final _ResolvedMentions resolved;
       try {
-        (recipients: selectedMentions, :nameEnds) = _resolveComposerMentions(
-          draft,
-          mentions,
-          mentionsInvalid: invalid,
-          members: memberMentions(),
-          code: code,
-          restoredCandidates: buildMentionCandidates(
-            members: membersAsync.asData?.value ?? const [],
-            relayAgents: relayAgents ?? const [],
-            sharedChannelIds: _readSharedChannelIds(ref),
-            userCache: userCache,
-            ownerByAgentPubkey: agentOwners ?? const {},
-            currentPubkey: currentPubkey,
-            ownedAgents: ownedAgents,
-            offerOwnedAgents: offerOwnedAgents,
-            // Reuse ordinary search-result classification, not membership as
-            // permission. Persisted keys/flags themselves prove no role.
-            searchResults: [
-              for (final m in mentions)
-                if (m.candidate.requiresRevalidation)
-                  ?userCache[m.candidate.pubkey],
-            ],
-          ),
-        );
+        resolved =
+            input.currentPreview(memberMentions()) ??
+            _resolveComposerMentions(
+              draft,
+              mentions,
+              mentionsInvalid: invalid,
+              members: memberMentions(),
+              code: () => input._styledCodeRanges(draft),
+              restoredCandidates: buildMentionCandidates(
+                members: membersAsync.asData?.value ?? const [],
+                relayAgents: relayAgents ?? const [],
+                sharedChannelIds: _readSharedChannelIds(ref),
+                userCache: userCache,
+                ownerByAgentPubkey: agentOwners ?? const {},
+                currentPubkey: currentPubkey,
+                ownedAgents: ownedAgents,
+                offerOwnedAgents: offerOwnedAgents,
+                // Reuse ordinary search-result classification, not membership as
+                // permission. Persisted keys/flags themselves prove no role.
+                searchResults: [
+                  for (final m in mentions)
+                    if (m.candidate.requiresRevalidation)
+                      ?userCache[m.candidate.pubkey],
+                ],
+              ),
+            );
       } on FormatException catch (error) {
         messenger?.showFeedbackSnackBar(
           SnackBar(content: Text(error.message)),
           kind: ToastKind.error,
         );
         return;
+      } finally {
+        if (retry != null) input.dispose();
       }
+      final (recipients: selectedMentions, :nameEnds, :placed) = resolved;
       // Namesakes of different keys are told apart on the wire; the
       // composer itself never showed the key.
       final text = _qualifiedMentionContent(
@@ -603,18 +610,18 @@ class ComposeBar extends HookConsumerWidget {
         mentions,
         nameEnds: nameEnds,
       ).trim();
+      final outgoing = _OutgoingMentions(selectedMentions);
       final sendWithOrigin = _withSubmittedDraft(
         onSend,
+        outgoing,
         submittedOrigin,
         draft,
         bindings,
         text,
         fingerprint,
+        resolved,
       );
-      final outgoing = _OutgoingMentions(selectedMentions);
-      // Read before any await. These actions belong to this community and
-      // refuse to run after a switch, so an Invite answered after a switch
-      // cannot add people in the new community.
+      // Capture community-bound actions before awaiting the invite prompt.
       final channelActions = ref.read(channelActionsProvider);
       final _NonMemberMentionScan scan;
       try {
@@ -628,21 +635,12 @@ class ComposeBar extends HookConsumerWidget {
               retry == null && onQueueText != null && attachments.value.isEmpty,
         );
       } catch (_) {
-        // Nothing was sent and the draft is untouched, so Retry sends it again.
-        if (context.mounted) {
-          showBuzzToast(
-            context,
-            'Not sent. Couldn’t check members.',
-            kind: ToastKind.error,
-            onRetry: () => unawaited(send(retry)),
-          );
-        }
+        if (!context.mounted) return;
+        _membershipError(context, attachments, () => send(retry));
         return;
       }
 
-      // Mentioning anyone outside the channel, person or agent, prompts
-      // "Invite" / "Do nothing" (portable mention rules, section 7). Nobody
-      // can be added to a DM, so a DM sends them as references without asking.
+      // DMs send references without inviting (portable mention rules, §7).
       if (scan.outside.isNotEmpty && scan.isDm) {
         outgoing.resolveOutsideChoice(
           _NonMemberMentionChoice.sendWithoutInviting,
@@ -660,10 +658,24 @@ class ComposeBar extends HookConsumerWidget {
       }
 
       if (!context.mounted || !attachments.current) return;
+      if (route?.call(outgoing, placed, nameEnds) == false) {
+        _missingAudience(context, retry, audienceOpen);
+        return;
+      }
+      final destination = _uploadDestination(soloDestination, outgoing, retry);
+      if (!_canRetryDestination(context, retry, destination)) return;
+      final queue = _queueWithAudience(onQueueText, outgoing);
       if (outgoing.pubkeys.isEmpty && onMissingRecipient != null) {
         await onMissingRecipient!();
         return;
       }
+      if (soloFollowUps &&
+          queue != null &&
+          (retry != null || attachments.value.isNotEmpty) &&
+          !await _canUploadAfterRecovery(context, outbox, outgoing.pubkeys)) {
+        return;
+      }
+      if (!context.mounted || !attachments.current) return;
       final queuedAttachments = retry == null
           ? List<_PendingAttachment>.of(attachments.value)
           : await attachments.load(retry.attachments);
@@ -712,7 +724,8 @@ class ComposeBar extends HookConsumerWidget {
             ),
             outgoing: outgoing,
             onSend: sendWithOrigin,
-            onQueueText: onQueueText,
+            onQueueText: queue,
+            soloFollowUps: soloFollowUps,
             outbox: outbox,
             messenger: messenger,
           );
@@ -720,7 +733,11 @@ class ComposeBar extends HookConsumerWidget {
         }
 
         final finish = retry == null
-            ? attachments.beginUpload(clearComposer, soloDestination)
+            ? attachments.beginUpload(
+                clearComposer,
+                destination,
+                submitted?.toolbar,
+              )
             : attachments.drafts.beginUpload(retry.key);
         if (retry != null && finish == null) return;
         final clearedDraftRevision = draftRevision.value;
@@ -782,7 +799,7 @@ class ComposeBar extends HookConsumerWidget {
               payload,
               outgoing,
               sendWithOrigin,
-              onQueueText,
+              queue,
             );
             sent = true;
             if (finish == null && queuedEditText == null) {
@@ -815,6 +832,7 @@ class ComposeBar extends HookConsumerWidget {
       }
     }
 
+    latestSend.value = submit;
     final queueAttachment = useCallback(
       _singleAttachmentQueue(
         rejectsAttachment,
@@ -905,11 +923,7 @@ class ComposeBar extends HookConsumerWidget {
     );
 
     final readOnly = interactionLocked || (draftMembers != null && sending);
-    // The chooser belongs to the focused field (recommendation 8). It hides
-    // while the field has no focus, after the keyboard is dismissed or a tap
-    // lands elsewhere, and comes back unchanged when focus returns: the query,
-    // its rows and its search are kept, only the panel is withheld. A tap on
-    // a row is a touch outside the field, which never takes its focus.
+    // Blur hides the panel but preserves the query, rows and search.
     final chooserOpen = useListenable(focusNode).hasFocus;
     // Matches what _composerSuggestionPanel renders, and only while the field
     // can be edited.
@@ -928,31 +942,7 @@ class ComposeBar extends HookConsumerWidget {
     String? activeQuery() =>
         emojiQuery.value == null ? channelQuery.value : ':${emojiQuery.value}';
     final pickerQuery = (mentionChooser.query, activeQuery());
-    KeyEventResult handleHardwareKey(FocusNode _, KeyEvent event) =>
-        _handleComposerHardwareKey(
-          event,
-          controller,
-          inputOwned: iosAttachmentPopover.isActive || isEmojiPickerOpen.value,
-          query: (mentionChooser.liveQuery.value, activeQuery()),
-          renderedQuery: pickerQuery,
-          pickerVisible: pickerVisible,
-          acceptSuggestion: emojiSuggestions.isNotEmpty
-              ? () => _runComposerAction(
-                  () => selectEmoji(emojiSuggestions.first),
-                )
-              : topChannel != null
-              ? () => _runComposerAction(() => insertChannel(topChannel))
-              : topMention != null
-              ? () => _runComposerAction(() => insertMention(topMention))
-              : null,
-          send: () async {
-            if (attachmentSurface.value != _AttachmentSurface.closed) return;
-            if (canSend()) _runComposerAction(() => unawaited(send()));
-          },
-          format: readOnly ? null : format,
-        );
-
-    final suggestionPanel = chooserOpen && emojiSuggestions.isNotEmpty
+    final queryPanel = chooserOpen && emojiSuggestions.isNotEmpty
         ? TextFieldTapRegion(
             child: _ComposerSearchSuggestions<_EmojiChoice>(
               surfaceKey: const ValueKey('emoji-suggestions-popover'),
@@ -982,62 +972,63 @@ class ComposeBar extends HookConsumerWidget {
             onChannelSelect: insertChannel,
             onMentionSelect: insertMention,
           );
+    final (audiencePicker, audienceSlot) = _useAudienceControls(
+      open: audienceOpen,
+      members: memberMentions,
+      reducedMotion: reducedMotion,
+      enabled: !readOnly && !sending,
+      query: pickerQuery,
+      audience: audience,
+      latest: audienceRef,
+      controller: controller,
+    );
+    KeyEventResult handleHardwareKey(FocusNode _, KeyEvent event) =>
+        _handleComposerHardwareKey(
+          event,
+          controller,
+          audience: audiencePicker,
+          audienceOpen: audienceOpen,
+          inputOwned: iosAttachmentPopover.isActive || isEmojiPickerOpen.value,
+          query: (mentionChooser.liveQuery.value, activeQuery()),
+          renderedQuery: pickerQuery,
+          pickerVisible: pickerVisible,
+          acceptSuggestion: emojiSuggestions.isNotEmpty
+              ? () => _runComposerAction(
+                  () => selectEmoji(emojiSuggestions.first),
+                )
+              : topChannel != null
+              ? () => _runComposerAction(() => insertChannel(topChannel))
+              : topMention != null
+              ? () => _runComposerAction(() => insertMention(topMention))
+              : null,
+          send: _hardwareSubmit(attachmentSurface, canSend, send),
+          format: readOnly ? null : format,
+        );
+
+    final suggestionPanel = audiencePicker ?? queryPanel;
     bool reserveCamera(bool Function() open) =>
         attachments.reserveCamera(voiceNoteRef.value, open);
     void pick(DraftAttachmentKind kind) => chooseAttachment(
       () => _pickThenQueue(context, ref, uploadError, queueAttachment, kind),
     );
-    void openMedia(_AttachmentSurface surface) => _openComposerMedia(
-      surface,
+    final buildOverlayPanel = _composerOverlayBuilder(
+      context,
+      ref,
       inputTool,
       isComposerExpanded,
       focusNode,
       attachmentSurface,
+      prepare,
+      suggestionPanel,
+      reserveCamera,
+      pick,
+      voiceNote,
+      attachments,
+      queueImages,
+      retainAndQueueImages,
     );
-    _AttachmentSurfacePanel buildOverlayPanel(_AttachmentSurface surface) {
-      return _composerAttachmentPanel(
-        preparePhotos: prepare,
-        surface: surface,
-        suggestionPanel: suggestionPanel,
-        onBack: () => attachmentSurface.value = _AttachmentSurface.menu,
-        onCamera: () {
-          if (reserveCamera(
-            () => attachmentSurface.value == _AttachmentSurface.camera,
-          )) {
-            openMedia(_AttachmentSurface.camera);
-          } else {
-            attachmentSurface.value = _AttachmentSurface.closed;
-          }
-        },
-        onPhotos: () => openMedia(_AttachmentSurface.photos),
-        onVideo: () => pick(DraftAttachmentKind.video),
-        onVoiceNote: () {
-          inputTool.value = null;
-          attachmentSurface.value = _AttachmentSurface.closed;
-          voiceNote.start();
-        },
-        onFiles: () => pick(DraftAttachmentKind.file),
-        onCapture: (image) async {
-          inputTool.value = null;
-          attachmentSurface.value = _AttachmentSurface.closed;
-          await prepare(() => attachments.capture(image, queueImages));
-        },
-        onPickAllPhotos: () =>
-            prepare(ref.read(mediaUploadServiceProvider).pickGalleryImages),
-        onChoosePhotos: (photos) async {
-          inputTool.value = null;
-          attachmentSurface.value = _AttachmentSurface.closed;
-          await retainAndQueueImages(photos);
-        },
-        onChooseAllPhotos: (photos) async {
-          inputTool.value = null;
-          attachmentSurface.value = _AttachmentSurface.closed;
-          queueImages(photos);
-        },
-      );
-    }
-
     void handleAttachmentTap(BuildContext triggerContext) {
+      audienceOpen.value = false;
       if (defaultTargetPlatform != TargetPlatform.iOS ||
           attachmentSurface.value != _AttachmentSurface.closed) {
         toggleAttachments();
@@ -1076,9 +1067,18 @@ class ComposeBar extends HookConsumerWidget {
         uploadError,
       ),
     );
+    bool canLeave() =>
+        controller.audienceSettled &&
+        attachments.current &&
+        !lockedNow.value &&
+        !isSending.value &&
+        uploadingCount.value == 0 &&
+        preparingAttachments.value == 0 &&
+        !voiceNote.isPreparing &&
+        voiceNote.recorder == null &&
+        !attachments.hasMedia &&
+        !attachments.drafts.cameraOpen(draftKey);
     final turns = _useDictationTurns(voiceNote, reducedMotion);
-    // After the draft hooks: hydrating a saved draft notifies during this
-    // build, which cannot schedule another, so select the text once it is in.
     final draftText = useListenableSelector(controller, () => controller.text);
     return _ComposerDockFrame(
       expansionAnimation: composerExpansionController,
@@ -1094,13 +1094,15 @@ class ComposeBar extends HookConsumerWidget {
         enabled:
             _usesMobileComposer && !interactionLocked && !voiceNote.isRecording,
         suggestions:
-            defaultTargetPlatform == TargetPlatform.iOS &&
-                ((chooserOpen && emojiSuggestions.isNotEmpty) ||
-                    mentionChooser.query != null ||
-                    channelQuery.value != null)
+            audiencePicker != null ||
+                defaultTargetPlatform == TargetPlatform.iOS &&
+                    ((chooserOpen && emojiSuggestions.isNotEmpty) ||
+                        mentionChooser.query != null ||
+                        channelQuery.value != null)
             ? suggestionPanel
             : null,
         onDismissSuggestions: () {
+          audienceOpen.value = false;
           emojiQuery.value = null;
           mentionChooser.close();
           channelQuery.value = null;
@@ -1108,22 +1110,13 @@ class ComposeBar extends HookConsumerWidget {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            if (aboveComposer != null) Flexible(child: aboveComposer!),
+            if (aboveComposer != null) _guardedQueue(aboveComposer!, canLeave),
             if (queuedEditText == null)
               Flexible(
                 child: _FailedSends(
                   editor: draftKey,
-                  canEdit: () =>
-                      attachments.current &&
-                      !lockedNow.value &&
-                      !isSending.value &&
-                      uploadingCount.value == 0 &&
-                      preparingAttachments.value == 0 &&
-                      !voiceNote.isPreparing &&
-                      voiceNote.recorder == null &&
-                      controller.text.isEmpty &&
-                      !attachments.hasMedia &&
-                      !attachments.drafts.cameraOpen(draftKey),
+                  audience: audience,
+                  canEdit: () => canLeave() && controller.text.isEmpty,
                   retry: sending || interactionLocked ? null : send,
                 ),
               ),
@@ -1141,6 +1134,7 @@ class ComposeBar extends HookConsumerWidget {
             _ComposerOverlayPortal(
               controller: suggestionOverlayController,
               suppressed:
+                  (_usesMobileComposer && audiencePicker != null) ||
                   defaultTargetPlatform == TargetPlatform.iOS ||
                   (defaultTargetPlatform == TargetPlatform.android &&
                       attachmentSurface.value != _AttachmentSurface.closed) ||
@@ -1158,7 +1152,7 @@ class ComposeBar extends HookConsumerWidget {
                 child: _ComposeBarLayout(
                   surfaceKey: sendSurfaceKey,
                   removeEmptyEdit: preparingAttachments.value == 0
-                      ? removeEmptyEdit
+                      ? attachments.guardedRemoval(removeEmptyEdit)
                       : null,
                   textStyle: textStyle ?? chatBodyTextStyle,
                   voiceNoteRecorder: voiceNote.buildRecorder(turns: turns),
@@ -1185,7 +1179,11 @@ class ComposeBar extends HookConsumerWidget {
                   motionDuration: motionDuration,
                   resizeDuration: resizeDuration,
                   onVoiceNote: voiceNote.startTranscription,
-                  onEmoji: openEmoji,
+                  onEmoji: () {
+                    audienceOpen.value = false;
+                    openEmoji();
+                  },
+                  audienceSlot: audienceSlot,
                   hasPendingUploads: uploadingCount.value > 0,
                   canSend: canSend(),
                   isSending:

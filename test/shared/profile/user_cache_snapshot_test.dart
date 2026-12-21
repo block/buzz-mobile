@@ -306,79 +306,85 @@ void main() {
     expect(named.profile.ownerEvidence, isNull);
   });
 
-  test(
-    'a restored name whose newer record is malformed is checked again',
-    () async {
-      final first = _ProfileSession([
-        Future.value([_profile('v1', 1, 'Alice')]),
-      ]);
-      final launch1 = cacheScope(first);
-      await launch1.read(userCacheProvider.notifier).preload(const [_alice]);
-      launch1.dispose();
-      await pumpEventQueue();
+  for (final visible in [true, false]) {
+    test(
+      'a restored name whose newer record is malformed is checked again (visible=$visible)',
+      () async {
+        final first = _ProfileSession([
+          Future.value([_profile('v1', 1, 'Alice')]),
+        ]);
+        final launch1 = cacheScope(first);
+        await launch1.read(userCacheProvider.notifier).preload(const [_alice]);
+        launch1.dispose();
+        await pumpEventQueue();
 
-      NostrEvent malformed(String id) => NostrEvent(
-        id: id,
-        pubkey: _alice,
-        createdAt: 2,
-        kind: 0,
-        tags: const [],
-        content: '{"name":7}',
-        sig: 'sig',
-      );
-      final peer = NostrEvent(
-        id: 'peer',
-        pubkey: 'b0b',
-        createdAt: 1,
-        kind: 0,
-        tags: const [],
-        content: jsonEncode({'name': 'Bob'}),
-        sig: 'sig',
-      );
+        NostrEvent malformed(String id) => NostrEvent(
+          id: id,
+          pubkey: _alice,
+          createdAt: 2,
+          kind: 0,
+          tags: const [],
+          content: '{"display_name":"Bo Smith","about":7}',
+          sig: 'sig',
+        );
+        final peer = NostrEvent(
+          id: 'peer',
+          pubkey: 'b0b',
+          createdAt: 1,
+          kind: 0,
+          tags: const [],
+          content: jsonEncode({'name': 'Bob'}),
+          sig: 'sig',
+        );
 
-      // An admitted set: the peer is stored, and the restored name is still
-      // due a check.
-      final launch2 = cacheScope(_ProfileSession([]));
-      final admitted = launch2.read(userCacheProvider.notifier);
-      expect(admitted.needsLinkedLookup(_alice), isTrue);
-      expect(await admitted.admit([malformed('m1'), peer]), isTrue);
-      expect(admitted.state['b0b']?.displayName, 'Bob');
-      expect(admitted.state[_alice]?.displayName, 'Alice');
-      expect(admitted.needsLinkedLookup(_alice), isTrue);
-      launch2.dispose();
+        // An admitted set: the peer is stored, and the restored name is still
+        // due a check.
+        final launch2 = cacheScope(_ProfileSession([]));
+        final admitted = launch2.read(userCacheProvider.notifier);
+        expect(admitted.needsLinkedLookup(_alice), isTrue);
+        expect(await admitted.admit([malformed('m1'), peer]), isTrue);
+        expect(admitted.state['b0b']?.displayName, 'Bob');
+        expect(admitted.state[_alice]?.displayName, 'Alice');
+        expect(admitted.needsLinkedLookup(_alice), isTrue);
+        launch2.dispose();
 
-      // A background lookup's reply: the same. The peer's newer name shows
-      // the reply was merged, which the restored Bob alone can't.
-      final renamed = NostrEvent(
-        id: 'peer2',
-        pubkey: 'b0b',
-        createdAt: 2,
-        kind: 0,
-        tags: const [],
-        content: jsonEncode({'name': 'Bobby'}),
-        sig: 'sig',
-      );
-      final session = _ProfileSession([
-        Future.value([malformed('m2'), renamed]),
-      ]);
-      final launch3 = cacheScope(session);
-      final looked = launch3.read(userCacheProvider.notifier);
-      expect(looked.state['b0b']?.displayName, 'Bob');
-      looked.requestInBackground(const [_alice, 'b0b']);
-      for (var i = 0; i < 200; i++) {
-        if (looked.state['b0b']?.displayName == 'Bobby') break;
-        await Future<void>.delayed(const Duration(milliseconds: 5));
-      }
-      await pumpEventQueue();
-      expect(session.requests, 1);
-      expect(looked.state['b0b']?.displayName, 'Bobby');
-      // The batch is settled: the peer is answered and no longer pending.
-      expect(looked.needsLinkedLookup('b0b'), isFalse);
-      expect(looked.state[_alice]?.displayName, 'Alice');
-      expect(looked.needsLinkedLookup(_alice), isTrue);
-    },
-  );
-
+        // A joined lookup's reply: the same. The peer's newer name shows
+        // the reply was merged, which the restored Bob alone can't.
+        final renamed = NostrEvent(
+          id: 'peer2',
+          pubkey: 'b0b',
+          createdAt: 2,
+          kind: 0,
+          tags: const [],
+          content: jsonEncode({'name': 'Bobby'}),
+          sig: 'sig',
+        );
+        final response = Completer<List<NostrEvent>>();
+        final session = _ProfileSession([response.future]);
+        final launch3 = cacheScope(session);
+        final looked = launch3.read(userCacheProvider.notifier);
+        expect(looked.state['b0b']?.displayName, 'Bob');
+        if (visible) {
+          looked.requestLinked(const [_alice, 'b0b']);
+        } else {
+          looked.requestInBackground(const [_alice, 'b0b']);
+        }
+        await session.started.future.timeout(const Duration(seconds: 5));
+        final skipped = looked.verifyQueueNames(const [_alice]);
+        final valid = looked.verifyQueueNames(const ['b0b']);
+        response.complete([malformed('m2'), renamed]);
+        expect(await valid, isTrue);
+        expect(await skipped, isFalse);
+        expect(session.requests, 1);
+        expect(looked.state['b0b']?.displayName, 'Bobby');
+        // The batch is settled: the peer is answered and no longer pending.
+        expect(looked.needsLinkedLookup('b0b'), isFalse);
+        expect(looked.state[_alice]?.displayName, 'Alice');
+        // Visible links are already enrolled for the automatic retry.
+        expect(looked.needsLinkedLookup(_alice), !visible);
+      },
+    );
+  }
   test('a name only a background read stored, and nobody saw, is not saved '
       'for the next launch', () async {
     final unseen = 'c' * 64;
@@ -706,6 +712,7 @@ class _ProfileSession extends RelaySessionNotifier {
   final List<Future<List<NostrEvent>>> _results;
   final bool fail;
   int requests = 0;
+  final started = Completer<void>();
 
   @override
   SessionState build() => const SessionState(status: SessionStatus.connected);
@@ -715,6 +722,7 @@ class _ProfileSession extends RelaySessionNotifier {
     NostrFilter filter, {
     Duration timeout = const Duration(seconds: 8),
   }) async {
+    if (!started.isCompleted) started.complete();
     requests++;
     if (fail) throw StateError('offline');
     return _results.isEmpty ? const [] : await _results.removeAt(0);

@@ -84,7 +84,7 @@ void draftAttachmentTests() {
                   content: content,
                   recipients: recipients,
                   tags: tags,
-                  implicitSoloAgent: null,
+                  implicitSoloAgents: const [],
                   personal: false,
                   dmPartners: null,
                   mentions: null,

@@ -40,17 +40,20 @@ class ObserverState {
 class ObserverRelayState {
   final ObserverConnectionState connection;
   final Map<String, List<ObserverFrame>> framesByAgent;
+  final Set<(String, String)> completedTurns;
   final String? errorMessage;
 
   const ObserverRelayState({
     required this.connection,
     required this.framesByAgent,
+    this.completedTurns = const {},
     this.errorMessage,
   });
 
   const ObserverRelayState.initial()
     : connection = ObserverConnectionState.idle,
       framesByAgent = const {},
+      completedTurns = const {},
       errorMessage = null;
 }
 
@@ -198,15 +201,22 @@ class ObserverRelayNotifier extends Notifier<ObserverRelayState> {
     if (frames == null) return;
 
     var storageChanged = false;
+    final completed = <(String, String)>{};
     for (final frame in frames) {
       if (_storeFrame(normalizedAgent, frame)) {
         storageChanged = true;
+        if (frame.kind == 'turn_completed' && frame.channelId != null) {
+          completed.add((frame.channelId!, normalizedAgent));
+        }
       }
     }
 
     if (storageChanged) {
       _errorMessage = null;
-      _emit(connection: ObserverConnectionState.open);
+      _emit(
+        connection: ObserverConnectionState.open,
+        completed: completed.isEmpty ? const {} : completed,
+      );
     }
   }
 
@@ -230,6 +240,7 @@ class ObserverRelayNotifier extends Notifier<ObserverRelayState> {
     // Re-sorting the whole buffer per frame cost milliseconds per frame on a
     // full buffer, for every working agent.
     final index = _insertionIndex(frames, times, time, frame.seq);
+    _snapshots.remove(normalizedAgent);
     frames.insert(index, frame);
     times.insert(index, time);
 
@@ -281,19 +292,27 @@ class ObserverRelayNotifier extends Notifier<ObserverRelayState> {
     }
   }
 
-  void _emit({required ObserverConnectionState connection}) {
+  void _emit({
+    required ObserverConnectionState connection,
+    Set<(String, String)> completed = const {},
+  }) {
     if (_disposed) return;
     state = ObserverRelayState(
       connection: connection,
+      completedTurns: completed,
       framesByAgent: _snapshotFrames(),
       errorMessage: _errorMessage,
     );
   }
 
+  final _snapshots = <String, List<ObserverFrame>>{};
   Map<String, List<ObserverFrame>> _snapshotFrames() {
     return Map<String, List<ObserverFrame>>.unmodifiable({
       for (final entry in _framesByAgent.entries)
-        entry.key: List<ObserverFrame>.unmodifiable(entry.value),
+        entry.key: _snapshots.putIfAbsent(
+          entry.key,
+          () => List<ObserverFrame>.unmodifiable(entry.value),
+        ),
     });
   }
 
@@ -305,6 +324,7 @@ class ObserverRelayNotifier extends Notifier<ObserverRelayState> {
     _privHex = null;
     _ownerPubkey = null;
     _errorMessage = null;
+    _snapshots.clear();
     _framesByAgent.clear();
     _dedupeKeysByAgent.clear();
     _frameTimesByAgent.clear();

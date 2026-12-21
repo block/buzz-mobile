@@ -37,6 +37,7 @@ import 'package:buzz/features/channels/bestie_welcome_storage.dart';
 import 'package:buzz/shared/me/default_agent.dart';
 import 'package:buzz/features/channels/compose_bar.dart';
 import 'package:buzz/features/channels/solo_follow_ups.dart';
+import 'package:buzz/features/channels/queued_follow_up_row.dart';
 import 'package:buzz/features/channels/solo_queue_store.dart';
 import 'package:buzz/features/channels/send_message_provider.dart';
 import 'package:buzz/features/channels/agent_reply_handoff.dart';
@@ -1083,96 +1084,86 @@ void main() {
       lessThanOrEqualTo(390),
     );
   }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
-  testWidgets('Solo and channel headers show bounded roster portraits', (
-    tester,
-  ) async {
-    for (final personalChat in [true, false]) {
-      for (final count in [1, 3, 7]) {
-        final members = [
-          for (var i = 0; i < count; i++)
-            ChannelMember(
-              pubkey: i == 0 ? 'self' : 'agent-$i',
-              role: i == 0 ? 'owner' : 'bot',
-              joinedAt: DateTime(2025),
-            ),
-        ];
-        await tester.pumpWidget(
-          _buildTestable(
-            personalChat: personalChat,
-            messages: const [],
-            members: members,
-            users: {
-              for (final member in members)
-                member.pubkey: UserProfile(
-                  pubkey: member.pubkey,
-                  displayName: member.pubkey,
-                ),
-            },
-          ),
-        );
-        await tester.pumpAndSettle();
-        final header = find.byKey(const ValueKey('dm-header-avatar'));
-        expect(header, findsOneWidget);
-        final portraits = tester
-            .widgetList<DmHeaderPortrait>(
-              find.descendant(
-                of: header,
-                matching: find.byType(DmHeaderPortrait),
+  testWidgets(
+    'Solo settings and channel headers show bounded roster portraits',
+    (tester) async {
+      for (final personalChat in [true, false]) {
+        for (final count in [1, 3, 7]) {
+          final members = [
+            for (var i = 0; i < count; i++)
+              ChannelMember(
+                pubkey: i == 0 ? 'self' : 'agent-$i',
+                role: i == 0 ? 'owner' : 'bot',
+                joinedAt: DateTime(2025),
               ),
-            )
-            .toList();
-        expect(
-          portraits.length,
-          personalChat
-              ? (count == 1 ? 1 : (count - 1).clamp(0, 4))
-              : count.clamp(0, 4),
-        );
-        expect(
-          portraits.every((portrait) => portrait.isAgent),
-          personalChat && count != 1,
-        );
-        expect(
-          find.byKey(const ValueKey('channel-header-member-count')),
-          findsNothing,
-        );
-        expect(
-          find.byKey(const ValueKey('channel-header-name')),
-          findsOneWidget,
-        );
-        await tester.pumpWidget(const SizedBox());
+          ];
+          await tester.pumpWidget(
+            _buildTestable(
+              personalChat: personalChat,
+              messages: const [],
+              members: members,
+              users: {
+                for (final member in members)
+                  member.pubkey: UserProfile(
+                    pubkey: member.pubkey,
+                    displayName: member.pubkey,
+                  ),
+              },
+            ),
+          );
+          await tester.pumpAndSettle();
+          expect(
+            find.byKey(const ValueKey('channel-header-member-count')),
+            findsNothing,
+          );
+          expect(
+            find.byKey(const ValueKey('channel-header-name')),
+            findsOneWidget,
+          );
+          final headerPortraits = find.byKey(
+            const ValueKey('dm-header-avatar'),
+          );
+          expect(headerPortraits, findsOneWidget);
+          expect(
+            find.byKey(const ValueKey('channel-header-icon')),
+            findsNothing,
+          );
+          final Finder roster;
+          if (personalChat) {
+            await tester.tap(
+              find.byKey(const ValueKey('solo-header-settings')),
+            );
+            await tester.pumpAndSettle();
+            roster = find.byKey(const ValueKey('solo-details-avatars'));
+          } else {
+            roster = headerPortraits;
+          }
+          expect(roster, findsOneWidget);
+          final portraits = tester
+              .widgetList<DmHeaderPortrait>(
+                find.descendant(
+                  of: roster,
+                  matching: find.byType(DmHeaderPortrait),
+                ),
+              )
+              .toList();
+          expect(
+            portraits.length,
+            personalChat
+                ? (count == 1 ? 1 : (count - 1).clamp(0, 4))
+                : count.clamp(0, 4),
+          );
+          expect(
+            portraits.every((portrait) => portrait.isAgent),
+            personalChat && count != 1,
+          );
+          await tester.pumpWidget(const SizedBox());
+        }
       }
-    }
+    },
+  );
 
-    // Opening a Solo chat refetches its roster. While that fetch is in
-    // flight, the header draws the roster it already knows instead of the
-    // viewer alone, so the agent portrait doesn't flash away and back.
-    final listed = [
-      ChannelMember(pubkey: 'self', role: 'owner', joinedAt: DateTime(2025)),
-      ChannelMember(pubkey: 'agent-1', role: 'bot', joinedAt: DateTime(2025)),
-    ];
-    final fetch = Completer<List<ChannelMember>>();
-    await tester.pumpWidget(
-      _buildTestable(
-        personalChat: true,
-        messages: const [],
-        loadMembers: () => fetch.future,
-        channelsNotifier: _FakeChannelsNotifier([_testChannel])
-          ..listedMembers = listed,
-      ),
-    );
-    await tester.pump();
-    final portrait = tester.widget<DmHeaderPortrait>(
-      find.descendant(
-        of: find.byKey(const ValueKey('dm-header-avatar')),
-        matching: find.byType(DmHeaderPortrait),
-      ),
-    );
-    expect(portrait.isAgent, isTrue);
-    fetch.complete(listed);
-    await tester.pumpWidget(const SizedBox());
-  });
-
-  testWidgets('Solo title opens aligned agent, workspace and member rows', (
+  testWidgets('Solo settings open with roster, workspace and member rows', (
     tester,
   ) async {
     await tester.binding.setSurfaceSize(const Size(402, 1120));
@@ -1220,7 +1211,7 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    await tester.tap(find.byKey(const ValueKey('dm-header-avatar')));
+    await tester.tap(find.byKey(const ValueKey('solo-header-settings')));
     await tester.pumpAndSettle();
     final quick = find.byKey(const ValueKey('channel-details-actions'));
     expect(
@@ -1235,20 +1226,16 @@ void main() {
     expect(find.text('No workspace'), findsOneWidget);
     expect(find.text('Start a huddle'), findsOneWidget);
     final settings = find.byType(MeChatSettings);
-    final agentCard = find
-        .ancestor(of: find.text('Agent'), matching: find.byType(AppListCard))
-        .first;
+    // Agents are chosen in the composer's stack, so settings has no Agent
+    // row: the chat's name and workspace sit right under the quick actions.
+    expect(find.text('Agent'), findsNothing);
     expect(
-      find.descendant(of: agentCard, matching: find.text('No workspace')),
-      findsNothing,
-    );
-    expect(
-      tester.getTopLeft(agentCard).dy,
+      tester.getTopLeft(settings).dy,
       greaterThanOrEqualTo(tester.getBottomLeft(quick).dy),
     );
     expect(
-      tester.getBottomLeft(agentCard).dy,
-      lessThan(tester.getTopLeft(find.text('Rename')).dy),
+      find.descendant(of: settings, matching: find.text('Rename')),
+      findsOneWidget,
     );
 
     await _capturePresence(tester, 'solo-details-alignment');
@@ -1260,9 +1247,10 @@ void main() {
       tester.getTopLeft(settings).dy,
       lessThan(tester.getTopLeft(members).dy),
     );
+    expect(find.byKey(const ValueKey('solo-details-avatars')), findsOneWidget);
     expect(
       find.descendant(
-        of: find.byKey(const ValueKey('channel-details-avatar')),
+        of: find.byKey(const ValueKey('channel-details-name')),
         matching: find.byIcon(BuzzIcons.messageCircle),
       ),
       findsOneWidget,
@@ -1279,7 +1267,6 @@ void main() {
     );
     expect(portraits, findsNWidgets(2));
     for (final leading in [
-      find.descendant(of: settings, matching: find.byType(AvatarImage)),
       find.byIcon(BuzzIcons.folder),
       find.byIcon(BuzzIcons.plus).first,
       portraits.first,
@@ -1304,15 +1291,6 @@ void main() {
     await tester.pumpAndSettle();
     await _capturePresence(tester, 'solo-details-management');
     expect(find.text('Leave conversation'), findsNothing);
-    expect(find.text('Leave conversation'), findsNothing);
-    await Scrollable.ensureVisible(
-      tester.element(find.text('Agent')),
-      alignment: 0.5,
-    );
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('Agent'));
-    await tester.pumpAndSettle();
-    expect(find.byType(MeAssistantPickerSheet), findsOneWidget);
   });
 
   testWidgets('a member can leave a shared Solo', (tester) async {
@@ -11078,10 +11056,16 @@ void main() {
       pressSend();
       await tester.pumpAndSettle();
       expect(picker, findsNothing);
+      expect(store.editing!['text'], 'Revised follow-up');
+      expect(store.rows, isEmpty);
+      expect(find.text('No agents available in this chat.'), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('composer-audience')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Keep queued'));
+      await tester.pumpAndSettle();
       expect(store.editing, isNull);
       expect(store.rows.single['text'], 'Revised follow-up');
-      expect(store.rows.single['agent'], 'departed-agent');
-
+      expect(store.rows.single['held'], isTrue);
       for (final text in ['Second follow-up', 'Third follow-up']) {
         store.rows.add({...store.rows.first, 'text': text});
       }
@@ -11090,6 +11074,7 @@ void main() {
       final collapsed = find.byKey(const ValueKey('collapsed-composer-input'));
       if (collapsed.evaluate().isNotEmpty) await tester.tap(collapsed);
       await tester.pumpAndSettle();
+      expect(tester.widget<TextField>(field).controller!.text, 'Sounds good');
       await tester.enterText(field, 'Next message');
       for (final height in [224.0, 273.0]) {
         tester.view.viewInsets = FakeViewPadding(bottom: height);
@@ -12440,17 +12425,19 @@ void main() {
           ),
           findsOneWidget,
         );
+        final titleContentHeight = tester
+            .widget<FrostedAppBar>(find.byType(FrostedAppBar).first)
+            .titleContentHeight;
         expect(
           tester.getTopLeft(stickySurface).dy,
           closeTo(
+            // Docked just under the header, attached to the bar.
             frostedAppBarHeight(
                   tester.element(stickyHeader),
                   bottomHeight: Grid.xxs,
-                  titleContentHeight: tester
-                      .widget<FrostedAppBar>(find.byType(FrostedAppBar).first)
-                      .titleContentHeight,
+                  titleContentHeight: titleContentHeight,
                 ) +
-                Grid.twelve,
+                Grid.half,
             1,
           ),
         );
@@ -20863,6 +20850,960 @@ void main() {
       TargetPlatform.android,
     }),
   );
+
+  testWidgets(
+    'Solo queued edits keep the submitted stack through selection changes',
+    (tester) async {
+      await _testPrefs.setBool('solo-queue-follow-ups', true);
+      addTearDown(() => _testPrefs.remove('solo-queue-follow-ups'));
+      final solo = _RecordingOrdinarySender();
+      final owned = <String>[];
+      final typing = _FakeTypingNotifier([
+        TypingEntry(
+          pubkey: 'other',
+          expiresAtMs: DateTime.now().millisecondsSinceEpoch + 60000,
+        ),
+      ]);
+      await tester.pumpWidget(
+        _buildTestable(
+          messages: [],
+          personalChat: true,
+          relaySessionNotifier: _ReconnectingRelaySession(
+            initialStatus: SessionStatus.connected,
+          ),
+          typingNotifier: typing,
+          soloAgents: const [
+            AgentDirectoryEntry(pubkey: 'agent', displayName: 'Helper'),
+            AgentDirectoryEntry(pubkey: 'other', displayName: 'Scout'),
+          ],
+          members: [
+            for (final key in ['agent', 'other'])
+              ChannelMember(
+                pubkey: key,
+                displayName: key == 'other' ? 'Scout' : 'Helper',
+                role: 'bot',
+                joinedAt: DateTime(2026),
+              ),
+          ],
+          extraOverrides: [
+            meSendMessageProvider.overrideWithValue(solo),
+            meAssistantOwnershipProvider.overrideWith((ref, key) async {
+              owned.add(key);
+              return true;
+            }),
+            textOutboxSupportedProvider.overrideWithValue(false),
+          ],
+        ),
+      );
+      await tester.pumpAndSettle();
+      final queue = find.byType(SoloFollowUps);
+      final store = ProviderScope.containerOf(
+        tester.element(queue),
+      ).read(soloQueueStore(tester.widget<SoloFollowUps>(queue).scope));
+      final bar = find.byType(ComposeBar);
+      final field = find.descendant(of: bar, matching: find.byType(TextField));
+      await tester.tap(find.byKey(const ValueKey('collapsed-composer-input')));
+      await tester.pumpAndSettle();
+      tester.widget<ComposeBar>(bar).audience!.onToolbarChanged(['other']);
+      await tester.pumpAndSettle();
+      Future<void> submit(String text) async {
+        await tester.enterText(field, text);
+        await tester.pumpAndSettle();
+        await tester.tap(find.byTooltip('Send'));
+        await tester.pumpAndSettle();
+      }
+
+      const original = 'Please ask @Helper about @unknown';
+      await submit(original);
+      final queuedBeforeRestart = {...store.rows.single};
+      expect(queueMentions(queuedBeforeRestart), [
+        (start: 11, end: 18, pubkey: 'agent'),
+      ]);
+      store.rows.clear();
+      store.changed();
+      await tester.pumpAndSettle();
+      await submit('First draft');
+      expect(store.rows.single['implicit'], ['other']);
+      tester.widget<ComposeBar>(bar).audience!.onToolbarChanged(['agent']);
+      await tester.pumpAndSettle();
+      await tester.enterText(field, 'Unsent');
+      await tester.pumpAndSettle();
+      tester.widget<TextField>(field).focusNode!.unfocus();
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('composer-audience')));
+      await tester.pumpAndSettle();
+      final picker = find.byKey(const ValueKey('audience-picker'));
+      expect(picker, findsOneWidget);
+      store.rows.single['implicit'] = ['other', 'missing'];
+      await tester.tap(find.text('First draft'));
+      await tester.pumpAndSettle();
+      expect(picker, findsNothing);
+      expect(
+        ModalRoute.of(tester.element(bar))!.popDisposition,
+        isNot(RoutePopDisposition.doNotPop),
+      );
+      await submit('Hidden recipient');
+      expect(store.editing, isNotNull);
+      expect(solo.recipients, isEmpty);
+      await tester.tap(find.text('Remove unavailable agents'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('composer-audience')));
+      await tester.pumpAndSettle();
+      expect(tester.widget<ComposeBar>(bar).audience!.toolbar, ['other']);
+      tester.widget<ComposeBar>(bar).audience!.onToolbarChanged([
+        'other',
+        'agent',
+      ]);
+      await tester.pumpAndSettle();
+      store.rows.add({
+        'text': 'Later for Helper',
+        'mentions': ['agent'],
+        'agent': 'agent',
+        'agents': ['agent'],
+        'implicit': ['agent'],
+        'media': [],
+      });
+      store.changed();
+      await tester.pumpAndSettle();
+      expect(solo.recipients, isEmpty);
+      await tester.tap(find.text('Keep queued'));
+      await tester.pumpAndSettle();
+      expect(solo.recipients, isEmpty);
+      await tester.tap(find.text('Hidden recipient'));
+      await tester.pumpAndSettle();
+      expect(tester.widget<ComposeBar>(bar).audience!.toolbar, [
+        'other',
+        'agent',
+      ]);
+      expect(solo.recipients, isEmpty);
+      await tester.enterText(field, 'Please ask @Scout');
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('composer-audience')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('audience-row-agent')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('composer-audience')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Keep queued'));
+      await tester.pumpAndSettle();
+      expect(store.rows.first['reserved'], ['other']);
+      expect(solo.recipients, [
+        ['agent'],
+      ]);
+      solo.recipients.clear();
+      owned.clear();
+      await tester.tap(find.text('Please ask @Scout'));
+      await tester.pumpAndSettle();
+      await tester.enterText(field, 'dev@example.org');
+      await tester.pumpAndSettle();
+      tester.widget<ComposeBar>(bar).audience!.onToolbarChanged([
+        'agent',
+        'other',
+      ]);
+      await tester.pumpAndSettle();
+      expect(store.editing!['reserved'], ['agent', 'other']);
+      tester.widget<ComposeBar>(bar).audience!.onToolbarChanged(['other']);
+      await tester.pumpAndSettle();
+      expect(store.editing!['reserved'], ['other']);
+      for (final action in ['picker', 'delete', 'code']) {
+        final code = action == 'code';
+        final edited = code
+            ? '`ping @Helper now`'
+            : 'Please ask about @unknown';
+        await tester.enterText(
+          field,
+          code ? 'ping @Helper now' : 'Please ask @Helper about @unknown',
+        );
+        await tester.pumpAndSettle();
+        expect(store.editing!['reserved'], contains('agent'));
+        store.rows.add({
+          'text': 'Later for Helper',
+          'agent': 'agent',
+          'mentions': ['agent'],
+          'media': [],
+        });
+        store.changed();
+        await tester.pump(const Duration(seconds: 9));
+        await tester.pumpAndSettle();
+        expect(solo.recipients, isEmpty);
+        if (code) {
+          await tester.enterText(field, '`ping @Helper now');
+          await tester.pumpAndSettle();
+          expect(store.editing!['reserved'], contains('agent'));
+          await tester.enterText(field, edited);
+        } else if (action == 'picker') {
+          await tester.tap(find.byKey(const ValueKey('composer-audience')));
+          await tester.pumpAndSettle();
+          await tester.tap(find.byKey(const ValueKey('audience-row-agent')));
+          await tester.pumpAndSettle();
+          await tester.tap(find.byKey(const ValueKey('composer-audience')));
+        } else {
+          await tester.enterText(field, edited);
+        }
+        await tester.pumpAndSettle();
+        expect(store.editing!['reserved'], ['other']);
+        await tester.tap(find.text('Keep queued'));
+        await tester.pumpAndSettle();
+        await store.pending;
+        final reopened = SoloQueueStore(
+          store.scope,
+          store.prefs,
+          store.key,
+          store.db,
+        );
+        expect(reopened.rows.single['reserved'], ['other']);
+        expect(reopened.rows.single['held'], isTrue);
+        reopened.dispose();
+        expect(store.rows.first['reserved'], ['other']);
+        expect(solo.recipients, [
+          ['agent'],
+        ]);
+        solo.recipients.clear();
+        owned.clear();
+        await tester.tap(find.text(edited));
+        await tester.pumpAndSettle();
+      }
+      await submit(original);
+      expect(queueMentions(store.rows.single), [
+        (start: 11, end: 18, pubkey: 'agent'),
+      ]);
+      await tester.tap(find.text(original));
+      await tester.pumpAndSettle();
+      await tester.enterText(field, 'Ask @Helper @Helper-bot');
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('composer-audience')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('audience-row-agent')));
+      await tester.pumpAndSettle();
+      expect(store.editing!['text'], 'Ask @Helper-bot');
+      expect(store.editing!['reserved'], ['other']);
+      await tester.tap(find.byKey(const ValueKey('composer-audience')));
+      await tester.pumpAndSettle();
+      await submit('Revised');
+      expect(store.rows.single['mentions'], ['other']);
+      expect(solo.recipients, isEmpty);
+      typing.setEntries([]);
+      await tester.pumpAndSettle();
+      expect(solo.recipients, [
+        ['other'],
+      ]);
+      expect(owned, ['other']);
+      expect(tester.widget<ComposeBar>(bar).audience!.toolbar, ['agent']);
+      final scope = store.scope;
+      await tester.pumpWidget(const SizedBox.shrink());
+
+      // Restart with a typed recipient saved before the roster was lost.
+      final storage = ProviderContainer();
+      addTearDown(storage.dispose);
+      final db = storage.read(queueDatabase);
+      SoloQueueStore reopen() =>
+          SoloQueueStore(scope, _testPrefs, () => Uint8List(32), db);
+      for (final action in [
+        'legacy',
+        'delete',
+        'code',
+        'double',
+        'reference',
+        'multi',
+        'added',
+        'emptyRoster',
+        'legacyToolbar',
+        'alias',
+        'aliasOnly',
+        'toolbar',
+        'noProfile',
+        'plus',
+        'shorter',
+      ]) {
+        final shorter = action == 'shorter' || action == 'multi';
+        final removeName = action != 'legacy' && !shorter;
+        final storedText = action == 'multi'
+            ? 'ping @Helper Smith now ' * 17
+            : shorter
+            ? 'ping @Helper-bot now'
+            : 'Please ask @Helper';
+        final fence = action == 'double' ? '``' : '`';
+        final saved = reopen();
+        saved.rows.clear();
+        saved.editing = null;
+        final noProfile = action == 'noProfile';
+        final toolbarOnly = action == 'toolbar' || noProfile;
+        final profileReply = Completer<bool>();
+        final aliasOnly = action == 'aliasOnly';
+        final outside = action == 'alias' || aliasOnly;
+        final added =
+            action == 'legacyToolbar' ||
+            action == 'emptyRoster' ||
+            action == 'added' ||
+            action == 'plus' ||
+            toolbarOnly ||
+            outside;
+        final fullName = action == 'plus' ? 'Bo++' : 'Bo Smith';
+        if (added) {
+          saved.rows.add({
+            'text': 'Plain draft',
+            'agent': 'other',
+            if (action == 'emptyRoster') 'implicit': <String>[],
+            'mentions': <String>[
+              if (action == 'legacyToolbar' || action == 'emptyRoster') 'agent',
+            ],
+            'media': [],
+          });
+        } else if (removeName) {
+          saved.rows.add(queuedBeforeRestart);
+        } else {
+          saved.editing = {
+            'text': storedText,
+            if (shorter)
+              'reservedRanges': [
+                if (action == 'multi')
+                  for (var i = 0; i < 17; i++)
+                    [5 + 23 * i, 18 + 23 * i, 'agent']
+                else
+                  [5, 16, 'agent'],
+              ],
+            'position': 0,
+            'agent': 'other',
+            'implicit': ['other'],
+            'mentions': ['other', 'agent'],
+            'media': [],
+          };
+        }
+        if (action != 'emptyRoster') {
+          saved.rows.add({
+            'text': added && !toolbarOnly
+                ? '@$fullName second'
+                : 'Second for Helper',
+            if (toolbarOnly) ...{
+              'implicit': ['agent'],
+              'reservedRanges': [],
+              'agents': ['agent'],
+            },
+            'agent': 'agent',
+            'mentions': ['agent'],
+            'media': [],
+          });
+        }
+        if (toolbarOnly) {
+          saved.rows.add({
+            'text': 'Independent',
+            'agent': 'carol',
+            'mentions': ['carol'],
+            'implicit': ['carol'],
+            'agents': ['carol'],
+            'reservedRanges': [],
+            'media': [],
+          });
+        }
+        await saved.save();
+        saved.dispose();
+        final restored = reopen();
+        addTearDown(restored.dispose);
+        final loading = Completer<List<ChannelMember>>();
+        solo.recipients.clear();
+        Future<void> mount(SoloQueueStore queueStore) => tester.pumpWidget(
+          _buildTestable(
+            messages: [],
+            personalChat: true,
+            relaySessionNotifier: _ReconnectingRelaySession(
+              initialStatus: SessionStatus.connected,
+            ),
+            loadMembers: () => loading.future,
+            userCacheNotifier: toolbarOnly
+                ? _FakeUserCacheNotifier(
+                    {},
+                    preload: (keys) => keys.contains('agent')
+                        ? profileReply.future
+                        : Future.value(true),
+                  )
+                : null,
+            soloAgents: [
+              if (outside)
+                const AgentDirectoryEntry(
+                  pubkey: 'outside',
+                  displayName: 'Bo Smith Jr',
+                ),
+              if (toolbarOnly)
+                const AgentDirectoryEntry(
+                  pubkey: 'carol',
+                  displayName: 'Carol',
+                ),
+              if (!added || toolbarOnly || action == 'legacyToolbar')
+                const AgentDirectoryEntry(
+                  pubkey: 'agent',
+                  displayName: 'Helper',
+                ),
+              if (added && !aliasOnly)
+                const AgentDirectoryEntry(pubkey: 'short', displayName: 'Bo'),
+              const AgentDirectoryEntry(pubkey: 'other', displayName: 'Scout'),
+            ],
+            extraOverrides: [
+              soloQueueStore(scope).overrideWithValue(queueStore),
+              if (toolbarOnly)
+                meAssistantOwnershipProvider.overrideWith(
+                  (ref, key) async => true,
+                ),
+              meSendMessageProvider.overrideWithValue(solo),
+              textOutboxSupportedProvider.overrideWithValue(false),
+            ],
+          ),
+        );
+        await mount(restored);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 500));
+        await tester.pumpAndSettle();
+        if (action == 'emptyRoster') {
+          await tester.tap(find.text('Plain draft'));
+          while (restored.preparingEdit) {
+            await tester.runAsync(() => Future<void>(() {}));
+            await tester.pump();
+          }
+          await tester.pumpAndSettle();
+          await tester.enterText(field, 'Consult @Bo Smith tomorrow');
+          await tester.pumpAndSettle();
+          await tester.tap(find.text('Keep queued'));
+          await tester.pumpAndSettle();
+          expect(restored.rows.first['held'], isTrue);
+          await tester.pumpWidget(const SizedBox.shrink());
+          final closed = reopen();
+          addTearDown(closed.dispose);
+          expect(closed.rows.first['text'], 'Consult @Bo Smith tomorrow');
+          expect(closed.rows, hasLength(1));
+          expect(closed.rows.single['reserved'], isEmpty);
+          final roster = QueueNames([
+            ('agent', 'Bo Smith'),
+            ('carol', 'Carol'),
+          ], loading: false);
+          addTearDown(roster.dispose);
+          Future<bool> free(QueueRow row, Set<String> keys) async =>
+              !roster.forRow(row)!.any(keys.contains);
+          expect(await closed.readyForOrderedOutbox({'agent'}, free), isFalse);
+          expect(await closed.readyForOrderedOutbox({'carol'}, free), isTrue);
+          loading.complete([]);
+          continue;
+        }
+        if (added) {
+          loading.complete([
+            for (final (key, label) in [
+              if (!aliasOnly) ('short', 'Bo'),
+              if (toolbarOnly) ('carol', 'Carol'),
+              ('agent', null),
+              ('other', 'Scout'),
+            ])
+              ChannelMember(
+                pubkey: key,
+                displayName: label,
+                role: 'bot',
+                joinedAt: DateTime(2026),
+              ),
+          ]);
+          await tester.pumpAndSettle();
+          await tester.tap(find.text('Plain draft'));
+          while (restored.preparingEdit) {
+            await tester.runAsync(() => Future<void>(() {}));
+            await tester.pump();
+          }
+          await tester.pumpAndSettle();
+          if (action == 'legacyToolbar') {
+            expect(tester.widget<ComposeBar>(bar).audience!.toolbar, ['agent']);
+            tester.widget<ComposeBar>(bar).onQueuedEditChanged!(
+              'plain prose',
+              const TextSelection.collapsed(offset: 0),
+              const TextSelection.collapsed(offset: 0),
+              [],
+            );
+            await restored.pending;
+            await tester.pumpWidget(const SizedBox.shrink());
+            final closed = reopen();
+            addTearDown(closed.dispose);
+            closed.rows.clear();
+            expect(closed.editing!['resolving'], isTrue);
+            expect(await closed.readyForOrderedOutbox({'agent'}), isFalse);
+            expect(await closed.readyForOrderedOutbox({'other'}), isTrue);
+            continue;
+          }
+          await tester.enterText(
+            field,
+            outside ? 'Consult @Bo Smith Jr' : 'Consult @$fullName tomorrow',
+          );
+          await tester.pumpAndSettle();
+          await tester.tap(find.text('Keep queued'));
+          await tester.pumpAndSettle();
+          await tester.pump(const Duration(seconds: 10));
+          await tester.pumpAndSettle();
+          expect(solo.recipients, [
+            if (toolbarOnly) ['carol'],
+          ], reason: action);
+          expect(restored.rows, hasLength(2));
+          if (noProfile) {
+            profileReply.complete(true);
+            await tester.pumpAndSettle();
+            expect(solo.recipients.last, ['agent']);
+          }
+          await tester.pumpWidget(const SizedBox.shrink());
+          continue;
+        }
+        if (removeName) {
+          await tester.tap(find.text(original));
+          while (restored.preparingEdit) {
+            await tester.runAsync(() => Future<void>(() {}));
+            await tester.pump();
+          }
+          await tester.pumpAndSettle();
+          expect(restored.editing!['reserved'], ['other', 'agent']);
+          if (action == 'reference') {
+            await tester.enterText(field, '[$original');
+            await tester.pumpAndSettle();
+            await tester.enterText(
+              field,
+              '[$original]\n\n[$original]: https://example.org',
+            );
+          } else if (action == 'code' || action == 'double') {
+            await tester.enterText(field, '$fence$original');
+            await tester.pumpAndSettle();
+            expect(restored.editing!['reserved'], ['other', 'agent']);
+            await tester.enterText(field, '$fence$original$fence');
+          } else {
+            await tester.enterText(field, 'Please ask about @unknown');
+          }
+          await tester.pumpAndSettle();
+        }
+        await tester.tap(find.text('Keep queued'));
+        await tester.pump();
+        await tester.pump(const Duration(seconds: 9));
+        await tester.pump(const Duration(seconds: 1));
+        await restored.pending;
+        final held = reopen();
+        expect(held.rows.first['held'], isTrue);
+        expect(held.rows.first['reserved'], [
+          'other',
+          if (!removeName) 'agent',
+        ]);
+        expect(held.rows, hasLength(2));
+        addTearDown(held.dispose);
+        if (action == 'code' || action == 'double') {
+          await tester.pumpWidget(const SizedBox.shrink());
+          await mount(held);
+          await tester.pumpAndSettle();
+          await tester.pump(const Duration(seconds: 9));
+        }
+        expect(solo.recipients, isEmpty);
+        expect(restored.rows, hasLength(2));
+        if (removeName) {
+          loading.complete([
+            for (final key in ['agent', 'other'])
+              ChannelMember(
+                pubkey: key,
+                displayName: key == 'agent' ? 'Helper' : 'Scout',
+                role: 'bot',
+                joinedAt: DateTime(2026),
+              ),
+          ]);
+          await tester.pumpAndSettle();
+          expect(restored.rows.first['reserved'], ['other']);
+          expect(solo.recipients, [
+            ['agent'],
+          ]);
+        } else {
+          loading.complete([
+            if (shorter) ...[
+              ChannelMember(
+                pubkey: 'short',
+                role: 'bot',
+                joinedAt: DateTime(2026),
+                displayName: 'Helper',
+              ),
+              ChannelMember(
+                pubkey: 'agent',
+                role: 'bot',
+                joinedAt: DateTime(2026),
+              ),
+              ChannelMember(
+                pubkey: 'other',
+                role: 'bot',
+                joinedAt: DateTime(2026),
+                displayName: 'Scout',
+              ),
+            ],
+          ]);
+          await tester.pumpAndSettle();
+          await tester.tap(find.text(storedText));
+          if (action == 'multi') {
+            for (var i = 0; i < 24; i++) {
+              await tester.pump();
+            }
+            expect(queueMentions(restored.editing!), hasLength(34));
+            final snapshot = restored.pending;
+            await tester.pump();
+            expect(restored.pending, same(snapshot));
+            await tester.tap(find.text('Keep queued'));
+            await tester.pumpAndSettle();
+            await restored.pending;
+            final check = reopen();
+            expect(queueMentions(check.rows.first), hasLength(34));
+            check.dispose();
+            await tester.pumpWidget(const SizedBox.shrink());
+            continue;
+          }
+          await tester.pumpAndSettle();
+          await tester.tap(find.text('Keep queued'));
+          await tester.pumpAndSettle();
+          expect(restored.rows.first['reserved'], ['other', 'agent']);
+          if (shorter) {
+            expect(queueMentions(restored.rows.first).single.end, 16);
+            await tester.tap(find.text(storedText));
+            await tester.pumpAndSettle();
+            var current = storedText;
+            for (final separator in [' ', '.']) {
+              final next = 'Consult @Helper${separator}Smith tomorrow';
+              if (current != storedText) {
+                await tester.tap(find.text(current));
+                await tester.pumpAndSettle();
+              }
+              current = next;
+              await tester.enterText(field, next);
+              await tester.pumpAndSettle();
+              expect(queueMentions(restored.editing!), [
+                (start: 8, end: 15, pubkey: 'short'),
+              ]);
+              await tester.tap(find.text('Keep queued'));
+              await tester.pumpAndSettle();
+              await tester.pump(const Duration(seconds: 10));
+              await tester.pumpAndSettle();
+              expect(restored.rows, hasLength(2));
+            }
+          }
+          expect(solo.recipients, isEmpty);
+        }
+        await tester.pumpWidget(const SizedBox.shrink());
+      }
+    },
+  );
+
+  for (final outbox in [false, true]) {
+    testWidgets('Solo sends address the stack unless a tag opens the draft: '
+        'outbox=$outbox', (tester) async {
+      const helperKey =
+          'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+      final session = _ReconnectingRelaySession();
+      if (outbox) {
+        await _testPrefs.setBool('solo-queue-follow-ups', true);
+        addTearDown(() => _testPrefs.remove('solo-queue-follow-ups'));
+      }
+      final solo = _RecordingOrdinarySender();
+      final queued = <(List<String>, List<String>)>[];
+      final owned = <String>[];
+      await tester.pumpWidget(
+        _buildTestable(
+          messages: [],
+          personalChat: true,
+          relaySessionNotifier: outbox ? session : null,
+          soloAgents: const [
+            AgentDirectoryEntry(pubkey: helperKey, displayName: 'Helper'),
+            AgentDirectoryEntry(pubkey: 'other', displayName: 'Scout'),
+          ],
+          users: const {
+            'person': UserProfile(pubkey: 'person', displayName: 'Alice'),
+            helperKey: UserProfile(pubkey: helperKey, displayName: 'Helper'),
+            'other': UserProfile(pubkey: 'other', displayName: 'Scout'),
+          },
+          members: [
+            for (final (key, role) in [
+              (helperKey, 'bot'),
+              ('other', 'bot'),
+              ('person', 'member'),
+            ])
+              ChannelMember(pubkey: key, role: role, joinedAt: DateTime(2026)),
+          ],
+          extraOverrides: [
+            meSendMessageProvider.overrideWithValue(solo),
+            meAssistantOwnershipProvider.overrideWith((ref, key) async {
+              owned.add(key);
+              return true;
+            }),
+            textOutboxSupportedProvider.overrideWithValue(outbox),
+            textOutboxScopeProvider.overrideWithValue((
+              communityId: 'one',
+              pubkey: 'self',
+            )),
+            textOutboxDirectoryProvider.overrideWith((ref) async => null),
+            queueConversationTextProvider.overrideWithValue(({
+              required scope,
+              required id,
+              required channelId,
+              required channel,
+              required text,
+              required content,
+              required recipients,
+              required tags,
+              parentId,
+              rootId,
+              personal = false,
+              implicitSoloAgents = const [],
+              possiblySent,
+            }) async {
+              queued.add((recipients, implicitSoloAgents));
+            }),
+          ],
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.descendant(
+          of: find.byType(ComposeBar),
+          matching: find.text('Message'),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final editor = find.descendant(
+        of: find.byType(ComposeBar),
+        matching: find.byType(TextField),
+      );
+      Future<void> send(String draft) async {
+        await tester.enterText(editor, draft);
+        await tester.pumpAndSettle();
+        await tester.tap(find.byTooltip('Send'));
+        await tester.pumpAndSettle();
+        expect(tester.widget<TextField>(editor).controller!.text, isEmpty);
+      }
+
+      // The stack starts on the chat's main agent.
+      await send('Hello');
+      // A tag that opens the draft decides, even a person's.
+      await send('@Alice Hello');
+      // A tag further in joins the stack.
+      await send('Ask @Alice');
+      await tester.tap(find.byKey(const ValueKey('composer-audience')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('audience-row-other')));
+      await tester.pumpAndSettle();
+      await send('Both');
+      const recipients = [
+        [helperKey],
+        ['person'],
+        [helperKey, 'person'],
+        [helperKey, 'other'],
+      ];
+      if (outbox) {
+        // Queued, the stack's agents are rechecked as owned on delivery;
+        // a typed person is not.
+        expect([for (final (r, _) in queued) r], recipients);
+        expect(
+          [for (final (_, implicit) in queued) implicit],
+          [
+            [helperKey],
+            <String>[],
+            [helperKey],
+            [helperKey, 'other'],
+          ],
+        );
+        expect(solo.recipients, isEmpty);
+        final queue = find.byType(SoloFollowUps);
+        final scope = tester.widget<SoloFollowUps>(queue).scope;
+        final container = ProviderScope.containerOf(tester.element(queue));
+        var store = container.read(soloQueueStore(scope));
+        await store.ready;
+        store.rows.add({
+          'held': true,
+          'text': 'Earlier',
+          'mentions': [helperKey],
+          'reserved': [helperKey],
+          'agent': helperKey,
+          'media': [],
+        });
+        await store.save();
+        store.changed();
+        session.connect();
+        await tester.pumpAndSettle();
+        session.setReconnecting();
+        await tester.pumpAndSettle();
+        await send('Both offline');
+        container
+            .read(composeDraftsProvider.notifier)
+            .save(
+              key: _channelId,
+              channelId: _channelId,
+              text: '@Helper later',
+              mentions: const [
+                ComposeDraftMention(start: 0, end: 7, pubkey: helperKey),
+              ],
+            );
+        await tester.pumpAndSettle();
+        expect(
+          tester.widget<TextField>(editor).controller!.text,
+          '@Helper later',
+        );
+        await tester.tap(find.byTooltip('Send'));
+        await tester.pumpAndSettle();
+        expect(store.rows.last['bindings'], isNotEmpty);
+        await send('@Alice independent');
+        expect(queued.skip(4).map((r) => r.$1), [
+          ['person'],
+        ]);
+        expect(store.rows.map((row) => row['text']), [
+          'Earlier',
+          'Both offline',
+          '@Helper later',
+        ]);
+        expect(store.rows[1]['implicit'], [helperKey, 'other']);
+        expect(store.rows.last['implicit'], isEmpty);
+        await store.pending;
+        final reopened = SoloQueueStore(
+          scope,
+          _testPrefs,
+          store.key,
+          container.read(queueDatabase),
+        );
+        expect(reopened.rows, hasLength(3));
+        expect(reopened.rows.last['bindings'], store.rows.last['bindings']);
+        final savedId = reopened.rows[1]['draftId'] as String;
+        reopened.dispose();
+        // Crash after SQLite commit, before draft deletion reaches preferences.
+        final drafts = container.read(composeDraftsProvider.notifier);
+        await drafts.pendingWrite;
+        await _testPrefs.setString(
+          drafts.scope,
+          jsonEncode([
+            ComposeDraft(
+              key: _channelId,
+              channelId: _channelId,
+              threadHeadId: null,
+              text: 'Both offline',
+              updatedAt: 1,
+              outboxId: savedId,
+            ),
+          ]),
+        );
+        container.invalidate(composeDraftsProvider);
+        expect(
+          container
+              .read(composeDraftsProvider.notifier)
+              .draftFor(_channelId)
+              ?.outboxId,
+          savedId,
+        );
+        container.invalidate(soloQueueStore(scope));
+        await tester.pumpAndSettle();
+        store = container.read(soloQueueStore(scope));
+        expect(
+          container.read(composeDraftsProvider.notifier).draftFor(_channelId),
+          isNull,
+        );
+        expect(tester.widget<TextField>(editor).controller!.text, isEmpty);
+        // Mount during A. B is visible in memory when A completes but its
+        // own SQLite transaction fails, so its draft must survive restart.
+        container.invalidate(soloQueueStore(scope));
+        store = container.read(soloQueueStore(scope));
+        final unrelated = <String, dynamic>{
+          'text': 'Cancel this',
+          'mentions': ['person'],
+          'agent': 'person',
+          'media': [],
+        };
+        store.rows.add(unrelated);
+        await store.save();
+        final gate = Completer<void>();
+        store.pending = gate.future;
+        final firstSave = store.save();
+        await tester.pumpAndSettle();
+        final db = container.read(queueDatabase);
+        db.execute(
+          "CREATE TEMP TRIGGER reject_b BEFORE INSERT ON queue_records BEGIN SELECT RAISE(ABORT, 'reject B'); END",
+        );
+        await tester.enterText(editor, '@Helper pending');
+        await tester.pumpAndSettle();
+        await tester.tap(find.byTooltip('Send'));
+        for (var i = 0; i < 20 && store.rows.length < 5; i++) {
+          await tester.pump(const Duration(milliseconds: 20));
+        }
+        expect(store.rows, hasLength(5));
+        final pendingId = store.rows.last['draftId'] as String;
+        expect(store.committedDraftIds, isNot(contains(pendingId)));
+        QueuedFollowUpRow pendingRow() => tester.widget<QueuedFollowUpRow>(
+          find.byKey(ObjectKey(store.rows.last), skipOffstage: false),
+        );
+        session.connect();
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 200));
+        expect(tester.widget<SoloFollowUps>(queue).connected, isTrue);
+        expect(pendingRow().edit, isNull);
+        expect(pendingRow().send, isNull);
+        expect(pendingRow().remove, isNull);
+        expect(store.editing, isNull);
+        expect(store.delivering, isNull);
+        session.setReconnecting();
+        await tester.pump();
+        // Cancel snapshots the pending submission. Fail only the submission.
+        final drop = store.pending.then(
+          (_) => db.execute('DROP TRIGGER reject_b'),
+        );
+        store.rows.remove(unrelated);
+        final cancel = store.save();
+        gate.complete();
+        await firstSave;
+        await tester.pumpAndSettle();
+        await drop;
+        await cancel;
+        expect(store.rows, hasLength(3));
+        expect(store.committedDraftIds, isNot(contains(pendingId)));
+        await container.read(composeDraftsProvider.notifier).pendingWrite;
+        container.invalidate(composeDraftsProvider);
+        final surviving = container.read(composeDraftsProvider.notifier);
+        expect(surviving.draftFor(_channelId)?.text, '@Helper pending');
+        expect(surviving.draftFor(_channelId)?.outboxId, pendingId);
+        ScaffoldMessenger.of(tester.element(editor)).removeCurrentSnackBar();
+        await tester.pumpAndSettle();
+        await tester.tap(find.byTooltip('Send'));
+        await tester.pumpAndSettle();
+        expect(
+          store.rows.where((row) => row['draftId'] == pendingId),
+          hasLength(1),
+        );
+        session.connect();
+        await tester.pumpAndSettle();
+        expect(pendingRow().edit, isNotNull);
+        expect(pendingRow().send, isNotNull);
+        expect(pendingRow().remove, isNotNull);
+        store.rows.first['text'] = 'Edited earlier';
+        await store.save();
+        final afterEdit = SoloQueueStore(scope, _testPrefs, store.key, db);
+        expect(
+          afterEdit.rows.where((row) => row['draftId'] == pendingId),
+          hasLength(1),
+        );
+        expect(
+          afterEdit.rows.any((row) => row['text'] == 'Cancel this'),
+          isFalse,
+        );
+        afterEdit.dispose();
+        await tester.pumpAndSettle();
+        session.connect();
+        await tester.pumpAndSettle();
+        await tester.pump(const Duration(seconds: 10));
+        await tester.pumpAndSettle();
+        expect(solo.recipients, isEmpty);
+        expect(store.rows, hasLength(4));
+        store.rows.removeAt(0);
+        store.changed();
+        await tester.pumpAndSettle();
+        await tester.pump(const Duration(seconds: 10));
+        await tester.pumpAndSettle();
+        await tester.pump(const Duration(seconds: 10));
+        await tester.pumpAndSettle();
+        expect(solo.recipients, [
+          [helperKey, 'other'],
+          [helperKey],
+          [helperKey],
+        ]);
+        expect(store.rows, isEmpty);
+      } else {
+        expect(solo.recipients, recipients);
+        // Only the stack's agents need the viewer's ownership.
+        expect(owned.toSet(), {helperKey, 'other'});
+        expect(queued, isEmpty);
+      }
+    });
+  }
 
   testWidgets('unknown Solo placement remains readable but cannot send', (
     tester,
@@ -29648,7 +30589,8 @@ class _FakeUserCacheNotifier extends UserCacheNotifier {
       _preload?.call(pubkeys) ?? Future.value(true);
 
   @override
-  Future<bool> refresh(List<String> pubkeys) => preload(pubkeys);
+  Future<bool> refresh(List<String> pubkeys, {Set<String>? skipped}) =>
+      preload(pubkeys);
 
   @override
   void requestLinked(Iterable<String> pubkeys) => preload(pubkeys.toList());

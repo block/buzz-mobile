@@ -2,6 +2,8 @@ import '../../shared/outbox/text_outbox_store.dart';
 import 'text_outbox_provider.dart';
 import 'text_outbox_rows.dart';
 import 'solo_follow_ups.dart';
+import 'composer_send_origin.dart';
+import '../../shared/drafts/compose_drafts_provider.dart';
 import 'solo_queue_store.dart';
 import '../../shared/widgets/app_list.dart';
 
@@ -107,6 +109,7 @@ import 'compose_bar.dart';
 import 'composer_dock_size_reporter.dart';
 import 'date_formatters.dart';
 import 'day_divider.dart';
+import 'conversation_portraits.dart';
 import 'dm_channel_labels.dart';
 import 'ephemeral_channel_display.dart';
 import '../../shared/emoji/emoji_picker.dart';
@@ -146,6 +149,7 @@ import 'timeline_message.dart';
 import 'edit_authority.dart';
 
 part 'channel_detail_page/message_list.dart';
+part 'channel_detail_page/sticky_date_tracking.dart';
 part 'channel_detail_page/initial_thread_route.dart';
 part 'channel_detail_page/jump_to_oldest_unread_button.dart';
 part 'channel_detail_page/row_cache.dart';
@@ -265,12 +269,22 @@ class _ResolvedChannelDetailPage extends HookConsumerWidget {
       enabled: personalChat,
       channelId: channel.id,
     );
+    // Sample the draft when the chat or history changes. Keystrokes must
+    // not subscribe the timeline to the draft store. Edit restores via the picker.
+    final restoredToolbar = personalChat
+        ? ref
+              .read(composeDraftsProvider.notifier)
+              .draftFor(composeDraftKey(channel.id))
+              ?.soloToolbar
+        : null;
     final assistant = useMeChatAssistant(
       context,
       ref,
       enabled: personalChat,
       channelId: channel.id,
       initial: initialAssistant,
+      restored: restoredToolbar,
+      historyLoading: !relayMessagesState.hasValue,
       messages: relayMessagesState.value ?? const [],
     );
     final detailsAsync = ref.watch(
@@ -567,6 +581,7 @@ class _ResolvedChannelDetailPage extends HookConsumerWidget {
         isConnectionInProgress &&
         !messagesNotifier.hasLoadedMessages &&
         !timeline.isShowingPreview;
+    final soloHeader = personalChat || resolvedChannel.isSolo;
     final appBarTitleContentHeight =
         defaultTargetPlatform == TargetPlatform.android
         ? max(
@@ -654,6 +669,7 @@ class _ResolvedChannelDetailPage extends HookConsumerWidget {
       soloMembers: headerMembers,
       personalChat: personalChat,
     );
+    final audience = assistant.audience;
     // Picker changes rebuild the conversation while its modal route is open.
     // Read the latest controls whenever returning to settings.
     final chatSettingsControls = useRef((
@@ -663,29 +679,18 @@ class _ResolvedChannelDetailPage extends HookConsumerWidget {
     chatSettingsControls.value = (assistant: assistant, workspace: workspace);
     Widget chatSettings(VoidCallback refresh, Widget renameRow) {
       final controls = chatSettingsControls.value;
-      Future<void> open(bool agent) async {
-        if (agent) {
-          await controls.assistant.openPicker?.call();
-        } else {
-          await controls.workspace.openPicker?.call();
-        }
+      Future<void> openWorkspace() async {
+        await controls.workspace.openPicker?.call();
         await WidgetsBinding.instance.endOfFrame;
         refresh();
       }
 
       return MeChatSettings(
         renameRow: renameRow,
-        agentName: controls.assistant.name,
-        agentAvatarUrl: controls.assistant.nativeAction.imageUrl,
-        agentInitial: controls.assistant.nativeAction.avatarInitial ?? '?',
-        hasAgent: controls.assistant.selected != null,
         workspaceName: controls.workspace.name,
-        onAgentTap: controls.assistant.openPicker == null
-            ? null
-            : () => open(true),
         onWorkspaceTap: controls.workspace.openPicker == null
             ? null
-            : () => open(false),
+            : openWorkspace,
       );
     }
 
@@ -770,6 +775,7 @@ class _ResolvedChannelDetailPage extends HookConsumerWidget {
       stableStreamChrome: stableStreamChrome,
       messageActionBackdropActive: messageActionBackdropActive,
       dmHeader: dmHeader,
+      solo: soloHeader,
       appBarTitleContentHeight: appBarTitleContentHeight,
       refreshing: resolvedChannel.isForum
           ? isConnectionInProgress &&
@@ -799,11 +805,10 @@ class _ResolvedChannelDetailPage extends HookConsumerWidget {
       refreshNotice: refreshNotice,
       outboxRows: outboxRows,
       selectedAssistant: assistant.selected,
+      audience: audience,
       openAssistantPicker: assistant.openPicker,
       assistantNotice: assistant.pendingNotice,
-      assistantBusy:
-          personalChat &&
-          typingEntries.any((entry) => entry.pubkey == assistant.selected),
+      busyAgents: {for (final entry in typingEntries) entry.pubkey},
       connected: sessionStatus == SessionStatus.connected,
     );
     final stickyDateOverlay = _useStickyDateOverlay(

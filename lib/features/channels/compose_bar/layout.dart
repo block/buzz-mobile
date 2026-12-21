@@ -25,6 +25,7 @@ class _ComposeBarLayout extends HookWidget {
   final Duration motionDuration;
   final Duration resizeDuration;
   final VoidCallback onEmoji;
+  final ({Widget stack, double width})? audienceSlot;
   final VoidCallback onVoiceNote;
 
   final bool canSend;
@@ -58,6 +59,7 @@ class _ComposeBarLayout extends HookWidget {
     required this.motionDuration,
     required this.resizeDuration,
     required this.onEmoji,
+    this.audienceSlot,
     required this.onVoiceNote,
     required this.canSend,
     required this.hasPendingUploads,
@@ -342,6 +344,10 @@ class _ComposeBarLayout extends HookWidget {
                     reducedMotion: resizeDuration == Duration.zero,
                     draft: controller.text,
                     onEmoji: onEmoji,
+                    audienceSlot:
+                        isExpanded || hasDraft || attachments.isNotEmpty
+                        ? audienceSlot
+                        : null,
                     enabled: !readOnly,
                     onAttachments: onAttachmentTap,
                     attachmentSurface: attachmentSurface,
@@ -782,3 +788,33 @@ class _RemoveQueuedMessageButton extends StatelessWidget {
     );
   }
 }
+
+class _QueueEditGuard extends InheritedWidget {
+  const _QueueEditGuard({required this.available, required super.child});
+  final bool Function() available;
+  @override
+  bool updateShouldNotify(_QueueEditGuard oldWidget) => true;
+}
+
+class KeepQueuedButton extends StatelessWidget {
+  const KeepQueuedButton({super.key, required this.onPressed});
+  final VoidCallback? onPressed;
+
+  @override
+  Widget build(BuildContext context) {
+    final guard = context.dependOnInheritedWidgetOfExactType<_QueueEditGuard>();
+    bool available() => onPressed != null && (guard?.available() ?? true);
+    return TextButton(
+      onPressed: available()
+          ? () {
+              if (available()) onPressed?.call();
+            }
+          : null,
+      child: const Text('Keep queued'),
+    );
+  }
+}
+
+Widget _guardedQueue(Widget child, bool Function() available) => Flexible(
+  child: _QueueEditGuard(available: available, child: child),
+);

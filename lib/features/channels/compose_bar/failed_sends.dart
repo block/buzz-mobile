@@ -17,8 +17,10 @@ class _FailedSends extends ConsumerWidget {
     required this.editor,
     required this.retry,
     required this.canEdit,
+    required this.audience,
   });
   final String editor;
+  final ComposerAudience? audience;
   final bool Function() canEdit;
   final ValueChanged<ComposeDraft>? retry;
 
@@ -77,6 +79,8 @@ class _FailedSends extends ConsumerWidget {
                             context,
                             'Finish your current draft before editing this message.',
                           );
+                        } else if (row.soloToolbar case final keys?) {
+                          audience?.onToolbarChanged(keys);
                         }
                       },
                       child: Text('Edit', semanticsLabel: 'Edit $name'),
@@ -117,4 +121,20 @@ class _FailedRows {
       other is _FailedRows && listEquals(rows, other.rows);
   @override
   int get hashCode => Object.hashAll(rows);
+}
+
+void _membershipError(
+  BuildContext context,
+  _DraftAttachments attachments,
+  Future<void> Function() retry,
+) {
+  if (!attachments.current) return;
+  showBuzzToast(
+    context,
+    'Not sent. Couldn’t check members.',
+    kind: ToastKind.error,
+    onRetry: () {
+      if (context.mounted && attachments.current) unawaited(retry());
+    },
+  );
 }

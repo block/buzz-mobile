@@ -6,6 +6,8 @@ import 'package:buzz/shared/widgets/buzz_toast.dart';
 import 'package:buzz/shared/widgets/feedback_snackbar.dart';
 import 'package:buzz/shared/utils/stylus_handwriting.dart';
 
+import '../../shared/outbox/text_outbox_store.dart';
+import 'text_outbox_provider.dart';
 import 'composer_send_origin.dart';
 
 import 'dart:async';
@@ -27,6 +29,7 @@ import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:image_picker/image_picker.dart';
 
 import 'package:buzz/shared/theme/buzz_icons.dart';
+import 'package:buzz/shared/widgets/buzz_agent_icon.dart';
 
 import 'package:nostr/nostr.dart' as nostr;
 import 'package:uuid/uuid.dart';
@@ -48,6 +51,7 @@ import '../../shared/shortcuts/keyboard_shortcuts.dart';
 import '../../shared/theme/theme.dart';
 import '../../shared/widgets/adaptive_conversation_pane.dart';
 import '../../shared/widgets/avatar_image.dart';
+import '../../shared/widgets/avatar_shape.dart';
 import '../../shared/widgets/frosted_scaffold.dart';
 import '../../shared/widgets/anchored_popover_menu.dart';
 import '../../shared/widgets/buzz_loading_indicator.dart';
@@ -111,6 +115,9 @@ part 'compose_bar/voice_note.dart';
 part 'compose_bar/input_tray.dart';
 part 'compose_bar/layout.dart';
 part 'compose_bar/composer_controls.dart';
+part 'compose_bar/composer_audience.dart';
+part 'compose_bar/audience_stack.dart';
+part 'compose_bar/audience_picker.dart';
 part 'compose_bar/selection_menu.dart';
 part 'compose_bar/hardware_keyboard.dart';
 part 'compose_bar/dock.dart';

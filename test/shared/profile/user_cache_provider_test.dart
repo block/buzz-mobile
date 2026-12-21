@@ -397,6 +397,152 @@ void main() {
     },
   );
 
+  test('a visible name promotes a background lookup joined by Solo', () async {
+    final first = Completer<List<NostrEvent>>();
+    final session = _RecordingProfileSession(
+      results: [first.future, Future.value([])],
+    );
+    final container = ProviderContainer(
+      overrides: [relaySessionProvider.overrideWith(() => session)],
+    );
+    addTearDown(container.dispose);
+    final cache = container.read(userCacheProvider.notifier);
+    cache.requestInBackground(['a']);
+    await session.firstRequest.future;
+    final check = cache.verifyQueueNames(['a']);
+    cache.requestLinked(['a']);
+    expect(
+      await cache.preload(['a']).timeout(const Duration(seconds: 3)),
+      isTrue,
+    );
+    expect(session.requestCount, 2);
+    first.complete([]);
+    expect(await check, isTrue);
+  });
+
+  for (final background in [false, true]) {
+    test(
+      'queue joins linked lookup and retries after timeout (background=$background)',
+      () async {
+        final first = Completer<List<NostrEvent>>();
+        final session = _RecordingProfileSession(
+          results: [first.future, Future.value([])],
+        );
+        final container = ProviderContainer(
+          overrides: [relaySessionProvider.overrideWith(() => session)],
+        );
+        addTearDown(container.dispose);
+        final cache = container.read(userCacheProvider.notifier);
+        (background ? cache.requestInBackground : cache.requestLinked)(['a']);
+        await session.firstRequest.future;
+        final check = cache.verifyQueueNames(['a']);
+        expect(session.requestCount, 1);
+        first.completeError(TimeoutException('socket'));
+        expect(await check, isFalse);
+        await session.secondRequest.future.timeout(const Duration(seconds: 3));
+        expect(session.requestCount, 2);
+      },
+    );
+  }
+
+  test(
+    'Solo joins flights without holding a visible retry behind background',
+    () async {
+      final first = Completer<List<NostrEvent>>();
+      final visible = Completer<List<NostrEvent>>();
+      final session = _RecordingProfileSession(
+        results: [first.future, visible.future, Future.value([])],
+      );
+      final container = ProviderContainer(
+        overrides: [relaySessionProvider.overrideWith(() => session)],
+      );
+      addTearDown(container.dispose);
+      final cache = container.read(userCacheProvider.notifier);
+      cache.requestInBackground(['a']);
+      await session.firstRequest.future;
+      cache.requestLinked(['b']);
+      await session.secondRequest.future;
+      final check = cache.unverifiedQueueNames(['a', 'b']);
+      visible.completeError(TimeoutException('socket'));
+      await session.thirdRequest.future.timeout(const Duration(seconds: 3));
+      expect(session.requestedFilter?.authors, ['b']);
+      await cache.preload(['b']).timeout(const Duration(seconds: 3));
+      first.complete([]);
+      expect(await check, {'b'});
+    },
+  );
+
+  test('background joins Solo and retries behind visible names', () async {
+    final first = Completer<List<NostrEvent>>();
+    final visible = Completer<List<NostrEvent>>();
+    final session = _RecordingProfileSession(
+      results: [first.future, visible.future, Future.value([])],
+    );
+    final container = ProviderContainer(
+      overrides: [relaySessionProvider.overrideWith(() => session)],
+    );
+    addTearDown(container.dispose);
+    final cache = container.read(userCacheProvider.notifier);
+    final check = cache.verifyQueueNames(['a']);
+    await session.firstRequest.future;
+    cache.requestInBackground(['a']);
+    await Future<void>.delayed(const Duration(milliseconds: 100));
+    expect(session.requestCount, 1);
+    first.completeError(TimeoutException('socket'));
+    expect(await check, isFalse);
+    cache.requestLinked(['b']);
+    await session.secondRequest.future.timeout(const Duration(seconds: 3));
+    expect(session.requestedFilter?.authors, ['b']);
+    visible.complete([]);
+    await session.thirdRequest.future.timeout(const Duration(seconds: 3));
+    expect(session.requestedFilter?.authors, ['a']);
+  });
+
+  test(
+    'a linked name joining a failed queue check gets a live retry',
+    () async {
+      final first = Completer<List<NostrEvent>>();
+      final session = _RecordingProfileSession(
+        results: [first.future, Future.value([])],
+      );
+      final container = ProviderContainer(
+        overrides: [relaySessionProvider.overrideWith(() => session)],
+      );
+      addTearDown(container.dispose);
+      final cache = container.read(userCacheProvider.notifier);
+      final check = cache.verifyQueueNames(['a']);
+      await session.firstRequest.future;
+      cache.requestLinked(['a']);
+      first.completeError(TimeoutException('socket'));
+      expect(await check, isFalse);
+      await session.secondRequest.future.timeout(const Duration(seconds: 3));
+      expect(session.requestedFilter?.authors, ['a']);
+    },
+  );
+
+  test(
+    'Retry refreshes an absent queue name and shares in-flight work',
+    () async {
+      final session = _RecordingProfileSession(
+        results: [Future.value([]), Future.value([])],
+      );
+      final container = ProviderContainer(
+        overrides: [relaySessionProvider.overrideWith(() => session)],
+      );
+      addTearDown(container.dispose);
+      final cache = container.read(userCacheProvider.notifier);
+      await Future.wait([
+        cache.verifyQueueNames(['a']),
+        cache.verifyQueueNames(['a']),
+      ]);
+      expect(session.requestCount, 1);
+      expect(cache.needsLinkedLookup('a'), isFalse);
+      cache.retryMissingNames(['a']);
+      await cache.verifyQueueNames(['a']);
+      expect(session.requestCount, 2);
+    },
+  );
+
   test('a preload never asks again for profiles already on the wire', () async {
     final firstBatch = Completer<List<NostrEvent>>();
     final session = _RecordingProfileSession(
@@ -794,6 +940,59 @@ void main() {
       container.dispose();
     });
   });
+
+  for (final soloFirst in [true, false]) {
+    test(
+      'a malformed linked name retries once with Solo first=$soloFirst',
+      () async {
+        final response = Completer<List<NostrEvent>>();
+        final session = _RecordingProfileSession(
+          results: [
+            response.future,
+            Future.value([
+              _profileEvent(
+                id: 'good',
+                createdAt: 2,
+                name: 'Fixed',
+                pubkey: 'a',
+              ),
+            ]),
+          ],
+        );
+        final container = ProviderContainer(
+          overrides: [relaySessionProvider.overrideWith(() => session)],
+        );
+        addTearDown(container.dispose);
+        final cache = container.read(userCacheProvider.notifier);
+        const keys = ['a', 'b'];
+        if (!soloFirst) {
+          cache.requestLinked(keys);
+          await session.firstRequest.future;
+        }
+        final result = cache.unverifiedQueueNames(keys);
+        if (soloFirst) cache.requestLinked(keys);
+        response.complete([
+          const NostrEvent(
+            id: 'bad',
+            pubkey: 'a',
+            createdAt: 1,
+            kind: 0,
+            tags: [],
+            content: '{"name":7}',
+            sig: 'sig',
+          ),
+          _profileEvent(id: 'peer', createdAt: 1, name: 'Peer', pubkey: 'b'),
+        ]);
+        expect(await result, {'a'});
+        await session.secondRequest.future.timeout(const Duration(seconds: 3));
+        expect(session.requestedFilter?.authors, ['a']);
+        await cache.preload(['a']);
+        expect(cache.state['a']?.displayName, 'Fixed');
+        expect(cache.state['b']?.displayName, 'Peer');
+        expect(session.requestCount, 2);
+      },
+    );
+  }
 
   test('a malformed admitted profile leaves its peers stored', () async {
     final container = ProviderContainer(
