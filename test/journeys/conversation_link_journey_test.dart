@@ -34,16 +34,7 @@ void main() {
       await app.tapText('general');
       final relay = app.relay;
       relay.seed([
-        relay.sign(
-          kind: 39000,
-          tags: [
-            ['d', hidden],
-            ['name', 'Hidden DM'],
-            ['t', 'dm'],
-            ['private'],
-          ],
-        ),
-        for (final id in [planning, joined, hidden])
+        for (final id in [planning, joined])
           relay.sign(
             kind: 39002,
             tags: [
@@ -99,6 +90,30 @@ void main() {
       await app.settle();
       app.expectSees(['planning']);
       await app.back();
+      await app.back();
+      app.teammatePosts(planning, 'Please check', mentionsMe: true);
+      await app.settle();
+      expect(app.badges['planning'], 'Needs your attention');
+      await app.tapText('general');
+      relay.seed([
+        relay.sign(
+          kind: 39000,
+          tags: [
+            ['d', hidden],
+            ['name', 'Hidden DM'],
+            ['t', 'dm'],
+            ['private'],
+          ],
+        ),
+        relay.sign(
+          kind: 39002,
+          tags: [
+            ['d', hidden],
+            ['p', relay.pubkey],
+          ],
+        ),
+      ]);
+      final list = relay.holdReq();
       await tap('Hidden');
       await app.settle();
       expect(app.screen, contains('Message'));
@@ -116,6 +131,7 @@ void main() {
       await tap('Hidden');
       await tester.pump(const Duration(milliseconds: 300));
       expect(find.text('Conversation not found here'), findsOneWidget);
+      list.complete();
       await app.settle(const Duration(seconds: 5));
       final hold = relay.holdQuery();
       await tap('Garden');

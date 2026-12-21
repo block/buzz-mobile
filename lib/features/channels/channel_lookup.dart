@@ -87,6 +87,14 @@ extension ChannelLinkLookup on ChannelsNotifier {
     );
   }
 
+  /// Restore Messages and live mentions through the usual batched list read.
+  void rememberLinkedChannel(Channel channel) {
+    rememberOpened(channel);
+    if (channel.isMember && channelForLink(channel.id) == null) {
+      _noteListChanged();
+    }
+  }
+
   /// Decided: Only visible or listed conversations open immediately.
   /// Search repeats the bounded lookup for unlisted results even after a
   /// list failure. Remembered rows are for rendering an open conversation.

@@ -204,7 +204,7 @@ Future<Channel?> resolveChannelToOpen(
   }
   if (!current || !sameScope() || !(page?.isCurrent ?? true)) return null;
   if (channel != null) {
-    notifier.rememberOpened(channel);
+    notifier.rememberLinkedChannel(channel);
     return channel;
   }
   if (!navigator.mounted) return null;
