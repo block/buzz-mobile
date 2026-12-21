@@ -6,6 +6,8 @@ import 'package:buzz/features/channels/text_outbox_provider.dart';
 import 'package:buzz/shared/outbox/text_outbox_store.dart';
 import 'package:buzz/shared/widgets/native_profile_sheet.dart';
 import 'package:buzz/features/forum/forum_thread_page.dart';
+import 'package:buzz/features/forum/forum_provider.dart';
+import 'package:buzz/features/forum/forum_models.dart' show ForumPostsResponse;
 import 'package:buzz/features/home/messages_navigation_bar.dart';
 import 'package:buzz/shared/widgets/reply_connector_painter.dart';
 import 'package:duo_kit/duo_kit.dart';
@@ -4814,6 +4816,12 @@ void main() {
           createdAt: 1100,
         ),
         _textMsg(
+          id: 'b' * 64,
+          pubkey: 'alice',
+          content: 'Second',
+          createdAt: 1100,
+        ),
+        _textMsg(
           id: 'reply1',
           pubkey: 'alice',
           content: 'Newest reply',
@@ -4827,7 +4835,7 @@ void main() {
       await tester.pump();
       expect(
         sink.marks.single.toWire(),
-        ReadIntent.markThrough(_channelId, 'a' * 64).toWire(),
+        ReadIntent.markThrough(_channelId, 'b' * 64).toWire(),
       );
       // No dwell needed: opening the DM reads through its newest message,
       // replies included.
@@ -5987,6 +5995,7 @@ void main() {
       final forumChannel = Channel(
         id: _channelId,
         name: 'design-forum',
+        lastMessageAt: DateTime.fromMillisecondsSinceEpoch(1300000),
         channelType: 'forum',
         visibility: 'open',
         description: 'Talk through design changes',
@@ -5996,14 +6005,48 @@ void main() {
         isMember: true,
       );
 
+      final sink = RecordedMarks();
+      BuzzV1ActivitySwitch.debugEnabledOverride = true;
+      addTearDown(() => BuzzV1ActivitySwitch.debugEnabledOverride = null);
       await tester.pumpWidget(
-        _buildTestable(messages: const [], channel: forumChannel),
+        _buildTestable(
+          messages: const [],
+          channel: forumChannel,
+          readStateNotifier: _SynchronousReadStateNotifier(
+            const ReadStateState(
+              isReady: true,
+              pubkey: 'self',
+              contexts: {},
+              version: 0,
+            ),
+          ),
+          extraOverrides: [
+            buzzV1ActivityProvider.overrideWith(() => sink),
+            forumPostsProvider(_channelId).overrideWith(
+              (ref) async => ForumPostsResponse.fromEvents([
+                for (final at in [1400, 1200])
+                  NostrEvent(
+                    id: '$at',
+                    pubkey: 'alice',
+                    kind: 45001,
+                    createdAt: at,
+                    content: 'Post',
+                    tags: const [
+                      ['h', _channelId],
+                    ],
+                    sig: '',
+                  ),
+              ]),
+            ),
+          ],
+        ),
       );
-      // Allow the forum posts future provider to settle. It will error
-      // because the stub relay has no real backend, but the ForumPostsView
-      // should still render (showing an error or loading state).
+      await tester.pump();
       await tester.pump(const Duration(seconds: 1));
-
+      expect(
+        sink.marks.single.toWire(),
+        ReadIntent.markThrough(_channelId, '1200').toWire(),
+      );
       // The old placeholder text should be gone.
       expect(find.text('Forum threads are not on mobile yet'), findsNothing);
       // The compose bar for stream messages should not appear.

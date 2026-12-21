@@ -1,0 +1,145 @@
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:crypto/crypto.dart';
+import 'package:path/path.dart' as p;
+import 'package:sqlite3/sqlite3.dart';
+
+import 'activity_api.dart';
+import 'activity_client.dart' show runBuzzV1OffIsolate;
+
+typedef EditRecord = ({int id, ReadIntent action});
+typedef EditWindow = ({List<EditRecord> head, List<String>? cutoff, bool full});
+
+// Keep this isolate entry point separate from the provider and its listeners.
+Future<EditWindow> updateEditRecords({
+  required Directory root,
+  required String scope,
+  required List<String> legacy,
+  required List<ReadIntent> append,
+  required List<int> remove,
+  required List<String>? cutoff,
+  required int? automaticLimit,
+  required bool restoring,
+}) => runBuzzV1OffIsolate(() {
+  final file = File(
+    p.join(root.path, 'reads-${sha256.convert(utf8.encode(scope))}.sqlite'),
+  );
+  file.parent.createSync(recursive: true);
+  final db = sqlite3.open(file.path);
+  try {
+    db.execute('PRAGMA synchronous = FULL');
+    db.execute('PRAGMA secure_delete = ON');
+    db.execute('BEGIN IMMEDIATE');
+    db.execute(
+      'CREATE TABLE IF NOT EXISTS edits (id INTEGER PRIMARY KEY AUTOINCREMENT, action TEXT NOT NULL)',
+    );
+    db.execute(
+      'CREATE TABLE IF NOT EXISTS metadata (key TEXT PRIMARY KEY, value TEXT NOT NULL)',
+    );
+    final insert = db.prepare('INSERT INTO edits(action) VALUES (?)');
+    var full = false;
+    try {
+      // The migration marker commits with the records. A crash before
+      // preferences cleanup must never replay an already acknowledged edit.
+      if (legacy.isNotEmpty &&
+          db.select("SELECT 1 FROM metadata WHERE key='imported'").isEmpty) {
+        for (final raw in legacy) {
+          if (raw.startsWith('cutoff:')) {
+            db.execute("INSERT OR IGNORE INTO metadata VALUES ('cutoff', ?)", [
+              raw.substring(7),
+            ]);
+          } else if (raw.startsWith('mark:')) {
+            insert.execute([raw.substring(5)]);
+          } else {
+            final entry = Map<String, bool>.from(
+              jsonDecode(raw) as Map,
+            ).entries.single;
+            insert.execute([
+              jsonEncode(
+                ReadIntent.setState(entry.key, muted: entry.value).toWire(),
+              ),
+            ]);
+          }
+        }
+        db.execute("INSERT INTO metadata VALUES ('imported','1')");
+      }
+      for (final id in remove) {
+        db.execute('DELETE FROM edits WHERE id=?', [id]);
+      }
+      var room = append.length;
+      if (automaticLimit != null) {
+        // Bound the index scan even with a much larger manual backlog.
+        final count =
+            db
+                    .select(
+                      'SELECT count(*) FROM (SELECT id FROM edits LIMIT ?)',
+                      [automaticLimit],
+                    )
+                    .single
+                    .values
+                    .first
+                as int;
+        room = automaticLimit - count;
+        full = room < append.length;
+      }
+      for (final action in append.take(room)) {
+        insert.execute([jsonEncode(action.toWire())]);
+      }
+      if (append.isNotEmpty && cutoff != null) {
+        db.execute("INSERT OR IGNORE INTO metadata VALUES ('cutoff', ?)", [
+          jsonEncode(cutoff),
+        ]);
+      }
+    } finally {
+      insert.close();
+    }
+    final head = [
+      for (final row in db.select(
+        'SELECT id,action FROM edits ORDER BY id LIMIT ?',
+        [activityMaxIntents],
+      ))
+        (id: row['id'] as int, action: _decode(row['action'] as String)),
+    ];
+    if (head.isEmpty) db.execute("DELETE FROM metadata WHERE key='cutoff'");
+    final frozen = restoring
+        ? (db
+                  .select("SELECT value FROM metadata WHERE key='cutoff'")
+                  .firstOrNull?['value']
+              as String?)
+        : null;
+    final plan = frozen == null
+        ? null
+        : List<String>.from(jsonDecode(frozen) as List);
+    db.execute('COMMIT');
+    return (head: head, cutoff: plan, full: full);
+  } finally {
+    db.close();
+  }
+});
+
+ReadIntent _decode(String raw) {
+  final value = jsonDecode(raw) as Map;
+  final target = value['target'] as Map;
+  final id = target['channel_id'] as String;
+  final root = target['root_id'] as String?;
+  final message = value['message_id'] as String?;
+  return switch (value['type']) {
+    'mark_through' => ReadIntent.markThrough(id, message!, rootId: root),
+    'mark_read' => ReadIntent.markRead(id, message!, rootId: root),
+    'mark_unread' => ReadIntent.markUnread(
+      id,
+      rootId: root,
+      messageId: message,
+    ),
+    'set_state' => ReadIntent.setState(
+      id,
+      muted: switch (value['state']) {
+        'muted' => true,
+        'default' => false,
+        _ => throw const FormatException('Invalid mute state'),
+      },
+    ),
+    _ => throw const FormatException('Invalid saved read action'),
+  };
+}

@@ -294,6 +294,8 @@ class ActivityCarryover {
   Future<_Stop?> _move() async {
     if (_dirty && !await _checkpoint()) return _Stop.unknown;
     if (_store.carried) return _drainEdits();
+    final edits = _store.muteEdits;
+    if (edits != null && !await edits.flush()) return _Stop.unknown;
     if (_plan != null) return _ready ? _finishPlan() : _Stop.waiting;
     while (true) {
       final current = _readyMutes;

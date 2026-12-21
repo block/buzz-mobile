@@ -25,10 +25,13 @@ void _carryJourneys() {
     final prefs = await SharedPreferences.getInstance();
     BuzzV1ActivitySwitch.debugEnabledOverride = true;
     addTearDown(() => BuzzV1ActivitySwitch.debugEnabledOverride = null);
+    final root = Directory.systemTemp.createTempSync('activity-edits-');
+    addTearDown(() => root.deleteSync(recursive: true));
     final relay = FakeRelay();
     final container = ProviderContainer(
       overrides: [
         ...relay.overrides,
+        textOutboxDirectoryProvider.overrideWith((_) async => root),
         savedPrefsProvider.overrideWithValue(prefs),
       ],
     );
@@ -36,6 +39,7 @@ void _carryJourneys() {
     final key = activityStorageKey(relay.pubkey, 'https://relay.test');
     final edits = container.read(activityMuteEditsProvider(key));
     container.listen(channelMutesProvider, (_, _) {});
+    await edits.flush();
     await Future<void>.delayed(Duration.zero);
     final controls = container.read(channelMutesProvider.notifier);
     controls.muteChannel(_added);
@@ -45,7 +49,7 @@ void _carryJourneys() {
     controls.unmuteChannel(_channel);
     expect(edits.hasWork, isTrue);
     await edits.firstSaved();
-    final reopened = ActivityMuteEdits(prefs, key);
+    final reopened = ActivityMuteEdits(prefs, key, () async => root);
     final batch = await reopened.savedBatch();
     final first = batch.single;
     expect((first.channelId, first.muted), (_channel, true));

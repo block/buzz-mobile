@@ -1,3 +1,7 @@
+import 'dart:io';
+import 'package:buzz/shared/relay/buzz_v1/activity_mute_edits.dart';
+import 'package:buzz/shared/outbox/text_outbox_store.dart'
+    show textOutboxDirectoryProvider;
 import 'dart:async';
 import 'dart:convert';
 import 'dart:math' as math;
@@ -52,8 +56,11 @@ void main() {
   bool Function()? discoveryCanSend;
 
   late SharedPreferences prefs;
+  late Directory root;
   late TestCarrySource carry;
   setUp(() async {
+    root = Directory.systemTemp.createTempSync('activity-edits-');
+    addTearDown(() => root.deleteSync(recursive: true));
     SharedPreferences.setMockInitialValues({});
     prefs = await SharedPreferences.getInstance();
     carry = TestCarrySource();
@@ -80,6 +87,7 @@ void main() {
     final container = ProviderContainer(
       overrides: [
         savedPrefsProvider.overrideWithValue(prefs),
+        textOutboxDirectoryProvider.overrideWith((_) async => root),
         buzzV1CarrySourceProvider.overrideWithValue(carry),
         buzzV1CarryChangesProvider.overrideWith((ref) => null),
         ageSignalProvider.overrideWith(
@@ -155,19 +163,15 @@ void main() {
     ]);
     await pumpEventQueue();
     expect(discovered, isNotEmpty);
-    final before = prefs.getKeys();
-    final queueKey = before.singleWhere(
-      (key) => key.startsWith('buzz-v1-mute-edits.'),
-    );
-    final existing = prefs.getStringList(queueKey)!;
-    expect(existing.single, contains('pending'));
+    final key = activityStorageKey(_keys.public, 'https://relay.example.org');
+    final edits = container.read(activityMuteEditsProvider(key));
+    expect((await edits.savedBatch()).single.channelId, 'pending');
     final notifier = container.read(buzzV1ActivityProvider.notifier);
     for (var i = 0; i < 200; i++) {
       notifier.recordMarks([ReadIntent.markThrough('channel$i', 'a' * 64)]);
     }
     await pumpEventQueue();
-    expect(prefs.getKeys(), before);
-    expect(prefs.getStringList(queueKey), existing);
+    expect((await edits.savedBatch()).single.channelId, 'pending');
     expect(relay.intents, isEmpty);
   });
 
@@ -500,6 +504,7 @@ void main() {
     final container = ProviderContainer(
       overrides: [
         savedPrefsProvider.overrideWithValue(prefs),
+        textOutboxDirectoryProvider.overrideWith((_) async => root),
         buzzV1CarrySourceProvider.overrideWithValue(carry),
         buzzV1CarryChangesProvider.overrideWith((ref) => null),
         hostedHttpClientFactoryProvider.overrideWithValue(({

@@ -224,7 +224,7 @@ T? latestReadAnchor<T extends Object>(
   for (final message in messages) {
     final at = time(message);
     if (at <= reached &&
-        (latest == null || at > time(latest)) &&
+        (latest == null || at >= time(latest)) &&
         eligible(message)) {
       latest = message;
     }

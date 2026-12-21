@@ -1,7 +1,6 @@
 import '../../shared/relay/buzz_v1/recorded_marks.dart';
 import 'package:buzz/features/channels/unread_badge/observed_unread_event.dart'
     show ObservedUnreadEvent;
-import 'package:buzz/shared/relay/buzz_v1/activity_api.dart' show ReadIntent;
 import 'package:buzz/shared/relay/buzz_v1/activity_provider.dart';
 import 'package:buzz/features/activity/inbox_local_state_provider.dart';
 import 'package:buzz/features/activity/inbox_unread_provider.dart';
@@ -1966,23 +1965,40 @@ void main() {
   });
 
   testWidgets(
-    'Solo recap advances the relay only when no earlier mention remains',
+    'Solo recap swipe reads locally with or without a separate mention',
     (tester) async {
       BuzzV1ActivitySwitch.debugEnabledOverride = true;
       addTearDown(() => BuzzV1ActivitySwitch.debugEnabledOverride = null);
+      final self = '1' * 64;
       for (final separate in [true, false]) {
+        final shown = FeedItem(
+          id: testAgent.id,
+          kind: 9,
+          pubkey: testAgent.pubkey,
+          content: testAgent.content,
+          createdAt: testAgent.createdAt,
+          channelId: testAgent.channelId,
+          channelName: testAgent.channelName,
+          tags: [
+            if (separate) ['p', self],
+          ],
+          category: testAgent.category,
+        );
         final sink = RecordedMarks();
         final groups = Provider<List<AttentionGroup>?>(
           (ref) => [
             if (separate)
               (events: [testMention], soloMarks: const <String, int>{}),
-            (events: [testAgent], soloMarks: {'ag1': testAgent.createdAt}),
+            (events: [shown], soloMarks: {'ag1': testAgent.createdAt}),
           ],
         );
         await tester.pumpWidget(
           await buildTestable(
             groups: groups,
-            overrides: [buzzV1ActivityProvider.overrideWith(() => sink)],
+            overrides: [
+              myPubkeyProvider.overrideWithValue(self),
+              buzzV1ActivityProvider.overrideWith(() => sink),
+            ],
           ),
         );
         await tester.pumpAndSettle();
@@ -2011,7 +2027,12 @@ void main() {
           testAgent.createdAt,
         );
         expect(sink.marks.map((m) => m.toWire()), [
-          if (!separate) ReadIntent.markThrough('ch1', 'ag1').toWire(),
+          if (separate)
+            {
+              'type': 'mark_read',
+              'target': {'channel_id': 'ch1'},
+              'message_id': 'ag1',
+            },
         ]);
         await tester.pumpWidget(const SizedBox.shrink());
       }

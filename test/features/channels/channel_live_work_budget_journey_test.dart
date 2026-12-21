@@ -1,3 +1,4 @@
+import 'dart:io';
 import 'dart:convert';
 import 'package:buzz/shared/community/community.dart';
 import 'package:buzz/shared/community/community_provider.dart';
@@ -1626,6 +1627,8 @@ void main() {
   testWidgets('completed unread carryover does no work for a live burst', (
     tester,
   ) async {
+    final root = Directory.systemTemp.createTempSync('activity-edits-');
+    addTearDown(() => root.deleteSync(recursive: true));
     final decode = debugRunBuzzV1Decode;
     BuzzV1ActivitySwitch.debugEnabledOverride = true;
     debugRunBuzzV1Decode = <T>(T Function() work) async => work();
@@ -1649,6 +1652,7 @@ void main() {
         buzzV1DiscoveryProvider.overrideWithValue(
           (origin, {canSend}) async => true,
         ),
+        textOutboxDirectoryProvider.overrideWith((_) async => root),
         buzzV1ActivityStorageProvider.overrideWithValue(
           (_) => MemoryActivityStorage(),
         ),

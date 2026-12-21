@@ -1,3 +1,6 @@
+import 'package:buzz/shared/outbox/text_outbox_store.dart'
+    show textOutboxDirectoryProvider;
+import 'package:sqlite3/sqlite3.dart';
 import 'package:buzz/shared/relay/buzz_v1/activity_api.dart'
     show activityMaxIntents, ReadIntent, IntentOutcome;
 import 'dart:async';
@@ -8,6 +11,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:buzz/shared/relay/buzz_v1/activity_mute_edits.dart';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 import 'dart:math' as math;
 
 import 'package:buzz/shared/read_state/read_state_format.dart';
@@ -96,37 +100,15 @@ typedef _Run = ({
   ValueNotifier<bool> settled,
 });
 
-class _EditPrefs extends Fake implements SharedPreferences {
-  List<String> saved = [];
-  bool failRemoval = true;
-  final failed = Completer<void>();
-
-  @override
-  Set<String> getKeys() => saved.isEmpty ? {} : {'buzz-v1-mute-edits.v1:scope'};
-
-  @override
-  Future<bool> remove(String key) => setStringList(key, []);
-
-  @override
-  List<String>? getStringList(String key) => saved;
-
-  @override
-  Future<bool> setStringList(String key, List<String> value) async {
-    if (failRemoval && value.isEmpty) {
-      if (!failed.isCompleted) failed.complete();
-      return false;
-    }
-    saved = List.of(value);
-    return true;
-  }
-}
-
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
   late FakeBuzzV1Relay relay;
   late MemoryActivityFlagStorage flags;
   late SharedPreferences prefs;
+  late Directory root;
+  ActivityMuteEdits reopen() =>
+      ActivityMuteEdits(prefs, 'scope', () async => root);
 
   /// The saved record, as each start finds it.
   var storage = MemoryActivityStorage();
@@ -134,6 +116,8 @@ void main() {
       jsonDecode(File(_vectorsPath).readAsStringSync()) as Map<String, dynamic>;
 
   setUp(() async {
+    root = Directory.systemTemp.createTempSync('activity-edits-');
+    addTearDown(() => root.deleteSync(recursive: true));
     SharedPreferences.setMockInitialValues({});
     prefs = await SharedPreferences.getInstance();
     storage = MemoryActivityStorage();
@@ -163,7 +147,7 @@ void main() {
       // Each start reads what the last one saved.
       storage: storage = MemoryActivityStorage(storage.saved),
       flags: flags,
-      muteEdits: writer ?? ActivityMuteEdits(prefs, 'scope'),
+      muteEdits: writer ?? reopen(),
 
       random: _Fixed(0),
     );
@@ -887,7 +871,7 @@ void main() {
       unawaited(run.carryover.run());
       save.complete();
       await pumpEventQueue();
-      final persisted = await ActivityMuteEdits(prefs, 'scope').firstSaved();
+      final persisted = await reopen().firstSaved();
       final dispatched = posts();
       post.complete();
       await work;
@@ -940,7 +924,10 @@ void main() {
 
     // The user unmutes before the reader reconnects to rebuild the plan.
     final container = ProviderContainer(
-      overrides: [savedPrefsProvider.overrideWithValue(prefs)],
+      overrides: [
+        savedPrefsProvider.overrideWithValue(prefs),
+        textOutboxDirectoryProvider.overrideWith((_) async => root),
+      ],
     );
     addTearDown(container.dispose);
     final writer = container.read(activityMuteEditsProvider('scope'));
@@ -951,28 +938,30 @@ void main() {
     expect(sent(), [mute('general'), mute('general', muted: false)]);
     expect(next.store.carried, isTrue);
     expect(writer.hasWork, isFalse);
-    expect(ActivityMuteEdits(prefs, 'scope').hasWork, isFalse);
+    expect(await reopen().firstSaved(), isNull);
   });
 
   test('returning retries the final mute save without replaying it', () async {
-    prefs = _EditPrefs();
-    final disk = prefs as _EditPrefs;
-    final writer = ActivityMuteEdits(prefs, 'scope');
+    final writer = reopen();
     relay.put(channelRow('general', at: 1));
     final first = start(_Source(mutes: {}), writer: writer);
     await trigger(first);
+    final disk = sqlite3.open(root.listSync().single.path);
+    addTearDown(disk.close);
+    disk.execute(
+      "CREATE TRIGGER refuse BEFORE DELETE ON edits BEGIN SELECT RAISE(ABORT, 'refused'); END",
+    );
     writer.record('general', true);
-    await disk.failed.future;
     await pumpEventQueue();
     expect(sent(), [mute('general')]);
-    expect(disk.saved, isNotEmpty);
+    expect(disk.select('SELECT id FROM edits'), isNotEmpty);
     first.carryover.dispose();
     first.store.dispose();
 
-    disk.failRemoval = false;
+    disk.execute('DROP TRIGGER refuse');
     final next = start(_Source(mutes: {}), writer: writer);
     await trigger(next);
-    expect(disk.saved, isEmpty);
+    expect(disk.select('SELECT id FROM edits'), isEmpty);
     expect(writer.hasWork, isFalse);
     next.carryover.dispose();
     next.store.dispose();
@@ -1021,7 +1010,7 @@ void main() {
       flags = MemoryActivityFlagStorage(
         ActivityFlags(mutesMoved: true, progress: jsonEncode({'plan': ids})),
       );
-      final writer = ActivityMuteEdits(prefs, 'scope');
+      final writer = reopen();
       final marks = [
         ReadIntent.markThrough(ids.first, 'a' * 64),
         ReadIntent.markRead(ids.last, 'b' * 64, rootId: 'c' * 64),
@@ -1050,13 +1039,53 @@ void main() {
         [marks.first.toWire(), marks[1].toWire()],
         [marks.last.toWire()],
       ]);
-      expect(ActivityMuteEdits(prefs, 'scope').hasWork, isFalse);
+      expect(await reopen().firstSaved(), isNull);
       expect(run.store.carried, isTrue);
     },
   );
 
+  test(
+    'batch mentions, retry unknowns before opposite actions and import once',
+    () async {
+      const key = 'buzz-v1-mute-edits.v1:scope';
+      final legacy = [
+        'mark:${jsonEncode(ReadIntent.markRead('room', 'old').toWire())}',
+      ];
+      await prefs.setStringList(key, legacy);
+      final writer = reopen();
+      writer.recordMarks([
+        for (var i = 1; i < 100; i++) ReadIntent.markRead('room', 'm$i'),
+        ReadIntent.markUnread('room'),
+        ReadIntent.markThrough('room', 'later'),
+      ]);
+      final batch = await writer.savedBatch();
+      expect(batch, hasLength(100));
+      expect(batch.first.messageId, 'old');
+      expect(prefs.containsKey(key), isFalse);
+      await writer.checkpointBatch(
+        batch,
+        List.filled(100, IntentOutcome.applied)..[31] = IntentOutcome.unknown,
+      );
+      // Simulate a crash before the old preference was removed.
+      await prefs.setStringList(key, legacy);
+      final retry = reopen();
+      for (final expected in ['m31', null, 'later']) {
+        final next = await retry.savedBatch();
+        expect(next.single.messageId, expected);
+        expect(
+          await retry.checkpointBatch(next, [IntentOutcome.applied]),
+          isTrue,
+        );
+      }
+      expect(retry.hasWork, isFalse);
+    },
+  );
+
   test('a failed channel holds its next mark across restart', () async {
-    final writer = ActivityMuteEdits(prefs, 'scope');
+    final previous = debugRunBuzzV1Decode;
+    debugRunBuzzV1Decode = Isolate.run;
+    addTearDown(() => debugRunBuzzV1Decode = previous);
+    final writer = reopen();
     final reads = [
       for (var i = 0; i < 101; i++)
         ReadIntent.markThrough('channel$i', 'a' * 64),
@@ -1064,7 +1093,10 @@ void main() {
     writer.recordMarks([...reads, ReadIntent.markUnread('channel0')]);
     final stale = await writer.savedBatch();
     final batch = await writer.savedBatch();
-    expect(batch, reads.take(100));
+    expect(
+      batch.map((e) => e.toWire()),
+      reads.take(100).map((e) => e.toWire()),
+    );
     expect(
       await writer.checkpointBatch(
         stale,
@@ -1076,24 +1108,29 @@ void main() {
       IntentOutcome.unknown,
       ...List.filled(99, IntentOutcome.applied),
     ]);
-    final restored = ActivityMuteEdits(prefs, 'scope');
+    final restored = reopen();
     final retry = await restored.savedBatch();
-    expect(retry.single.toWire(), reads.first.toWire());
-    await restored.checkpointBatch(retry, [IntentOutcome.applied]);
+    expect(retry.map((e) => e.toWire()), [
+      reads.first.toWire(),
+      reads.last.toWire(),
+    ]);
+    await restored.checkpointBatch(retry, [
+      IntentOutcome.applied,
+      IntentOutcome.applied,
+    ]);
     final tail = await restored.savedBatch();
     expect(tail.map((e) => e.toWire()), [
-      reads.last.toWire(),
       ReadIntent.markUnread('channel0').toWire(),
     ]);
-    await restored.checkpointBatch(tail, List.filled(2, IntentOutcome.applied));
-    expect(ActivityMuteEdits(prefs, 'scope').hasWork, isFalse);
+    await restored.checkpointBatch(tail, [IntentOutcome.applied]);
+    expect(await reopen().firstSaved(), isNull);
 
     final backlog = [
       for (var i = 0; i < 1101; i++) ReadIntent.markThrough('room$i', 'b' * 64),
     ];
     restored.recordMarks(backlog);
     await restored.firstSaved();
-    final resumed = ActivityMuteEdits(prefs, 'scope');
+    final resumed = reopen();
     final sent = <String>[];
     while (resumed.hasWork) {
       final page = await resumed.savedBatch();
@@ -1110,7 +1147,7 @@ void main() {
     expect(sent, backlog.map((e) => e.channelId));
     resumed.recordAutomaticMarks(backlog);
     await resumed.firstSaved();
-    final full = ActivityMuteEdits(prefs, 'scope');
+    final full = reopen();
     full.recordAutomaticMarks([ReadIntent.markThrough('overflow', 'c' * 64)]);
     full.recordMarks([const ReadIntent.markUnread('manual')]);
     final kept = <String>[];

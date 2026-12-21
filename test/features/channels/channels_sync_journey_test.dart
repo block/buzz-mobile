@@ -1,3 +1,6 @@
+import 'dart:io';
+import 'package:buzz/shared/outbox/text_outbox_store.dart'
+    show textOutboxDirectoryProvider;
 import 'package:buzz/shared/relay/buzz_v1/activity_api.dart' show IntentOutcome;
 import 'dart:async';
 import 'dart:convert';

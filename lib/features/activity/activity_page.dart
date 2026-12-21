@@ -1,4 +1,3 @@
-import '../../shared/relay/buzz_v1/recap_coverage.dart';
 import 'package:buzz/shared/relay/buzz_v1/activity_api.dart' show ReadIntent;
 import 'package:buzz/shared/relay/buzz_v1/activity_provider.dart'
     show BuzzV1ActivitySwitch, buzzV1ActivityProvider;
@@ -550,21 +549,13 @@ class ActivityPage extends HookConsumerWidget {
         if (id != null) {
           final frontier = readFrontier(item, id, marks);
           if (frontier != null) {
-            // Solo's local activity frontier excludes mentions, unlike a
-            // relay channel mark. Check the other cards before widening it.
-            final separate =
-                BuzzV1ActivitySwitch.enabled &&
-                soloMarks.containsKey(item) &&
-                !recapCoversTimeline(
-                  marks,
-                  item.latestActivityAt,
-                  ref
-                      .read(attentionGroups!)!
-                      .expand((g) => g.events)
-                      .where((e) => e.channelId == id)
-                      .map((e) => MapEntry(e.id, e.createdAt)),
-                );
-            recordDirect(item, partial: separate, selected: marks);
+            // Solo recaps cover ordinary posts locally. A relay timeline
+            // mark would also clear unseen mentions in delivery order.
+            recordDirect(
+              item,
+              partial: soloMarks.containsKey(item),
+              selected: marks,
+            );
             notifier.clearCovered(displayed: marks.keys);
             notifier.markContextRead(frontier, item.latestActivityAt);
             if (frontier == id) {

@@ -166,15 +166,9 @@ class _FeedCard extends HookConsumerWidget {
               .hasCompleteUnreadWindow(item.channel.id) &&
           ref.read(catchUpCountReadyProvider);
       if (BuzzV1ActivitySwitch.enabled) {
-        if (complete &&
-            (!ordinaryRecap ||
-                recapCoversTimeline(
-                  marks,
-                  item.at,
-                  current
-                      .where((e) => e.channel.id == item.channel.id)
-                      .expand((e) => e.marks.entries),
-                ))) {
+        // Solo swipes sync only the displayed mentions, even when
+        // the local recap covers every ordinary post.
+        if (complete && item.section != 'Solo') {
           ref.read(buzzV1ActivityProvider.notifier).recordMarks([
             ReadIntent.markThrough(
               item.channel.id,
