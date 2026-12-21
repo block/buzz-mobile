@@ -64,17 +64,19 @@ Future<void> _openLink(
   BuzzDeepLink link,
 ) async {
   if (reuseShownChannel(context, id, link)) return;
+  // Incoming messages can replace the tapped row while its page stays open.
+  final navigator = Navigator.of(context);
   final channel = await resolveChannelToOpen(context, id);
-  if (channel == null || !context.mounted) return;
+  if (channel == null || !navigator.mounted) return;
 
   await openConversation(
-    context,
+    navigator.context,
     ConversationTarget(
       channel: channel,
       messageId: link is MessageDeepLink ? link.messageId : null,
       threadRootId: link is MessageDeepLink ? link.threadRootId : null,
     ),
-    usePane: false,
+    navigator: navigator,
     routeBuilder: (builder) => ConversationPageRoute<void>(builder: builder),
   );
 }
@@ -155,7 +157,7 @@ Future<Channel?> resolveChannelToOpen(
   final config = container.listen(relayConfigProvider, (_, _) => stop());
   final identity = container.listen(myPubkeyProvider, (_, _) => stop());
   bool sameScope() =>
-      context.mounted &&
+      navigator.mounted &&
       identical(container.read(relayConfigProvider), connection) &&
       container.read(myPubkeyProvider) == signer;
   bool active() =>
@@ -205,8 +207,8 @@ Future<Channel?> resolveChannelToOpen(
     notifier.rememberOpened(channel);
     return channel;
   }
-  if (!context.mounted) return null;
-  ScaffoldMessenger.of(context).showFeedbackSnackBar(
+  if (!navigator.mounted) return null;
+  ScaffoldMessenger.of(navigator.context).showFeedbackSnackBar(
     SnackBar(
       content: Text(
         failure != null

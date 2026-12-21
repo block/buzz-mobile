@@ -80,7 +80,13 @@ void main() {
       await app.settle();
       app.expectSees(['Review these icons']);
       await app.back();
+      final lookup = relay.holdQuery();
       await tap('Thread');
+      expect(loading, findsOneWidget);
+      app.teammatePosts(source, 'New while opening');
+      await tester.pump(const Duration(milliseconds: 300));
+      await tester.pump();
+      lookup.complete();
       await app.settle();
       app.expectSees(['Thread update', 'Reply']);
       await app.back();
