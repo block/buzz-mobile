@@ -1,3 +1,6 @@
+import 'package:buzz/shared/relay/buzz_v1/activity_api.dart' show ReadIntent;
+import 'package:buzz/shared/relay/buzz_v1/activity_provider.dart'
+    show BuzzV1ActivitySwitch, buzzV1ActivityProvider;
 import 'package:buzz/shared/widgets/feedback_snackbar.dart';
 import 'dart:async';
 import 'dart:io';
@@ -670,6 +673,21 @@ class _MarkReadUnreadTile extends ConsumerWidget {
       onTap: () {
         if (!_selectMessageAction(context)) return;
         final notifier = ref.read(readStateProvider.notifier);
+        if (BuzzV1ActivitySwitch.enabled) {
+          final root = message.parentId == null
+              ? null
+              : message.rootId ?? message.parentId;
+          ref.read(buzzV1ActivityProvider.notifier).recordMarks([
+            if (unread)
+              ReadIntent.markRead(channelId, message.id, rootId: root)
+            else
+              ReadIntent.markUnread(
+                channelId,
+                rootId: root,
+                messageId: message.id,
+              ),
+          ]);
+        }
         if (unread) {
           // Advances and publishes the `msg:` marker and clears this
           // message's own forced flag — a channel-level manual unread

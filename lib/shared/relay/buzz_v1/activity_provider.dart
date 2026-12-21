@@ -90,8 +90,8 @@ final buzzV1RandomProvider = Provider<math.Random>((ref) => math.Random());
 
 /// The list's relay unreads for the active community, or null while they
 /// are off: not built in, no signing key, the relay doesn't advertise them,
-/// or discovery hasn't answered yet. Nothing reads this yet; it keeps the
-/// list current on start, resume, reconnect and join.
+/// or discovery hasn't answered yet. Home starts sync for carryover and
+/// direct reads while continuing to display local badges.
 final buzzV1ActivityProvider =
     NotifierProvider<BuzzV1ActivityNotifier, ActivityState?>(
       BuzzV1ActivityNotifier.new,
@@ -99,10 +99,14 @@ final buzzV1ActivityProvider =
 
 class BuzzV1ActivityNotifier extends Notifier<ActivityState?> {
   _ActivityBinding? _binding;
+  ActivityMuteEdits? _edits;
+
+  void recordMarks(List<ReadIntent> marks) => _edits?.recordMarks(marks);
 
   @override
   ActivityState? build() {
     _binding = null;
+    _edits = null;
     if (!BuzzV1ActivitySwitch.enabled) return null;
     if (ref.watch(ageSignalProvider) == AgeSignalState.restricted) return null;
     final config = ref.watch(relayConfigProvider);
@@ -127,6 +131,8 @@ class BuzzV1ActivityNotifier extends Notifier<ActivityState?> {
     bool retained() => ref.mounted && member(ref.read(communityListProvider));
     final origin = Uri.parse(base.origin);
 
+    final key = activityStorageKey(pubkey, config.baseUrl);
+    final edits = _edits = ref.read(activityMuteEditsProvider(key));
     final random = ref.read(buzzV1RandomProvider);
     final carrySource = ref.read(buzzV1CarrySourceProvider);
     final settled = ValueNotifier(ref.read(nipRsSettledProvider));
@@ -159,10 +165,9 @@ class BuzzV1ActivityNotifier extends Notifier<ActivityState?> {
             ),
           ),
         );
-        final key = activityStorageKey(pubkey, config.baseUrl);
         store = ActivityStore(
           flags: ref.read(buzzV1ActivityFlagsProvider)(key),
-          muteEdits: ref.read(activityMuteEditsProvider(key)),
+          muteEdits: edits,
           read: client.activity,
           onRead: binding.listRead,
           onRefused: binding.refused,

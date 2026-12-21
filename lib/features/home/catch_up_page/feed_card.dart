@@ -164,10 +164,25 @@ class _FeedCard extends HookConsumerWidget {
               .read(channelsProvider.notifier)
               .hasCompleteUnreadWindow(item.channel.id) &&
           ref.read(catchUpCountReadyProvider)) {
+        if (BuzzV1ActivitySwitch.enabled) {
+          ref.read(buzzV1ActivityProvider.notifier).recordMarks([
+            ReadIntent.markThrough(
+              item.channel.id,
+              item.messageId,
+              rootId: item.replyRootId,
+            ),
+          ]);
+        }
         ref
             .read(readStateProvider.notifier)
             .markContextRead(frontier, item.at, explicit: true);
         return;
+      }
+      if (BuzzV1ActivitySwitch.enabled) {
+        ref.read(buzzV1ActivityProvider.notifier).recordMarks([
+          for (final id in marks.keys)
+            ReadIntent.markRead(item.channel.id, id, rootId: item.replyRootId),
+        ]);
       }
       for (final entry in marks.entries) {
         ref

@@ -151,6 +151,8 @@ void main() {
       'carried from what it shows', () async {
     carry.mutes = null;
     final container = start();
+    final read = ReadIntent.markThrough('general', 'a' * 64);
+    container.read(buzzV1ActivityProvider.notifier).recordMarks([read]);
     await pumpEventQueue();
     final notifier = container.read(buzzV1ActivityProvider.notifier);
     settled.set(true);
@@ -181,6 +183,7 @@ void main() {
         'type': 'carry_unread',
         'target': {'channel_id': 'general'},
       },
+      read.toWire(),
     ]);
   });
 

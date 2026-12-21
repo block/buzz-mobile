@@ -1,3 +1,6 @@
+import 'package:buzz/shared/relay/buzz_v1/activity_api.dart' show ReadIntent;
+import 'package:buzz/shared/relay/buzz_v1/activity_provider.dart'
+    show BuzzV1ActivitySwitch, buzzV1ActivityProvider;
 import '../../shared/outbox/text_outbox_store.dart';
 import 'text_outbox_provider.dart';
 import 'text_outbox_rows.dart';
@@ -634,6 +637,19 @@ class _ResolvedChannelDetailPage extends HookConsumerWidget {
         return null;
       }
       return deferReadStateUpdate(context, () {
+        if (BuzzV1ActivitySwitch.enabled) {
+          final events = relayMessagesState.value ?? const <NostrEvent>[];
+          for (final event in events) {
+            if (event.createdAt == openReadTimestamp &&
+                EventKind.channelMessageEventKinds.contains(event.kind) &&
+                event.threadReference.parentId == null) {
+              ref.read(buzzV1ActivityProvider.notifier).recordMarks([
+                ReadIntent.markThrough(channel.id, event.id),
+              ]);
+              break;
+            }
+          }
+        }
         ref
             .read(readStateProvider.notifier)
             .markContextRead(channel.id, openReadTimestamp);

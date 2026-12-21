@@ -1,3 +1,6 @@
+import 'package:buzz/shared/relay/buzz_v1/activity_api.dart' show ReadIntent;
+import 'package:buzz/shared/relay/buzz_v1/activity_provider.dart'
+    show BuzzV1ActivitySwitch, buzzV1ActivityProvider;
 import '../../shared/widgets/tabler_star_icon.dart';
 import '../../shared/widgets/adaptive_conversation_pane.dart';
 import '../../shared/widgets/native_conversation_menu.dart';
@@ -19,6 +22,7 @@ import 'package:buzz/shared/theme/buzz_icons.dart';
 import '../../shared/diagnostics/diagnostic_navigation_observer.dart';
 import '../../shared/clipboard_utils.dart';
 import '../../shared/relay/relay.dart';
+import '../../shared/relay/thread_reference.dart';
 import '../../shared/identity_archives/identity_archives.dart';
 import '../../shared/identity_names/identity_names_provider.dart';
 import 'dm_channel_labels.dart';
@@ -212,6 +216,11 @@ void toggleChannelReadState(
   final marked = ref
       .read(readStateProvider.notifier)
       .markContextUnread(channelId, channelId: channelId);
+  if (marked && BuzzV1ActivitySwitch.enabled) {
+    ref.read(buzzV1ActivityProvider.notifier).recordMarks([
+      ReadIntent.markUnread(channelId),
+    ]);
+  }
   if (!marked) {
     ScaffoldMessenger.maybeOf(context)?.showFeedbackSnackBar(
       const SnackBar(
@@ -229,12 +238,22 @@ void toggleChannelReadState(
 /// releases forced-unread flags.
 void _markChannelReadNow(WidgetRef ref, String channelId) {
   final channels = ref.read(channelsProvider.notifier);
+  String? anchor;
+  int? anchorTime;
+  void consider(String id, int time) {
+    if (anchorTime == null || time > anchorTime!) {
+      anchor = id;
+      anchorTime = time;
+    }
+  }
+
   var timestamp = dateTimeToUnixSeconds(
     channels.channelById(channelId)?.lastMessageAt,
   );
   for (final event
       in channels.observedUnreadEventsByChannel[channelId]?.values ??
           const <ObservedUnreadEvent>[]) {
+    if (event.rootId == null) consider(event.id, event.createdAt);
     if (timestamp == null || event.createdAt > timestamp) {
       timestamp = event.createdAt;
     }
@@ -249,6 +268,9 @@ void _markChannelReadNow(WidgetRef ref, String channelId) {
           continue;
         }
         ids.add(event.id);
+        if (parseThreadReference(event.tags).parentId == null) {
+          consider(event.id, event.createdAt);
+        }
         if (timestamp == null || event.createdAt > timestamp) {
           timestamp = event.createdAt;
         }
@@ -256,6 +278,27 @@ void _markChannelReadNow(WidgetRef ref, String channelId) {
     }
     ref.read(inboxLocalStateProvider.notifier).clearUnread(ids);
     ref.read(readStateProvider.notifier).clearCovered(displayed: ids);
+  }
+  if (BuzzV1ActivitySwitch.enabled && timestamp != null) {
+    // Never clear a preview newer than the row the person acted on.
+    final rows = ref.read(buzzV1ActivityProvider)?.rows;
+    if (rows != null) {
+      for (final row in rows.values) {
+        final preview = row.preview;
+        if (row.channelId == channelId &&
+            row.rootId == null &&
+            preview != null &&
+            preview.createdAt <= timestamp) {
+          consider(preview.id, preview.createdAt);
+          break;
+        }
+      }
+    }
+    if (anchor != null) {
+      ref.read(buzzV1ActivityProvider.notifier).recordMarks([
+        ReadIntent.markThrough(channelId, anchor!),
+      ]);
+    }
   }
   // Time 0 never advances a read marker, so it only releases the flags.
   ref

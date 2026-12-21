@@ -47,10 +47,10 @@ void _carryJourneys() {
     await edits.firstSaved();
     final reopened = ActivityMuteEdits(prefs, key);
     final first = (await reopened.firstSaved())!;
-    expect((first.key, first.value), (_channel, true));
+    expect((first.channelId, first.muted), (_channel, true));
     expect(await reopened.acknowledge(first), isTrue);
     final second = (await reopened.firstSaved())!;
-    expect((second.key, second.value), (_channel, false));
+    expect((second.channelId, second.muted), (_channel, false));
   });
 
   for (final mode in [

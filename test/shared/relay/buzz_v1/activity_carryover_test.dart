@@ -1,3 +1,4 @@
+import 'package:buzz/shared/relay/buzz_v1/activity_api.dart' show ReadIntent;
 import 'dart:async';
 import 'package:buzz/shared/theme/theme_provider.dart' show savedPrefsProvider;
 import 'package:hooks_riverpod/hooks_riverpod.dart' show ProviderContainer;
@@ -886,8 +887,8 @@ void main() {
       expect(dispatched, [
         [mute('general')],
       ]);
-      expect(persisted?.key, 'general');
-      expect(persisted?.value, isTrue);
+      expect(persisted?.channelId, 'general');
+      expect(persisted?.muted, isTrue);
     },
   );
 
@@ -904,7 +905,7 @@ void main() {
       expect(flags.flags!.journal, isNot(contains('plan')));
       final edits = first.store.muteEdits!;
       edits.record('general', false);
-      expect((await edits.firstSaved())?.value, isFalse);
+      expect((await edits.firstSaved())?.muted, isFalse);
       first.carryover.dispose();
       first.store.dispose();
       flags.failSaves = null;
@@ -925,7 +926,7 @@ void main() {
     expect(flags.flags!.journal, isNot(contains('plan')));
     final edits = first.store.muteEdits!;
     edits.record('general', true);
-    expect((await edits.firstSaved())?.value, isTrue);
+    expect((await edits.firstSaved())?.muted, isTrue);
     first.carryover.dispose();
     first.store.dispose();
     expect(sent(), isEmpty);
@@ -1013,6 +1014,15 @@ void main() {
       flags = MemoryActivityFlagStorage(
         ActivityFlags(mutesMoved: true, progress: jsonEncode({'plan': ids})),
       );
+      final writer = ActivityMuteEdits(prefs, 'scope');
+      final marks = [
+        ReadIntent.markThrough(ids.first, 'a' * 64),
+        ReadIntent.markRead(ids.last, 'b' * 64, rootId: 'c' * 64),
+        ReadIntent.markUnread(ids.first),
+      ];
+      writer.recordMarks(marks);
+      await writer.firstSaved();
+      // A restart before the first transfer must retain every action.
       final run = start(_Source());
       await run.store.sync();
       final hold = relay.hold = Completer<void>();
@@ -1028,7 +1038,11 @@ void main() {
       await pass;
       run.settled.value = true;
       await run.carryover.run();
-      expect(posts().last, [carry(ids.last)]);
+      expect(posts().skip(1), [
+        [carry(ids.last)],
+        for (final mark in marks) [mark.toWire()],
+      ]);
+      expect(ActivityMuteEdits(prefs, 'scope').hasWork, isFalse);
       expect(run.store.carried, isTrue);
     },
   );

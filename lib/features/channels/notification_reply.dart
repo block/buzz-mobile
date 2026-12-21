@@ -1,3 +1,6 @@
+import 'package:buzz/shared/relay/buzz_v1/activity_api.dart' show ReadIntent;
+import 'package:buzz/shared/relay/buzz_v1/activity_provider.dart'
+    show BuzzV1ActivitySwitch, buzzV1ActivityProvider;
 import 'dart:async';
 
 import 'package:clock/clock.dart';
@@ -188,6 +191,18 @@ Future<NotificationReplyResult> sendNotificationReply(
     try {
       final link = reply.link;
       final rootId = reply.replyRootId;
+      if (BuzzV1ActivitySwitch.enabled &&
+          ref.read(activeCommunityProvider).value?.id == link.communityId &&
+          (reply.recipientPubkey == null ||
+              ref.read(myPubkeyProvider) == reply.recipientPubkey)) {
+        ref.read(buzzV1ActivityProvider.notifier).recordMarks([
+          ReadIntent.markThrough(
+            link.channelId,
+            link.messageId,
+            rootId: rootId,
+          ),
+        ]);
+      }
       final readState = ref.read(readStateProvider.notifier);
       readState.markContextRead(
         rootId == null ? link.channelId : threadContextKey(rootId),

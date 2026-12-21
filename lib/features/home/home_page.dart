@@ -1,3 +1,5 @@
+import 'package:buzz/shared/relay/buzz_v1/activity_provider.dart'
+    show BuzzV1ActivitySwitch, buzzV1ActivityProvider;
 import 'package:buzz/shared/widgets/reduce_motion.dart';
 
 import 'dart:async';
@@ -128,6 +130,10 @@ class HomePage extends HookConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    // Start the transfer without subscribing the phone UI to relay badges.
+    if (BuzzV1ActivitySwitch.enabled) {
+      ref.watch(buzzV1ActivityProvider.notifier);
+    }
     useHomeFeedSnapshotCheckpoint(ref);
     final communityId = ref.watch(
       activeCommunityProvider.select((value) => value.value?.id),

@@ -724,6 +724,7 @@ class _MessageList extends HookConsumerWidget {
         bottom: atBottom ? latest : null,
         flat: flat,
         onCatchUp: endCatchUp,
+        onRelayRead: relayReadRecorder(ref),
       );
       final notifier = ref.read(readStateProvider.notifier);
       // Reading to the bottom ends a manual "mark unread" on the channel.

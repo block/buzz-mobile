@@ -390,9 +390,10 @@ class ActivityCarryover {
       }
       if (!_ready) return _Stop.waiting;
       final access = _store.access;
-      final answer = await send([
-        ReadIntent.setState(edit.key, muted: edit.value),
-      ]);
+      // A mark closes carryover for the entire account. Only this path,
+      // after the durable completion flag, can dispatch queued actions.
+      if (!_store.carried) return _Stop.waiting;
+      final answer = await send([edit]);
       if (_closed || access != _store.access) return _Stop.waiting;
       if (answer.single == IntentOutcome.unknown ||
           !await edits.acknowledge(edit)) {
