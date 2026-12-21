@@ -53,8 +53,12 @@ extension _ChannelThreadFollows on ChannelsNotifier {
       final changed = before.difference(after).union(after.difference(before))
         ..remove('');
       if (changed.isEmpty) return;
-      // Evidence is kept and judged where it is read, so a mute or unmute
-      // only marks those channels' unread state as changed.
+      // While muted, Home can skip posts newer than an exhausted cursor.
+      // Keep the cutoff but invalidate only that channel's recovered pages.
+      for (final id in changed.where(after.contains)) {
+        final old = _discardedWhileMuted[id];
+        if (old != null) _discardedWhileMuted[id] = _Discard(old.through);
+      }
       changed.forEach(_observedUnreadRevisions.touch);
       state = state.whenData((channels) => List<Channel>.of(channels));
     });

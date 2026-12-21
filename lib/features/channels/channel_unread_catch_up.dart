@@ -129,7 +129,6 @@ extension _UnreadCatchUp on ChannelsNotifier {
           if (channel.isMember && !channel.isArchived) channel,
       ];
       final members = {for (final c in activeChannels) c.id};
-      _discardedWhileMuted.removeWhere((id, _) => !members.contains(id));
       final channelById = {
         for (final channel in activeChannels) channel.id: channel,
       };

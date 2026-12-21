@@ -54,6 +54,8 @@ void _carryJourneys() {
   });
 
   for (final mode in [
+    'remute after recovery',
+    'rejoin after recovery',
     'empty',
     'post',
     'live',
@@ -72,6 +74,7 @@ void _carryJourneys() {
     'during',
     'after',
   ]) {
+    final restart = mode.endsWith('after recovery');
     final hasPost = mode != 'empty';
     test('carry recovers only the unmuted channel ($mode)', () async {
       SharedPreferences.setMockInitialValues({});
@@ -103,7 +106,8 @@ void _carryJourneys() {
                   ['h', _channel],
                 ],
               ),
-          if (withMention ||
+          if (restart ||
+              withMention ||
               [
                 'home',
                 'quiet',
@@ -116,7 +120,8 @@ void _carryJourneys() {
               relay.sign(
                 kind: mode == 'deletions' ? 5 : 9,
                 author:
-                    withMention ||
+                    restart ||
+                        withMention ||
                         ['self', 'reconnect', 'retry page'].contains(mode)
                     ? relay.keys
                     : null,
@@ -127,7 +132,7 @@ void _carryJourneys() {
                   if (mode == 'quiet') ['audience', 'agents'],
                 ],
               ),
-          if (hasPost && mode != 'live')
+          if (!restart && hasPost && mode != 'live')
             relay.sign(
               kind: 9,
               createdAt: now - 5,
@@ -296,6 +301,52 @@ void _carryJourneys() {
           expect(carry.evidenceReady, isFalse);
           async.elapse(const Duration(seconds: 1));
           expect(relay.queries.skip(before), hasLength(3));
+        }
+        if (restart) {
+          expect(carry.evidenceReady, isTrue);
+          expect(
+            carry
+                .inputs()
+                .channels
+                .firstWhere((c) => c.id == _channel)
+                .rowUnread,
+            isFalse,
+          );
+          mutes.muteChannel(_channel);
+          if (mode.startsWith('rejoin')) list.noteConfirmedRemoval(_channel);
+          relay.seed([
+            relay.sign(
+              kind: 9,
+              createdAt: now,
+              content: 'unread',
+              tags: [
+                ['h', _channel],
+              ],
+            ),
+            relay.sign(
+              kind: 9,
+              author: relay.keys,
+              createdAt: now + 1,
+              content: 'preview',
+              tags: [
+                ['h', _channel],
+              ],
+            ),
+          ]);
+          relay.drop();
+          async.elapse(const Duration(seconds: 3));
+          mutes.unmuteChannel(_channel);
+          if (!carry.evidenceReady) async.elapse(const Duration(seconds: 1));
+          expect(carry.evidenceReady, isTrue);
+          expect(
+            carry
+                .inputs()
+                .channels
+                .firstWhere((c) => c.id == _channel)
+                .rowUnread,
+            isTrue,
+          );
+          return;
         }
         if (mode == 'after') traffic();
         expect(carry.evidenceReady, isTrue);

@@ -569,6 +569,8 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
     // Name resolution may return without a fenced read; check before writing.
     fence.ensureCurrent();
     _memberSnapshotsByChannelId = Map.unmodifiable(rosters.members);
+    // A quick rejoin can supersede the detached catch-up for this roster.
+    _discardedWhileMuted.removeWhere((id, _) => !memberChannelIds.contains(id));
     _hasAuthoritativeMemberships = true;
     _visibilityConfirmed = hiddenDmIds != null;
     // Without the hidden-DM response, keep the DMs hidden before. The read is
