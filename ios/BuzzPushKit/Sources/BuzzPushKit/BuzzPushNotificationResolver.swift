@@ -91,6 +91,7 @@ public final class BuzzPushNotificationResolver: BuzzPushNotificationResolving {
   private let verifiedNameLock = NSLock()
   private var verifiedNameRead: (any BuzzVerifiedNameRead)?
   private var verifiedNamesClosed = false
+  private let tally: BuzzPushWakeTally?
 
   /// Creates a resolver around the notification extension's App Group and Keychain I/O.
   public init(
@@ -102,8 +103,10 @@ public final class BuzzPushNotificationResolver: BuzzPushNotificationResolving {
     assertionIssuer: BuzzRelayAssertionIssuer? = nil,
     verifiedNames: (any BuzzVerifiedNameReading)? = nil,
     now: @escaping () -> Date = Date.init,
-    makeRetrySession: (() -> URLSession)? = nil
+    makeRetrySession: (() -> URLSession)? = nil,
+    tally: BuzzPushWakeTally? = nil
   ) {
+    self.tally = tally
     self.makeRetrySession = makeRetrySession ?? { URLSession(configuration: session.configuration) }
     self.notificationCache = notificationCache
     self.avatarLoader = avatarLoader
@@ -125,6 +128,7 @@ public final class BuzzPushNotificationResolver: BuzzPushNotificationResolving {
       completion(nil)
       return
     }
+    tally?.noteAsked(communities: communities.count)
     let group = DispatchGroup()
     let lock = NSLock()
     var candidates: [(VerifiedNostrEvent, PushLeaseCommunity, BuzzRelayAssertion?)] = []
@@ -148,6 +152,7 @@ public final class BuzzPushNotificationResolver: BuzzPushNotificationResolving {
         completion(nil)
         return
       }
+      self.tally?.noteClaimed()
       self.assertionLock.lock()
       self.resolvedAssertion = newest.2
       self.assertionLock.unlock()
@@ -216,6 +221,7 @@ public final class BuzzPushNotificationResolver: BuzzPushNotificationResolving {
     completion: @escaping ([VerifiedNostrEvent], BuzzRelayAssertion?) -> Void
   ) {
     guard let privateKey = accountPrivateKey(for: community), community.pubkey?.isEmpty == false else {
+      tally?.noteFailure(.other)
       completion([], nil)
       return
     }
@@ -227,26 +233,28 @@ public final class BuzzPushNotificationResolver: BuzzPushNotificationResolving {
         withJSONObject: community.policies.map { $0.filter.queryFilter(since: nil, limit: 10) }
       )
     else {
+      tally?.noteFailure(.other)
       completion([], nil)
       return
     }
     withFederatedIdentity(relayURL: relayURL, privateKey: privateKey) {
-      (assertion, finish: @escaping ((Data?, URLResponse?), Bool) -> Void) in
+      (assertion, finish: @escaping ((Data?, URLResponse?, Error?), Bool) -> Void) in
       self.send(
         url: url, body: body, privateKey: privateKey, federatedIdentity: assertion?.header,
         session: self.session,
         canRetry: {
           self.matchingPrivateKey(for: community) == privateKey && self.isCurrent(assertion)
         }
-      ) { data, response in
-        finish((data, response), BuzzRelayAssertionIssuer.isChallenge(response))
+      ) { data, response, error in
+        finish((data, response, error), BuzzRelayAssertionIssuer.isChallenge(response))
       }
     } completion: { result, assertion in
-      let (data, response) = result
+      let (data, response, error) = result
       guard self.matchingPrivateKey(for: community) != nil, self.isCurrent(assertion),
         let response = response as? HTTPURLResponse, (200..<300).contains(response.statusCode),
         let data, let events = try? JSONDecoder().decode([VerifiedNostrEvent].self, from: data)
       else {
+        self.tally?.noteFailure(Self.failure(response: response, data: data, error: error))
         completion([], assertion)
         return
       }
@@ -441,7 +449,7 @@ public final class BuzzPushNotificationResolver: BuzzPushNotificationResolving {
   private func send(
     url: URL, body: Data, privateKey: String, federatedIdentity: String?, session: URLSession,
     canRetry: (() -> Bool)?,
-    completion: @escaping (Data?, URLResponse?) -> Void
+    completion: @escaping (Data?, URLResponse?, Error?) -> Void
   ) {
     var request = URLRequest(url: url)
     request.httpMethod = "POST"
@@ -453,7 +461,7 @@ public final class BuzzPushNotificationResolver: BuzzPushNotificationResolving {
         url: url, method: "POST", body: body, privateKeyHex: privateKey
       )
     else {
-      completion(nil, nil)
+      completion(nil, nil, nil)
       return
     }
     request.setValue(auth, forHTTPHeaderField: "Authorization")
@@ -461,17 +469,17 @@ public final class BuzzPushNotificationResolver: BuzzPushNotificationResolving {
       request.setValue(federatedIdentity, forHTTPHeaderField: "Nostr-Federated-Identity")
     }
     let task = session.dataTask(with: request) { data, response, error in
-      guard let error = error as? URLError,
-        [.timedOut, .networkConnectionLost].contains(error.code), canRetry?() == true
+      guard let urlError = error as? URLError,
+        [.timedOut, .networkConnectionLost].contains(urlError.code), canRetry?() == true
       else {
-        completion(data, response)
+        completion(data, response, error)
         return
       }
       // Creating the retry under the lock means cancel() either stops it or sees its session.
       self.retryLock.lock()
       guard !self.isCancelled else {
         self.retryLock.unlock()
-        completion(data, response)
+        completion(data, response, error)
         return
       }
       defer { self.retryLock.unlock() }
@@ -480,14 +488,41 @@ public final class BuzzPushNotificationResolver: BuzzPushNotificationResolving {
       self.send(
         url: url, body: body, privateKey: privateKey, federatedIdentity: federatedIdentity,
         session: retrySession, canRetry: nil
-      ) { data, response in
+      ) { data, response, error in
         retrySession.finishTasksAndInvalidate()
-        completion(data, response)
+        completion(data, response, error)
       }
     }
     // A redirect would forward the federated identity header to its target, so it is refused.
     task.delegate = BuzzRedirectRefusal.shared
     task.resume()
+  }
+
+  /// The kind of failure a relay query that gave no usable answer counts as.
+  static func failure(response: URLResponse?, data: Data?, error: Error?) -> BuzzPushWakeOutcome.Failure {
+    if (error as? URLError)?.code == .timedOut { return .timeout }
+    switch (response as? HTTPURLResponse)?.statusCode {
+    case 401, 403:
+      return .authRefused
+    case 503 where isRelayDeadline(data):
+      return .timeout
+    default:
+      return .other
+    }
+  }
+
+  /// The relay's deadline body is 27 bytes; anything far larger is some
+  /// other answer and isn't parsed inside the wake's budget.
+  private static let maxDeadlineBodyBytes = 4096
+
+  /// The relay ran out of time on its own query deadline: a 503 whose JSON
+  /// body says `"error": "query timed out"`, as the app also reads it.
+  private static func isRelayDeadline(_ data: Data?) -> Bool {
+    guard let data, data.count <= maxDeadlineBodyBytes,
+      let body = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+      let message = body["error"] as? String
+    else { return false }
+    return message.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "query timed out"
   }
 
   private func resolvePresentation(

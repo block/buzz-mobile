@@ -1761,7 +1761,8 @@ final class BuzzPushNotificationResolverTests: XCTestCase {
     now: Date = Date(),
     assertionIssuer: BuzzRelayAssertionIssuer? = nil,
     verifiedNames: (any BuzzVerifiedNameReading)? = nil,
-    makeRetrySession: (() -> URLSession)? = nil
+    makeRetrySession: (() -> URLSession)? = nil,
+    tally: BuzzPushWakeTally? = nil
   ) -> BuzzPushNotificationResolver {
     let configuration = URLSessionConfiguration.ephemeral
     configuration.protocolClasses = [URLProtocolStub.self]
@@ -1773,7 +1774,8 @@ final class BuzzPushNotificationResolverTests: XCTestCase {
       assertionIssuer: assertionIssuer,
       verifiedNames: verifiedNames,
       now: { now },
-      makeRetrySession: makeRetrySession
+      makeRetrySession: makeRetrySession,
+      tally: tally
     )
   }
 
