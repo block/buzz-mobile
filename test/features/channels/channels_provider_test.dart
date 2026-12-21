@@ -15,7 +15,6 @@ import 'package:buzz/shared/theme/theme.dart';
 import 'package:buzz/features/activity/activity_page.dart';
 import 'package:buzz/features/channels/channel.dart';
 import 'package:buzz/features/channels/channel_actions_sheet.dart';
-import 'package:buzz/features/channels/channel_link_navigation.dart';
 import 'package:buzz/features/channels/membership_authority_store.dart';
 import 'package:buzz/features/home/catch_up_feed.dart';
 import 'package:buzz/features/channels/channel_messages_provider.dart';
@@ -4791,46 +4790,6 @@ void main() {
     expect(notifier.channelById(_channelA), isNull);
   });
 
-  testWidgets('reopen a Search hit after a failed list without another read', (
-    tester,
-  ) async {
-    final session = _FakeRelaySession(
-      memberships: const [],
-      membershipFailures: 1,
-      metadata: [_meta(id: _channelA, name: 'general')],
-    );
-    final container = _buildContainer(session: session);
-    addTearDown(container.dispose);
-    await expectLater(container.read(channelsProvider.future), throwsException);
-    final opened = <Channel?>[];
-    await tester.pumpWidget(
-      UncontrolledProviderScope(
-        container: container,
-        child: MaterialApp(
-          home: Scaffold(
-            body: Consumer(
-              builder: (context, ref, _) => TextButton(
-                onPressed: () async {
-                  opened.add(await resolveChannelToOpen(context, _channelA));
-                },
-                child: const Text('Search hit'),
-              ),
-            ),
-          ),
-        ),
-      ),
-    );
-    await tester.tap(find.text('Search hit'));
-    await tester.pumpAndSettle();
-    expect(opened.single?.name, 'general');
-    final before = session.historyFilters.length;
-    session.metadata = [];
-    await tester.tap(find.text('Search hit'));
-    await tester.pumpAndSettle();
-    expect(opened.last, same(opened.first));
-    expect(session.historyFilters, hasLength(before));
-  });
-
   for (final result in ['success', 'error', 'independent details']) {
     test('overlapping opens retain only accepted metadata ($result)', () async {
       final session = _FakeRelaySession(
@@ -6086,9 +6045,6 @@ class _FakeRelaySession extends RelaySessionNotifier {
     List<NostrFilter> filters, {
     Duration timeout = const Duration(seconds: 8),
   }) async {
-    if (filters.length > 1 && filters.first.kinds.contains(39000)) {
-      return fetchHistory(filters.first, timeout: timeout);
-    }
     if (filters case [final filter]
         when filter.kinds.length == 1 &&
             filter.kinds.single == 39002 &&

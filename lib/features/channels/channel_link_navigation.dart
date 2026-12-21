@@ -6,7 +6,6 @@ import 'package:buzz/shared/relay/relay.dart';
 import 'package:buzz/shared/widgets/feedback_snackbar.dart';
 import 'package:buzz/shared/widgets/adaptive_conversation_pane.dart';
 import 'package:buzz/shared/widgets/native_profile_sheet.dart';
-import 'package:clock/clock.dart';
 import 'package:flutter/material.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 
@@ -145,10 +144,10 @@ Future<Channel?> resolveChannelToOpen(
   final session = container.listen(
     relaySessionProvider.select((s) => s.status),
     (_, status) {
-      if (status == SessionStatus.connected) {
-        if (!connected.isCompleted) connected.complete();
-      } else if (connected.isCompleted) {
-        stop();
+      // Once started, the HTTP query owns the remaining time. A socket
+      // disconnect must not release the tap guard while it is running.
+      if (status == SessionStatus.connected && !connected.isCompleted) {
+        connected.complete();
       }
     },
     fireImmediately: true,
@@ -162,7 +161,8 @@ Future<Channel?> resolveChannelToOpen(
   bool active() =>
       progress.isCurrent && !interrupted.isCompleted && sameScope();
 
-  final deadline = clock.now().add(_lookupLimit);
+  final relay = container.read(relaySessionProvider.notifier);
+  final deadline = relay.elapsed + _lookupLimit;
   Object? failure;
   Future<Channel?> lookup() async {
     if (container.read(channelsProvider).asData == null) {
@@ -177,7 +177,7 @@ Future<Channel?> resolveChannelToOpen(
     }
     await connected.future;
     if (!active()) return null;
-    final remaining = deadline.difference(clock.now());
+    final remaining = deadline - relay.elapsed;
     if (remaining <= Duration.zero) throw TimeoutException('Lookup expired');
     return notifier.channelForLink(channelId) ??
         await notifier.fetchLinkedChannel(channelId, remaining);

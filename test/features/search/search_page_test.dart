@@ -1360,6 +1360,16 @@ void main() {
         expect(page.channel.id, 'treasury');
         expect(page.channel.isMember, isFalse);
         expect(page.initialMessageId, 'message-1');
+        await tester.pumpAndSettle();
+        Navigator.of(tester.element(find.byType(ChannelDetailPage))).pop();
+        await tester.pumpAndSettle();
+        relay.metas.clear();
+        await tester.tap(
+          find.byKey(const ValueKey('search-message-row-message-1')),
+        );
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 300));
+        expect(find.text('Conversation not found here'), findsOneWidget);
       } else {
         expect(find.byType(ChannelDetailPage), findsNothing);
         expect(find.text(toast), findsOneWidget);
@@ -1659,7 +1669,10 @@ class _ChannelMetadataRelaySession extends RelaySessionNotifier {
   Future<List<NostrEvent>> queryRelay(
     List<NostrFilter> filters, {
     Duration timeout = const Duration(seconds: 8),
-  }) => fetchHistory(filters.first, timeout: timeout);
+  }) async => [
+    for (final filter in filters)
+      ...await fetchHistory(filter, timeout: timeout),
+  ];
 
   @override
   Future<List<NostrEvent>> fetchHistory(
@@ -1718,12 +1731,6 @@ class _FakeChannelsNotifier extends ChannelsNotifier {
   @override
   Future<List<Channel>> build() async =>
       fails ? throw StateError('channel list failed') : channels;
-
-  @override
-  Future<List<Channel>> fetchFresh({
-    bool fetchDirectory = false,
-    bool fetchLastMessage = true,
-  }) async => channels;
 }
 
 class _FakeDmActions implements ChannelActions {

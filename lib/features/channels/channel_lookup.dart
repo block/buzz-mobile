@@ -87,11 +87,11 @@ extension ChannelLinkLookup on ChannelsNotifier {
     );
   }
 
-  /// A failed list can still have successful opens. During a switch only
-  /// the independently scoped remembered channels are safe to use.
-  Channel? channelForLink(String id) => _listState.asData == null
-      ? _lifecycleRef.read(_openedAheadProvider)[id]
-      : channelById(id);
+  /// Decided: Only visible or listed conversations open immediately.
+  /// Search repeats the bounded lookup for unlisted results even after a
+  /// list failure. Remembered rows are for rendering an open conversation.
+  Channel? channelForLink(String id) =>
+      _listState.asData?.value.where((row) => row.id == id).firstOrNull;
 }
 
 /// Whether this channel can start or continue threads. A Solo chat's agents

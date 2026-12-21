@@ -35,13 +35,6 @@ void main() {
       final relay = app.relay;
       relay.seed([
         relay.sign(
-          kind: 30622,
-          tags: [
-            ['p', relay.pubkey],
-            ['h', hidden],
-          ],
-        ),
-        relay.sign(
           kind: 39000,
           tags: [
             ['d', hidden],
@@ -96,8 +89,33 @@ void main() {
       app.expectSees(['From another device']);
       expect(app.screen, contains('Message'));
       await app.back();
+      await tap('Planning');
+      await app.settle();
+      app.expectSees(['planning']);
+      await app.back();
+      await tap('Hidden');
+      await app.settle();
+      expect(app.screen, contains('Message'));
+      await app.back();
+      // Hide on a second device before this DM appears in the list.
+      relay.seed([
+        relay.sign(
+          kind: 30622,
+          tags: [
+            ['p', relay.pubkey],
+            ['h', hidden],
+          ],
+        ),
+      ]);
+      await tap('Hidden');
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(find.text('Conversation not found here'), findsOneWidget);
+      await app.settle(const Duration(seconds: 5));
       final hold = relay.holdQuery();
       await tap('Garden');
+      expect(loading, findsOneWidget);
+      relay.drop();
+      await tester.pump(const Duration(milliseconds: 100));
       expect(loading, findsOneWidget);
       await tester.binding.handlePopRoute();
       await tester.pump();
@@ -106,14 +124,6 @@ void main() {
       await app.settle();
       app.expectSees(['garden']);
       await app.back();
-      await tap('Planning');
-      await app.settle();
-      app.expectSees(['planning']);
-      await app.back();
-      await tap('Hidden');
-      await tester.pump(const Duration(milliseconds: 300));
-      expect(find.text('Conversation not found here'), findsOneWidget);
-      await app.settle(const Duration(seconds: 5));
       await tap('Missing');
       await tester.pump(const Duration(milliseconds: 300));
       expect(find.text('Conversation not found here'), findsOneWidget);
