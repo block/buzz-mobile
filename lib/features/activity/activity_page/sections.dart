@@ -284,7 +284,9 @@ class _RenderDateRows extends RenderSliverList {
       childManager.didStartLayout();
       // Otherwise Flutter probes row zero on the next delegate update.
       childManager.setDidUnderflow(false);
-      if (childCount > 0) collectGarbage(childCount, 0);
+      // A cancelled swipe can release its keep-alive after the last
+      // onstage child has gone. Sweep the retained children too.
+      collectGarbage(childCount, 0);
       final space = start > 0 ? extent : estimate;
       geometry = SliverGeometry(scrollExtent: space, maxPaintExtent: space);
       childManager.didFinishLayout();
@@ -295,8 +297,12 @@ class _RenderDateRows extends RenderSliverList {
       addInitialChild(index: count, layoutOffset: extent);
     }
     super.performLayout();
-    if (geometry!.scrollOffsetCorrection == null &&
-        geometry!.scrollExtent > 0) {
+    final correction = geometry!.scrollOffsetCorrection;
+    if (correction != null) {
+      // The viewport retries at the corrected offset. Move the cached end
+      // with it so a taller leading row cannot evict itself on each retry.
+      _extent = extent + correction;
+    } else if (geometry!.scrollExtent > 0) {
       _extent = geometry!.scrollExtent;
     }
   }

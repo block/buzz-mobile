@@ -1675,7 +1675,11 @@ void main() {
         ),
       testChannels.last,
     ];
-    final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+    final now =
+        DateUtils.dateOnly(
+          DateTime.now(),
+        ).subtract(const Duration(hours: 36)).millisecondsSinceEpoch ~/
+        1000;
     HomeFeedResponse snapshot(int count) => HomeFeedResponse(
       mentions: [
         for (var i = 11 - count; i < 46; i++)
@@ -1683,8 +1687,17 @@ void main() {
             id: 'item-$i',
             kind: 9,
             pubkey: testMention.pubkey,
-            content: 'Update $i',
-            createdAt: now - i,
+            content: i == 9 || i == 29
+                ? 'A taller mention\nwith a second line'
+                : 'Update $i',
+            createdAt:
+                now -
+                i -
+                (i < 29
+                    ? 0
+                    : i == 29
+                    ? 86400
+                    : 172800),
             channelId: i < 11 ? channels[i].id : 'ch2',
             channelName: i < 11 ? channels[i].name : 'engineering',
             tags: const [],
@@ -1722,7 +1735,25 @@ void main() {
       tester.element(unread),
       listen: false,
     );
-    scroll.jumpTo(2100);
+    // Scroll away before the cancelled swipe has finished sliding back.
+    final row = find.byKey(const ValueKey('inbox-row-item-1'));
+    final original = tester.getTopLeft(row);
+    final gesture = await tester.startGesture(tester.getCenter(row));
+    await gesture.moveBy(const Offset(-30, 0));
+    await gesture.moveBy(const Offset(-120, 0));
+    await tester.pump(const Duration(milliseconds: 250));
+    await gesture.up();
+    await tester.pump();
+    expect(tester.getTopLeft(row).dx, lessThan(original.dx));
+    scroll.jumpTo(3000);
+    await tester.pump(const Duration(milliseconds: 1));
+    expect(scope.exists(channelMembersProvider('unread-1')), isTrue);
+    await tester.pumpAndSettle();
+    expect(
+      find.byKey(const ValueKey('inbox-row-item-1'), skipOffstage: false),
+      findsNothing,
+    );
+    await tester.pump();
     await tester.pumpAndSettle();
     expect(scope.exists(channelMembersProvider('unread-1')), isFalse);
     starts.clear();
@@ -1733,10 +1764,16 @@ void main() {
     await tester.pumpAndSettle();
     expect(starts, isEmpty, reason: 'a remote read above the cache');
     // Re-enter from the bottom without opening the entire section.
-    while (scroll.pixels > 0 && !starts.contains('unread-10')) {
-      scroll.jumpTo((scroll.pixels - 80).clamp(0.0, double.infinity));
-      await tester.pumpAndSettle();
+    // The one tall row in a skipped date is larger than its estimate.
+    final skipped = find.byKey(const ValueKey('inbox-row-item-29'));
+    expect(skipped, findsNothing);
+    var sawSkipped = false;
+    for (var step = 0; step < 550 && !starts.contains('unread-10'); step++) {
+      scroll.jumpTo((scroll.pixels - 6).clamp(0.0, double.infinity));
+      await tester.pump();
+      sawSkipped |= skipped.hitTestable().evaluate().isNotEmpty;
     }
+    expect(sawSkipped, isTrue);
     expect(starts, contains('unread-10'));
     expect(starts, isNot(contains('unread-1')));
     scroll.jumpTo(0);
@@ -1744,6 +1781,24 @@ void main() {
     expect(starts, contains('unread-1'));
     expect(
       find.byKey(const ValueKey('inbox-row-item-1')).hitTestable(),
+      findsOneWidget,
+    );
+
+    // Return slowly after the old one-row section gains a taller first row.
+    feed.replace(snapshot(1));
+    await tester.pumpAndSettle();
+    scroll.jumpTo(1500);
+    await tester.pumpAndSettle();
+    feed.replace(snapshot(2));
+    await tester.pumpAndSettle();
+    for (var step = 0; step < 160 && scroll.pixels > 0; step++) {
+      scroll.jumpTo((scroll.pixels - 16).clamp(0.0, double.infinity));
+      await tester.pump();
+    }
+    await tester.pumpAndSettle();
+    expect(scroll.pixels, 0);
+    expect(
+      find.byKey(const ValueKey('inbox-row-item-9')).hitTestable(),
       findsOneWidget,
     );
   });
