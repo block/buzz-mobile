@@ -610,7 +610,7 @@ class DeviceVoiceNotePlayerController extends VoiceNotePlayerController {
         if (!requestAbort.isCompleted) requestAbort.complete();
         return null;
       }
-      final request = http.AbortableStreamedRequest(
+      final request = http.AbortableRequest(
         'GET',
         uri,
         abortTrigger: requestAbort.future,
