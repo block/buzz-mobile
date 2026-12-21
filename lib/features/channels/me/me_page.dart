@@ -137,6 +137,7 @@ class MePage extends HookConsumerWidget {
     final unreadIds = ref.watch(meUnreadChannelIdsProvider);
     final busy = useState(false);
     final creatingWorkspace = useState(false);
+    final sharedWrite = useState(false);
     Future<void> perform(
       Future<void> Function() action, {
       bool workspace = false,
@@ -159,7 +160,10 @@ class MePage extends HookConsumerWidget {
           );
         }
       } finally {
-        if (context.mounted) pending.value = false;
+        if (context.mounted) {
+          pending.value = false;
+          if (workspace) sharedWrite.value = false;
+        }
       }
     }
 
@@ -179,7 +183,11 @@ class MePage extends HookConsumerWidget {
               return;
             }
             perform(() async {
-              await createMeProject(context, ref);
+              await createMeProject(
+                context,
+                ref,
+                onSharedWrite: () => sharedWrite.value = true,
+              );
             }, workspace: true);
           };
     final filter = context
@@ -192,10 +200,11 @@ class MePage extends HookConsumerWidget {
         : null;
     // Read when tapped, so a workspace change doesn't publish a new action.
     final projectRef = useRef(project)..value = project;
-    // Only legacy creation shares the Solo writer with New chat. The
-    // layout may have changed since the workspace editor opened.
+    // A shared layout arriving after submit cannot free a busy Solo writer.
     final VoidCallback? newChat =
-        busy.value || !groups.hasValue || (!unified && creatingWorkspace.value)
+        busy.value ||
+            !groups.hasValue ||
+            (creatingWorkspace.value && !sharedWrite.value)
         ? null
         : () => perform(
             () => _openMeChatDraft(
@@ -221,6 +230,7 @@ class MePage extends HookConsumerWidget {
         newWorkspaceAction,
         busy.value,
         creatingWorkspace.value,
+        sharedWrite.value,
         groups.hasValue,
         unified,
       ],

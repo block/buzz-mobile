@@ -16,6 +16,7 @@ Future<String?> createMeProject(
   BuildContext context,
   WidgetRef ref, {
   String? channelId,
+  VoidCallback? onSharedWrite,
 }) async {
   const noun = 'workspace';
   final sync = ref.read(meSyncProvider);
@@ -76,6 +77,7 @@ Future<String?> createMeProject(
       shared: shared,
     );
   }
+  if (shared) onSharedWrite?.call();
   while (context.mounted) {
     try {
       final current = ref.read(meSyncProvider);
