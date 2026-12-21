@@ -254,13 +254,22 @@ class _FullResolutionLoadingBar extends HookConsumerWidget {
       // at once, doesn't change state during this build.
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!context.mounted) return;
-        // Assigned before listening, since an image in memory reports
-        // during addListener.
-        final resolved = stream = fullResolutionMediaImageProvider(
+        final provider = fullResolutionMediaImageProvider(
           ref,
           url,
           variant: variant,
-        ).resolve(createLocalImageConfiguration(context));
+        );
+        // A jump can pass a photo whose previous zoom has been abandoned.
+        // Observing progress must never start a transfer.
+        if (!PaintingBinding.instance.imageCache
+            .statusForKey(provider)
+            .pending) {
+          settle();
+          return;
+        }
+        final resolved = stream = provider.resolve(
+          createLocalImageConfiguration(context),
+        );
         resolved.addListener(listener);
       });
       return () => stream?.removeListener(listener);

@@ -25,10 +25,10 @@ import '../../shared/widgets/buzz_loading_indicator.dart';
 import '../../shared/widgets/concentric_sheet_surface.dart';
 import '../../shared/widgets/page_indicator.dart';
 import '../../shared/widgets/duo_toolbar.dart';
+import '../../shared/widgets/reduce_motion.dart';
 import '../../shared/widgets/ios_glass_navigation_button.dart';
 import '../../shared/widgets/ios_navigation_bar.dart';
 import '../../shared/widgets/navigation_backdrop.dart';
-import '../../shared/widgets/reduce_motion.dart';
 import '../../shared/widgets/buzz_navigation_metrics.dart';
 import 'media_viewer_hero.dart';
 
@@ -277,13 +277,17 @@ class MediaImageViewerPage extends HookConsumerWidget {
       duration: const Duration(milliseconds: 180),
     );
     final zoomResetListener = useRef<VoidCallback?>(null);
-    final fullResolutionIndices = useState<Set<int>>(<int>{});
-    // The copy each upgraded photo zooms into, fixed when it upgrades so a
-    // data saver change never swaps a loading photo: null for the original.
-    final zoomVariants = useRef(<int, MediaVariant?>{});
+    // Permission belongs to this visit. Remounts start on the preview.
+    final previewReady = useRef<int?>(null);
+    final pendingPinch = useRef(false);
+    final warming = useRef<Completer<void>?>(null);
+    final hasReader = useRef(false);
+    // Keep the zoom target fixed through changes to Data Saver.
+    final zoomVariant = useRef<MediaVariant?>(null);
+    final requested = useState<int?>(null);
     // False while the pager moves, so photos passed on the way to another
     // don't preload.
-    final pageSettled = useState(true);
+    final pageSettled = useRef(true);
     // Photos whose original failed during the current gesture.
     final failedUpgrades = useRef(<int>{});
     final isTransformed = useState(false);
@@ -343,8 +347,19 @@ class MediaImageViewerPage extends HookConsumerWidget {
       };
     }, [zoomResetController]);
 
+    void cancelWarmup() {
+      warming.value?.complete();
+      warming.value = null;
+      hasReader.value = false;
+    }
+
     void onPageChanged(int index) {
       if (index != currentIndex.value) {
+        cancelWarmup();
+        pendingPinch.value = false;
+        requested.value = null;
+        previewReady.value = null;
+        failedUpgrades.value.clear();
         unawaited(HapticFeedback.selectionClick());
       }
       _precacheViewerImages(context, images, index);
@@ -360,57 +375,102 @@ class MediaImageViewerPage extends HookConsumerWidget {
 
     bool needsFullResolution(int index) =>
         images[index].previewDecodeWidth != null &&
-        !fullResolutionIndices.value.contains(index) &&
+        requested.value != index &&
         !failedUpgrades.value.contains(index);
 
-    void upgradeToFullResolution(int index, {required MediaVariant? variant}) {
+    void upgradeForZoom(int index) {
       if (!needsFullResolution(index)) return;
-      zoomVariants.value[index] = variant;
-      fullResolutionIndices.value = {...fullResolutionIndices.value, index};
-    }
-
-    // Under data saver, or before the first answer, zoom into the large copy,
-    // a fraction of the original's size and enough for a moderate zoom. A
-    // saved original still shows.
-    void upgradeForZoom(int index) => upgradeToFullResolution(
-      index,
-      variant: (ref.read(dataSaverProvider) ?? true)
+      if (previewReady.value != index) {
+        pendingPinch.value = true;
+        return;
+      }
+      zoomVariant.value = (ref.read(dataSaverProvider) ?? true)
           ? MediaVariant.large
-          : null,
-    );
+          : null;
+      fullResolutionMediaImageProvider(
+        ref,
+        images[index].url,
+        variant: zoomVariant.value,
+      ).retryDisconnectedPhoto();
+      requested.value = index;
+    }
 
     // The original failed and the timeline's copy is back on screen. Drop
     // the upgrade so a later pinch tries again, but not the one in progress,
     // which would only hit the cooldown on every frame.
     void dropFailedUpgrade(int index) {
+      if (currentIndex.value != index) return;
       if (!failedUpgrades.value.add(index)) return;
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!context.mounted) return;
-        fullResolutionIndices.value = {...fullResolutionIndices.value}
-          ..remove(index);
+        if (requested.value == index) requested.value = null;
       });
     }
 
-    final routeAnimation = ModalRoute.of(context)?.animation;
-    final routeSettled = useListenableSelector(
-      routeAnimation,
-      () => routeAnimation?.isCompleted ?? true,
-    );
-    // Preload the original for zoom once a photo settles, unless a fresh
-    // answer says data saver is on. Wait for the route too: the hero flies
-    // the timeline's copy. Moving on before the answer cancels the preload.
-    useEffect(() {
-      if (!routeSettled || !pageSettled.value) return null;
+    final route = ModalRoute.of(context);
+    void warmOriginal() {
       final index = currentIndex.value;
-      var cancelled = false;
+      if (warming.value != null ||
+          !pageSettled.value ||
+          route?.animation?.isCompleted == false ||
+          previewReady.value != index ||
+          !needsFullResolution(index)) {
+        return;
+      }
+      final cancel = warming.value = Completer<void>();
       unawaited(
         ref.read(dataSaverProvider.notifier).refresh().then((on) {
-          if (cancelled || on || !context.mounted) return;
-          upgradeToFullResolution(index, variant: null);
+          if (on ||
+              cancel.isCompleted ||
+              !context.mounted ||
+              route?.isCurrent == false ||
+              !needsFullResolution(index)) {
+            return;
+          }
+          final photo = fullResolutionMediaImageProvider(
+            ref,
+            images[index].url,
+          );
+          if (!photo.refreshingVariant) {
+            hasReader.value = true;
+            photo.loadEncodedBytes(cancel: cancel.future).ignore();
+          }
         }),
       );
-      return () => cancelled = true;
-    }, [routeSettled, pageSettled.value, currentIndex.value]);
+    }
+
+    useEffect(() {
+      final animation = route?.animation;
+      void changed(AnimationStatus status) {
+        if (status == AnimationStatus.completed) {
+          warmOriginal();
+        } else {
+          cancelWarmup();
+        }
+      }
+
+      animation?.addStatusListener(changed);
+      return () {
+        animation?.removeStatusListener(changed);
+        cancelWarmup();
+      };
+    }, [route]);
+
+    // The preview itself can deliver the original. Wait for its first
+    // frame or error before starting another request.
+    void previewFinished(int index) {
+      if (currentIndex.value != index || previewReady.value == index) return;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!context.mounted || currentIndex.value != index) return;
+        previewReady.value = index;
+        if (pendingPinch.value) {
+          pendingPinch.value = false;
+          upgradeForZoom(index);
+        } else {
+          warmOriginal();
+        }
+      });
+    }
 
     void onImageInteractionStart(int index, ScaleStartDetails details) {
       failedUpgrades.value.remove(index);
@@ -620,8 +680,12 @@ class MediaImageViewerPage extends HookConsumerWidget {
                       if (notification.depth != 0) return false;
                       if (notification is ScrollStartNotification) {
                         pageSettled.value = false;
+                        // Invalidate a pending permission check. An active
+                        // reader stays until the page changes or closes.
+                        if (!hasReader.value) cancelWarmup();
                       } else if (notification is ScrollEndNotification) {
                         pageSettled.value = true;
+                        warmOriginal();
                       }
                       return false;
                     },
@@ -671,25 +735,25 @@ class MediaImageViewerPage extends HookConsumerWidget {
                                             ref.watch(dataSaverProvider) ??
                                             false,
                                       )
-                                    : zoomVariants.value[index],
+                                    : zoomVariant.value,
                                 boundDecodeToLayout: false,
                                 fit: BoxFit.contain,
                                 semanticLabel: image.semanticLabel,
                                 errorBuilder: errorBuilder,
                               );
-                              Widget failure(_, _, _) =>
-                                  const _MediaLoadFailure(
-                                    message: 'Failed to load image',
-                                    icon: BuzzIcons.imageOff,
-                                  );
+                              Widget failure(_, _, _) {
+                                if (image.previewDecodeWidth != null) {
+                                  previewFinished(index);
+                                }
+                                return const _MediaLoadFailure(
+                                  message: 'Failed to load image',
+                                  icon: BuzzIcons.imageOff,
+                                );
+                              }
+
                               final preview = image.previewDecodeWidth;
-                              // Until a pinch asks for full resolution, show
-                              // the timeline's copy so the hero reuses it. The
-                              // original may not be saved, so if it fails to
-                              // load, that copy stays until the next pinch.
                               final upgraded =
-                                  preview != null &&
-                                  fullResolutionIndices.value.contains(index);
+                                  preview != null && requested.value == index;
                               return GestureDetector(
                                 key: ValueKey(
                                   'message-media-image-viewer-gesture:$index',
@@ -735,23 +799,14 @@ class MediaImageViewerPage extends HookConsumerWidget {
                                             key: ValueKey(
                                               'message-media-image-viewer-image:$index',
                                             ),
-                                            // The timeline's copy shows instead of
-                                            // the original until the original
-                                            // paints, so a slow original never
-                                            // blanks the photo. Only that copy:
-                                            // gapless playback keeps the old
-                                            // pixels in `child` too, and two
-                                            // copies would darken a translucent
-                                            // photo and read its label twice.
-                                            frameBuilder: upgraded
-                                                ? (_, child, frame, _) =>
-                                                      frame != null
-                                                      ? child
-                                                      : viewerImage(
-                                                          preview,
-                                                          errorBuilder: failure,
-                                                        )
-                                                : null,
+                                            frameBuilder: (_, child, frame, _) {
+                                              if (!upgraded &&
+                                                  preview != null &&
+                                                  frame != null) {
+                                                previewFinished(index);
+                                              }
+                                              return child;
+                                            },
                                             errorBuilder: upgraded
                                                 ? (_, _, _) {
                                                     dropFailedUpgrade(index);
@@ -790,6 +845,7 @@ class MediaImageViewerPage extends HookConsumerWidget {
                     currentIndex: currentIndex.value,
                     onSelect: (index) {
                       if (index == currentIndex.value) return;
+                      if (!hasReader.value) cancelWarmup();
                       if (MediaQuery.disableAnimationsOf(context)) {
                         pageController.jumpToPage(index);
                         return;
@@ -868,7 +924,7 @@ class MediaImageViewerPage extends HookConsumerWidget {
                 ),
               ),
             if (images[currentIndex.value].previewDecodeWidth != null &&
-                fullResolutionIndices.value.contains(currentIndex.value))
+                requested.value == currentIndex.value)
               Positioned(
                 top: inRail ? 0 : MediaQuery.paddingOf(context).top,
                 left: 0,
@@ -881,7 +937,7 @@ class MediaImageViewerPage extends HookConsumerWidget {
                       '${currentIndex.value}',
                     ),
                     url: images[currentIndex.value].url,
-                    variant: zoomVariants.value[currentIndex.value],
+                    variant: zoomVariant.value,
                   ),
                 ),
               ),

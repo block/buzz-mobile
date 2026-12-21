@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:collection';
+import 'dart:io' show SocketException;
 import 'dart:ui' as ui;
 
 import 'package:flutter/foundation.dart';
@@ -176,7 +177,8 @@ class MediaImageProvider extends ImageProvider<MediaImageProvider> {
 
   /// Keyed like [_inFlight] minus auth: a direct load's failure must not stop
   /// a fallback to the same URL from recording a missing thumbnail.
-  static final Map<(String, bool), DateTime> _cooldownUntil = {};
+  static final _cooldownUntil =
+      <(String, bool), ({DateTime until, bool disconnected})>{};
   static final Map<_FetchKey, _SharedFetch> _inFlight = {};
 
   /// Variant URLs the relay returned 404 for, so later loads of the same
@@ -220,6 +222,31 @@ class MediaImageProvider extends ImageProvider<MediaImageProvider> {
   @visibleForTesting
   static Iterable<String> get debugCooldownUrls =>
       _cooldownUntil.keys.map((key) => key.$1);
+
+  /// A new zoom gesture can retry a disconnected transfer immediately.
+  /// Leave server errors and Retry-After alone.
+  void retryDisconnectedPhoto() {
+    final key = _cooldownKey(_sharedVariant == null ? url : _variantUrl!);
+    if (_cooldownUntil[key]?.disconnected == true) {
+      _cooldownUntil.remove(key);
+    }
+  }
+
+  bool get refreshingVariant => MediaVariant.photos.any(
+    (size) =>
+        _refreshing.containsKey((diskCache, relayVariantUrl(url, auth, size))),
+  );
+
+  static void _coolDown(
+    (String, bool) key, {
+    Duration duration = _defaultCooldown,
+    Object? error,
+  }) {
+    _cooldownUntil[key] = (
+      until: debugNow().add(duration),
+      disconnected: error is http.ClientException || error is SocketException,
+    );
+  }
 
   /// Cooldowns follow the URL actually requested, so loads of the same
   /// file share one whichever variant they asked for.
@@ -456,6 +483,7 @@ class MediaImageProvider extends ImageProvider<MediaImageProvider> {
       onProgress: fetch.reportProgress,
     );
     fetch.source = source;
+    fetch.contentType = response.headers['content-type'];
     final cache = diskCache;
     if (cache != null) {
       fetch.onDecoded = () => unawaited(_save(cache, source, response));
@@ -472,9 +500,26 @@ class MediaImageProvider extends ImageProvider<MediaImageProvider> {
     String source,
     BoundedResponse response,
   ) async {
-    final key = source != url && await _isOriginal(response) ? url : source;
-    await cache.write(key, response.bytes, immutable: _isContentAddressed(key));
+    final key = (cache, _originalFetchKey);
+    final pending = source == url
+        ? Future<Uint8List?>.value(response.bytes)
+        : _isOriginal(response).then((same) => same ? response.bytes : null);
+    _saving[key] = pending;
+    try {
+      final target = await pending != null ? url : source;
+      await cache.write(
+        target,
+        response.bytes,
+        immutable: _isContentAddressed(target),
+      );
+    } finally {
+      if (identical(_saving[key], pending)) _saving.remove(key);
+    }
   }
+
+  // A zoom can start after the first frame but before hashing and writing
+  // its bytes completes. Share those bytes only for the duration of the save.
+  static final _saving = <(MediaDiskCache, _FetchKey), Future<Uint8List?>>{};
 
   Future<bool> _isOriginal(BoundedResponse response) async {
     final type = response.headers['content-type']?.toLowerCase();
@@ -518,6 +563,13 @@ class MediaImageProvider extends ImageProvider<MediaImageProvider> {
   Future<Uint8List?> _readSaved(String source, _SharedFetch fetch) async {
     final cache = diskCache;
     if (cache == null) return null;
+    if (fullResolution && source == url) {
+      final bytes = await _saving[(cache, _originalFetchKey)];
+      if (bytes != null) {
+        fetch.source = url;
+        return bytes;
+      }
+    }
     final hit = await cache.read(source);
     if (hit == null) return null;
     fetch.source = source;
@@ -603,6 +655,28 @@ class MediaImageProvider extends ImageProvider<MediaImageProvider> {
     }
   }
 
+  /// Export does not require a Flutter decode. On a miss keep the action's
+  /// own download path, including files above the display size limit.
+  Future<(Uint8List, String?)?> originalForExport() async {
+    final fetch = _inFlight[_originalFetchKey];
+    if (fetch != null) {
+      fetch.join();
+      try {
+        return (await fetch.bytes, fetch.contentType);
+      } on ResponseTooLargeException {
+        return null;
+      } finally {
+        fetch.leave();
+      }
+    }
+    final cache = diskCache;
+    if (cache == null) return null;
+    final saving = await _saving[(cache, _originalFetchKey)];
+    if (saving != null) return (saving, null);
+    final hit = await cache.read(url);
+    return hit == null || hit.isStale ? null : (hit.bytes, null);
+  }
+
   /// [url]'s encoded bytes for a native surface that decodes them itself,
   /// such as the iOS emoji picker. Joins the same shared download as image
   /// loads of [url], so it reads [diskCache] first and saves downloaded bytes
@@ -629,24 +703,30 @@ class MediaImageProvider extends ImageProvider<MediaImageProvider> {
     unawaited(
       cancel.then((_) {
         cancelled = true;
-        leave();
+        if (!fetch._done) leave();
       }),
     );
-    final Uint8List bytes;
+    // Stay joinable until validation hands the bytes to the pending save.
     try {
-      bytes = await fetch.bytes;
+      final bytes = await fetch.bytes;
+      if (cancelled) throw StateError('Media bytes load cancelled');
+      try {
+        await _checkDecodes(bytes, fetch.source);
+      } on Object {
+        fetch.settle(decoded: false);
+        rethrow;
+      }
+      fetch.settle(decoded: true);
+      // A cache can open without a writable directory. Keep one original
+      // joinable for pinch and export until the viewer leaves this photo.
+      if (fullResolution && !cancelled) {
+        fetch.join();
+        unawaited(cancel.then((_) => fetch.leave()));
+      }
+      return bytes;
     } finally {
       leave();
     }
-    if (cancelled) throw StateError('Media bytes load cancelled');
-    try {
-      await _checkDecodes(bytes, fetch.source);
-    } on Object {
-      fetch.settle(decoded: false);
-      rethrow;
-    }
-    fetch.settle(decoded: true);
-    return bytes;
   }
 
   /// Throws, and puts [source] on cooldown, when [bytes] do not decode. A
@@ -666,7 +746,7 @@ class MediaImageProvider extends ImageProvider<MediaImageProvider> {
       }
     } on Object {
       // A body that never decodes is a failed fetch: back off.
-      _cooldownUntil[_cooldownKey(source)] = debugNow().add(_defaultCooldown);
+      _coolDown(_cooldownKey(source));
       rethrow;
     }
   }
@@ -688,7 +768,7 @@ class MediaImageProvider extends ImageProvider<MediaImageProvider> {
     _ProgressCallback? onProgress,
   }) async {
     final cooldownKey = _cooldownKey(source);
-    final until = _cooldownUntil[cooldownKey];
+    final until = _cooldownUntil[cooldownKey]?.until;
     if (until != null) {
       if (debugNow().isBefore(until)) {
         throw MediaImageCooldownException(url: url, until: until);
@@ -728,14 +808,14 @@ class MediaImageProvider extends ImageProvider<MediaImageProvider> {
       throw NetworkImageLoadException(statusCode: 404, uri: uri);
     }
     if (response.statusCode != 200) {
-      _cooldownUntil[cooldownKey] = debugNow().add(_cooldownFor(response));
+      _coolDown(cooldownKey, duration: _cooldownFor(response));
       throw NetworkImageLoadException(
         statusCode: response.statusCode,
         uri: uri,
       );
     }
     if (response.bytes.isEmpty) {
-      _cooldownUntil[cooldownKey] = debugNow().add(_defaultCooldown);
+      _coolDown(cooldownKey);
       throw NetworkImageLoadException(statusCode: 200, uri: uri);
     }
     return response;
@@ -762,7 +842,7 @@ class MediaImageProvider extends ImageProvider<MediaImageProvider> {
       final wasAbandoned = error is FetchCancelledException;
       // Nobody wanted the image any more; the URL itself did not fail.
       if (!wasAbandoned) {
-        _cooldownUntil[cooldownKey] = debugNow().add(_defaultCooldown);
+        _coolDown(cooldownKey, error: error);
       }
       rethrow;
     }
