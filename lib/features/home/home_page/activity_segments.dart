@@ -184,6 +184,10 @@ class _ActivitySegments extends HookConsumerWidget {
               context.colors.onSurface,
               amount,
             )!;
+            // Fade the glyph itself so each frame avoids an opacity layer.
+            final accessory = defaultTargetPlatform == TargetPlatform.android
+                ? color.withValues(alpha: color.a * amount)
+                : color;
             return SizedBox(
               width: (index == 0 ? summary : activity) + gap / 2,
               child: Semantics(
@@ -229,7 +233,7 @@ class _ActivitySegments extends HookConsumerWidget {
                                   scale: amount * factor,
                                   child: countLabel(
                                     suffix,
-                                    style.copyWith(color: color),
+                                    style.copyWith(color: accessory),
                                     amount,
                                   ),
                                 ),
@@ -244,7 +248,7 @@ class _ActivitySegments extends HookConsumerWidget {
                                 BuzzIcons.chevronDown,
                                 key: const ValueKey('activity-filter-chevron'),
                                 size: Grid.twelve,
-                                color: color,
+                                color: accessory,
                               ),
                             ),
                           ],
@@ -521,14 +525,19 @@ void _settleInbox(
   if (!animate) {
     page.value = target;
   } else {
-    // A full slide takes 220 ms. Shorten the finish after a drag.
+    // Ease into a full Android tab switch. Preserve the immediate response
+    // when finishing a drag or reversing an in-flight transition.
     final remaining = (target - page.value).abs();
+    final androidTap =
+        defaultTargetPlatform == TargetPlatform.android && remaining == 1;
     page.animateTo(
       target,
       duration: Duration(
-        milliseconds: math.max(150, (220 * remaining).round()),
+        milliseconds: androidTap
+            ? 300
+            : math.max(150, (220 * remaining).round()),
       ),
-      curve: Curves.easeOut,
+      curve: androidTap ? Curves.easeInOut : Curves.easeOut,
     );
   }
 }

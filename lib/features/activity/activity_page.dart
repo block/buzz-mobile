@@ -1,3 +1,5 @@
+import '../../shared/widgets/magnetic_stack.dart';
+import 'package:buzz/shared/widgets/expressive_list.dart';
 import 'package:buzz/shared/widgets/feedback_snackbar.dart';
 import 'package:buzz/shared/widgets/adaptive_conversation_pane.dart';
 
@@ -8,6 +10,8 @@ import 'dart:math' show max;
 
 import '../../shared/widgets/ios_message_create_button.dart';
 import '../../shared/widgets/inbox_read_swipe.dart';
+import '../../shared/widgets/mobile_tab_footer_backdrop.dart'
+    show expressiveToolbar;
 import '../../shared/widgets/ios_glass_navigation_button.dart';
 import '../../shared/widgets/ios_scroll_to_top.dart';
 import '../../shared/widgets/ios_navigation_metrics.dart';
@@ -38,6 +42,7 @@ import '../../shared/mentions/mention_tags.dart';
 import '../../shared/relay/relay.dart';
 import '../../shared/relay/thread_reference.dart';
 import '../../shared/theme/theme.dart';
+import '../../shared/theme/expressive.dart' show ConversationHeaderSurface;
 import '../../shared/utils/string_utils.dart';
 import '../../shared/widgets/sheet_action_section.dart';
 import '../../shared/widgets/avatar_image.dart';
@@ -557,10 +562,14 @@ class ActivityPage extends HookConsumerWidget {
       return frontier;
     }
 
+    // Sticky tablet dates and Android's segmented stack own different exits.
+    final segmented =
+        !stickyDates && expressiveToolbar && segmentControl != null;
     void markItemRead(InboxItem item, _ReadAction action) {
       releaseRow(item);
       // Commit the read immediately. Only the old slot stays for the slide.
       if (visible &&
+          !(segmented && action == _ReadAction.swipe) &&
           display == ActivitySort.unreadFirst &&
           !reduce &&
           currentVisit.value == opened) {
@@ -837,6 +846,19 @@ class ActivityPage extends HookConsumerWidget {
       }
     }
 
+    final magnetic = useMagneticStack();
+    // Preserve the departing row's position until the gap closes, even
+    // though its read mark is already saved. Never delay the mark itself.
+    final exiting = useListenableSelector(magnetic, () => magnetic.exiting);
+
+    final whiteRows = segmented && context.theme.brightness == Brightness.light;
+    final pageTheme = whiteRows
+        ? utilitySurfaceThemeData(context.theme)
+        : context.theme;
+    final pageColor = pageTheme.colorScheme.surface;
+    BorderRadius? segmentRadius(bool first, bool last) =>
+        !segmented ? null : segmentCorners(first, last);
+
     final (rows: manualRows, :headingExit) = _useManualRows(
       context,
       manual,
@@ -844,6 +866,15 @@ class ActivityPage extends HookConsumerWidget {
       visit: opened,
       animate: visible && !reduce,
       clear: clearManual,
+      stack: magnetic,
+      segmented: segmented,
+      joinsFeed:
+          segmented &&
+          manual.isNotEmpty &&
+          display == ActivitySort.unreadFirst &&
+          visibleItems.any(
+            (item) => !isDone(item) || retained.containsKey(item),
+          ),
     );
     var unreadInFeed = false;
     var hasDates = false;
@@ -877,10 +908,14 @@ class ActivityPage extends HookConsumerWidget {
         // Solo previews exist only in the unread feed. A channel catch-up
         // can remove one without writing the message marks history checks.
         (item) =>
-            isDone(item) ||
-            (retained.containsKey(item) &&
-                item.item.category == 'solo' &&
-                !attentionRows.contains(item)),
+            exiting != null &&
+                display == ActivitySort.unreadFirst &&
+                exiting.id == 'inbox-swipe-read-${item.id}'
+            ? exiting.section != 'Unread'
+            : isDone(item) ||
+                  (retained.containsKey(item) &&
+                      item.item.category == 'solo' &&
+                      !attentionRows.contains(item)),
         today,
         groupUnread: display == ActivitySort.unreadFirst,
         retained: retained.keys.toSet(),
@@ -890,13 +925,23 @@ class ActivityPage extends HookConsumerWidget {
       bodySliver = _activityList(
         context,
         sections,
+        pageColor: pageColor,
+        segmented: segmented,
         stickyDates: stickyDates,
         manualRows: manualRows,
         headingExit: headingExit,
         exits: exits,
         retained: retained,
         reduce: reduce,
-        rowFor: (item, read) => _InboxRow(
+        rowFor: (index, item, read) => _InboxRow(
+          stack: magnetic,
+          position: manualRows.length + index,
+          section: sections[index].section,
+          segmentRadius: segmentRadius(
+            sections[index].heading != null &&
+                !(index == 0 && manualRows.isNotEmpty && unreadInFeed),
+            index == sections.length - 1 || sections[index + 1].heading != null,
+          ),
           today: today,
           key: ValueKey(item.id),
           item: item,
@@ -930,7 +975,10 @@ class ActivityPage extends HookConsumerWidget {
               stickyDates,
               unreadInFeed ? null : headingExit,
             ),
-          bodySliver,
+          if (whiteRows)
+            Theme(data: context.theme, child: bodySliver)
+          else
+            bodySliver,
         ],
       ),
     );
@@ -1033,9 +1081,9 @@ class ActivityPage extends HookConsumerWidget {
           ),
         );
       }
-      return ActivityScrollScaffold(
+      final page = ActivityScrollScaffold(
         toolbar: toolbar,
-        backgroundColor: context.colors.surface,
+        backgroundColor: pageColor,
         body: scrollView(
           header: [
             ...activityHeaderSlivers(
@@ -1047,12 +1095,32 @@ class ActivityPage extends HookConsumerWidget {
               scrollingToolbar: toolbar,
               segments: showSegments ? control : const SizedBox.shrink(),
             ),
+            // The first heading includes 4 dp. Feed rows also have 8 dp
+            // of list padding, while manual unread rows start immediately.
+            if (defaultTargetPlatform == TargetPlatform.android &&
+                showSegments &&
+                filter.value != InboxFilter.reminders &&
+                filter.value != InboxFilter.drafts &&
+                (manual.isNotEmpty || visibleItems.isNotEmpty))
+              SliverToBoxAdapter(
+                child: SizedBox(
+                  height: Grid.sm - Grid.half - (manual.isEmpty ? Grid.xxs : 0),
+                ),
+              ),
             if (pinnedInbox && showSegments)
               // The list and its first heading already inset the text by 12.
               const SliverToBoxAdapter(
                 child: SizedBox(height: inboxHeadingGap - Grid.xxs - Grid.half),
               ),
           ],
+        ),
+      );
+      if (!whiteRows) return page;
+      return Theme(
+        data: pageTheme,
+        child: ConversationHeaderSurface(
+          buttonColor: context.colors.surface,
+          child: page,
         ),
       );
     }

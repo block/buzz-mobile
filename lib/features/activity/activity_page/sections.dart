@@ -13,7 +13,8 @@ EdgeInsets _activityScrollPadding(
 );
 
 /// The feed is newest first. Partition once without sorting each section.
-List<({String? heading, InboxItem item, bool read})> _activitySections(
+List<({String section, String? heading, InboxItem item, bool read})>
+_activitySections(
   List<InboxItem> items,
   bool Function(InboxItem) isDone,
   DateTime today, {
@@ -30,9 +31,11 @@ List<({String? heading, InboxItem item, bool read})> _activitySections(
       dated.add((item: item, read: read));
     }
   }
-  final result = <({String? heading, InboxItem item, bool read})>[];
+  final result =
+      <({String section, String? heading, InboxItem item, bool read})>[];
   for (final item in unread) {
     result.add((
+      section: 'Unread',
       heading: result.isEmpty ? 'Unread' : null,
       item: item,
       read: retained.contains(item) && isDone(item),
@@ -80,6 +83,7 @@ List<({String? heading, InboxItem item, bool read})> _activitySections(
       return date.year == today.year ? month : '$month ${date.year}';
     });
     result.add((
+      section: label,
       heading: previous == label ? null : label,
       item: item,
       read: read,
@@ -128,23 +132,26 @@ class _ActivityHeading extends StatelessWidget {
 
 Widget _activityList(
   BuildContext context,
-  List<({String? heading, InboxItem item, bool read})> sections, {
+  List<({String section, String? heading, InboxItem item, bool read})>
+  sections, {
+  required Color pageColor,
+  required bool segmented,
   required bool stickyDates,
   required List<Widget> manualRows,
   required Animation<double>? headingExit,
   required Map<String, AnimationController> exits,
   required Map<InboxItem, _HeldActivity> retained,
   required bool reduce,
-  required Widget Function(InboxItem, bool) rowFor,
+  required Widget Function(int, InboxItem, bool) rowFor,
 }) {
   Widget buildRow(BuildContext context, int index) {
-    final (:heading, :item, :read) = sections[index];
+    final (:heading, :item, :read, section: _) = sections[index];
     final exit = read && !reduce ? exits[item.id] : null;
     final lastUnread =
         heading == 'Unread' &&
         (sections.length == 1 || sections[1].heading != null);
     final action = retained[item]?.action;
-    Widget row = rowFor(item, read);
+    Widget row = rowFor(index, item, read);
     if (exit != null) {
       row = action == null
           ? UnreadExit(animation: exit, child: row)
@@ -236,13 +243,21 @@ Widget _activityList(
   } else {
     return DecoratedSliver(
       decoration: BoxDecoration(
-        color: context.colors.surface,
+        color: pageColor,
         borderRadius: const BorderRadius.vertical(
           top: Radius.circular(Radii.dialog),
         ),
       ),
       sliver: SliverPadding(
-        padding: _activityScrollPadding(context),
+        padding: _activityScrollPadding(
+          context,
+          top:
+              segmented &&
+                  manualRows.isNotEmpty &&
+                  sections.first.heading == 'Unread'
+              ? 0
+              : Grid.xxs,
+        ),
         sliver: SliverList.builder(
           itemCount: sections.length,
           itemBuilder: buildRow,

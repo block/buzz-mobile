@@ -1,3 +1,4 @@
+import '../../shared/widgets/magnetic_stack.dart';
 import 'package:buzz/shared/widgets/profile_workspace.dart';
 import '../../shared/widgets/reduce_motion.dart';
 import '../../shared/widgets/unread_exit.dart';
@@ -7,6 +8,7 @@ import 'dart:async';
 
 import 'package:duo_kit/duo_kit.dart';
 
+import '../../shared/theme/expressive.dart';
 import '../../shared/widgets/duo_toolbar.dart';
 import '../../shared/widgets/buzz_navigation_metrics.dart';
 import '../../shared/widgets/pause_when_hidden.dart';
@@ -518,6 +520,7 @@ class CatchUpPage extends HookConsumerWidget {
     final pushed = route?.isFirst == false;
     final messageMenuOpen = isMessageActionsSheetOpen(route);
     final sharedHeader = defaultTargetPlatform == TargetPlatform.iOS && !pushed;
+    final headerFill = expressiveAndroid && !dark ? colors.card : null;
     final Widget communityMenu = sharedHeader
         ? IosMessageCreateButton(
             key: communityAvatarKey,
@@ -535,9 +538,13 @@ class CatchUpPage extends HookConsumerWidget {
         : AndroidExpandingMenuButton(
             key: communityAvatarKey,
             label: 'Community menu',
+            backgroundColor: headerFill,
             width: androidNavigationActionSize,
             height: androidNavigationActionSize,
             actions: communityActions,
+            dividerBefore: expressiveAndroid && communityActions.length > 1
+                ? const {1}
+                : const {},
             mayOpen: mayOpenMenu,
             trigger: CommunityAvatar(
               name: communityName,
@@ -584,7 +591,11 @@ class CatchUpPage extends HookConsumerWidget {
       leading: pushed || communityActions.isEmpty ? null : communityMenu,
       actions: [
         if (pushed && communityActions.isNotEmpty) communityMenu,
-        ...headerActions,
+        for (final action in headerActions)
+          if (headerFill == null)
+            action
+          else
+            ConversationHeaderSurface(buttonColor: headerFill, child: action),
         if (creationActions.isNotEmpty) ...[
           if (pushed && communityActions.isNotEmpty)
             const SizedBox(width: Grid.xs),
@@ -601,6 +612,7 @@ class CatchUpPage extends HookConsumerWidget {
           else
             AndroidExpandingMenuButton(
               label: 'New',
+              backgroundColor: headerFill,
               actions: creationActions,
               mayOpen: mayOpenMenu,
               dividerBefore: const {3},

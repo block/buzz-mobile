@@ -11,7 +11,7 @@ const _railControls = 1;
 int _barExtensionRoom(double width, double composeGap) {
   final spare =
       width -
-      mobileTabBarHeight -
+      floatingRowHeight -
       composeGap -
       MessagesNavigationBar.minStretchedWidth;
   return math.max(0, (spare / (mobileTabBarHeight + Grid.xs)).floor());

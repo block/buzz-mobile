@@ -19,31 +19,52 @@ class _NativeControlsGate extends HookWidget {
 
 Widget _bottomTabBar({
   required bool tabletSplit,
+  required bool compactAndroid,
   required Widget Function(Axis) navigationBar,
   required List<HostedExtensionDestination> extensionDestinations,
   required bool Function() mayCover,
   required Widget Function(ValueChanged<bool>) newMessageButton,
 }) {
   // Share the smaller gap between the two gutters to keep the tabs centered.
-  final composeGap = tabletSplit ? Grid.xxs : Grid.xs;
+  final composeGap = tabletSplit || compactAndroid ? Grid.xxs : Grid.xs;
   return Padding(
     padding: EdgeInsets.symmetric(
-      horizontal: Grid.gutter + (Grid.xs - composeGap) / 2,
+      horizontal: Grid.gutter + (tabletSplit ? (Grid.xs - composeGap) / 2 : 0),
     ),
     child: LayoutBuilder(
-      builder: (_, constraints) => _BottomTabRow(
-        composeGap: composeGap,
-        tabs: navigationBar(Axis.horizontal),
-        extensions: ExtensionDestinationStrip(
-          destinations: extensionDestinations
-              .take(_barExtensionRoom(constraints.maxWidth, composeGap))
-              .toList(),
-          size: mobileTabBarHeight,
-          floating: true,
-          canOpen: mayCover,
-        ),
-        newButton: newMessageButton,
-      ),
+      builder: (_, constraints) {
+        final width = constraints.maxWidth;
+        final groupWidth = compactAndroid
+            ? math.max(
+                collapsedComposerWidth(width + 2 * Grid.gutter),
+                3 * kMinInteractiveDimension + 3 * Grid.xxs + floatingRowHeight,
+              )
+            : width;
+        return Center(
+          child: SizedBox(
+            width: groupWidth,
+            child: _BottomTabRow(
+              composeGap: composeGap,
+              tabs: navigationBar(Axis.horizontal),
+              extensions: ExtensionDestinationStrip(
+                destinations: extensionDestinations
+                    // Reserve the full phone gap for extension destinations.
+                    .take(
+                      _barExtensionRoom(
+                        groupWidth,
+                        tabletSplit ? composeGap : Grid.xs,
+                      ),
+                    )
+                    .toList(),
+                size: mobileTabBarHeight,
+                floating: true,
+                canOpen: mayCover,
+              ),
+              newButton: newMessageButton,
+            ),
+          ),
+        );
+      },
     ),
   );
 }
@@ -184,7 +205,7 @@ class _TabBarFade extends StatelessWidget {
               tint: tint,
               opacities: defaultTargetPlatform == TargetPlatform.iOS
                   ? const [0, 0.01, 0.04, 0.10, 0.25, 1]
-                  : const [0, 0.03, 0.12, 0.34, 0.7, 1],
+                  : null,
             ),
           ),
   );

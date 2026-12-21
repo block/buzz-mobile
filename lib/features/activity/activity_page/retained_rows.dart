@@ -48,6 +48,9 @@ Map<InboxItem, _HeldActivity> _retainActivityRows(
   List<Channel> manual,
   Map<String, Channel> channels, {
   required Object visit,
+  required MagneticStack stack,
+  required bool segmented,
+  required bool joinsFeed,
   required bool animate,
   required void Function(Channel) clear,
 }) {
@@ -76,6 +79,8 @@ Map<InboxItem, _HeldActivity> _retainActivityRows(
   Widget row(int index, Channel channel) {
     final id = channel.id;
     void read({required bool swipe}) {
+      // Clearing a manual mark removes its row immediately, so the
+      // feed must retain the feedback even for a magnetic swipe.
       if (animate) {
         pending.value = {...pending.value, id: (index: index, swipe: swipe)};
       }
@@ -104,6 +109,13 @@ Map<InboxItem, _HeldActivity> _retainActivityRows(
     return InboxReadSwipe(
       key: ValueKey(id),
       id: 'manual-$id',
+      stack: stack,
+      position: index,
+      section: 'Unread',
+      segmentRadius: segmented
+          ? segmentCorners(index == 0, index == shown.length - 1 && !joinsFeed)
+          : null,
+      segmentColor: segmented ? _activityRowColor(context) : null,
       fadeOnRead: true,
       onAction: () => read(swipe: true),
       child: tile,
