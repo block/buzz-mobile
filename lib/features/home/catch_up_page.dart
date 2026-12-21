@@ -341,31 +341,35 @@ class CatchUpPage extends HookConsumerWidget {
       ref.watch(relayConfigProvider).baseUrl,
     ]);
     cards.removeWhere((id, _) => !held.contains(id));
-    // A swiped card that leaves hands its height to the card below it, which
-    // closes the space instead of jumping up. The feed owns the one animation,
-    // so it survives a row being disposed or changing slots.
+    // The feed owns the collapse so it survives the swiped row's disposal,
+    // including when there is no following row to carry its space.
     final swiped = useRef<_SwipedCard?>(null);
     final shownOrder = useRef(const <String>[]);
     final gap = useRef<_SwipeGap?>(null);
     final closing = useAnimationController(
-      duration: splitIos
-          ? UnreadExit.collapseDuration
-          : const Duration(milliseconds: 220),
+      duration: UnreadExit.collapseDuration,
       initialValue: 1,
     );
     final order = [for (final row in ordered) row.id];
+    if (gap.value != null &&
+        (!visible || reducedMotion || !listEquals(order, shownOrder.value))) {
+      gap.value = null;
+    }
     if (swiped.value case final left?) {
       swiped.value = null;
       final was = shownOrder.value;
       final at = was.indexOf(left.id);
       // Only when that card alone left: a card that stays, or one replaced
       // under a new id, still fills its slot.
-      if (at >= 0 &&
-          at < was.length - 1 &&
+      if (visible &&
+          at >= 0 &&
           left.height > 0 &&
-          !reduceMotionOf(context) &&
+          !reducedMotion &&
           listEquals(order, [...was]..removeAt(at))) {
-        final opened = _SwipeGap(below: was[at + 1], height: left.height);
+        final opened = _SwipeGap(
+          below: was.elementAtOrNull(at + 1),
+          height: left.height,
+        );
         gap.value = opened;
         closing.value = 0;
         closing.forward().whenCompleteOrCancel(() {
@@ -374,6 +378,18 @@ class CatchUpPage extends HookConsumerWidget {
       }
     }
     shownOrder.value = order;
+    final trailingGap = gap.value?.below == null ? gap.value : null;
+    final tail = trailingGap == null
+        ? null
+        : SliverPadding(
+            padding: const EdgeInsets.symmetric(horizontal: Grid.half),
+            sliver: SliverToBoxAdapter(
+              child: _ClosingSwipe(
+                height: trailingGap.height,
+                closing: closing,
+              ),
+            ),
+          );
     Widget buildCard(_FeedRow row) {
       return _VisibleHomeValue<CatchUpEntry?>(
         key: ValueKey(('card', row.id)),
@@ -414,18 +430,21 @@ class CatchUpPage extends HookConsumerWidget {
     Widget slot(_FeedRow row) {
       final card = cards.putIfAbsent(row.id, () => buildCard(row));
       final exit = held.isRead(row.id) ? exits[row.id] : null;
-      return _SwipeGapAbove(
+      return Column(
         key: ValueKey(('slot', row.id)),
-        gap: gap.value?.below == row.id ? gap.value : null,
-        closing: closing,
-        curve: splitIos ? UnreadExit.collapseCurve : Curves.easeInOutCubic,
-        // Preserve the preview and avatar while a departure starts or reverses.
-        child: !splitIos || reducedMotion
-            ? card
-            : UnreadExit(
-                animation: exit ?? kAlwaysDismissedAnimation,
-                child: card,
-              ),
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          if (gap.value case final space? when space.below == row.id)
+            _ClosingSwipe(height: space.height, closing: closing),
+          // Preserve the preview and avatar while a departure starts or reverses.
+          if (!splitIos || reducedMotion)
+            card
+          else
+            UnreadExit(
+              animation: exit ?? kAlwaysDismissedAnimation,
+              child: card,
+            ),
+        ],
       );
     }
 
@@ -735,11 +754,7 @@ class CatchUpPage extends HookConsumerWidget {
                   SizedBox(height: gap),
                   TweenAnimationBuilder<double>(
                     tween: Tween(
-                      begin:
-                          hasShownCards.value &&
-                              !MediaQuery.disableAnimationsOf(context)
-                          ? 0.0
-                          : 1.0,
+                      begin: hasShownCards.value && !reducedMotion ? 0.0 : 1.0,
                       end: 1,
                     ),
                     duration: _feedRevealDuration,
@@ -755,7 +770,7 @@ class CatchUpPage extends HookConsumerWidget {
                       children: [
                         PauseWhenHidden(
                           child: Image.asset(
-                            MediaQuery.disableAnimationsOf(context)
+                            reducedMotion
                                 ? 'assets/images/inbox-meditation-still.webp'
                                 : 'assets/images/inbox-meditation.webp',
                             width: imageSize,
@@ -833,6 +848,7 @@ class CatchUpPage extends HookConsumerWidget {
             ),
           ),
         ),
+      if (!caughtUp && tail != null) tail,
       if (ready &&
           total != null &&
           total > liveRows.length &&
@@ -884,7 +900,11 @@ class CatchUpPage extends HookConsumerWidget {
               ),
             ),
           ),
-        if (!countInTabs || showStaleNotice || foldingTitle) intro,
+        if (caughtUp && tail != null) ...[
+          tail,
+          SliverFadeTransition(opacity: closing, sliver: intro),
+        ] else if (!countInTabs || showStaleNotice || foldingTitle)
+          intro,
         for (final (i, sliver) in cardSlivers.indexed)
           SliverIgnorePointer(
             ignoring: !cardsInteractive,

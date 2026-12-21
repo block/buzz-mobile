@@ -3282,6 +3282,74 @@ void main() {
     variant: TargetPlatformVariant.only(TargetPlatform.iOS),
   );
 
+  for (final reduce in [false, true]) {
+    testWidgets(
+      'last Updates swipe fades into caught up (reduce motion $reduce)',
+      (tester) async {
+        if (reduce) {
+          tester.platformDispatcher.accessibilityFeaturesTestValue =
+              const FakeAccessibilityFeatures(reduceMotion: true);
+          addTearDown(
+            tester.platformDispatcher.clearAccessibilityFeaturesTestValue,
+          );
+        }
+        await _openDuoInbox(tester, inbox: const []);
+        final scope = ProviderScope.containerOf(
+          tester.element(find.byType(CatchUpPage)),
+          listen: false,
+        );
+        final item = scope.read(homeVisibleFeedProvider).single;
+        final card = find.byKey(ValueKey(('card-body', item.id)));
+        final height = tester.getSize(card).height;
+        await tester.drag(card, const Offset(-320, 0));
+        for (var i = 0; i < 30 && scope.read(catchUpCountProvider) != 0; i++) {
+          await tester.pump(const Duration(milliseconds: 16));
+        }
+        await tester.pump();
+        expect(scope.read(catchUpCountProvider), 0);
+        expect(find.text('0 updates.'), findsNothing);
+        final title = find.text('You’re all caught up.');
+        final start = tester.getTopLeft(title).dy;
+        final feedback = find.text('Mark read');
+        if (!reduce) {
+          expect(feedback, findsOneWidget);
+          await tester.pump(const Duration(milliseconds: 100));
+          final mid = tester.getTopLeft(title).dy;
+          expect(
+            mid,
+            closeTo(start - height * Curves.easeOutCubic.transform(1 / 3), 2),
+          );
+          expect(
+            tester
+                .widgetList<Opacity>(
+                  find.ancestor(of: feedback, matching: find.byType(Opacity)),
+                )
+                .map((o) => o.opacity),
+            contains(inExclusiveRange(0, 1)),
+          );
+          expect(
+            tester
+                .widgetList<SliverFadeTransition>(
+                  find.ancestor(
+                    of: title,
+                    matching: find.byType(SliverFadeTransition),
+                  ),
+                )
+                .map((o) => o.opacity.value),
+            contains(inExclusiveRange(0, 1)),
+          );
+          await tester.pump(const Duration(milliseconds: 210));
+        }
+        expect(feedback, findsNothing);
+        final end = tester.getTopLeft(title).dy;
+        expect(end, closeTo(reduce ? start : start - height, 1));
+        await tester.pumpAndSettle();
+        expect(tester.getTopLeft(title).dy, end);
+      },
+      variant: TargetPlatformVariant.only(TargetPlatform.iOS),
+    );
+  }
+
   testWidgets(
     'Updates holds, fades and collapses a read card after selection changes',
     (tester) async {
@@ -3524,6 +3592,21 @@ void main() {
           await tester.longPress(first);
           await tester.pumpAndSettle();
           await tester.tap(find.text('Mark as read'));
+        } else if (updates) {
+          final drag = await tester.startGesture(tester.getCenter(first));
+          await drag.moveBy(const Offset(-30, 0));
+          await tester.pump();
+          await drag.moveBy(Offset(-tester.getSize(first).width * .72, 0));
+          await tester.pump();
+          final card = find.descendant(of: first, matching: find.byType(Card));
+          final fade = find.ancestor(of: card, matching: find.byType(Opacity));
+          expect(
+            tester
+                .widgetList<Opacity>(fade)
+                .any((o) => o.opacity > 0 && o.opacity < 1),
+            !reduce,
+          );
+          await drag.up();
         } else {
           await tester.drag(first, const Offset(-320, 0));
         }

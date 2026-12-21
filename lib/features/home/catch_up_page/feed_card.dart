@@ -585,6 +585,7 @@ class _FeedCard extends HookConsumerWidget {
         padding: const EdgeInsets.only(bottom: Grid.half),
         child: InboxReadSwipe(
           id: item.id,
+          fadeOnRead: true,
           onAction: () {
             // The last laid-out height; a card resizing right now still has one.
             // A card already scrolled above the screen leaves no gap to close:

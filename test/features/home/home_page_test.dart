@@ -5391,6 +5391,24 @@ void main() {
       );
       await tester.pumpAndSettle();
       expect(find.text('· 7'), findsOneWidget);
+
+      // The final count fades as the underline and adjacent tab move in.
+      double activityLeft() => tester.getTopLeft(find.text('All Activity')).dx;
+      final start = activityLeft();
+      final oldCount = find.bySemanticsLabel(RegExp('7 unread'));
+      expect(oldCount, findsOneWidget);
+      count.value = 0;
+      await tester.pump();
+      expect(activityLeft(), closeTo(start, .1));
+      await tester.pump(const Duration(milliseconds: 100));
+      final mid = activityLeft();
+      expect(mid, lessThan(start));
+      expect(find.text('· 7'), findsOneWidget);
+      expect(oldCount, findsNothing);
+      await tester.pump(const Duration(milliseconds: 210));
+      expect(activityLeft(), lessThan(mid));
+      expect(find.text('· 7'), findsNothing);
+      expect(find.text('· 0'), findsNothing);
     },
   );
 

@@ -59,6 +59,7 @@ class UnreadExit extends StatelessWidget {
   const UnreadExit({super.key, required this.animation, required this.child});
   static const collapseDuration = Duration(milliseconds: 300);
   static const collapseCurve = Curves.easeOutCubic;
+  static const fadeCurve = Interval(0, .6);
   static const _hold = Duration(milliseconds: 500);
   static final _total = _hold + collapseDuration;
   static final _holdFraction = _hold.inMilliseconds / _total.inMilliseconds;
@@ -78,10 +79,7 @@ class UnreadExit extends StatelessWidget {
         child: Align(
           alignment: Alignment.topCenter,
           heightFactor: 1 - collapseCurve.transform(t),
-          child: Opacity(
-            opacity: 1 - const Interval(0, .6).transform(t),
-            child: child,
-          ),
+          child: Opacity(opacity: 1 - fadeCurve.transform(t), child: child),
         ),
       );
     },
