@@ -1006,17 +1006,20 @@ class ActivityPage extends HookConsumerWidget {
         actions: actions,
       );
       if (stickyDates) {
+        final header = TabletInboxHeader(
+          hasDates: hasDates || manualRows.isNotEmpty,
+          toolbar: toolbar,
+          segments: showSegments ? control : null,
+          surface: context.colors.surface,
+        );
         return TabletInboxScaffold(
           body: scrollView(
             header: [
-              TabletInboxHeader(
-                hasDates: hasDates || manualRows.isNotEmpty,
-                toolbar: toolbar,
-                segments: showSegments ? control : null,
-                surface: context.colors.surface,
-              ),
-              const SliverToBoxAdapter(
-                child: SizedBox(height: inboxHeadingGap - Grid.half),
+              header,
+              SliverToBoxAdapter(
+                child: SizedBox(
+                  height: inboxHeadingGap - Grid.half - header.dateGap,
+                ),
               ),
             ],
           ),

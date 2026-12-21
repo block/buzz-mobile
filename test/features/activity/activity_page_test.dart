@@ -1806,8 +1806,13 @@ void main() {
       await tester.pumpAndSettle();
       expect(scroll.pixels, greaterThan(0));
       expect(tester.getTopLeft(control), top);
+      // The returning tabs need breathing room above the pinned date.
+      expect(tester.getTopLeft(today).dy - edge, closeTo(24, 1));
+      expect(blurred(), isTrue);
+      expect(divider, findsNothing);
       scroll.jumpTo(0);
       await tester.pumpAndSettle();
+      expect(tester.getTopLeft(today).dy - edge, closeTo(30, 1));
       expect(blurred(), isFalse);
       await tester.scrollUntilVisible(
         distant,

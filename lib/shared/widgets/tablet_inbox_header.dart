@@ -32,6 +32,11 @@ class TabletInboxHeader extends StatelessWidget {
   final Widget toolbar;
   final Widget? segments;
   final Color surface;
+
+  // Keep part of the first heading's spacing with the floating tabs so a
+  // pinned date clears the underline when the tabs return mid-list.
+  double get dateGap => hasDates && segments != null ? Grid.gutter : 0;
+
   @override
   Widget build(BuildContext context) {
     return SliverPersistentHeader(

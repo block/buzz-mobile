@@ -7,7 +7,7 @@ class _TabletHeaderDelegate extends SliverPersistentHeaderDelegate {
   final double minExtent;
   final double strip;
   @override
-  double get maxExtent => minExtent + strip;
+  double get maxExtent => minExtent + strip + header.dateGap;
   @override
   bool shouldRebuild(_TabletHeaderDelegate oldDelegate) =>
       header != oldDelegate.header ||
@@ -124,7 +124,7 @@ class _TabletHeaderDelegate extends SliverPersistentHeaderDelegate {
                   left: 0,
                   right: 0,
                   top: minExtent,
-                  bottom: 0,
+                  bottom: header.dateGap,
                   child: ClipRect(
                     child: Stack(
                       children: [
