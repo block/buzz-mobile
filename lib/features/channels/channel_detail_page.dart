@@ -1,3 +1,4 @@
+import '../../shared/relay/thread_reference.dart' show isBroadcastReply;
 import 'package:buzz/shared/relay/buzz_v1/activity_api.dart' show ReadIntent;
 import 'package:buzz/shared/relay/buzz_v1/activity_provider.dart'
     show BuzzV1ActivitySwitch, buzzV1ActivityProvider;
@@ -149,6 +150,7 @@ import 'timeline_message.dart';
 import 'edit_authority.dart';
 
 part 'channel_detail_page/message_list.dart';
+part 'channel_detail_page/reading_dwell.dart';
 part 'channel_detail_page/initial_thread_route.dart';
 part 'channel_detail_page/jump_to_oldest_unread_button.dart';
 part 'channel_detail_page/row_cache.dart';
@@ -632,24 +634,36 @@ class _ResolvedChannelDetailPage extends HookConsumerWidget {
         isAppInUse(useAppLifecycleState()) &&
         (ModalRoute.of(context)?.isCurrent ?? true) &&
         ConversationPaneScope.isActiveOf(context);
+    // The directory timestamp can precede the messages. Key the relay
+    // effect on the actual timeline anchor, including when a reply is last.
+    String? openAnchor() {
+      if (!BuzzV1ActivitySwitch.enabled || openReadTimestamp == null) {
+        return null;
+      }
+      return latestReadAnchor<NostrEvent>(
+        relayMessagesState.value ?? const <NostrEvent>[],
+        openReadTimestamp,
+        time: (e) => e.createdAt,
+        eligible: (e) =>
+            EventKind.channelMessageEventKinds.contains(e.kind) &&
+            (e.threadReference.parentId == null || isBroadcastReply(e.tags)),
+      )?.id;
+    }
+
+    final anchor = openAnchor();
+    useEffect(() {
+      if (!readStateReady || !openReadActive || anchor == null) return null;
+      return deferReadStateUpdate(context, () {
+        ref.read(buzzV1ActivityProvider.notifier).recordAutomaticMarks([
+          ReadIntent.markThrough(channel.id, anchor),
+        ]);
+      });
+    }, [channel.id, readStateReady, openReadActive, anchor]);
     useEffect(() {
       if (!readStateReady || !openReadActive || openReadTimestamp == null) {
         return null;
       }
       return deferReadStateUpdate(context, () {
-        if (BuzzV1ActivitySwitch.enabled) {
-          final events = relayMessagesState.value ?? const <NostrEvent>[];
-          for (final event in events) {
-            if (event.createdAt == openReadTimestamp &&
-                EventKind.channelMessageEventKinds.contains(event.kind) &&
-                event.threadReference.parentId == null) {
-              ref.read(buzzV1ActivityProvider.notifier).recordMarks([
-                ReadIntent.markThrough(channel.id, event.id),
-              ]);
-              break;
-            }
-          }
-        }
         ref
             .read(readStateProvider.notifier)
             .markContextRead(channel.id, openReadTimestamp);

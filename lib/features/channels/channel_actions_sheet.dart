@@ -1,4 +1,5 @@
-import 'package:buzz/shared/relay/buzz_v1/activity_api.dart' show ReadIntent;
+import 'package:buzz/shared/relay/buzz_v1/activity_api.dart'
+    show ReadIntent, ActivityRowKind, activityRowKey;
 import 'package:buzz/shared/relay/buzz_v1/activity_provider.dart'
     show BuzzV1ActivitySwitch, buzzV1ActivityProvider;
 import '../../shared/widgets/tabler_star_icon.dart';
@@ -213,14 +214,7 @@ void toggleChannelReadState(
     _markChannelReadNow(ref, channelId);
     return;
   }
-  final marked = ref
-      .read(readStateProvider.notifier)
-      .markContextUnread(channelId, channelId: channelId);
-  if (marked && BuzzV1ActivitySwitch.enabled) {
-    ref.read(buzzV1ActivityProvider.notifier).recordMarks([
-      ReadIntent.markUnread(channelId),
-    ]);
-  }
+  final marked = _markChannelUnread(ref, channelId);
   if (!marked) {
     ScaffoldMessenger.maybeOf(context)?.showFeedbackSnackBar(
       const SnackBar(
@@ -229,6 +223,18 @@ void toggleChannelReadState(
       kind: ToastKind.error,
     );
   }
+}
+
+bool _markChannelUnread(WidgetRef ref, String channelId) {
+  final marked = ref
+      .read(readStateProvider.notifier)
+      .markContextUnread(channelId, channelId: channelId);
+  if (marked && BuzzV1ActivitySwitch.enabled) {
+    ref.read(buzzV1ActivityProvider.notifier).recordMarks([
+      ReadIntent.markUnread(channelId),
+    ]);
+  }
+  return marked;
 }
 
 /// Marks [channelId] read through the newest message known at the moment of
@@ -283,7 +289,13 @@ void _markChannelReadNow(WidgetRef ref, String channelId) {
     // Never clear a preview newer than the row the person acted on.
     final rows = ref.read(buzzV1ActivityProvider)?.rows;
     if (rows != null) {
-      for (final row in rows.values) {
+      for (final kind in const [
+        ActivityRowKind.channel,
+        ActivityRowKind.dm,
+        ActivityRowKind.solo,
+      ]) {
+        final row = rows[activityRowKey(kind, channelId)];
+        if (row == null) continue;
         final preview = row.preview;
         if (row.channelId == channelId &&
             row.rootId == null &&

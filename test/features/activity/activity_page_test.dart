@@ -1,3 +1,8 @@
+import '../../shared/relay/buzz_v1/recorded_marks.dart';
+import 'package:buzz/features/channels/unread_badge/observed_unread_event.dart'
+    show ObservedUnreadEvent;
+import 'package:buzz/shared/relay/buzz_v1/activity_api.dart' show ReadIntent;
+import 'package:buzz/shared/relay/buzz_v1/activity_provider.dart';
 import 'package:buzz/features/activity/inbox_local_state_provider.dart';
 import 'package:buzz/features/activity/inbox_unread_provider.dart';
 import 'package:buzz/shared/read_state/thread_follows_format.dart';
@@ -1960,6 +1965,59 @@ void main() {
     expect(reads, {'msg:ag1': testAgent.createdAt});
   });
 
+  testWidgets(
+    'Solo recap advances the relay only when no earlier mention remains',
+    (tester) async {
+      BuzzV1ActivitySwitch.debugEnabledOverride = true;
+      addTearDown(() => BuzzV1ActivitySwitch.debugEnabledOverride = null);
+      for (final separate in [true, false]) {
+        final sink = RecordedMarks();
+        final groups = Provider<List<AttentionGroup>?>(
+          (ref) => [
+            if (separate)
+              (events: [testMention], soloMarks: const <String, int>{}),
+            (events: [testAgent], soloMarks: {'ag1': testAgent.createdAt}),
+          ],
+        );
+        await tester.pumpWidget(
+          await buildTestable(
+            groups: groups,
+            overrides: [buzzV1ActivityProvider.overrideWith(() => sink)],
+          ),
+        );
+        await tester.pumpAndSettle();
+        final scope = ProviderScope.containerOf(
+          tester.element(find.byType(ActivityPage)),
+          listen: false,
+        );
+        final channels =
+            scope.read(channelsProvider.notifier) as _FakeChannelsNotifier;
+        channels.observed = {
+          'ch1': {
+            'ag1': ObservedUnreadEvent(
+              id: 'ag1',
+              createdAt: testAgent.createdAt,
+              rootId: null,
+              highPriority: false,
+              countsTowardBadge: true,
+              channelCatchUp: true,
+            ),
+          },
+        };
+        await tester.drag(_unreadRow('ag1'), const Offset(-600, 0));
+        await tester.pumpAndSettle();
+        expect(
+          scope.read(readStateProvider).contexts['activity:ch1'],
+          testAgent.createdAt,
+        );
+        expect(sink.marks.map((m) => m.toWire()), [
+          if (!separate) ReadIntent.markThrough('ch1', 'ag1').toWire(),
+        ]);
+        await tester.pumpWidget(const SizedBox.shrink());
+      }
+    },
+  );
+
   testWidgets('Solo coverage stays separate from unread agent activity', (
     tester,
   ) async {
@@ -2615,6 +2673,11 @@ class _ErrorActivityNotifier extends ActivityNotifier {
 }
 
 class _FakeChannelsNotifier extends ChannelsNotifier {
+  Map<String, Map<String, ObservedUnreadEvent>>? observed;
+  @override
+  Map<String, Map<String, ObservedUnreadEvent>>
+  get observedUnreadEventsByChannel =>
+      observed ?? super.observedUnreadEventsByChannel;
   @override
   bool hasCompleteUnreadWindow(String id) => true;
   final List<Channel> _channels;

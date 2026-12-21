@@ -1,3 +1,5 @@
+import 'package:buzz/shared/read_state/read_state_provider.dart'
+    show nipRsSettledProvider;
 import 'package:buzz/shared/relay/buzz_v1/activity_provider.dart'
     show BuzzV1ActivitySwitch, buzzV1ActivityProvider;
 import 'package:buzz/shared/widgets/reduce_motion.dart';
@@ -131,7 +133,7 @@ class HomePage extends HookConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     // Start the transfer without subscribing the phone UI to relay badges.
-    if (BuzzV1ActivitySwitch.enabled) {
+    if (BuzzV1ActivitySwitch.enabled && ref.watch(nipRsSettledProvider)) {
       ref.watch(buzzV1ActivityProvider.notifier);
     }
     useHomeFeedSnapshotCheckpoint(ref);

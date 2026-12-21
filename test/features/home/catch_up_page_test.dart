@@ -1,3 +1,6 @@
+import '../../shared/relay/buzz_v1/recorded_marks.dart';
+import 'package:buzz/shared/relay/buzz_v1/activity_api.dart' show ReadIntent;
+import 'package:buzz/shared/relay/buzz_v1/activity_provider.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -119,6 +122,7 @@ List<InboxItem> inboxRows(String mentionBody) => buildInboxItems([
 Future<void> _openHome(
   WidgetTester tester, {
   ConversationPaneController? pane,
+  RecordedMarks? direct,
   _Reactions? reactions,
   _ReactionRelay? relay,
   bool hasExistingReaction = true,
@@ -288,6 +292,7 @@ Future<void> _openHome(
           homeFeedSnapshots: homeSnapshots,
           child: page,
         ).overrides,
+        if (direct != null) buzzV1ActivityProvider.overrideWith(() => direct),
         if (cachedSummary != null)
           channelThreadSummariesProvider((
             channelId: 'mobile',
@@ -947,8 +952,12 @@ void main() {
       addTearDown(ready.dispose);
       await tester.binding.setSurfaceSize(const Size(500, 6000));
       addTearDown(() => tester.binding.setSurfaceSize(null));
+      final direct = RecordedMarks();
+      BuzzV1ActivitySwitch.debugEnabledOverride = true;
+      addTearDown(() => BuzzV1ActivitySwitch.debugEnabledOverride = null);
       await _openHome(
         tester,
+        direct: direct,
         includeDm: true,
         viewer: root,
         liveReady: ready,
@@ -1067,6 +1076,12 @@ void main() {
           matching: find.text('Which shot should we keep?'),
         ),
         findsOneWidget,
+      );
+      await tester.drag(top, const Offset(-420, 0));
+      await tester.pumpAndSettle();
+      expect(
+        direct.marks.single.toWire(),
+        ReadIntent.markThrough('DM', 'DM').toWire(),
       );
     },
   );

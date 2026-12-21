@@ -1,3 +1,7 @@
+import '../../shared/relay/buzz_v1/recorded_marks.dart';
+import 'package:buzz/shared/relay/buzz_v1/activity_api.dart' show ReadIntent;
+import 'package:buzz/shared/relay/buzz_v1/activity_provider.dart'
+    show buzzV1ActivityProvider, BuzzV1ActivitySwitch;
 import 'package:buzz/features/channels/text_outbox_provider.dart';
 import 'package:buzz/shared/outbox/text_outbox_store.dart';
 import 'package:buzz/shared/widgets/native_profile_sheet.dart';
@@ -4766,9 +4770,14 @@ void main() {
           version: 0,
         ),
       );
+      final sink = RecordedMarks();
+      BuzzV1ActivitySwitch.debugEnabledOverride = true;
+      addTearDown(() => BuzzV1ActivitySwitch.debugEnabledOverride = null);
+      final history = _FakeMessagesNotifier([]);
       final dmChannel = Channel(
         id: _channelId,
         name: 'DM',
+        lastMessageAt: DateTime.fromMillisecondsSinceEpoch(1300000),
         channelType: 'dm',
         visibility: 'private',
         description: 'Direct message',
@@ -4782,23 +4791,9 @@ void main() {
 
       await tester.pumpWidget(
         _buildTestable(
-          messages: [
-            _textMsg(
-              id: 'msg1',
-              pubkey: 'alice',
-              content: 'First',
-              createdAt: 1100,
-            ),
-            _textMsg(
-              id: 'reply1',
-              pubkey: 'alice',
-              content: 'Newest reply',
-              createdAt: 1300,
-              extraTags: const [
-                ['e', 'msg1', '', 'reply'],
-              ],
-            ),
-          ],
+          messages: const [],
+          messagesNotifier: history,
+          extraOverrides: [buzzV1ActivityProvider.overrideWith(() => sink)],
           channel: dmChannel,
           relaySessionNotifier: PresenceTestRelay()..emptySnapshots = true,
           users: const {
@@ -4809,6 +4804,31 @@ void main() {
       );
       await tester.pump();
 
+      expect(readState.markedContexts[_channelId], 1300);
+      expect(sink.marks, isEmpty);
+      history.setMessages([
+        _textMsg(
+          id: 'a' * 64,
+          pubkey: 'alice',
+          content: 'First',
+          createdAt: 1100,
+        ),
+        _textMsg(
+          id: 'reply1',
+          pubkey: 'alice',
+          content: 'Newest reply',
+          createdAt: 1300,
+          extraTags: [
+            ['e', 'a' * 64, '', 'reply'],
+          ],
+        ),
+      ]);
+      await tester.pump();
+      await tester.pump();
+      expect(
+        sink.marks.single.toWire(),
+        ReadIntent.markThrough(_channelId, 'a' * 64).toWire(),
+      );
       // No dwell needed: opening the DM reads through its newest message,
       // replies included.
       expect(readState.markedContexts[_channelId], 1300);

@@ -1,3 +1,4 @@
+import '../../shared/relay/buzz_v1/recap_coverage.dart';
 import 'package:buzz/shared/relay/buzz_v1/activity_api.dart' show ReadIntent;
 import 'package:buzz/shared/relay/buzz_v1/activity_provider.dart'
     show BuzzV1ActivitySwitch, buzzV1ActivityProvider;
@@ -512,7 +513,9 @@ class ActivityPage extends HookConsumerWidget {
           final root = threadReferenceOf(event.tags).rootId;
           // A filtered group must not clear messages it hides.
           if (partial || readsByOwnMark(event)) {
-            marks.add(ReadIntent.markRead(id, event.id, rootId: root));
+            if (myPk != null && tagsAddress(event.tags, myPk)) {
+              marks.add(ReadIntent.markRead(id, event.id, rootId: root));
+            }
           } else {
             final key = (id, root);
             final old = latest[key];
@@ -547,7 +550,21 @@ class ActivityPage extends HookConsumerWidget {
         if (id != null) {
           final frontier = readFrontier(item, id, marks);
           if (frontier != null) {
-            recordDirect(item, partial: false, selected: marks);
+            // Solo's local activity frontier excludes mentions, unlike a
+            // relay channel mark. Check the other cards before widening it.
+            final separate =
+                BuzzV1ActivitySwitch.enabled &&
+                soloMarks.containsKey(item) &&
+                !recapCoversTimeline(
+                  marks,
+                  item.latestActivityAt,
+                  ref
+                      .read(attentionGroups!)!
+                      .expand((g) => g.events)
+                      .where((e) => e.channelId == id)
+                      .map((e) => MapEntry(e.id, e.createdAt)),
+                );
+            recordDirect(item, partial: separate, selected: marks);
             notifier.clearCovered(displayed: marks.keys);
             notifier.markContextRead(frontier, item.latestActivityAt);
             if (frontier == id) {

@@ -95,6 +95,32 @@ void main() {
         return direct.map((m) => m.toWire()).toList();
       }
 
+      final system = TimelineMessage(
+        id: 'status',
+        isSystem: true,
+        pubkey: 'alice',
+        createdAt: 14,
+        content: '',
+        systemEvent: const SystemEvent(
+          type: SystemEventType.huddleStarted,
+          ephemeralChannelId: 'room',
+        ),
+      );
+      final saved = <ReadIntent>[];
+      readingMarks(
+        readState: _state(),
+        channelId: _channel,
+        isDm: false,
+        currentPubkey: _self,
+        loaded: [root, reply, system],
+        visible: [system],
+        bottom: system,
+        onRelayRead: saved.addAll,
+      );
+      expect(
+        saved.single.toWire(),
+        ReadIntent.markThrough(_channel, root.id).toWire(),
+      );
       final mention = ReadIntent.markRead(
         _channel,
         reply.id,

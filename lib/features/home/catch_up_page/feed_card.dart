@@ -157,32 +157,61 @@ class _FeedCard extends HookConsumerWidget {
             (mark) =>
                 mark.value <= item.at && !item.marks.containsKey(mark.key),
           );
-      if (hiddenMentions.isEmpty &&
+      final complete =
+          hiddenMentions.isEmpty &&
           frontier != null &&
           !overlapping &&
           ref
               .read(channelsProvider.notifier)
               .hasCompleteUnreadWindow(item.channel.id) &&
-          ref.read(catchUpCountReadyProvider)) {
-        if (BuzzV1ActivitySwitch.enabled) {
+          ref.read(catchUpCountReadyProvider);
+      if (BuzzV1ActivitySwitch.enabled) {
+        if (complete &&
+            (!ordinaryRecap ||
+                recapCoversTimeline(
+                  marks,
+                  item.at,
+                  current
+                      .where((e) => e.channel.id == item.channel.id)
+                      .expand((e) => e.marks.entries),
+                ))) {
           ref.read(buzzV1ActivityProvider.notifier).recordMarks([
             ReadIntent.markThrough(
               item.channel.id,
               item.messageId,
-              rootId: item.replyRootId,
+              rootId: isBroadcastReply(item.tags)
+                  ? null
+                  : parseThreadReference(item.tags).rootId,
             ),
           ]);
+        } else {
+          ref.read(buzzV1ActivityProvider.notifier).recordMarks([
+            if (marks.containsKey(item.messageId) &&
+                !item.channelMessages.any((e) => e.id == item.messageId) &&
+                viewer != null &&
+                tagsAddress(item.tags, viewer))
+              ReadIntent.markRead(
+                item.channel.id,
+                item.messageId,
+                rootId: parseThreadReference(item.tags).rootId,
+              ),
+            for (final event in item.channelMessages)
+              if (marks.containsKey(event.id) &&
+                  viewer != null &&
+                  tagsAddress(event.tags, viewer))
+                ReadIntent.markRead(
+                  item.channel.id,
+                  event.id,
+                  rootId: event.threadReference.rootId,
+                ),
+          ]);
         }
+      }
+      if (complete) {
         ref
             .read(readStateProvider.notifier)
             .markContextRead(frontier, item.at, explicit: true);
         return;
-      }
-      if (BuzzV1ActivitySwitch.enabled) {
-        ref.read(buzzV1ActivityProvider.notifier).recordMarks([
-          for (final id in marks.keys)
-            ReadIntent.markRead(item.channel.id, id, rootId: item.replyRootId),
-        ]);
       }
       for (final entry in marks.entries) {
         ref

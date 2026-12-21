@@ -141,7 +141,7 @@ Map<String, int> readingMarks({
 
 void Function(List<ReadIntent>)? relayReadRecorder(WidgetRef ref) =>
     BuzzV1ActivitySwitch.enabled
-    ? ref.read(buzzV1ActivityProvider.notifier).recordMarks
+    ? ref.read(buzzV1ActivityProvider.notifier).recordAutomaticMarks
     : null;
 
 /// Ends the device-local unreads a dwell covers (NIP-RS Clearing). Call
@@ -212,6 +212,26 @@ bool _showsNewest({
           : flat || message.parentId == null || _isBroadcast(message)),
 );
 
+/// A directory timestamp or a system notice can be newer than the
+/// last message the relay accepts as an anchor.
+T? latestReadAnchor<T extends Object>(
+  Iterable<T> messages,
+  int reached, {
+  required int Function(T) time,
+  required bool Function(T) eligible,
+}) {
+  T? latest;
+  for (final message in messages) {
+    final at = time(message);
+    if (at <= reached &&
+        (latest == null || at > time(latest)) &&
+        eligible(message)) {
+      latest = message;
+    }
+  }
+  return latest;
+}
+
 /// The catch-up mark for [bottom], or null when it would read nothing new.
 MapEntry<String, int>? _catchUpMark({
   required String channelId,
@@ -229,15 +249,12 @@ MapEntry<String, int>? _catchUpMark({
   // newest top-level message at or before it.
   var anchor = bottom;
   if (threadRootId == null && _isThreadReply(bottom)) {
-    TimelineMessage? topLevel;
-    for (final message in loaded) {
-      if (_isThreadReply(message) || message.createdAt > bottom.createdAt) {
-        continue;
-      }
-      if (topLevel == null || message.createdAt > topLevel.createdAt) {
-        topLevel = message;
-      }
-    }
+    final topLevel = latestReadAnchor(
+      loaded,
+      bottom.createdAt,
+      time: (m) => m.createdAt,
+      eligible: (m) => !_isThreadReply(m),
+    );
     if (topLevel == null) return null;
     anchor = topLevel;
   }
@@ -249,10 +266,24 @@ MapEntry<String, int>? _catchUpMark({
   onCatchUp?.call(key);
   final covered = markerOf(key);
   final advances = covered == null || covered < cut;
-  if (direct != null && (advances || forced) && !anchor.isSystem) {
-    direct.add(
-      ReadIntent.markThrough(channelId, anchor.id, rootId: threadRootId),
-    );
+  if (direct != null && (advances || forced)) {
+    final target = anchor.isSystem
+        ? latestReadAnchor(
+            loaded,
+            reached,
+            time: (m) => m.createdAt,
+            eligible: (m) =>
+                !m.isSystem &&
+                (threadRootId == null
+                    ? !_isThreadReply(m)
+                    : _threadRootOf(m) == threadRootId),
+          )
+        : anchor;
+    if (target != null) {
+      direct.add(
+        ReadIntent.markThrough(channelId, target.id, rootId: threadRootId),
+      );
+    }
   }
   if (!advances) return null;
   return MapEntry(key, cut);

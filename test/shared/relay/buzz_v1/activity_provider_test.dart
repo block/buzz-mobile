@@ -147,6 +147,30 @@ void main() {
 
   List<String> queries() => [for (final r in relay.requests) r.url.query];
 
+  test('a known unsupported relay does not collect read marks', () async {
+    advertised = false;
+    final container = start();
+    container.read(buzzV1ActivityProvider.notifier).recordMarks([
+      ReadIntent.markUnread('pending'),
+    ]);
+    await pumpEventQueue();
+    expect(discovered, isNotEmpty);
+    final before = prefs.getKeys();
+    final queueKey = before.singleWhere(
+      (key) => key.startsWith('buzz-v1-mute-edits.'),
+    );
+    final existing = prefs.getStringList(queueKey)!;
+    expect(existing.single, contains('pending'));
+    final notifier = container.read(buzzV1ActivityProvider.notifier);
+    for (var i = 0; i < 200; i++) {
+      notifier.recordMarks([ReadIntent.markThrough('channel$i', 'a' * 64)]);
+    }
+    await pumpEventQueue();
+    expect(prefs.getKeys(), before);
+    expect(prefs.getStringList(queueKey), existing);
+    expect(relay.intents, isEmpty);
+  });
+
   test('the carryover follows NIP-RS live: while it reloads, nothing is '
       'carried from what it shows', () async {
     carry.mutes = null;
@@ -185,6 +209,21 @@ void main() {
       },
       read.toWire(),
     ]);
+
+    final before = relay.requests.length;
+    session.set(SessionStatus.reconnecting);
+    final next = ReadIntent.markThrough('general', 'b' * 64);
+    notifier.recordMarks([next]);
+    await notifier.flushMarks();
+    expect(relay.requests.length, before);
+    session.set(SessionStatus.connected);
+    await pumpEventQueue();
+    expect(
+      relay.intents.last,
+      next.toWire(),
+      reason: 'Offline admission should not start a failed POST backoff',
+    );
+    expect(relay.requests.skip(before).map((r) => r.method), ['POST']);
   });
 
   test(

@@ -101,7 +101,20 @@ class BuzzV1ActivityNotifier extends Notifier<ActivityState?> {
   _ActivityBinding? _binding;
   ActivityMuteEdits? _edits;
 
-  void recordMarks(List<ReadIntent> marks) => _edits?.recordMarks(marks);
+  bool get _accepting =>
+      _binding?._absent == false && _binding?._store?.flagsKnown != false;
+
+  void recordMarks(List<ReadIntent> marks) {
+    if (_accepting) _edits?.recordMarks(marks);
+  }
+
+  void recordAutomaticMarks(List<ReadIntent> marks) {
+    if (_accepting) _edits?.recordAutomaticMarks(marks);
+  }
+
+  Future<void> flushMarks() async {
+    await _edits?.firstSaved();
+  }
 
   @override
   ActivityState? build() {
@@ -132,7 +145,8 @@ class BuzzV1ActivityNotifier extends Notifier<ActivityState?> {
     final origin = Uri.parse(base.origin);
 
     final key = activityStorageKey(pubkey, config.baseUrl);
-    final edits = _edits = ref.read(activityMuteEditsProvider(key));
+    final edits = ref.read(activityMuteEditsProvider(key));
+    _edits = edits;
     final random = ref.read(buzzV1RandomProvider);
     final carrySource = ref.read(buzzV1CarrySourceProvider);
     final settled = ValueNotifier(ref.read(nipRsSettledProvider));
@@ -185,7 +199,8 @@ class BuzzV1ActivityNotifier extends Notifier<ActivityState?> {
         binding._carry = ActivityCarryover(
           store: store,
           source: carrySource,
-          send: binding.transfer,
+          send: (batch) => binding.transfer(batch, refresh: false),
+          canTransfer: () => binding.canTransfer,
           onCompleted: changes?.close,
           settled: settled,
           random: random,
@@ -404,12 +419,17 @@ class _ActivityBinding {
   }
 
   /// The caller persists the plan and decides when to retry unknown outcomes.
-  Future<List<IntentOutcome>> transfer(List<ReadIntent> intents) async {
+  Future<List<IntentOutcome>> transfer(
+    List<ReadIntent> intents, {
+    bool refresh = true,
+  }) async {
     if (!_posting && canTransfer) {
       _posting = true;
       try {
         final result = await _client!.readState(intents);
-        if (!_closed && result.outcomes.contains(IntentOutcome.applied)) {
+        if (refresh &&
+            !_closed &&
+            result.outcomes.contains(IntentOutcome.applied)) {
           unawaited(sync());
         }
         return result.outcomes;

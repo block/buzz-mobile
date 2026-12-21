@@ -1,3 +1,4 @@
+import 'package:buzz/shared/relay/buzz_v1/activity_api.dart' show IntentOutcome;
 import 'dart:async';
 import 'dart:convert';
 

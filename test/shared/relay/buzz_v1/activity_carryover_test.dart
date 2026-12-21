@@ -1,4 +1,5 @@
-import 'package:buzz/shared/relay/buzz_v1/activity_api.dart' show ReadIntent;
+import 'package:buzz/shared/relay/buzz_v1/activity_api.dart'
+    show activityMaxIntents, ReadIntent, IntentOutcome;
 import 'dart:async';
 import 'package:buzz/shared/theme/theme_provider.dart' show savedPrefsProvider;
 import 'package:hooks_riverpod/hooks_riverpod.dart' show ProviderContainer;
@@ -99,6 +100,12 @@ class _EditPrefs extends Fake implements SharedPreferences {
   List<String> saved = [];
   bool failRemoval = true;
   final failed = Completer<void>();
+
+  @override
+  Set<String> getKeys() => saved.isEmpty ? {} : {'buzz-v1-mute-edits.v1:scope'};
+
+  @override
+  Future<bool> remove(String key) => setStringList(key, []);
 
   @override
   List<String>? getStringList(String key) => saved;
@@ -1040,12 +1047,92 @@ void main() {
       await run.carryover.run();
       expect(posts().skip(1), [
         [carry(ids.last)],
-        for (final mark in marks) [mark.toWire()],
+        [marks.first.toWire(), marks[1].toWire()],
+        [marks.last.toWire()],
       ]);
       expect(ActivityMuteEdits(prefs, 'scope').hasWork, isFalse);
       expect(run.store.carried, isTrue);
     },
   );
+
+  test('a failed channel holds its next mark across restart', () async {
+    final writer = ActivityMuteEdits(prefs, 'scope');
+    final reads = [
+      for (var i = 0; i < 101; i++)
+        ReadIntent.markThrough('channel$i', 'a' * 64),
+    ];
+    writer.recordMarks([...reads, ReadIntent.markUnread('channel0')]);
+    final stale = await writer.savedBatch();
+    final batch = await writer.savedBatch();
+    expect(batch, reads.take(100));
+    expect(
+      await writer.checkpointBatch(
+        stale,
+        List.filled(stale.length, IntentOutcome.applied),
+      ),
+      isFalse,
+    );
+    await writer.checkpointBatch(batch, [
+      IntentOutcome.unknown,
+      ...List.filled(99, IntentOutcome.applied),
+    ]);
+    final restored = ActivityMuteEdits(prefs, 'scope');
+    final retry = await restored.savedBatch();
+    expect(retry.single.toWire(), reads.first.toWire());
+    await restored.checkpointBatch(retry, [IntentOutcome.applied]);
+    final tail = await restored.savedBatch();
+    expect(tail.map((e) => e.toWire()), [
+      reads.last.toWire(),
+      ReadIntent.markUnread('channel0').toWire(),
+    ]);
+    await restored.checkpointBatch(tail, List.filled(2, IntentOutcome.applied));
+    expect(ActivityMuteEdits(prefs, 'scope').hasWork, isFalse);
+
+    final backlog = [
+      for (var i = 0; i < 1101; i++) ReadIntent.markThrough('room$i', 'b' * 64),
+    ];
+    restored.recordMarks(backlog);
+    await restored.firstSaved();
+    final resumed = ActivityMuteEdits(prefs, 'scope');
+    final sent = <String>[];
+    while (resumed.hasWork) {
+      final page = await resumed.savedBatch();
+      expect(page.length, inInclusiveRange(1, activityMaxIntents));
+      sent.addAll(page.map((e) => e.channelId));
+      expect(
+        await resumed.checkpointBatch(
+          page,
+          List.filled(page.length, IntentOutcome.applied),
+        ),
+        isTrue,
+      );
+    }
+    expect(sent, backlog.map((e) => e.channelId));
+    resumed.recordAutomaticMarks(backlog);
+    await resumed.firstSaved();
+    final full = ActivityMuteEdits(prefs, 'scope');
+    full.recordAutomaticMarks([ReadIntent.markThrough('overflow', 'c' * 64)]);
+    full.recordMarks([const ReadIntent.markUnread('manual')]);
+    final kept = <String>[];
+    while (full.hasWork) {
+      final group = await full.savedBatch();
+      expect(group, isNotEmpty);
+      kept.addAll(group.map((e) => e.channelId));
+      expect(
+        await full.checkpointBatch(
+          group,
+          List.filled(group.length, IntentOutcome.applied),
+        ),
+        isTrue,
+      );
+    }
+    expect(kept, [
+      ...backlog.take(ActivityMuteEdits.automaticLimit).map((e) => e.channelId),
+      'manual',
+    ]);
+    full.recordAutomaticMarks([backlog.last]);
+    expect((await full.firstSaved())?.channelId, backlog.last.channelId);
+  });
 
   test('restart during backoff skips an acknowledged carry', () async {
     relay

@@ -95,9 +95,7 @@ Future<bool?> showConversationPopover({
             if (isUnread) {
               _markChannelReadNow(ref, channel.id);
               Navigator.of(context).pop();
-            } else if (ref
-                .read(readStateProvider.notifier)
-                .markContextUnread(channel.id, channelId: channel.id)) {
+            } else if (_markChannelUnread(ref, channel.id)) {
               Navigator.of(context).pop(true);
             } else {
               ScaffoldMessenger.of(context).showFeedbackSnackBar(

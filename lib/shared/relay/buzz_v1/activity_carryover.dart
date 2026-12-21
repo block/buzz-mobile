@@ -147,12 +147,14 @@ enum _Stop {
 class ActivityCarryover {
   ActivityCarryover({
     required ActivityStore store,
-    required this.send,
+    required Future<List<IntentOutcome>> Function(List<ReadIntent>) send,
+    this.canTransfer,
     required CarryoverSource source,
     this.onCompleted,
     required ValueListenable<bool> settled,
     math.Random? random,
-  }) : _store = store,
+  }) : _send = send,
+       _store = store,
        _source = source,
        _settled = settled,
        _random = random ?? math.Random() {
@@ -168,7 +170,16 @@ class ActivityCarryover {
   }
 
   final ActivityStore _store;
-  final Future<List<IntentOutcome>> Function(List<ReadIntent>) send;
+  final Future<List<IntentOutcome>> Function(List<ReadIntent>) _send;
+  final bool Function()? canTransfer;
+  Future<List<IntentOutcome>> send(List<ReadIntent> batch) async {
+    final outcomes = await _send(batch);
+    if (outcomes.isNotEmpty && !outcomes.contains(IntentOutcome.unknown)) {
+      _failures = 0;
+    }
+    return outcomes;
+  }
+
   final VoidCallback? onCompleted;
   final CarryoverSource _source;
 
@@ -254,7 +265,13 @@ class ActivityCarryover {
       stop = _Stop.unknown;
     }
     switch (stop) {
-      case null || _Stop.waiting:
+      case null:
+        _failures = 0;
+        return;
+      case _Stop.waiting:
+        // A relay deadline expires without a connection or lifecycle event.
+        final wait = _store.remainingWait;
+        if (wait != null && !_store.paused) _later(wait);
         return;
       case _Stop.unknown:
         _later(oneTimeBackoff(_failures++, _random));
@@ -267,7 +284,11 @@ class ActivityCarryover {
   // A refusal blocks new sends but does not undo a write already applied.
   // A clear or disposal retires the identity that submitted the write.
   bool get _ready =>
-      !_closed && !_store.paused && _settled.value && _store.listLoaded;
+      !_closed &&
+      !_store.paused &&
+      _settled.value &&
+      _store.listLoaded &&
+      (canTransfer?.call() ?? true);
 
   /// One pass. Null when the carryover settled.
   Future<_Stop?> _move() async {
@@ -383,8 +404,8 @@ class ActivityCarryover {
     if (edits == null) return null;
     while (edits.hasWork) {
       if (!_ready) return _Stop.waiting;
-      final edit = await edits.firstSaved();
-      if (edit == null) {
+      final batch = await edits.savedBatch();
+      if (batch.isEmpty) {
         if (edits.hasWork) return _Stop.unknown;
         break;
       }
@@ -393,10 +414,10 @@ class ActivityCarryover {
       // A mark closes carryover for the entire account. Only this path,
       // after the durable completion flag, can dispatch queued actions.
       if (!_store.carried) return _Stop.waiting;
-      final answer = await send([edit]);
+      final answer = await send(batch);
       if (_closed || access != _store.access) return _Stop.waiting;
-      if (answer.single == IntentOutcome.unknown ||
-          !await edits.acknowledge(edit)) {
+      if (!await edits.checkpointBatch(batch, answer) ||
+          answer.contains(IntentOutcome.unknown)) {
         return _Stop.unknown;
       }
     }

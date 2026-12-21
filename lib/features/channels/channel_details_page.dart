@@ -845,12 +845,7 @@ class ChannelDetailsPage extends HookConsumerWidget {
         Navigator.of(context).pop();
         return;
       }
-      if (ref
-          .read(readStateProvider.notifier)
-          .markContextUnread(
-            resolvedChannel.id,
-            channelId: resolvedChannel.id,
-          )) {
+      if (_markChannelUnread(ref, resolvedChannel.id)) {
         Navigator.of(context).pop(true);
       } else {
         ScaffoldMessenger.of(context).showFeedbackSnackBar(

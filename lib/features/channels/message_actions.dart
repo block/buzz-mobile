@@ -673,20 +673,20 @@ class _MarkReadUnreadTile extends ConsumerWidget {
       onTap: () {
         if (!_selectMessageAction(context)) return;
         final notifier = ref.read(readStateProvider.notifier);
-        if (BuzzV1ActivitySwitch.enabled) {
-          final root = message.parentId == null
-              ? null
-              : message.rootId ?? message.parentId;
-          ref.read(buzzV1ActivityProvider.notifier).recordMarks([
-            if (unread)
-              ReadIntent.markRead(channelId, message.id, rootId: root)
-            else
-              ReadIntent.markUnread(
+        // The local message override must never rewind an entire relay scope.
+        if (unread && BuzzV1ActivitySwitch.enabled) {
+          final viewer = ref.read(myPubkeyProvider);
+          if (viewer != null && isHighPriorityEvent(message.tags, viewer)) {
+            ref.read(buzzV1ActivityProvider.notifier).recordMarks([
+              ReadIntent.markRead(
                 channelId,
-                rootId: root,
-                messageId: message.id,
+                message.id,
+                rootId: message.parentId == null
+                    ? null
+                    : message.rootId ?? message.parentId,
               ),
-          ]);
+            ]);
+          }
         }
         if (unread) {
           // Advances and publishes the `msg:` marker and clears this

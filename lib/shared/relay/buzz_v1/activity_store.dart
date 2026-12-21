@@ -296,6 +296,11 @@ class ActivityStore extends ChangeNotifier {
   final VoidCallback? onRead;
   final void Function(int)? onRefused;
   DateTime? _blockedUntil;
+  Duration? get remainingWait {
+    final remaining = _blockedUntil?.difference(clock.now());
+    return remaining != null && remaining > Duration.zero ? remaining : null;
+  }
+
   bool get canSend =>
       !paused &&
       (_blockedUntil == null || !clock.now().isBefore(_blockedUntil!));

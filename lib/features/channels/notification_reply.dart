@@ -191,17 +191,21 @@ Future<NotificationReplyResult> sendNotificationReply(
     try {
       final link = reply.link;
       final rootId = reply.replyRootId;
+      Future<void>? saved;
       if (BuzzV1ActivitySwitch.enabled &&
           ref.read(activeCommunityProvider).value?.id == link.communityId &&
           (reply.recipientPubkey == null ||
-              ref.read(myPubkeyProvider) == reply.recipientPubkey)) {
-        ref.read(buzzV1ActivityProvider.notifier).recordMarks([
+              ref.read(myPubkeyProvider)?.toLowerCase() ==
+                  reply.recipientPubkey?.toLowerCase())) {
+        final writer = ref.read(buzzV1ActivityProvider.notifier);
+        writer.recordMarks([
           ReadIntent.markThrough(
             link.channelId,
             link.messageId,
             rootId: rootId,
           ),
         ]);
+        saved = writer.flushMarks();
       }
       final readState = ref.read(readStateProvider.notifier);
       readState.markContextRead(
@@ -209,7 +213,10 @@ Future<NotificationReplyResult> sendNotificationReply(
         reply.messageCreatedAt,
       );
       // The app may be suspended right after the reply finishes.
-      await readState.flush().timeout(_markReadDeadline);
+      await Future.wait<void>([
+        readState.flush(),
+        ?saved,
+      ]).timeout(_markReadDeadline);
     } catch (error) {
       debugPrint('[NotificationReply] not marked read: $error');
     }
