@@ -3544,15 +3544,25 @@ void main() {
       var soloReads = 0;
       void onSoloRead() => soloReads++;
       final self = 'b' * 64;
+      final profiles = _HomeProfiles();
+      final overrides = [
+        myPubkeyProvider.overrideWithValue(self),
+        userCacheProvider.overrideWith(() => profiles),
+      ];
       await pumpMessages(
         tester,
-        await buildHome(
-          onSoloRead: onSoloRead,
-          overrides: [myPubkeyProvider.overrideWithValue(self)],
-        ),
+        await buildHome(onSoloRead: onSoloRead, overrides: overrides),
       );
       final container = ProviderScope.containerOf(
         tester.element(find.byType(HomePage)),
+      );
+      expect(profiles.background, isNot(contains(self)));
+      expect(
+        find.descendant(
+          of: find.byTooltip('Your profile'),
+          matching: find.byIcon(BuzzIcons.user),
+        ),
+        findsOneWidget,
       );
       container
           .read(userCacheProvider.notifier)
@@ -3809,7 +3819,7 @@ void main() {
         await buildHome(
           longSolo: true,
           onSoloRead: onSoloRead,
-          overrides: [myPubkeyProvider.overrideWithValue(self)],
+          overrides: overrides,
         ),
       );
       await tester.pumpAndSettle();
@@ -7035,6 +7045,16 @@ void main() {
 
 Widget _buildSettingsPage(BuildContext context) =>
     const Scaffold(body: Text('Your profile destination'));
+
+class _HomeProfiles extends UserCacheNotifier {
+  final background = <String>{};
+
+  @override
+  void requestInBackground(Iterable<String> pubkeys) {
+    background.addAll(pubkeys);
+    super.requestInBackground(pubkeys);
+  }
+}
 
 class _Channels extends ChannelsNotifier {
   @override
