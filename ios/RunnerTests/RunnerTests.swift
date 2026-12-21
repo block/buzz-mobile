@@ -1782,6 +1782,83 @@ class RunnerTests: XCTestCase {
     )
   }
 
+  func testHuddlePeerPlaybackWaitsForEngineAndRendersQueuedAudio() throws {
+    let engine = AVAudioEngine()
+    let format = try HuddleAudioFormats.makePCM()
+    let frames = AVAudioFrameCount(HuddleAudioFormats.frameSamples)
+    try engine.enableManualRenderingMode(.offline, format: format, maximumFrameCount: frames)
+    let playback = try HuddlePeerPlayback(engine: engine, pcmFormat: format)
+    defer {
+      playback.release(from: engine)
+      engine.stop()
+    }
+    let player = try XCTUnwrap(engine.attachedNodes.compactMap { $0 as? AVAudioPlayerNode }.first)
+    let encoder = try HuddleOpusEncoder()
+    let samples = (0..<Int(frames)).map {
+      Float(sin(2 * .pi * 440 * Double($0) / format.sampleRate))
+    }
+    let packetCount = 3
+    func enqueueFrames(_ sequences: Range<Int>) throws {
+      for sequence in sequences {
+        playback.enqueue(
+          HuddleRemoteOpusPacket(
+            peerIndex: 1,
+            sequence: sequence,
+            timestamp48k: Int64(sequence * Int(frames)),
+            levelDbov: -20,
+            opus: try encoder.encode(samples)
+          )
+        )
+      }
+    }
+    try enqueueFrames(0..<packetCount)
+
+    for _ in 0..<packetCount {
+      try playback.drainOne()
+    }
+    try playback.resume()
+    XCTAssertFalse(player.isPlaying)
+
+    try engine.start()
+    try playback.resume()
+    XCTAssertTrue(player.isPlaying)
+    playback.pause()
+    try playback.drainOne()
+    XCTAssertTrue(player.isPlaying)
+
+    let output = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frames))
+    func rendersAudio() throws -> Bool {
+      XCTAssertEqual(try engine.renderOffline(frames, to: output), .success)
+      let channel = try XCTUnwrap(output.floatChannelData?[0])
+      let rendered = UnsafeBufferPointer(start: channel, count: Int(output.frameLength))
+      return rendered.contains { abs($0) > 0.01 }
+    }
+    XCTAssertTrue(try rendersAudio())
+
+    engine.stop()
+    try enqueueFrames(packetCount..<(2 * packetCount))
+    try playback.drainOne()
+    try HuddleAudioEngine.recoverPlayback(on: engine, playbacks: [playback]) {
+      engine.prepare()
+      try engine.start()
+    }
+    let recoveredAudio = try (0..<4).contains { _ in
+      try playback.drainOne()
+      return try rendersAudio()
+    }
+    XCTAssertTrue(recoveredAudio, "An already-playing peer should be audible after restart.")
+
+    // Starting a disconnected player raises an AVFAudio exception even while the engine runs.
+    playback.pause()
+    engine.disconnectNodeOutput(player)
+    XCTAssertThrowsError(try playback.resume()) { error in
+      guard let mediaError = error as? HuddleNativeMediaError, case .invalidState = mediaError else {
+        XCTFail("Expected invalid playback state, got \(error)")
+        return
+      }
+    }
+  }
+
   func testHuddleAudioLevelsReportDbovWithoutPersistingAudio() {
     let silence = Array(repeating: Float.zero, count: HuddleAudioFormats.frameSamples)
     let halfScale = Array(repeating: Float(0.5), count: HuddleAudioFormats.frameSamples)

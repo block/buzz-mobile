@@ -522,10 +522,9 @@ final class HuddleAudioEngine {
         return
       }
       do {
-        try startEngineIfNeeded()
-        for playback in peerPlaybacks.values {
-          playback.resume()
-        }
+        try Self.recoverPlayback(
+          on: audioEngine, playbacks: peerPlaybacks.values, startEngine: startEngineIfNeeded
+        )
       } catch {
         reportFailure(code: "audio_resume_failed", error: error)
       }
@@ -879,12 +878,28 @@ final class HuddleAudioEngine {
     stateLock.unlock()
     guard shouldRestart else { return }
     do {
-      try startEngineIfNeeded()
-      for playback in peerPlaybacks.values {
-        playback.resume()
-      }
+      try Self.recoverPlayback(
+        on: audioEngine, playbacks: peerPlaybacks.values, startEngine: startEngineIfNeeded
+      )
     } catch {
       reportFailure(code: "audio_route_failed", error: error)
+    }
+  }
+
+  static func recoverPlayback(
+    on engine: AVAudioEngine,
+    playbacks: some Collection<HuddlePeerPlayback>,
+    startEngine: () throws -> Void
+  ) throws {
+    if !engine.isRunning {
+      // A player can still report isPlaying after its engine stops rendering.
+      for playback in playbacks {
+        playback.pause()
+      }
+      try startEngine()
+    }
+    for playback in playbacks {
+      try playback.resume()
     }
   }
 
@@ -958,7 +973,7 @@ final class HuddleAudioEngine {
   }
 }
 
-private final class HuddlePeerPlayback {
+final class HuddlePeerPlayback {
   private let player: AVAudioPlayerNode
   private let decoder: HuddleOpusDecoder
   private var jitterQueue = HuddlePacketJitterQueue(
@@ -974,15 +989,7 @@ private final class HuddlePeerPlayback {
     let player = AVAudioPlayerNode()
     self.player = player
     engine.attach(player)
-    do {
-      engine.connect(player, to: engine.mainMixerNode, format: pcmFormat)
-      player.play()
-    } catch {
-      player.stop()
-      engine.disconnectNodeOutput(player)
-      engine.detach(player)
-      throw error
-    }
+    engine.connect(player, to: engine.mainMixerNode, format: pcmFormat)
   }
 
   func enqueue(_ packet: HuddleRemoteOpusPacket) {
@@ -990,12 +997,13 @@ private final class HuddlePeerPlayback {
   }
 
   func drainOne() throws {
-    guard let packet = jitterQueue.drainOne() else { return }
+    // Keep incoming audio in the bounded jitter queue during engine recovery.
+    guard player.engine?.isRunning == true,
+      let packet = jitterQueue.drainOne()
+    else { return }
     let decoded = try decoder.decode(packet.opus)
     player.scheduleBuffer(decoded)
-    if !player.isPlaying {
-      player.play()
-    }
+    try resume()
   }
 
   func pause() {
@@ -1004,9 +1012,12 @@ private final class HuddlePeerPlayback {
     }
   }
 
-  func resume() {
-    if !player.isPlaying {
-      player.play()
+  func resume() throws {
+    guard !player.isPlaying, let engine = player.engine, engine.isRunning else { return }
+    // AVAudioEngine can stop on its own even between the check and play().
+    // A stopped engine is restarted by the queued route or interruption handler.
+    if !BuzzHuddleTryPlayAudioNode(player), engine.isRunning {
+      throw HuddleNativeMediaError.invalidState("iOS could not start Huddle playback.")
     }
   }
 
