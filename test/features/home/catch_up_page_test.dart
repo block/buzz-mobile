@@ -3615,6 +3615,11 @@ void main() {
             msgContextKey(channel): 100,
           },
         });
+        // Lay out the first frame. A slow menu rebuild must not consume
+        // the start of the slide before any motion can be painted.
+        await tester.pump(
+          menu ? const Duration(milliseconds: 80) : Duration.zero,
+        );
         expect(tester.getTopLeft(history).dy, closeTo(top, 1));
         await tester.pump(const Duration(milliseconds: 100));
         final mid = tester.getTopLeft(history).dy;
@@ -3663,6 +3668,7 @@ void main() {
         }
         await tester.pump();
         expect(scope.read(readStateProvider).contexts, isNotEmpty);
+        await tester.pump();
         await tester.pump(const Duration(milliseconds: 100));
         final gap = find.ancestor(of: check, matching: find.byType(UnreadExit));
         expect(
@@ -3841,6 +3847,7 @@ void main() {
         expect(scope.read(readStateProvider).contexts, isNotEmpty);
         await tester.pump();
         if (!reduce) {
+          if (!updates) await tester.pump();
           expect(tester.getTopLeft(below).dy, closeTo(start, 1));
           await tester.pump(const Duration(milliseconds: 100));
           final mid = tester.getTopLeft(below).dy;

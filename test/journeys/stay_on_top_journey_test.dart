@@ -123,6 +123,7 @@ void main() {
       }
       expect(scope.read(readStateProvider).isForcedUnread(_general), isFalse);
       await tester.pump();
+      await tester.pump();
       await tester.pump(const Duration(milliseconds: 100));
       final feedback = swipe ? find.text('Mark read') : manual;
       expect(feedback, findsOneWidget);

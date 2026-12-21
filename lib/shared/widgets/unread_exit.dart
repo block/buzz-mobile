@@ -37,16 +37,28 @@ Map<String, AnimationController> useUnreadExits(
         running.dispose();
       }
       final controller = AnimationController(
+        value: start,
         vsync: Navigator.of(context),
         duration: reduce ? UnreadExit._hold : UnreadExit._total,
         animationBehavior: AnimationBehavior.preserve,
       );
       exits[id] = controller;
-      controller.forward(from: start).then((_) {
-        if (controller.isCompleted && exits[id] == controller) {
-          complete.value(id);
-        }
-      });
+      void run() {
+        if (exits[id] != controller) return;
+        controller.forward().then((_) {
+          if (controller.isCompleted && exits[id] == controller) {
+            complete.value(id);
+          }
+        });
+      }
+
+      if (immediate.contains(id)) {
+        // The read can rebuild the whole first section. Show its starting
+        // layout before timing the slide, even when that frame runs long.
+        WidgetsBinding.instance.addPostFrameCallback((_) => run());
+      } else {
+        run();
+      }
     }
     return null;
   }, [exits, ...leaving.map((id) => (id, immediate.contains(id)))]);
