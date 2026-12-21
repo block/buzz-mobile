@@ -294,7 +294,9 @@ final class TextOutboxStore {
     scope: scope,
   );
 
-  /// Deletes a recoverable row if the user still sees a terminal status.
+  /// Deletes a recoverable row if the user still sees a terminal status. It
+  /// leaves nothing to deliver, so it doesn't wake the runner, which would
+  /// cut short another message's retry backoff.
   Future<void> discard(TextOutboxScope scope, String id) => _run(
     (db) {
       db?.execute(
@@ -304,6 +306,7 @@ final class TextOutboxStore {
       );
     },
     write: true,
+    wakesRunner: false,
     scope: scope,
   );
 

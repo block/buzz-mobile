@@ -557,6 +557,17 @@ void main() {
     await chat.flush();
     expect(attempts(), 3);
 
+    // Discarding that row isn't either.
+    await tester.tap(find.text('Discard'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Discard').last);
+    await chat.waitFor(
+      () => !chat.shown(find.text('Not sent')),
+      'the discarded row to go',
+    );
+    await chat.flush();
+    expect(attempts(), 3);
+
     // It still goes when its own wait is over, and the accepted row leaves
     // the outbox before the test ends.
     await tester.pump(const Duration(seconds: 8));
