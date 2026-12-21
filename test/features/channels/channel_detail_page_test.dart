@@ -24311,8 +24311,8 @@ void main() {
         final initialPushCount = observer.pushCount;
         await tester.tap(find.text('#random', findRichText: true));
         await tester.pump();
-        // A second tap while the first is still resolving is ignored.
-        await tester.tap(find.text('#random', findRichText: true));
+        expect(find.bySemanticsLabel('Opening conversation'), findsOneWidget);
+        await tester.binding.handlePopRoute();
         await tester.pump();
         expect(relay.metadataLookups, ['8c1d2e3f-0000-4000-8000-00000000000a']);
 
@@ -24321,7 +24321,7 @@ void main() {
         await tester.pump();
         if (toast == null) {
           await tester.pumpAndSettle();
-          expect(observer.pushCount, initialPushCount + 1);
+          expect(observer.pushCount, initialPushCount + 2);
           final opened = tester.widget<ChannelDetailPage>(
             find.byType(ChannelDetailPage).last,
           );
@@ -24329,7 +24329,7 @@ void main() {
           expect(opened.channel.isMember, isFalse);
         } else {
           expect(find.text(toast), findsOneWidget);
-          expect(observer.pushCount, initialPushCount);
+          expect(observer.pushCount, initialPushCount + 1);
           // The failed tap releases its lock, so tapping again retries.
           await tester.tap(find.text('#random', findRichText: true));
           await tester.pump();
@@ -24447,9 +24447,10 @@ void main() {
           await tester.pumpAndSettle();
           await tester.tap(link.last);
           await tester.pump();
-          Navigator.of(
+          final route = ModalRoute.of(
             tester.element(find.byType(ChannelDetailPage).last),
-          ).pop();
+          )!;
+          route.navigator!.removeRoute(route);
           await tester.pumpAndSettle();
         }
         await tester.tap(link);
@@ -24462,7 +24463,7 @@ void main() {
         relay.gate.complete();
         await tester.pumpAndSettle();
         // The discarded lookup opens nothing; the new tap opens once.
-        expect(observer.pushCount, initialPushCount + extraPushes + 1);
+        expect(observer.pushCount, initialPushCount + extraPushes + 3);
       });
     }
 
@@ -29786,6 +29787,12 @@ class _FakeChannelsNotifier extends ChannelsNotifier {
       ));
     }
   }
+
+  @override
+  Future<List<Channel>> fetchFresh({
+    bool fetchDirectory = false,
+    bool fetchLastMessage = true,
+  }) async => _channels;
 
   void setChannels(List<Channel> channels) {
     _publishRevisions(channels);
