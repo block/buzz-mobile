@@ -243,6 +243,15 @@ class UserProfileSheet extends HookConsumerWidget {
     this.contextualActionsSpacing = Grid.xs,
   });
 
+  Color _offlineBadgeColor(BuildContext context) {
+    final theme = Theme.of(context);
+    final outline = theme.colorScheme.outline;
+    return theme.brightness == Brightness.dark &&
+            outline == theme.scaffoldBackgroundColor
+        ? context.buzz.statusOffline
+        : outline;
+  }
+
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final pk = pubkey?.toLowerCase();
@@ -471,7 +480,7 @@ class UserProfileSheet extends HookConsumerWidget {
                                   ? context.appColors.success
                                   : presence == 'away'
                                   ? context.appColors.warning
-                                  : context.colors.outline,
+                                  : _offlineBadgeColor(context),
                             ),
                           ),
                         ),
