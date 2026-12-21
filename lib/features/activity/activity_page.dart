@@ -19,7 +19,12 @@ import 'package:duo_kit/duo_kit.dart' show FoldGeometry;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart'
-    show RenderProxySliver, SliverPhysicalParentData, OpacityLayer;
+    show
+        RenderProxySliver,
+        RenderSliverList,
+        SliverGeometry,
+        SliverPhysicalParentData,
+        OpacityLayer;
 import 'package:flutter/services.dart';
 import '../../shared/widgets/agent_navigation_icon.dart';
 import 'package:flutter_svg/flutter_svg.dart';

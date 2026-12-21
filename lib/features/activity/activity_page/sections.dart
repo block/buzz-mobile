@@ -204,15 +204,8 @@ Widget _activityList(
           end - start == 1 &&
           first.read &&
           !reduce;
-      final rows = SliverList.builder(
-        // SliverList retains its last child above the cache. End with
-        // an empty child so the last channel can release its listeners.
-        itemCount: end - start + 1,
-        itemBuilder: (context, i) => start + i == end
-            ? const SizedBox.shrink()
-            : buildRow(context, start + i),
-      );
       return SliverMainAxisGroup(
+        key: ValueKey(label),
         slivers: [
           _PinnedDate(
             surface: context.colors.surface,
@@ -222,19 +215,9 @@ Widget _activityList(
           ),
           if (label == 'Unread' && manualRows.isNotEmpty)
             SliverList.list(children: manualRows),
-          // SliverList builds its first row to estimate its extent even
-          // beyond the viewport cache. Use the minimum row height there
-          // so distant dates don't open channel member subscriptions.
-          SliverLayoutBuilder(
-            builder: (_, bounds) {
-              if (bounds.remainingCacheExtent > 0 || bounds.scrollOffset > 0) {
-                return rows;
-              }
-              final height = activityAvatarSize + _inboxRowPadding.vertical;
-              return SliverToBoxAdapter(
-                child: SizedBox(height: height * (end - start)),
-              );
-            },
+          _DateRows(
+            count: end - start,
+            builder: (context, i) => buildRow(context, start + i),
           ),
         ],
       );
@@ -266,6 +249,56 @@ Widget _activityList(
         ),
       ),
     );
+  }
+}
+
+/// Keep the end position of a scrolled-past section without retaining a
+/// channel row. A count change must not rebuild rows just to find that end.
+class _DateRows extends SliverList {
+  _DateRows({required int count, required IndexedWidgetBuilder builder})
+    : super(
+        delegate: SliverChildBuilderDelegate(
+          (context, i) =>
+              i == count ? const SizedBox.shrink() : builder(context, i),
+          childCount: count + 1,
+        ),
+      );
+
+  @override
+  _RenderDateRows createRenderObject(BuildContext context) =>
+      _RenderDateRows(childManager: context as SliverMultiBoxAdaptorElement);
+}
+
+class _RenderDateRows extends RenderSliverList {
+  _RenderDateRows({required super.childManager});
+
+  double? _extent;
+
+  @override
+  void performLayout() {
+    final start = constraints.scrollOffset + constraints.cacheOrigin;
+    final count = childManager.childCount - 1;
+    final estimate = (activityAvatarSize + _inboxRowPadding.vertical) * count;
+    final extent = _extent ?? estimate;
+    if (constraints.remainingCacheExtent == 0 || start >= extent) {
+      childManager.didStartLayout();
+      // Otherwise Flutter probes row zero on the next delegate update.
+      childManager.setDidUnderflow(false);
+      if (childCount > 0) collectGarbage(childCount, 0);
+      final space = start > 0 ? extent : estimate;
+      geometry = SliverGeometry(scrollExtent: space, maxPaintExtent: space);
+      childManager.didFinishLayout();
+      return;
+    }
+    // Re-enter from the bottom without constructing every intervening row.
+    if (firstChild == null && start > extent / 2) {
+      addInitialChild(index: count, layoutOffset: extent);
+    }
+    super.performLayout();
+    if (geometry!.scrollOffsetCorrection == null &&
+        geometry!.scrollExtent > 0) {
+      _extent = geometry!.scrollExtent;
+    }
   }
 }
 

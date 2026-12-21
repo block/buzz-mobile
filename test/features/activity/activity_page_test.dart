@@ -1657,6 +1657,97 @@ void main() {
     expect(find.text('Due now'), findsOneWidget);
   });
 
+  testWidgets('offscreen Unread changes do not start member requests', (
+    tester,
+  ) async {
+    final channels = [
+      for (var i = 0; i <= 10; i++)
+        Channel(
+          id: 'unread-$i',
+          name: 'unread-$i',
+          channelType: 'stream',
+          visibility: 'open',
+          description: '',
+          createdBy: 'x',
+          createdAt: DateTime(2025),
+          memberCount: 5,
+          isMember: true,
+        ),
+      testChannels.last,
+    ];
+    final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+    HomeFeedResponse snapshot(int count) => HomeFeedResponse(
+      mentions: [
+        for (var i = 11 - count; i < 46; i++)
+          FeedItem(
+            id: 'item-$i',
+            kind: 9,
+            pubkey: testMention.pubkey,
+            content: 'Update $i',
+            createdAt: now - i,
+            channelId: i < 11 ? channels[i].id : 'ch2',
+            channelName: i < 11 ? channels[i].name : 'engineering',
+            tags: const [],
+            category: 'mention',
+          ),
+      ],
+      needsAction: const [],
+      activity: const [],
+      agentActivity: const [],
+    );
+    final feed = _FakeActivityNotifier(snapshot(10));
+    final starts = <String>[];
+    await tester.pumpWidget(
+      await buildTestable(
+        tab: true,
+        stickyDates: true,
+        segments: const SizedBox(height: 60),
+        channels: channels,
+        activityNotifier: () => feed,
+        readContexts: {'ch2': now},
+        overrides: [
+          for (final c in channels)
+            channelMembersProvider(c.id).overrideWith((ref) async {
+              starts.add(c.id);
+              return const <ChannelMember>[];
+            }),
+        ],
+      ),
+    );
+    await tester.pumpAndSettle();
+    final unread = find.byKey(const ValueKey('activity-section-Unread'));
+    expect(starts, contains('unread-1'));
+    final scroll = Scrollable.of(tester.element(unread)).position;
+    final scope = ProviderScope.containerOf(
+      tester.element(unread),
+      listen: false,
+    );
+    scroll.jumpTo(2100);
+    await tester.pumpAndSettle();
+    expect(scope.exists(channelMembersProvider('unread-1')), isFalse);
+    starts.clear();
+    feed.replace(snapshot(11));
+    await tester.pumpAndSettle();
+    expect(starts, isEmpty, reason: 'a new mention above the cache');
+    scope.read(readStateProvider.notifier).markContextRead('unread-0', now);
+    await tester.pumpAndSettle();
+    expect(starts, isEmpty, reason: 'a remote read above the cache');
+    // Re-enter from the bottom without opening the entire section.
+    while (scroll.pixels > 0 && !starts.contains('unread-10')) {
+      scroll.jumpTo((scroll.pixels - 80).clamp(0.0, double.infinity));
+      await tester.pumpAndSettle();
+    }
+    expect(starts, contains('unread-10'));
+    expect(starts, isNot(contains('unread-1')));
+    scroll.jumpTo(0);
+    await tester.pumpAndSettle();
+    expect(starts, contains('unread-1'));
+    expect(
+      find.byKey(const ValueKey('inbox-row-item-1')).hitTestable(),
+      findsOneWidget,
+    );
+  });
+
   testWidgets('sticky dates hand off below the pinned Inbox segments', (
     tester,
   ) async {
