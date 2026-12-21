@@ -6,7 +6,7 @@ import 'package:flutter/foundation.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-import '../../outbox/text_outbox_store.dart' show textOutboxDirectoryProvider;
+import '../../outbox/text_outbox_store.dart' show outboxDirectoryLookupProvider;
 import '../../theme/theme_provider.dart' show savedPrefsProvider;
 import 'activity_api.dart';
 import 'activity_edit_records.dart';
@@ -19,11 +19,7 @@ final activityMuteEditsProvider = Provider.family<ActivityMuteEdits, String>((
 ) {
   final prefs = ref.read(savedPrefsProvider);
   final flags = PrefsActivityFlagStorage(prefs, key).load();
-  return ActivityMuteEdits(
-      prefs,
-      key,
-      () => ref.read(textOutboxDirectoryProvider.future),
-    )
+  return ActivityMuteEdits(prefs, key, ref.read(outboxDirectoryLookupProvider))
     ..active =
         flags != null && (flags.carried || flags.journal.containsKey('plan'));
 });
@@ -41,6 +37,7 @@ class ActivityMuteEdits extends ChangeNotifier {
   final SharedPreferences _prefs;
   final String _scope;
   final Future<Directory?> Function() _directory;
+  Directory? _resolvedDirectory;
 
   // A conservative starting point, not a measured disk or usage budget.
   // Manual actions and retries always keep their place.
@@ -122,7 +119,7 @@ class ActivityMuteEdits extends ChangeNotifier {
 
   Future<bool> _write() async {
     try {
-      final directory = await _directory();
+      final directory = _resolvedDirectory ??= await _directory();
       if (directory == null) return false;
       if (_head == null) {
         final prefix = 'buzz-v1-mute-edits.v1:$_scope';

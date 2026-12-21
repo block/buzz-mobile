@@ -1652,7 +1652,7 @@ void main() {
         buzzV1DiscoveryProvider.overrideWithValue(
           (origin, {canSend}) async => true,
         ),
-        textOutboxDirectoryProvider.overrideWith((_) async => root),
+        outboxDirectoryLookupProvider.overrideWithValue(() async => root),
         buzzV1ActivityStorageProvider.overrideWithValue(
           (_) => MemoryActivityStorage(),
         ),

@@ -31,7 +31,7 @@ void _carryJourneys() {
     final container = ProviderContainer(
       overrides: [
         ...relay.overrides,
-        textOutboxDirectoryProvider.overrideWith((_) async => root),
+        outboxDirectoryLookupProvider.overrideWithValue(() async => root),
         savedPrefsProvider.overrideWithValue(prefs),
       ],
     );

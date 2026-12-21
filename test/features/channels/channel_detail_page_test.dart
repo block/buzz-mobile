@@ -6005,6 +6005,7 @@ void main() {
         isMember: true,
       );
 
+      var latest = 1200;
       final sink = RecordedMarks();
       BuzzV1ActivitySwitch.debugEnabledOverride = true;
       addTearDown(() => BuzzV1ActivitySwitch.debugEnabledOverride = null);
@@ -6024,7 +6025,7 @@ void main() {
             buzzV1ActivityProvider.overrideWith(() => sink),
             forumPostsProvider(_channelId).overrideWith(
               (ref) async => ForumPostsResponse.fromEvents([
-                for (final at in [1400, 1200])
+                for (final at in [1400, latest])
                   NostrEvent(
                     id: '$at',
                     pubkey: 'alice',
@@ -6047,6 +6048,29 @@ void main() {
         sink.marks.single.toWire(),
         ReadIntent.markThrough(_channelId, '1200').toWire(),
       );
+      await tester.pumpAndSettle();
+      final scope = ProviderScope.containerOf(
+        tester.element(find.byType(ForumPostsView)),
+        listen: false,
+      );
+      FrostedScaffold page() =>
+          tester.widget<FrostedScaffold>(find.byType(FrostedScaffold).first);
+      final original = page();
+      Future<void> refresh() async {
+        scope.invalidate(forumPostsProvider(_channelId));
+        await tester.pump();
+        await tester.pumpAndSettle();
+      }
+
+      await refresh();
+      expect(
+        identical(original, page()),
+        isTrue,
+        reason: 'Identical forum posts should leave the parent alone',
+      );
+      latest = 1250;
+      await refresh();
+      expect(sink.marks.map((m) => m.messageId), ['1200', '1250']);
       // The old placeholder text should be gone.
       expect(find.text('Forum threads are not on mobile yet'), findsNothing);
       // The compose bar for stream messages should not appear.

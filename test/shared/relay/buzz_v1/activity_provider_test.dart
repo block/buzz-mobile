@@ -1,7 +1,7 @@
 import 'dart:io';
 import 'package:buzz/shared/relay/buzz_v1/activity_mute_edits.dart';
 import 'package:buzz/shared/outbox/text_outbox_store.dart'
-    show textOutboxDirectoryProvider;
+    show outboxDirectoryLookupProvider;
 import 'dart:async';
 import 'dart:convert';
 import 'dart:math' as math;
@@ -81,13 +81,19 @@ void main() {
   late TestSettled settled;
   late _Members members;
   final other = nostr.Keys.generate();
-  ProviderContainer start({bool enabled = true, HostedRelayAuth? auth}) {
+  ProviderContainer start({
+    Future<Directory?> Function()? lookup,
+    bool enabled = true,
+    HostedRelayAuth? auth,
+  }) {
     settled = TestSettled();
     BuzzV1ActivitySwitch.debugEnabledOverride = enabled;
     final container = ProviderContainer(
       overrides: [
         savedPrefsProvider.overrideWithValue(prefs),
-        textOutboxDirectoryProvider.overrideWith((_) async => root),
+        outboxDirectoryLookupProvider.overrideWithValue(
+          lookup ?? () async => root,
+        ),
         buzzV1CarrySourceProvider.overrideWithValue(carry),
         buzzV1CarryChangesProvider.overrideWith((ref) => null),
         ageSignalProvider.overrideWith(
@@ -154,6 +160,45 @@ void main() {
   }
 
   List<String> queries() => [for (final r in relay.requests) r.url.query];
+
+  test(
+    'a temporary directory lookup failure retries in place before dispatch',
+    () {
+      fakeAsync((clock) {
+        carry.carryInputs = const CarryInputs(
+          contexts: {'general': 5},
+          overridden: {},
+          channels: [CarryChannel(id: 'general', dm: false, rowUnread: true)],
+        );
+        var attempts = 0;
+        final container = start(
+          lookup: () async {
+            if (++attempts == 1) {
+              throw StateError('Temporary directory failure');
+            }
+            return root;
+          },
+        );
+        final key = activityStorageKey(
+          _keys.public,
+          'https://relay.example.org',
+        );
+        final writer = container.read(activityMuteEditsProvider(key));
+        final action = ReadIntent.markThrough('general', 'a' * 64);
+        container.read(buzzV1ActivityProvider.notifier).recordMarks([action]);
+        clock.flushMicrotasks();
+        expect(relay.intents, isEmpty);
+        settled.set(true);
+        clock.elapse(const Duration(seconds: 30));
+        expect(attempts, 2);
+        expect(relay.intents, [
+          const ReadIntent.carryUnread('general').toWire(),
+          action.toWire(),
+        ]);
+        expect(writer.hasWork, isFalse);
+      });
+    },
+  );
 
   test('a known unsupported relay does not collect read marks', () async {
     advertised = false;
@@ -504,7 +549,7 @@ void main() {
     final container = ProviderContainer(
       overrides: [
         savedPrefsProvider.overrideWithValue(prefs),
-        textOutboxDirectoryProvider.overrideWith((_) async => root),
+        outboxDirectoryLookupProvider.overrideWithValue(() async => root),
         buzzV1CarrySourceProvider.overrideWithValue(carry),
         buzzV1CarryChangesProvider.overrideWith((ref) => null),
         hostedHttpClientFactoryProvider.overrideWithValue(({

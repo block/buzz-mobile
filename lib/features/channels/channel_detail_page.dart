@@ -641,14 +641,18 @@ class _ResolvedChannelDetailPage extends HookConsumerWidget {
         return null;
       }
       if (resolvedChannel.isForum) {
-        final posts = ref.watch(forumPostsProvider(channel.id)).value?.posts;
-        if (posts == null) return null;
-        return latestReadAnchor(
-          posts,
-          openReadTimestamp,
-          time: (post) => post.createdAt,
-          eligible: (post) => post.kind == EventKind.forumPost,
-        )?.eventId;
+        return ref.watch(
+          forumPostsProvider(channel.id).select((state) {
+            final posts = state.value?.posts;
+            if (posts == null) return null;
+            return latestReadAnchor(
+              posts,
+              openReadTimestamp,
+              time: (post) => post.createdAt,
+              eligible: (post) => post.kind == EventKind.forumPost,
+            )?.eventId;
+          }),
+        );
       }
       return latestReadAnchor<NostrEvent>(
         relayMessagesState.value ?? const <NostrEvent>[],

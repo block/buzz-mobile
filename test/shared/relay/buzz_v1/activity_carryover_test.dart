@@ -1,5 +1,5 @@
 import 'package:buzz/shared/outbox/text_outbox_store.dart'
-    show textOutboxDirectoryProvider;
+    show outboxDirectoryLookupProvider;
 import 'package:sqlite3/sqlite3.dart';
 import 'package:buzz/shared/relay/buzz_v1/activity_api.dart'
     show activityMaxIntents, ReadIntent, IntentOutcome;
@@ -926,7 +926,7 @@ void main() {
     final container = ProviderContainer(
       overrides: [
         savedPrefsProvider.overrideWithValue(prefs),
-        textOutboxDirectoryProvider.overrideWith((_) async => root),
+        outboxDirectoryLookupProvider.overrideWithValue(() async => root),
       ],
     );
     addTearDown(container.dispose);

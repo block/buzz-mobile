@@ -161,13 +161,7 @@ class ActivityCarryover {
     _store.muteEdits?.addListener(_editAdded);
   }
 
-  void _editAdded() {
-    if (_running == null) {
-      unawaited(run());
-    } else {
-      _editArrived = true;
-    }
-  }
+  void _editAdded() => unawaited(run());
 
   final ActivityStore _store;
   final Future<List<IntentOutcome>> Function(List<ReadIntent>) _send;
@@ -192,7 +186,7 @@ class ActivityCarryover {
   int _failures = 0;
   int _unready = 0;
   bool _closed = false;
-  bool _editArrived = false;
+  bool _drainRequested = false;
 
   late final _journal = _store.migrationJournal;
   late final _owned = Set<String>.from(_journal['owned'] ?? []);
@@ -244,10 +238,17 @@ class ActivityCarryover {
       return Future.value();
     }
     if (_waiting != null) return Future.value();
-    return _running ??= _attempt().whenComplete(() {
+    // A reconnect can arrive as the offline attempt finishes. Coalesce it
+    // with edits received during the attempt and recheck pending work once.
+    final running = _running;
+    if (running != null) {
+      _drainRequested = true;
+      return running;
+    }
+    return _running = _attempt().whenComplete(() {
       _running = null;
-      if (_editArrived) {
-        _editArrived = false;
+      if (_drainRequested) {
+        _drainRequested = false;
         if (_store.carried && _store.muteEdits?.hasWork == true) {
           unawaited(run());
         }
