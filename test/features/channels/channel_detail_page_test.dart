@@ -22162,6 +22162,9 @@ void main() {
                   .initiallyExpanded,
               isTrue,
             );
+            // Finish the native session before disposing its navigator.
+            Navigator.of(tester.element(find.byType(UserProfileSheet))).pop();
+            await tester.pumpAndSettle();
           }
           expect(tester.takeException(), isNull);
           await tester.pumpWidget(const SizedBox());
