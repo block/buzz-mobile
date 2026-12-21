@@ -59,7 +59,8 @@ void _carryJourneys() {
 
   for (final mode in [
     'remute after recovery',
-    'rejoin after recovery',
+    'local removal after recovery',
+    'roster removal after recovery',
     'empty',
     'post',
     'live',
@@ -316,8 +317,45 @@ void _carryJourneys() {
                 .rowUnread,
             isFalse,
           );
-          mutes.muteChannel(_channel);
-          if (mode.startsWith('rejoin')) list.noteConfirmedRemoval(_channel);
+          final remute = mode.startsWith('remute');
+          final history = CarryHistoryReader();
+          if (remute) {
+            mutes.muteChannel(_channel);
+          } else {
+            // Keep the channel unmuted. The departure alone must retire
+            // the exhausted history before the next roster is installed.
+            expect(history.ready(list), isFalse);
+            async.elapse(const Duration(seconds: 1));
+            if (!history.ready(list)) async.elapse(const Duration(seconds: 1));
+            expect(history.ready(list), isTrue);
+            expect(history.events(_channel), isNotNull);
+            final local = mode.startsWith('local');
+            relay.stored.removeWhere(
+              (e) => e.kind == 39002 && e.getTagValue('d') == _channel,
+            );
+            if (local) {
+              list.noteConfirmedRemoval(_channel);
+              relay.failQuery(
+                (f) =>
+                    f.containsKey('#p') && (f['kinds'] as List).contains(39002),
+              );
+            }
+            var failed = false;
+            unawaited(
+              list.fetchFresh().then<void>(
+                (_) {},
+                onError: (Object e) {
+                  failed = true;
+                },
+              ),
+            );
+            async.flushMicrotasks();
+            expect(failed, local);
+            if (!local) {
+              expect(list.channelById(_channel)?.isMember, isNot(true));
+            }
+            relay.seed([member(relay, _channel).first]);
+          }
           relay.seed([
             relay.sign(
               kind: 9,
@@ -337,9 +375,22 @@ void _carryJourneys() {
               ],
             ),
           ]);
-          relay.drop();
-          async.elapse(const Duration(seconds: 3));
-          mutes.unmuteChannel(_channel);
+          if (remute) {
+            relay.drop();
+            async.elapse(const Duration(seconds: 3));
+            mutes.unmuteChannel(_channel);
+          } else {
+            var joined = false;
+            unawaited(
+              list.installConfirmedJoin(_channel).then((ok) {
+                joined = ok;
+              }),
+            );
+            async.elapse(const Duration(seconds: 3));
+            expect(joined, isTrue);
+            expect(history.ready(list), isTrue);
+            expect(history.events(_channel), isNull);
+          }
           if (!carry.evidenceReady) async.elapse(const Duration(seconds: 1));
           expect(carry.evidenceReady, isTrue);
           expect(
