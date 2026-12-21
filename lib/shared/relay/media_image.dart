@@ -486,6 +486,7 @@ class MediaImageProvider extends ImageProvider<MediaImageProvider> {
     other.join();
     void forwardProgress() => fetch.progress.value = other.progress.value;
     other.progress.addListener(forwardProgress);
+    forwardProgress();
     var left = false;
     void leave() {
       if (left) return;

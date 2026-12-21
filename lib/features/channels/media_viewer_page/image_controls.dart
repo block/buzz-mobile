@@ -258,26 +258,28 @@ class _FullResolutionLoadingBar extends HookConsumerWidget {
       return () => stream?.removeListener(listener);
     }, [url]);
 
-    return IgnorePointer(
-      child: TweenAnimationBuilder<double>(
-        tween: Tween(begin: 0, end: settled.value ? 0 : 1),
-        duration: reduceMotionOf(context)
-            ? Duration.zero
-            : const Duration(milliseconds: 250),
-        curve: Curves.easeIn,
-        builder: (context, opacity, child) => opacity == 0 && settled.value
-            ? const SizedBox.shrink()
-            : Opacity(opacity: opacity, child: child),
-        child: LinearProgressIndicator(
-          // Under reduced motion an unknown size shows a still, faint track
-          // instead of the sliding indeterminate bar.
-          value: progress.value ?? (reduceMotionOf(context) ? 0 : null),
-          minHeight: 1,
-          color: Colors.white70,
-          backgroundColor: progress.value == null && reduceMotionOf(context)
-              ? Colors.white24
-              : Colors.transparent,
-          semanticsLabel: 'Loading full resolution',
+    // Decorative: the photo is already on screen, so screen readers skip it.
+    return ExcludeSemantics(
+      child: IgnorePointer(
+        child: TweenAnimationBuilder<double>(
+          tween: Tween(begin: 0, end: settled.value ? 0 : 1),
+          duration: reduceMotionOf(context)
+              ? Duration.zero
+              : const Duration(milliseconds: 250),
+          curve: Curves.easeIn,
+          builder: (context, opacity, child) => opacity == 0 && settled.value
+              ? const SizedBox.shrink()
+              : Opacity(opacity: opacity, child: child),
+          child: LinearProgressIndicator(
+            // Under reduced motion an unknown size shows a still, faint track
+            // instead of the sliding indeterminate bar.
+            value: progress.value ?? (reduceMotionOf(context) ? 0 : null),
+            minHeight: 1,
+            color: Colors.white70,
+            backgroundColor: progress.value == null && reduceMotionOf(context)
+                ? Colors.white24
+                : Colors.transparent,
+          ),
         ),
       ),
     );

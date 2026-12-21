@@ -312,7 +312,7 @@ void main() {
     await _waitForImages(tester);
     await tester.pumpAndSettle();
 
-    final progress = find.bySemanticsLabel('Loading full resolution');
+    final progress = find.byType(LinearProgressIndicator);
     Future<void> waitFor(bool Function() done, String what) async {
       for (var attempt = 0; attempt < 200; attempt++) {
         await tester.runAsync(
