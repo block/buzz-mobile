@@ -3552,6 +3552,88 @@ void main() {
     );
   }
 
+  for (final (layout, menu, complete) in [
+    ('phone', false, true),
+    ('phone', true, true),
+    ('phone', false, false),
+    ('folded', false, true),
+    ('unfolded', false, true),
+  ]) {
+    testWidgets(
+      '$layout Activity last Solo read moves history up (menu $menu, complete $complete)',
+      (tester) async {
+        const channel = 'Walkthrough prep';
+        await _openDuoInbox(
+          tester,
+          layout: layout,
+          page: ActivityPage(attentionGroups: attentionGroupsProvider),
+          inbox: inboxRows(
+            'Earlier mention',
+          ).where((row) => row.id == 'mention').toList(),
+          activityLoad: () async => HomeFeedResponse(
+            mentions: [],
+            needsAction: [],
+            activity: [],
+            agentActivity: [],
+            complete: complete,
+          ),
+        );
+        final row = find.byKey(const ValueKey('inbox-row-$channel'));
+        final scope = ProviderScope.containerOf(
+          tester.element(row),
+          listen: false,
+        );
+        scope.read(readStateProvider.notifier).markContextRead('mobile', 99);
+        await tester.pumpAndSettle();
+        final history = find.byKey(const ValueKey('inbox-row-mention'));
+        final heading = find.byKey(const ValueKey('activity-section-Unread'));
+        final top = tester.getTopLeft(history).dy;
+        final left = tester.getTopLeft(heading).dx;
+        expect(scope.read(attentionBadgeProvider), 1);
+        if (menu) {
+          await tester.longPress(row);
+          await tester.pumpAndSettle();
+          await tester.tap(find.text('Mark as read'));
+        } else {
+          await tester.drag(row, const Offset(-320, 0));
+        }
+        for (
+          var frame = 0;
+          frame < 30 && scope.read(attentionBadgeProvider) != 0;
+          frame++
+        ) {
+          await tester.pump(const Duration(milliseconds: 16));
+        }
+        await tester.pump();
+        expect(scope.read(attentionBadgeProvider), 0);
+        expect(scope.read(readStateProvider).contexts, {
+          'mobile': 99,
+          if (complete)
+            activityContextKey(channel): 100
+          else ...{
+            msgContextKey('earlier'): 90,
+            msgContextKey(channel): 100,
+          },
+        });
+        expect(tester.getTopLeft(history).dy, closeTo(top, 1));
+        await tester.pump(const Duration(milliseconds: 100));
+        final mid = tester.getTopLeft(history).dy;
+        expect(mid, lessThan(top));
+        expect(tester.getTopLeft(heading).dx, left);
+        expect(menu ? row : find.text('Mark read'), findsOneWidget);
+        await tester.pumpAndSettle();
+        expect(row, findsNothing);
+        expect(heading, findsNothing);
+        final end = tester.getTopLeft(history).dy;
+        expect(
+          mid,
+          closeTo(top + (end - top) * Curves.easeOutCubic.transform(1 / 3), 2),
+        );
+      },
+      variant: TargetPlatformVariant.only(TargetPlatform.iOS),
+    );
+  }
+
   for (final layout in ['phone', 'folded', 'unfolded']) {
     testWidgets(
       '$layout Activity last unread swipe fades the check and heading together',
@@ -5002,6 +5084,7 @@ void main() {
 Future<ConversationPaneController> _openDuoInbox(
   WidgetTester tester, {
   String layout = 'unfolded',
+  Future<HomeFeedResponse> Function()? activityLoad,
   List<InboxItem>? inbox,
   _SnapshotDeletionRelay? deletionRelay,
   ValueNotifier<List<InboxItem>>? liveInbox,
@@ -5024,6 +5107,7 @@ Future<ConversationPaneController> _openDuoInbox(
   await _openHome(
     tester,
     inbox: inbox,
+    activityLoad: activityLoad,
     relay: deletionRelay,
     restoreChannels: deletionRelay != null,
     liveInbox: liveInbox,

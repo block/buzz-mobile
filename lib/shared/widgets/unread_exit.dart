@@ -83,7 +83,7 @@ class UnreadExit extends StatelessWidget {
     builder: (_, child) {
       final t = _collapse.transform(animation.value);
       final slot = Align(
-        alignment: Alignment.topCenter,
+        alignment: AlignmentDirectional.topStart,
         heightFactor: 1 - collapseCurve.transform(t),
         child: child,
       );

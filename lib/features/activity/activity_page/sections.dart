@@ -156,17 +156,33 @@ Widget _activityList(
             );
     }
     Widget? label;
+    Widget? gap;
     if (!stickyDates &&
         heading != null &&
         !(manualRows.isNotEmpty && heading == 'Unread')) {
-      label = _ActivityHeading(heading, first: index == 0);
+      // The first date loses its inter-section padding with the last
+      // unread row. Collapse that space on the same clock as the row.
+      final previousExit =
+          index == 1 &&
+              sections.first.heading == 'Unread' &&
+              sections.first.read &&
+              !reduce
+          ? exits[sections.first.item.id]
+          : null;
+      if (previousExit != null) {
+        gap = UnreadExit(
+          animation: previousExit,
+          child: const SizedBox(height: Grid.gutter - Grid.half),
+        );
+      }
+      label = _ActivityHeading(heading, first: index == 0 || gap != null);
       if (lastUnread && exit != null) {
         label = UnreadExit(animation: exit, child: label);
       }
     }
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [?label, row],
+      children: [?gap, ?label, row],
     );
   }
 

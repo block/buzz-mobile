@@ -869,7 +869,13 @@ class ActivityPage extends HookConsumerWidget {
     } else {
       final sections = _activitySections(
         visibleItems,
-        isDone,
+        // Solo previews exist only in the unread feed. A channel catch-up
+        // can remove one without writing the message marks history checks.
+        (item) =>
+            isDone(item) ||
+            (retained.containsKey(item) &&
+                item.item.category == 'solo' &&
+                !attentionRows.contains(item)),
         today,
         groupUnread: display == ActivitySort.unreadFirst,
         retained: retained.keys.toSet(),
