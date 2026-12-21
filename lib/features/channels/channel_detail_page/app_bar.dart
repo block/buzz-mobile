@@ -354,6 +354,7 @@ FrostedAppBar _useChannelAppBar(
     nativeTitleInsets: headerInsets,
     alignWithStatusRegion: true,
     automaticallyImplyLeading: implyLeading,
+    hapticOnBack: androidHeader,
     alwaysFrosted: true,
     nativeViewSuppressed: messageActionBackdropActive,
     nativeTitle: dmHeader.label,
@@ -386,7 +387,10 @@ FrostedAppBar _useChannelAppBar(
       label: dmHeader.label,
       subtitle: '',
       presence: null,
-      onTap: openDetails,
+      onTap: () {
+        if (androidHeader) unawaited(HapticFeedback.selectionClick());
+        unawaited(openDetails());
+      },
     ),
     actions: [
       if (huddleEvents != null)
