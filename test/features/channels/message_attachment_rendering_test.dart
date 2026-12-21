@@ -439,20 +439,19 @@ void main() {
       ),
     );
     Iterable<String> originals() => requests.where(urls.contains);
-    Future<void> settle() async {
-      for (var attempt = 0; attempt < 30; attempt++) {
-        await tester.runAsync(
-          () => Future<void>.delayed(const Duration(milliseconds: 10)),
-        );
+    Future<void> waitForOriginal(String url) async {
+      for (var frame = 0; frame < 100; frame++) {
         await tester.pump(const Duration(milliseconds: 50));
+        if (originals().contains(url)) return;
       }
+      fail('Never requested $url');
     }
 
-    await settle();
+    await waitForOriginal(urls.first);
     expect(originals(), [urls.first]);
 
     await tester.tap(find.byKey(const ValueKey('page-indicator-dot-3')));
-    await settle();
+    await waitForOriginal(urls.last);
     expect(originals(), [urls.first, urls.last]);
   });
 
