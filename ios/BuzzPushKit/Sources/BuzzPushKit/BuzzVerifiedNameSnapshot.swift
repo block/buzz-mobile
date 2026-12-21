@@ -113,6 +113,13 @@ struct BuzzVerifiedNameSnapshot: Codable {
         eligible[subject.pubkey] = update.label
       }
       if !signerFences.isEmpty { fences[signer] = signerFences }
+      // A frame naming no one is no new window: the first discovery refresh
+      // after a late receipt confirms the signer before any name. This
+      // sign-in keeps the labels it holds until a frame names someone; each
+      // still ages out on its own confirmation time.
+      if frame.subjects.isEmpty, sameAuthority, let previous {
+        eligible = previous.eligible
+      }
     }
     self.fences = fences
     self.eligible = eligible

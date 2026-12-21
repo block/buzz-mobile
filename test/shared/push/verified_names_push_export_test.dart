@@ -1127,6 +1127,24 @@ void main() {
       isEmpty,
       reason: 'a first receipt does not authorize relabeling earlier proof',
     );
+
+    // The first discovery refresh after the late receipt confirms the signer
+    // under it, but no name: the frame carries the signer and no heads, and
+    // the extension keeps the labels it already holds for this sign-in until
+    // a frame with names arrives.
+    h.settle(const Duration(minutes: 5));
+    h.settle(verifiedNamesPushExportDebounce);
+    expect(h.discoveryReads, greaterThan(1), reason: 'discovery was refreshed');
+    final refresh = h.sent.single;
+    expect(refresh['notificationSessionId'], 'session-1');
+    expect(refresh['authority'], authority.pubkey);
+    expect(refresh['disabled'], isFalse);
+    expect(
+      refresh['heads'],
+      isEmpty,
+      reason: 'the refresh names no one, so it is no new window',
+    );
+    expect(refresh['absent'], isEmpty);
   }, sessions: const {});
 
   _exportTest('export reuses foreground discovery, lookups, and proofs', (h) {

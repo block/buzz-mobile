@@ -266,8 +266,11 @@ bool _renews(VerifiedProfileExport export, Map<String, _SentName> names) {
   return false;
 }
 
-/// What the extension holds once [write] is delivered, after [before]. A
-/// frame without names, such as a signer change, leaves it none.
+/// What the exporter assumes the extension holds once [write] is delivered,
+/// after [before]. A frame without names counts as leaving it none. A signer
+/// change or a disable does clear the extension; a same-signer frame naming
+/// no one leaves its labels in place there, but assuming none only means
+/// the next frame naming someone is sent in full and sets the window.
 _Sent? _sentBy(_Plan write, _Sent? before) => switch (write.fingerprint) {
   final fingerprint? => (
     fingerprint: fingerprint,

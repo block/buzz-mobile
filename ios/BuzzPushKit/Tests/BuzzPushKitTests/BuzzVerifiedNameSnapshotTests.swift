@@ -100,6 +100,44 @@ struct BuzzVerifiedNameSnapshotTests {
     #expect(try fixture.label(from, scope: primary)?.name == "Alice Example")
   }
 
+  @Test("A frame naming no one keeps this sign-in's labels until a new window")
+  func authorityOnlyRefresh() throws {
+    let fixture = try Fixture()
+    defer { fixture.remove() }
+    let primary = fixture.primary
+    let a = try Fixture.Signer(1)
+    let b = try Fixture.Signer(2)
+    let from = Fixture.sender(0)
+    let other = Fixture.sender(1)
+    let head = try a.head(subject: from, name: "Verified Alice", seconds: 100)
+    let otherHead = try a.head(subject: other, name: "Verified Bob", seconds: 100)
+    try fixture.commit(fixture.frame(primary, a, found: 20, heads: [(head, 10), (otherHead, 10)]))
+    try fixture.commit(fixture.frame(fixture.sibling, a, found: 20, heads: [(otherHead, 10)]))
+
+    // Batch, late receipt, then the first discovery refresh: the signer again,
+    // with no names yet. The labels on disk stay, with their own times.
+    try fixture.commit(fixture.frame(primary, a, found: 40))
+    let kept = try fixture.label(from, scope: primary)
+    #expect(kept?.name == "Verified Alice")
+    #expect(kept?.confirmedAtMilliseconds == 10, "Kept, not renewed")
+    #expect(try fixture.label(other, scope: primary)?.name == "Verified Bob")
+    let reopened = BuzzVerifiedNameSnapshotStore(containerURL: fixture.root)
+    #expect(try reopened.snapshot(for: primary)?.windowLabel(for: from)?.name == "Verified Alice")
+
+    // The next frame that names someone is the new window.
+    try fixture.commit(fixture.frame(primary, a, found: 41, heads: [(head, 41)]))
+    #expect(try fixture.label(from, scope: primary)?.confirmedAtMilliseconds == 41)
+    #expect(try fixture.label(other, scope: primary) == nil)
+    #expect(try fixture.label(other, scope: fixture.sibling)?.name == "Verified Bob",
+      "Another sign-in's window is its own")
+
+    // A new signer or a disable naming no one still clears.
+    try fixture.commit(fixture.frame(primary, b, found: 50))
+    #expect(try fixture.label(from, scope: primary) == nil)
+    try fixture.commit(fixture.frame(fixture.sibling, nil, found: 50))
+    #expect(try fixture.label(other, scope: fixture.sibling) == nil)
+  }
+
   @Test("Empty frames, absence and signed negative heads preserve replay fences")
   func termsOfRevocation() throws {
     let fixture = try Fixture()
@@ -133,7 +171,11 @@ struct BuzzVerifiedNameSnapshotTests {
     // Discovery refresh alone cannot renew the subject time.
     try fixture.commit(fixture.frame(scope, a, found: 58, heads: [(old, 57)]))
     #expect(try fixture.label(from, scope: scope)?.confirmedAtMilliseconds == 57)
+    // A frame naming no one keeps the window; one that moves the window on
+    // hides Alice, and the same evidence can't bring her back.
     try fixture.commit(fixture.frame(scope, a, found: 58))
+    #expect(try fixture.label(from, scope: scope)?.confirmedAtMilliseconds == 57)
+    try fixture.commit(fixture.frame(scope, a, found: 58, absent: [(notYetStored, 58)]))
     #expect(try fixture.label(from, scope: scope) == nil)
     try fixture.commit(fixture.frame(scope, a, found: 58, heads: [(old, 57)]))
     #expect(try fixture.label(from, scope: scope) == nil)
