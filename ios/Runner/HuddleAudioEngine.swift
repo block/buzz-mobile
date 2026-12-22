@@ -866,16 +866,16 @@ final class HuddleAudioEngine {
     let shouldPlay = running && !interrupted
     stateLock.unlock()
     guard shouldPlay else { return }
-    var firstError: Error?
-    for playback in peerPlaybacks.values {
-      do {
-        try playback.drainOne()
-      } catch {
-        firstError = firstError ?? error
-      }
+    do {
+      try Self.drainPlaybackTick(playbacks: peerPlaybacks.values)
+    } catch {
+      reportFailure(code: "playback_failed", error: error)
     }
-    if let firstError {
-      reportFailure(code: "playback_failed", error: firstError)
+  }
+
+  static func drainPlaybackTick(playbacks: some Collection<HuddlePeerPlayback>) throws {
+    for playback in playbacks {
+      try playback.drainOne()
     }
   }
 
@@ -983,11 +983,12 @@ final class HuddleAudioEngine {
 final class HuddlePeerPlayback {
   private static let log = Logger(subsystem: "xyz.block.buzz", category: "HuddlePlayback")
   private static let startRetryWindow: TimeInterval = 1
+  private static let startRetryInterval: TimeInterval = 0.2
 
   private let player: AVAudioPlayerNode
   private let decoder: HuddleOpusDecoder
   private let now: () -> TimeInterval
-  private var startRetryDeadline: TimeInterval?
+  private var startRetry: (deadline: TimeInterval, nextAttempt: TimeInterval)?
   private var jitterQueue = HuddlePacketJitterQueue(
     capacity: 10,
     startPackets: 3
@@ -1011,7 +1012,7 @@ final class HuddlePeerPlayback {
   }
 
   func drainOne() throws {
-    guard jitterQueue.canDrain || startRetryDeadline != nil else { return }
+    guard jitterQueue.canDrain || startRetry != nil else { return }
     // Leave packets in the bounded jitter queue until the player can render them.
     guard try resume(), let packet = jitterQueue.drainOne() else { return }
     let decoded = try decoder.decode(packet.opus)
@@ -1019,7 +1020,7 @@ final class HuddlePeerPlayback {
   }
 
   func pause() {
-    startRetryDeadline = nil
+    startRetry = nil
     if player.isPlaying {
       player.pause()
     }
@@ -1027,36 +1028,43 @@ final class HuddlePeerPlayback {
 
   func resume() throws -> Bool {
     guard let engine = player.engine, engine.isRunning else {
-      startRetryDeadline = nil
+      startRetry = nil
       return false
     }
     if player.isPlaying {
-      startRetryDeadline = nil
+      startRetry = nil
       return true
     }
     // Wait for the initial buffer. A primed player may have scheduled audio after a pause.
     guard jitterQueue.isPrimed else { return false }
 
-    let deadline = startRetryDeadline
     let attemptStartedAt = now()
+    if let startRetry, attemptStartedAt < startRetry.nextAttempt { return false }
     let failure = BuzzHuddleAudioNodeStartFailure(player)
-    if let failure, deadline == nil {
-      Self.log.warning("Huddle player start failed: \(failure, privacy: .public)")
-    }
     // The engine can stop during play(). Route or interruption recovery restarts it.
     guard engine.isRunning else {
-      startRetryDeadline = nil
+      startRetry = nil
       return false
     }
     guard let failure else {
-      startRetryDeadline = nil
+      startRetry = nil
       return true
     }
-    if let deadline, now() >= deadline {
-      Self.log.error("Huddle player could not start before the retry deadline: \(failure, privacy: .public)")
+    let attemptFinishedAt = now()
+    let attemptDurationMs = (attemptFinishedAt - attemptStartedAt) * 1_000
+    if startRetry == nil {
+      Self.log.warning(
+        "Huddle player start failed after \(attemptDurationMs, format: .fixed(precision: 3)) ms: \(failure, privacy: .public)")
+    } else if let startRetry, attemptFinishedAt >= startRetry.deadline {
+      Self.log.error(
+        "Huddle player could not start before the retry deadline. Last attempt took \(attemptDurationMs, format: .fixed(precision: 3)) ms: \(failure, privacy: .public)")
       throw HuddleNativeMediaError.invalidState("iOS could not start Huddle playback.")
     }
-    startRetryDeadline = deadline ?? (attemptStartedAt + Self.startRetryWindow)
+    // A failed start can wait on audio I/O. Leave time for the shared queue before retrying.
+    startRetry = (
+      deadline: startRetry?.deadline ?? (attemptStartedAt + Self.startRetryWindow),
+      nextAttempt: attemptFinishedAt + Self.startRetryInterval
+    )
     return false
   }
 
@@ -1064,7 +1072,7 @@ final class HuddlePeerPlayback {
     player.stop()
     engine.disconnectNodeOutput(player)
     engine.detach(player)
-    startRetryDeadline = nil
+    startRetry = nil
     jitterQueue = HuddlePacketJitterQueue(capacity: 10, startPackets: 3)
   }
 }

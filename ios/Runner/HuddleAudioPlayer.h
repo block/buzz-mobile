@@ -16,7 +16,7 @@ static inline NSString * _Nullable BuzzHuddleAudioNodeStartFailure(
       if (error == nil) {
         return @"AVAudioPlayerNode start failed without an NSError";
       }
-      id reason = error.userInfo[@"Reason"] ?: error.localizedFailureReason;
+      id reason = error.userInfo[@"Reason"] ?: error.localizedFailureReason ?: error.localizedDescription;
       return [NSString stringWithFormat:@"%@ (%ld): %@", error.domain,
           (long)error.code, reason ?: @"No reason provided"];
     }
@@ -25,7 +25,7 @@ static inline NSString * _Nullable BuzzHuddleAudioNodeStartFailure(
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
     [player play];
 #pragma clang diagnostic pop
-    return nil;
+    return player.isPlaying ? nil : @"AVAudioPlayerNode did not start playing";
   } @catch (NSException *exception) {
     return [NSString stringWithFormat:@"%@: %@", exception.name,
         exception.reason ?: @"No reason provided"];

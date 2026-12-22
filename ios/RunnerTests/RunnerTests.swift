@@ -1788,22 +1788,35 @@ class RunnerTests: XCTestCase {
     let frames = AVAudioFrameCount(HuddleAudioFormats.frameSamples)
     try engine.enableManualRenderingMode(.offline, format: format, maximumFrameCount: frames)
     var now: TimeInterval = 0
-    let playback = try HuddlePeerPlayback(engine: engine, pcmFormat: format, now: { now })
+    var advanceAfterClockRead: TimeInterval = 0
+    let playback = try HuddlePeerPlayback(engine: engine, pcmFormat: format) {
+      defer {
+        now += advanceAfterClockRead
+        advanceAfterClockRead = 0
+      }
+      return now
+    }
     defer {
       playback.release(from: engine)
       engine.stop()
     }
     let player = try XCTUnwrap(engine.attachedNodes.compactMap { $0 as? AVAudioPlayerNode }.first)
+    let healthyPlayback = try HuddlePeerPlayback(engine: engine, pcmFormat: format, now: { now })
+    defer { healthyPlayback.release(from: engine) }
+    let healthyPlayer = try XCTUnwrap(
+      engine.attachedNodes.compactMap { $0 as? AVAudioPlayerNode }.first { $0 !== player })
     let encoder = try HuddleOpusEncoder()
     let samples = (0..<Int(frames)).map {
       Float(sin(2 * .pi * 440 * Double($0) / format.sampleRate))
     }
     let packetCount = 3
-    func enqueueFrames(_ sequences: Range<Int>) throws {
+    func enqueueFrames(
+      _ sequences: Range<Int>, into playback: HuddlePeerPlayback, peerIndex: Int = 1
+    ) throws {
       for sequence in sequences {
         playback.enqueue(
           HuddleRemoteOpusPacket(
-            peerIndex: 1,
+            peerIndex: peerIndex,
             sequence: sequence,
             timestamp48k: Int64(sequence * Int(frames)),
             levelDbov: -20,
@@ -1812,28 +1825,18 @@ class RunnerTests: XCTestCase {
         )
       }
     }
-    try enqueueFrames(0..<(packetCount - 1))
+    try enqueueFrames(0..<(packetCount - 1), into: playback)
     try engine.start()
     try playback.drainOne()
     XCTAssertFalse(try playback.resume(), "New peers wait for three packets before starting.")
     engine.stop()
-    try enqueueFrames((packetCount - 1)..<packetCount)
+    try enqueueFrames((packetCount - 1)..<packetCount, into: playback)
 
     for _ in 0..<packetCount {
       try playback.drainOne()
     }
     XCTAssertFalse(try playback.resume())
     XCTAssertFalse(player.isPlaying)
-
-    try engine.start()
-    // A disconnected player raises an AVFAudio exception even while the engine runs.
-    engine.disconnectNodeOutput(player)
-    for _ in 0..<packetCount {
-      try playback.drainOne()
-    }
-    XCTAssertTrue(engine.isRunning)
-    XCTAssertFalse(player.isPlaying)
-    engine.connect(player, to: engine.mainMixerNode, format: format)
 
     let output = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frames))
     func rendersAudio() throws -> Bool {
@@ -1848,49 +1851,81 @@ class RunnerTests: XCTestCase {
         return try rendersAudio()
       }
     }
+
+    try engine.start()
+    // A disconnected player raises an AVFAudio exception even while the engine runs.
+    engine.disconnectNodeOutput(player)
+    try enqueueFrames(0..<packetCount, into: healthyPlayback, peerIndex: 2)
+    var healthyAudio = false
+    for attempt in 0..<packetCount {
+      now = Double(attempt) * 0.25
+      try HuddleAudioEngine.drainPlaybackTick(playbacks: [playback, healthyPlayback])
+      let audible = try rendersAudio()
+      healthyAudio = healthyAudio || audible
+    }
+    XCTAssertTrue(engine.isRunning)
+    XCTAssertFalse(player.isPlaying)
+    XCTAssertTrue(healthyAudio, "The other peer should render audio during a retry streak.")
+    healthyPlayer.volume = 0
+
+    engine.connect(player, to: engine.mainMixerNode, format: format)
+    now = 0.6
+    try playback.drainOne()
+    XCTAssertFalse(player.isPlaying, "Reconnecting the player must not bypass the cooldown.")
+    now = 0.75
     XCTAssertTrue(
       try drainUntilAudible(), "Failed starts must leave queued packets available to render.")
 
     engine.stop()
-    try enqueueFrames(packetCount..<(2 * packetCount))
+    try enqueueFrames(packetCount..<(2 * packetCount), into: playback)
     try playback.drainOne()
-    try HuddleAudioEngine.recoverPlayback(on: engine, playbacks: [playback]) {
+    try HuddleAudioEngine.recoverPlayback(on: engine, playbacks: [playback, healthyPlayback]) {
       engine.prepare()
       try engine.start()
     }
     XCTAssertTrue(try drainUntilAudible(), "An already-playing peer should be audible after restart.")
+    for _ in 0..<packetCount { try playback.drainOne() }
 
+    // Leave the jitter queue empty and stop only the node, so no pause clears retry state.
     now = 2
-    playback.pause()
+    player.stop()
     engine.disconnectNodeOutput(player)
-    try enqueueFrames((2 * packetCount)..<(3 * packetCount))
+    advanceAfterClockRead = 5 // Simulate a start call that takes longer than the retry window.
     try HuddleAudioEngine.recoverPlayback(on: engine, playbacks: [playback]) {
       XCTFail("The engine is already running.")
     }
     XCTAssertFalse(player.isPlaying)
-    now = 2.999
-    try playback.drainOne()
     engine.connect(player, to: engine.mainMixerNode, format: format)
-    XCTAssertTrue(
-      try drainUntilAudible(), "An error in recovery should be retried by the playback tick.")
+    now = 7.125
+    try playback.drainOne()
+    XCTAssertFalse(player.isPlaying)
+    now = 7.25
+    try playback.drainOne()
+    XCTAssertTrue(player.isPlaying, "A retry started during recovery should run without queued packets.")
 
-    now = 4
-    playback.pause()
+    // A fresh failure follows the successful retry without an intervening pause or drain.
+    now = 9
+    player.stop()
     engine.disconnectNodeOutput(player)
-    try enqueueFrames((3 * packetCount)..<(4 * packetCount))
+    try enqueueFrames((2 * packetCount)..<(3 * packetCount), into: playback)
     try HuddleAudioEngine.recoverPlayback(on: engine, playbacks: [playback]) {
       XCTFail("The engine is already running.")
     }
-    now = 4.999
+    now = 9.75
     try playback.drainOne()
-    now = 5
-    XCTAssertThrowsError(try playback.drainOne()) { error in
+    healthyPlayback.pause()
+    try enqueueFrames(packetCount..<(2 * packetCount), into: healthyPlayback, peerIndex: 2)
+    now = 10
+    XCTAssertThrowsError(
+      try HuddleAudioEngine.drainPlaybackTick(playbacks: [playback, healthyPlayback])
+    ) { error in
       guard let mediaError = error as? HuddleNativeMediaError, case .invalidState = mediaError else {
         XCTFail("Expected invalid playback state, got \(error)")
         return
       }
       XCTAssertEqual(mediaError.errorDescription, "iOS could not start Huddle playback.")
     }
+    XCTAssertFalse(healthyPlayer.isPlaying, "The terminal failure should end the tick.")
   }
 
   func testHuddleAudioLevelsReportDbovWithoutPersistingAudio() {
