@@ -13,14 +13,26 @@ import '../../read_state/read_state_provider.dart';
 bool hasInboxOverrides(Ref ref) =>
     ref.read(inboxLocalStateProvider).unreadBaselines.isNotEmpty;
 
-// A saved override can predate the first Activity load. Wait for the full
-// group before deciding whether a newer read ended it.
-bool carryInboxReady(Ref ref) {
-  if (!hasInboxOverrides(ref) && !ref.exists(activityProvider)) return true;
+// Wait for Activity to publish its rows for this account. A partial feed
+// still lists its successful sources and observed events. Carry what is
+// shown at cutoff without starting another read of unrelated sources.
+bool carryInboxReady(Ref ref, void Function()? onReady) {
+  if (!ref.exists(activityProvider) && !hasInboxOverrides(ref)) return true;
   final feed = ref.read(activityProvider);
-  if (feed.isLoading) return false;
-  if (feed.asData?.value.complete == true) return true;
-  unawaited(ref.read(activityProvider.notifier).refresh());
+  final Future<void>? pending = feed.isLoading
+      ? ref.read(activityProvider.future)
+      : ref.read(activityProvider.notifier).refreshInFlight;
+  if (pending == null) return true;
+  // A normal refresh can already be recovering a failed source. Join it
+  // without queuing another refresh. Activity owns the error state.
+  if (onReady != null) {
+    unawaited(
+      pending.then<void>(
+        (_) => Timer.run(onReady),
+        onError: (Object _) => Timer.run(onReady),
+      ),
+    );
+  }
   return false;
 }
 
@@ -28,7 +40,7 @@ bool carryInboxReady(Ref ref) {
 /// replies. Both sources can show the same thread.
 class ThreadCarry {
   ThreadCarry(Ref ref, this.read) {
-    if (!hasInboxOverrides(ref) && !ref.exists(activityProvider)) return;
+    if (!ref.exists(activityProvider) && !hasInboxOverrides(ref)) return;
     final local = ref.read(inboxLocalStateProvider);
     for (final item in ref.read(inboxItemsProvider)) {
       final channel = item.item.channelId;
@@ -80,9 +92,15 @@ class ThreadCarry {
 
   void observe(String channel, Map<String, ObservedUnreadEvent>? events) {
     if (events == null) return;
+    final through = read.effectiveTimestamp(channel);
     for (final event in events.values) {
+      if (through != null && event.createdAt <= through) continue;
       final root = event.rootId;
-      if (root == null || !_stored(channel, root)) continue;
+      if (root == null ||
+          roots[channel]?.contains(root) == true ||
+          !_stored(channel, root)) {
+        continue;
+      }
       final at = observedUnreadEventReadAt(
         event,
         channel,

@@ -34,6 +34,7 @@ import 'activity_follows.dart';
 import 'activity_mute_edits.dart';
 import 'activity_switch.dart';
 import 'activity_store.dart';
+// Release scripts match this import to decide whether to enable phone sync.
 import 'activity_thread_carry.dart';
 
 export 'activity_switch.dart';
@@ -1108,7 +1109,8 @@ class _DeviceCarrySource implements CarryoverSource {
   bool get confirmed => _channels.carryRosterReady;
 
   @override
-  bool get evidenceReady => _history.ready(_channels) && carryInboxReady(_ref);
+  bool get evidenceReady =>
+      _history.ready(_channels) && carryInboxReady(_ref, _history.onRecovered);
 
   /// From saved markers alone: no channel list or unread walk.
   @override
@@ -1164,6 +1166,16 @@ class _DeviceCarrySource implements CarryoverSource {
             reopened: threads.reopened.contains(channel.id),
             unreadThreads: threads.roots[channel.id] ?? const {},
           ),
+        // Hidden DMs leave the directory, but Activity retains addressed
+        // mentions. Only carry the rows still listed there.
+        for (final id in hidden)
+          if (threads.reopened.contains(id) || threads.roots.containsKey(id))
+            CarryChannel(
+              id: id,
+              dm: true,
+              reopened: threads.reopened.contains(id),
+              unreadThreads: threads.roots[id] ?? const {},
+            ),
       ],
     );
   }

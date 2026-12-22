@@ -1,4 +1,5 @@
 import 'package:buzz/app.dart';
+import 'package:buzz/shared/relay/buzz_v1/activity_thread_carry.dart';
 import 'package:buzz/features/activity/activity_page.dart';
 import 'package:buzz/features/age_gate/age_signal_provider.dart';
 import 'package:buzz/shared/auth/auth.dart';
@@ -3781,6 +3782,20 @@ void main() {
           container.read(inboxItemsProvider).single.id == 'live-during-manual',
     );
 
+    // Carryover joins a refresh without asking for a trailing read.
+    final before = session.mentionFetchCount;
+    session.mentionFetchGate = Completer<void>();
+    final refresh = container.read(activityProvider.notifier).refresh();
+    await _waitFor(() => session.activeMentionFetches == 1);
+    final recovered = Completer<void>();
+    final ready = Provider((ref) => carryInboxReady(ref, recovered.complete));
+    expect(container.read(ready), isFalse);
+    session.mentionFetchGate!.complete();
+    await refresh;
+    await recovered.future;
+    container.invalidate(ready);
+    expect(container.read(ready), isTrue);
+    expect(session.mentionFetchCount, before + 1);
     expect(session.maxActiveMentionFetches, 1);
   });
 

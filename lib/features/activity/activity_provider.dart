@@ -82,6 +82,7 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
   final List<void Function()> _unsubscribeHiddenDms = [];
   Timer? _liveRefreshTimer;
   Future<void>? _refreshInFlight;
+  Future<void>? get refreshInFlight => _refreshInFlight;
   int? _refreshGeneration;
   bool _refreshQueued = false;
   int _subscriptionGeneration = 0;

@@ -9,6 +9,7 @@ import 'package:buzz/features/channels/channels_provider.dart';
 import 'package:buzz/features/channels/unread_badge/observed_unread_event.dart';
 import 'package:buzz/shared/read_state/read_state_provider.dart';
 import 'package:buzz/shared/relay/buzz_v1/activity_carryover.dart';
+import 'package:buzz/shared/relay/buzz_v1/activity_thread_carry.dart';
 import 'package:buzz/shared/relay/buzz_v1/activity_provider.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -47,7 +48,9 @@ ObservedUnreadEvent _event(
 );
 
 class _Channels extends ChannelsNotifier {
-  _Channels(this.channels, this.events);
+  _Channels(this.channels, this.events, this.hiddenDmIds);
+  @override
+  final Set<String> hiddenDmIds;
   final List<Channel> channels;
   final Map<String, List<ObservedUnreadEvent>> events;
 
@@ -116,9 +119,21 @@ class _Local extends InboxLocalStateNotifier {
   InboxLocalState build() => const InboxLocalState.empty();
 }
 
+class _PartialFeed extends ActivityNotifier {
+  @override
+  Future<HomeFeedResponse> build() async => HomeFeedResponse(
+    mentions: const [],
+    needsAction: const [],
+    activity: const [],
+    agentActivity: const [],
+    complete: false,
+  );
+}
+
 ProviderContainer _container({
   required List<Channel> channels,
   List<FeedItem> feed = const [],
+  Set<String> hidden = const {},
   Map<String, List<ObservedUnreadEvent>> events = const {},
   Map<String, int> contexts = const {},
   Set<String> overrides = const {},
@@ -128,9 +143,12 @@ ProviderContainer _container({
 }) {
   final container = ProviderContainer(
     overrides: [
+      activityProvider.overrideWith(_PartialFeed.new),
       inboxLocalStateProvider.overrideWith(_Local.new),
-      inboxItemsProvider.overrideWithValue(buildInboxItems(feed)),
-      channelsProvider.overrideWith(() => _Channels(channels, events)),
+      inboxItemsProvider.overrideWithValue(
+        buildInboxItems(feed, isDmChannel: hidden.contains),
+      ),
+      channelsProvider.overrideWith(() => _Channels(channels, events, hidden)),
       readStateProvider.overrideWith(() => _Reads(contexts, overrides)),
       channelMutesProvider.overrideWith(
         () => _Mutes(mutesReady, muted, loaded),
@@ -161,6 +179,31 @@ FeedItem _reply(String id, String root) => FeedItem(
 );
 
 void main() {
+  test('partial Activity still carries unrelated unreads and a reopened '
+      'mention in a hidden DM', () async {
+    final container = _container(
+      channels: [_channel('news')],
+      hidden: {'general'},
+      contexts: {'news': 5, 'general': 10},
+      events: {
+        'news': [_event('post', 20)],
+      },
+      feed: [_reply('mention', 'a' * 64)],
+    );
+    final source = await _source(container);
+    final ready = Provider((ref) => carryInboxReady(ref, null));
+    await container.read(activityProvider.future);
+    expect(container.read(ready), isTrue);
+    container
+        .read(inboxLocalStateProvider.notifier)
+        .markUnread(['mention'], baseline: 10, scope: 'general');
+    container.invalidate(ready);
+    expect(container.read(ready), isTrue);
+    final channels = source.inputs().channels;
+    expect(channels.singleWhere((c) => c.id == 'news').rowUnread, isTrue);
+    expect(channels.singleWhere((c) => c.id == 'general').reopened, isTrue);
+  });
+
   test('Activity overrides reopen a listed group until a newer raw read, '
       'even without a channel marker', () async {
     final root = 'a' * 64;
