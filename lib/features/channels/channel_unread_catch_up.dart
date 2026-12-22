@@ -550,7 +550,16 @@ extension _UnreadCatchUp on ChannelsNotifier {
       return;
     }
     _homeRoots.retry.cancelPending();
-    void retryRoots() {
+    void retryRoots() async {
+      // A replacement owns these roots once installed. On failure the
+      // installed list still needs this attempt. Recheck after supersession.
+      while (!retired() && _listFetch != null) {
+        try {
+          await _listFetch;
+        } catch (_) {
+          // The list caller handles the failure.
+        }
+      }
       if (retired()) {
         return;
       }

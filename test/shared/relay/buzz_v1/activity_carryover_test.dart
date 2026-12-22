@@ -138,6 +138,7 @@ void main() {
   _Run start(
     CarryoverSource source, {
     bool settled = true,
+    ActivityFlagStorage? savedFlags,
     ActivityMuteEdits? writer,
     void Function()? onRead,
   }) {
@@ -154,7 +155,7 @@ void main() {
 
       // Each start reads what the last one saved.
       storage: storage = MemoryActivityStorage(storage.saved),
-      flags: flags,
+      flags: savedFlags ?? flags,
       muteEdits: writer ?? ActivityMuteEdits(prefs, 'scope'),
 
       random: _Fixed(0),
@@ -1122,22 +1123,26 @@ void main() {
   test('restart during backoff skips an acknowledged carry', () async {
     relay
       ..put(channelRow('general', at: 1, unread: true))
-      ..put(threadRow(hex('a'), 'general', at: 1));
+      ..put(threadRow(hex('a'), 'general', at: 1))
+      ..put(threadRow(hex('b'), 'general', at: 1));
     final source = _Source(
       channels: [
         CarryChannel(
           id: 'general',
           dm: false,
           rowUnread: true,
-          unreadThreads: {hex('a')},
+          unreadThreads: {hex('a'), hex('b')},
         ),
       ],
     );
-    final run = start(source);
+    final run = start(
+      source,
+      savedFlags: PrefsActivityFlagStorage(prefs, 'scope'),
+    );
     await run.store.sync();
     await pumpEventQueue();
-    // Only general has a known outcome when the app closes.
-    relay.queued.add(answer(['applied', 'unknown']));
+    // Only the second thread lacks a known outcome when the app closes.
+    relay.queued.add(answer(['applied', 'applied', 'unknown']));
     for (var i = 0; i < 3; i++) {
       relay.queued.add(answer(['unknown']));
     }
@@ -1147,12 +1152,18 @@ void main() {
     expect(run.store.carried, isFalse);
     expect((posts().first.last as Map)['target'], {
       'channel_id': 'general',
-      'root_id': hex('a'),
+      'root_id': hex('b'),
     });
     run.carryover.dispose();
     run.store.dispose();
+    final journal = PrefsActivityFlagStorage(prefs, 'scope').load()!.journal;
+    expect(journal.containsKey('baseline'), isFalse);
+    expect(journal['plan'], ['general:${hex('b')}']);
     relay.queued.clear();
-    final next = start(source);
+    final next = start(
+      source,
+      savedFlags: PrefsActivityFlagStorage(prefs, 'scope'),
+    );
     await trigger(next);
     await pumpEventQueue();
     expect(next.store.carried, isTrue);

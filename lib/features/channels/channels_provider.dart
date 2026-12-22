@@ -423,19 +423,26 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
     );
   }
 
+  Future<List<Channel>>? _listFetch;
+
   Future<List<Channel>> _fetch({
     bool subscribeLive = false,
     bool fetchLastMessage = true,
     bool fetchDirectory = false,
   }) async {
-    final channels = await _fetchChannels(
+    final fetch = _listFetch = _fetchChannels(
       subscribeLive: subscribeLive,
       fetchLastMessage: fetchLastMessage,
       fetchDirectory: fetchDirectory,
     );
-    _hasConfirmedMembership = true;
-    _hasLoaded = true;
-    return channels;
+    try {
+      final channels = await fetch;
+      _hasConfirmedMembership = true;
+      _hasLoaded = true;
+      return channels;
+    } finally {
+      if (identical(fetch, _listFetch)) _listFetch = null;
+    }
   }
 
   Future<List<Channel>> _fetchChannels({
