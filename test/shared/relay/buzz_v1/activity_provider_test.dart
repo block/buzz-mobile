@@ -166,10 +166,54 @@ void main() {
       a.flushMicrotasks();
       expect(saved, isNotEmpty);
       expect(c.read(buzzV1ActivityProvider), isNull);
-      session.set(SessionStatus.reconnecting);
-      session.set(SessionStatus.connected);
       holdDiscovery!.complete();
-      a.elapse(const Duration(seconds: 11));
+      a.flushMicrotasks();
+      expect(c.read(buzzV1ActivityProvider)?.status, ActivityStatus.ready);
+      expect(relay.requests.last.url.queryParameters, contains('since'));
+    });
+  });
+
+  test('a missing transfer route retries the list only once', () {
+    fakeAsync((a) {
+      final c = start();
+      settled.set(true);
+      a.flushMicrotasks();
+      final reader = c.read(buzzV1ActivityProvider.notifier);
+      relay.queued.addAll([http.Response('', 410), http.Response('', 404)]);
+      reader.transferUnreads(one);
+      a.elapse(const Duration(hours: 1));
+      expect(relay.requests.map((r) => r.method), ['GET', 'POST', 'GET']);
+      expect(c.read(buzzV1ActivityProvider), isNull);
+      reader.syncActivity();
+      a.flushMicrotasks();
+      expect(c.read(buzzV1ActivityProvider)?.status, ActivityStatus.ready);
+    });
+  });
+
+  test('a refused list stays hidden across a community switch until read', () {
+    fakeAsync((a) {
+      final c = start();
+      settled.set(true);
+      a.flushMicrotasks();
+      relay.queued.add(http.Response('', 403));
+      c.read(buzzV1ActivityProvider.notifier).transferUnreads(one);
+      a.flushMicrotasks();
+      expect(c.read(buzzV1ActivityProvider), isNull);
+      config.switchTo('https://other.example.org');
+      c.read(buzzV1ActivityProvider);
+      a.flushMicrotasks();
+      expect(c.read(buzzV1ActivityProvider)?.status, ActivityStatus.ready);
+
+      final visible = <ActivityStatus>[];
+      c.listen(buzzV1ActivityProvider, (_, next) {
+        if (next != null) visible.add(next.status);
+      });
+      relay.queued.add(http.Response('', 503));
+      config.switchTo('https://relay.example.org');
+      c.read(buzzV1ActivityProvider);
+      a.flushMicrotasks();
+      expect(visible, isEmpty);
+      a.elapse(const Duration(minutes: 1));
       expect(c.read(buzzV1ActivityProvider)?.status, ActivityStatus.ready);
       expect(relay.requests.last.url.queryParameters, contains('since'));
     });

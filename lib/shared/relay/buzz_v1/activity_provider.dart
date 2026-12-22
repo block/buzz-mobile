@@ -95,6 +95,10 @@ final buzzV1ActivityProvider =
 class BuzzV1ActivityNotifier extends Notifier<ActivityState?> {
   _ActivityBinding? _binding;
 
+  // A community switch rebuilds the binding, but the notifier survives.
+  // Discovery alone cannot restore access to this account's cached rows.
+  final _refusedLists = <String>{};
+
   @override
   ActivityState? build() {
     _binding = null;
@@ -122,6 +126,7 @@ class BuzzV1ActivityNotifier extends Notifier<ActivityState?> {
     bool retained() => ref.mounted && member(ref.read(communityListProvider));
     final origin = Uri.parse(base.origin);
 
+    final key = activityStorageKey(pubkey, config.baseUrl);
     final random = ref.read(buzzV1RandomProvider);
     late final _ActivityBinding binding;
     binding = _ActivityBinding(
@@ -155,9 +160,7 @@ class BuzzV1ActivityNotifier extends Notifier<ActivityState?> {
           read: client.activity,
           onRead: binding.listRead,
           onRefused: binding.refused,
-          storage: ref.read(buzzV1ActivityStorageProvider)(
-            activityStorageKey(pubkey, config.baseUrl),
-          ),
+          storage: ref.read(buzzV1ActivityStorageProvider)(key),
           random: random,
         );
         return (store: store, client: client);
@@ -166,6 +169,10 @@ class BuzzV1ActivityNotifier extends Notifier<ActivityState?> {
         if (_binding == binding) state = next;
       },
     );
+    binding._hidden = _refusedLists.remove(key);
+    ref.onDispose(() {
+      if (binding._hidden) _refusedLists.add(key);
+    });
     _binding = binding;
     ref.onDispose(binding.dispose);
     if (!ref.read(appForegroundProvider)) binding.backgrounded();
@@ -314,19 +321,23 @@ class _ActivityBinding {
     if (_background) store.pause();
     _store = store;
     _client = client;
-    store.addListener(() {
+    void publish() {
       if (!_hidden) onState(store.state);
-    });
-    onState(store.state);
+    }
+
+    store.addListener(publish);
+    publish();
     return store;
   }();
 
   bool _hidden = false;
   bool _fresh = false;
   bool _posting = false;
+  bool _retriedMissingRoute = false;
   bool get canTransfer => sending && _fresh && _store!.canSend && settled();
 
   void listRead() {
+    _retriedMissingRoute = false;
     _fresh = true;
     if (_hidden) onState(_store!.state);
     _hidden = false;
@@ -338,7 +349,12 @@ class _ActivityBinding {
     onState(null);
     if (status == 404 || status == 410) {
       _opening = null;
-      if (sending) unawaited(_open());
+      // Try one read after rediscovery. If the relay advertises a missing
+      // route again, leave discovery to the next external trigger.
+      if (sending && !_retriedMissingRoute) {
+        _retriedMissingRoute = true;
+        unawaited(sync());
+      }
     }
   }
 
