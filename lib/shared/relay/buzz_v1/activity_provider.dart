@@ -120,7 +120,10 @@ class MemberChannels extends Notifier<Map<String, bool>?> {
   @override
   Map<String, bool>? build() {
     ref.listen(channelsProvider, (_, next) {
-      final channels = next.value;
+      final channels =
+          ref.read(channelsProvider.notifier).hasConfirmedMembership
+          ? next.value
+          : null;
       if (channels == null) {
         if (state != null) state = null;
         return;
@@ -129,7 +132,10 @@ class MemberChannels extends Notifier<Map<String, bool>?> {
       state = _buildMap(channels);
     });
     final channels = ref.read(channelsProvider).value;
-    return channels == null ? null : _buildMap(channels);
+    return channels == null ||
+            !ref.read(channelsProvider.notifier).hasConfirmedMembership
+        ? null
+        : _buildMap(channels);
   }
 
   static Map<String, bool> _buildMap(List<Channel> channels) => {
@@ -201,6 +207,7 @@ class BuzzV1ActivityNotifier extends Notifier<ActivityState?> {
     late final _ActivityBinding binding;
     binding = _ActivityBinding(
       random: random,
+      hasMembership: () => ref.read(memberChannelsProvider) != null,
       settled: () =>
           retained() &&
           ref.read(nipRsSettledProvider) &&
@@ -289,7 +296,11 @@ class BuzzV1ActivityNotifier extends Notifier<ActivityState?> {
           subscriptions.add(
             ref.listen<Map<String, bool>?>(memberChannelsProvider, (was, next) {
               if (next == null) return;
-              if (was == null) return follows.listed();
+              if (was == null) {
+                follows.listed();
+                unawaited(binding._readFollows());
+                return;
+              }
               if (next.keys.any((id) => !was.containsKey(id))) {
                 follows.joined();
               }
@@ -305,6 +316,12 @@ class BuzzV1ActivityNotifier extends Notifier<ActivityState?> {
               subscription.close();
             }
             followClient?.close();
+            if (followClient != null &&
+                ref.mounted &&
+                _binding == binding &&
+                !binding._closed) {
+              ref.read(relayThreadFollowsProvider.notifier).set(const {});
+            }
           },
           closeClient: client.close,
         );
@@ -388,11 +405,13 @@ class _ActivityBinding {
     required this.random,
     required this.discover,
     required this.settled,
+    required this.hasMembership,
     required this.connect,
     required this.onState,
   });
 
   final bool Function() settled;
+  final bool Function() hasMembership;
   final Future<BuzzV1Support> Function() discover;
   final _Connection Function(bool followSync) connect;
   final void Function(ActivityState?) onState;
@@ -491,7 +510,6 @@ class _ActivityBinding {
     _closeClient = closeClient;
     void publish() {
       if (!_hidden) onState(store.state);
-      _readFollows();
     }
 
     store.addListener(publish);
@@ -520,9 +538,9 @@ class _ActivityBinding {
       onState(_store!.state);
       if (!_background) {
         _follows?.unpause();
-        unawaited(_readFollows());
       }
     }
+    unawaited(_readFollows());
   }
 
   void refused(int status) {
@@ -575,10 +593,9 @@ class _ActivityBinding {
     if (_closed || _absent || _background) return;
     final store = await _open();
     if (_closed || _background) return;
-    await store?.sync();
-    if (!follows) return;
-    _followsDue = (force: !resumed);
-    await _readFollows();
+    if (store == null) return;
+    if (follows) _followsDue = (force: !resumed);
+    await store.sync();
   }
 
   /// After the list, whose first read starts the account on the relay. When
@@ -586,12 +603,15 @@ class _ActivityBinding {
   Future<void> _readFollows() async {
     final due = _followsDue;
     if (due == null ||
+        !_fresh ||
+        _follows == null ||
+        !hasMembership() ||
         _hidden ||
         _store?.state.status != ActivityStatus.ready) {
       return;
     }
     _followsDue = null;
-    await _follows?.sync(force: due.force);
+    await _follows?.sync(force: due.force, unchanged: _store?.unchangedFollows);
   }
 
   void _waitForTrigger() {

@@ -209,6 +209,10 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
 
   bool get hasLoaded => _hasLoaded;
 
+  /// A restored list can be shown before this session confirms membership.
+  bool get hasConfirmedMembership => _hasConfirmedMembership;
+  bool _hasConfirmedMembership = false;
+
   /// Whether this scope has a reusable list from memory or local storage.
   /// Remains true during background revalidation and later refreshes.
   bool get hasCachedSnapshot => _hasCachedSnapshot;
@@ -261,6 +265,7 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
       // A cached snapshot is usable only within its relay and identity.
       // Never reuse another community or identity’s in-memory content.
       _hasLoaded = false;
+      _hasConfirmedMembership = false;
       _hasCachedSnapshot = false;
       _needsSnapshotRevalidation = false;
       _activity.clear();
@@ -407,6 +412,7 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
       fetchLastMessage: fetchLastMessage,
       fetchDirectory: fetchDirectory,
     );
+    _hasConfirmedMembership = true;
     _hasLoaded = true;
     return channels;
   }

@@ -344,6 +344,10 @@ class ActivityStore extends ChangeNotifier {
   int _readsStarted = 0;
   int get readsStarted => _readsStarted;
 
+  // Only the latest successful delta can cover a follow read.
+  ({int after, int next})? _unchangedFollows;
+  ({int after, int next})? get unchangedFollows => _unchangedFollows;
+
   /// When this run last saved the list; null before its first save.
   DateTime? _savedAt;
 
@@ -557,10 +561,15 @@ class ActivityStore extends ChangeNotifier {
   /// page one), and whether its rows or totals changed.
   Future<({_ActivityList list, ActivityChanges? changes, bool changed})>
   _readOnce(_ActivityList list, bool Function() dropped) async {
+    _unchangedFollows = null;
     // A fill stopped part way resumes before anything is read `since`.
     if (list.marker case final marker? when _resume == null) {
       final page = await _request(since: marker);
-      if (!page.reset) return list.after(page);
+      if (!page.reset) {
+        final result = await list.after(page);
+        if (!dropped()) _unchangedFollows = page.unchangedFollows;
+        return result;
+      }
     }
     return (list: await _fill(dropped), changes: null, changed: true);
   }

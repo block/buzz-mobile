@@ -447,11 +447,13 @@ void main() {
       // 5. 404 refusal with rediscovery dropping followSync retires the follow
       // client and membership watcher; later taps send nothing.
       async.elapse(const Duration(seconds: 2));
+      expect(container.read(relayThreadFollowsProvider), isNotEmpty);
       followSync = false;
       relay.queued.add(http.Response('', 404));
       reader.syncActivity();
       async.elapse(const Duration(milliseconds: 1));
       expect(container.exists(memberChannelsProvider), isFalse);
+      expect(container.read(relayThreadFollowsProvider), isEmpty);
       final reqsAfterRetire = relay.requests.length;
       readState.choose({
         threadFollowKey(channel, hex('4')): (follow: true, at: 80),
@@ -460,6 +462,64 @@ void main() {
       expect(relay.requests, hasLength(reqsAfterRetire));
     });
   });
+
+  test('first follows read waits for confirmed membership', () async {
+    followSync = true;
+    final container = start();
+    container.read(memberOf.notifier).state = null;
+    await pumpEventQueue();
+    expect(relay.requests.single.url.path, '/buzz/v1/me/activity');
+    container.read(memberOf.notifier).state = {'new': false};
+    await pumpEventQueue();
+    expect(relay.requests.map((r) => r.url.path), [
+      '/buzz/v1/me/activity',
+      '/buzz/v1/me/follows',
+    ]);
+  });
+
+  test(
+    'unchanged ranges advance the completed cursor but never bridge a gap',
+    () async {
+      followSync = true;
+      final container = start();
+      await pumpEventQueue();
+      final reader = container.read(buzzV1ActivityProvider.notifier);
+      Future<void> delta(int after, int next, {bool changed = false}) async {
+        relay.queued.add(
+          http.Response(
+            jsonEncode({
+              'rows': [],
+              'removed': [],
+              'marker': '$next.0',
+              'reset': false,
+              'follow_changes': {
+                'after': after,
+                'next': next,
+                'changed': changed,
+              },
+            }),
+            200,
+          ),
+        );
+        await reader.syncActivity();
+        await pumpEventQueue();
+      }
+
+      List<String?> cursors() => [
+        for (final request in relay.requests)
+          if (request.url.path.endsWith('/follows'))
+            request.url.queryParameters['after'],
+      ];
+      await delta(0, 4);
+      await delta(3, 4);
+      expect(cursors(), ['0']);
+      // The fake relay resets unknown cursors, then serves page zero.
+      await delta(5, 6);
+      expect(cursors(), ['0', '4', '0']);
+      await delta(0, 1, changed: true);
+      expect(cursors(), ['0', '4', '0', '0']);
+    },
+  );
 
   test('follows are read on every reconnect and join, but not again on a quick '
       'return to the app', () async {
@@ -604,6 +664,23 @@ void main() {
       async.elapse(const Duration(milliseconds: 1));
       expect(queries(), hasLength(2));
       expect(queries().last, startsWith('since='));
+    });
+  });
+
+  test('discovery retry waits for a fresh list even with saved Activity', () {
+    fakeAsync((async) {
+      saved[activityStorageKey(_keys.public, 'https://relay.example.org')] =
+          SavedActivity(rows: const [], marker: '1.0');
+      followSync = true;
+      advertised = Exception('offline');
+      start();
+      async.flushMicrotasks();
+      advertised = true;
+      async.elapse(const Duration(seconds: 7));
+      expect(relay.requests.map((r) => r.url.path), [
+        '/buzz/v1/me/activity',
+        '/buzz/v1/me/follows',
+      ]);
     });
   });
 
@@ -1108,6 +1185,9 @@ class _MemberChannels extends MemberChannels {
 }
 
 class _Channels extends ChannelsNotifier {
+  @override
+  bool get hasConfirmedMembership => true;
+
   @override
   Future<List<Channel>> build() async => const [];
 
