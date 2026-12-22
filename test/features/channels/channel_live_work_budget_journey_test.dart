@@ -548,6 +548,7 @@ void main() {
     addTearDown(preview.close);
     var timelinePublishes = 0;
     var channelsPublishes = 0;
+    var memberChannelPublishes = 0;
     var composeBuilds = 0;
     var headerBuilds = 0;
     var messageListBuilds = 0;
@@ -562,9 +563,14 @@ void main() {
       channelsProvider,
       (_, _) => channelsPublishes++,
     );
+    final memberChannelsSub = container.listen(
+      memberChannelsProvider,
+      (_, _) => memberChannelPublishes++,
+    );
     addTearDown(() {
       timelineSub.close();
       channelsSub.close();
+      memberChannelsSub.close();
     });
 
     final previousRebuildHook = debugOnRebuildDirtyWidget;
@@ -847,11 +853,13 @@ void main() {
       final untouchedWidgetBefore = scenario.expectUntouchedRowReuse
           ? tester.widget(find.byKey(untouchedKey))
           : null;
+      final memberChannelsBefore = container.read(memberChannelsProvider);
 
       openerDeletionChanges = 0;
       previewIndexBuilds = 0;
       timelinePublishes = 0;
       channelsPublishes = 0;
+      memberChannelPublishes = 0;
       composeBuilds = 0;
       headerBuilds = 0;
       messageListBuilds = 0;
@@ -904,6 +912,17 @@ void main() {
           reason: '${scenario.name}: channelsProvider publishes',
         );
       }
+      expect(
+        memberChannelPublishes,
+        0,
+        reason:
+            '${scenario.name}: live bursts do not change channel membership',
+      );
+      expect(
+        identical(container.read(memberChannelsProvider), memberChannelsBefore),
+        isTrue,
+        reason: '${scenario.name}: memberChannelsProvider keeps map identity',
+      );
       expect(
         composeBuilds,
         lessThanOrEqualTo(scenario.maxComposeBuilds),
@@ -1719,7 +1738,7 @@ void main() {
       overrides: [
         communityListProvider.overrideWith(() => _ActivityMembership(nsec)),
         buzzV1DiscoveryProvider.overrideWithValue(
-          (origin, {canSend}) async => true,
+          (origin, {canSend}) async => (activity: true, followSync: false),
         ),
         outboxDirectoryLookupProvider.overrideWithValue(() async => root),
         buzzV1ActivityStorageProvider.overrideWithValue(
