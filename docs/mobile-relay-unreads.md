@@ -12,65 +12,175 @@ existing unreads and sends marks while retaining local display. Only ship
 the display change in a later release, after desktop has switched. Enabling
 sync alone in the earlier build must never change what people see.
 
+Before enabling ordinary marks, including automatic reads, load and decrypt
+NIP-RS or confirm it is absent. Carry every conversation and listed thread
+shown unread, including persisted Activity overrides that still reopen a
+listed row. A missing marker alone is insufficient.
+Carry the thread itself even when its parent is highlighted. Wait for a known
+outcome for each transfer and save completion before releasing queued marks.
+The first ordinary mark on any device closes carryover for the entire account.
+Only flags transfer. Old mention counts and divider positions do not.
+Legacy per-message flags live only in memory. There is no durable message
+history to import from those flags. The first writer release must capture
+new Mark unread actions, including Activity overrides. For a message, queue
+`mark_unread` with its ID and its timeline or thread target.
+
 Choose one source for all surfaces per community origin and signed-in key.
 Keep local display through carryover and until a complete post-carryover
-activity list is available. Publish the switch together with that snapshot.
-Persist enough information to distinguish a returning relay reader with a
-discarded cache from a first transfer. Never repeat carryover to rebuild a cache.
+activity list is available. A successful read alone cannot prove completeness.
+Stage at most 20 pages of up to 500 rows each. Require a terminal cursor
+and catch up from page one's marker even on uninterrupted fills. Publish
+the switch together with the caught-up snapshot. A reset discards the staged
+pages. A remaining cursor at the cap or an eviction means incomplete coverage.
+Before cutover stay local. After cutover keep the last good view, indicate
+incomplete sync and leave missing rows unknown. Do not loop on the page cap.
+Store transfer completion, whether display has switched, pending actions
+and rollback choices outside the disposable snapshot cache, keyed by origin
+and signer. Never repeat carryover to rebuild a cache.
+
+Import mutes once under the [compatibility rules](https://github.com/block/buzz/blob/main/docs/buzz-v1-activity.md#compatibility).
+After import use relay `state` plus pending `set_state` edits. Stop publishing
+mutes to synced preferences. Keep a device-only copy for offline and rollback
+display. Follow the contract's dated follow rules, including the DM exception.
 
 ## What people see
 
 Use shared selectors over the [activity store](../lib/shared/relay/buzz_v1/activity_store.dart)
 with pending actions applied in order. Keep verified local messages for text,
 authors and navigation. A missing preview must not hide an unread target.
+Build one shared index per published batch off the UI isolate. Each visible
+row selects only its own value. Keep unchanged rows stable.
 
 | Surface | Rule |
 | --- | --- |
 | Messages, DMs and Solo | Use the matching conversation's unread flag. Show attention for an unread participating or followed thread under its parent without advancing the parent's read position. A broadcast can affect both rows. |
 | Unreads filter and Next Unread | Use the same visible attention as the list, visiting a parent once even with several unread threads. Preserve ordering and expose the threads that explain the highlight. |
-| Activity and its bell | Match DMs and Solo by conversation and threads by root. Group once by the existing inbox key, including relay-only targets. Keep local Done, reminders and drafts. The bell follows the remaining unread groups. |
+| Activity and its bell | Preserve [Summary groups](../lib/features/home/attention.dart) as separate [Activity rows](../lib/features/activity/activity_page.dart), including relay-only targets. Group only uncovered events by the existing inbox key. Keep local Done, reminders and drafts. The bell follows the remaining unread groups. |
 | Mentions | Match by event ID. A mention can still get through a mute. Fetch the separate mentions feed on open and page on demand, following even empty pages with a cursor. |
-| Badges | Keep each badge's unit. Use whole-list totals for counts by kind (mentions cap at 99). Count eligible Summary groups once for the app icon. Never add overlapping mention, thread and conversation totals. Exclude archived channels and hidden DMs from badges. |
+| Badges | Count eligible conversation and thread rows after local changes. Use the relay mention total (capped at 99) only while current. Count eligible Summary groups once for the app icon. Never add overlapping totals. Exclude archived channels and hidden DMs from badges. |
 
-Use the relay's unread mention IDs for updates. An omitted ID means read
-only strictly after the supplied cutoff. Keep older evidence and refresh
-an open feed after reset. Until an exact count is available, show a dot for
-known attention where supported and withhold the number. Never turn missing
-information into zero. The current list parser needs mention coverage and
-read positions before it can support this display.
+Within a DM, keep top-level messages and each unread thread root separate.
+Two unread roots have two destinations in Summary and Activity once groups
+are available. A covered event never contributes twice. Two mentions in muted
+threads can contribute one or two groups even with identical totals. Only
+count them with evidence of their destinations and current unread state.
+With incomplete evidence, remove the stale icon number. Show a dot for known
+attention where supported, otherwise no badge, even if that lasts until
+Mentions opens. Never download history just to compute the icon number.
+
+Locate unread mentions by joining relay evidence to cached mention rows or
+verified events, including the [existing 50-event addressed query](../lib/features/activity/activity_provider.dart)
+on reconnect. Highlight the destination and include it in Activity even
+through a mute, without changing the muted row's own unread flag. A total
+or an unmatched ID cannot identify a destination. The ID list includes
+archived channels and hidden DMs, so an unmatched ID alone cannot establish
+badge eligibility. Never count IDs as a substitute for the mention total.
+
+When only the unread mention ID is known, show an unread entry in Activity
+that opens Mentions. Keep the bell lit for eligible unread attention even
+when the icon has no number. Leave specific channels unchanged until normal
+sync or opening Mentions identifies the destination. Then replace the entry
+with its group, merging duplicates. Remove it if the mention is read first.
+
+If held mentions lack coverage after startup or reconnect and the ordinary
+delta returned `unread_mentions: null`, issue at most one shared `since` with `kinds=thread`
+from the current list marker for that sync. This [requests mention coverage](https://github.com/block/buzz/blob/main/docs/buzz-v1-activity.md#staying-current)
+even on an idle relay supporting the field. Use only the coverage. Never
+advance the main marker or replace the unfiltered delta with this response.
+Honor reset through the normal refill path. An empty ID list still carries
+a cutoff. An absent field on an older relay leaves coverage unknown.
+
+Follow the [client rules](https://github.com/block/buzz/blob/main/docs/buzz-v1-activity.md#what-a-client-does)
+for feed paging and refresh. Never fetch individual unknown IDs. Only refresh
+an open unread-only feed for missing IDs under the contract's cursor and order
+conditions. Refresh an open feed from page one on reset, reconnect or join,
+and on deltas carrying totals when older v2 relays omit `unread_mentions`.
+
+Apply [mention coverage](https://github.com/block/buzz/blob/main/docs/buzz-v1-activity.md#staying-current)
+only to mentions held at request start. Omission means read only strictly
+after the cutoff. Preserve later arrivals, marks pending at request start
+even if since acknowledged, and all newer marks.
 
 ## Reading and recovery
 
+- Apply the contract's live rules to verified subscription events once per
+  flush. Incoming messages send no signal. Update conversations, threads,
+  broadcasts and mentions immediately, respecting mutes and agents-only
+  exclusions. Own sends here read the row. For own posts from elsewhere
+  preserve unread and coalesce the prescribed delayed delta.
 - Apply a queued mark immediately and retain it outside the disposable cache.
+  Update highlights, groups and counts together, including known mentions
+  through the anchor in that scope. Withhold uncertain numbers offline.
   Send it after carryover. Retry an uncertain write with the original operands
   before later marks in that scope. A message unread rewinds from that message
   in its timeline or thread. Respect the account floor and any earlier unread.
-  Use the relay's returned position and optional `unread_from` for navigation.
-- Reconcile applied marks with returned rows or a subsequent refresh if rows
-  were omitted. Keep newer pending actions visible. Surface rejected actions
-  and restore confirmed state. A read on another device can clear a manual
-  unread. Never revive it from an old local flag.
+  Capture the divider on entry before marking read. Use `unread_from` or
+  `read_through` per the contract, including its missing-anchor rule.
+- After an accepted [notification reply](adr/0004-notification-reply.md),
+  flush the same scoped mark through the notified message to durable storage
+  even without a window. Never wait for carryover or an activity POST to finish
+  the reply. Keep existing notification removal rules. A relay unread flag
+  alone cannot establish which delivered notifications a remote read covered.
+- Reuse returned rows only for an uncontested write. A missing row response
+  never cancels an applied outcome. After writes settle, run one unfiltered
+  `since` through the shared sync loop for a mention badge or open feed,
+  even with returned rows or a signal. Share that read with recovery for
+  missing rows or overlapping writes. A read started before the write
+  completed cannot satisfy it.
+  Discard older list responses, including their markers and totals, when a
+  write was acknowledged since request start. Keep its effect after dequeue
+  until a read started after acknowledgement reconciles it. Preserve newer
+  pending actions. Surface rejections and restore confirmed state. Never
+  resurrect a remotely cleared unread from a legacy local flag.
 - Cold launch shows the last complete scoped snapshot and pending actions
-  immediately. Refresh with the existing sync loop. A signal triggers a delta
-  read. No screen starts its own list subscription. Stage replacement pages
-  privately, catch up from the initial marker and publish together. On removal,
-  drop dependent threads and mentions. Ignore late results after a switch.
+  before waiting for discovery, once local access and identity are established.
+  Gate requests on discovery. Use the shared sync loop for signals and
+  catch-up. Drop dependent threads and mentions on removal. Ignore late
+  responses after account or community changes.
 - Offline or on transient failure, keep the last good view with stale status
   and retry. Without a usable snapshot after cutover, keep conversations
   accessible and show loading or an error with retry, never an all-read screen.
 - A relay that never offered version 2 keeps the existing local experience.
-  Confirmed loss of support after cutover makes relay counts unavailable.
-  Retain queued marks for recovery. Discovery failure alone is transient.
-- To roll back, ship with the switch off. Stop activity requests and use the
+  After cutover, successful discovery without compatible v2 support stops
+  activity requests. Keep the last view stale across rows, filters and bell,
+  withhold counts and retain queued actions. Recheck on reconnect and resume.
+  A 401 or 403 is an access error. Hide restricted data, show the error and
+  pause network retries until access is restored. Never infer a local switch
+  or an empty inbox. Continue recording authorized local actions during
+  outages under the writer's automatic limit. Preserve explicit edits and
+  retries. Surface storage failures without claiming the edit synced.
+- For a display regression revert to the local-display release with sync
+  still enabled. For a full stop ship with the switch off and use the
   existing local read path everywhere. Keep saving local actions throughout
   rollout. Remote-only changes may differ on rollback because the two stores
-  do not synchronize. Preserve pending writes for ordered recovery on re-enable.
+  do not synchronize. For accounts already sending marks, keep appending
+  reads, unreads, mute and follow changes to the durable queue while
+  transport is off. Replay in order on re-enable. An offline unread followed
+  by a read during rollback ends read.
+  Undated marks apply in relay arrival order. Replay can supersede an edit
+  made on another device while this phone was offline.
+  Never start a transfer for a new account while disabled.
 
-## Acceptance journey
+## Verification
 
-Carry an unread DM, then read it on desktop while the phone is offline.
-Reopen the phone, mark a thread reply unread and restart offline. Reconnect
-and verify the DM clears, the thread remains reachable once, and reading it
-on desktop clears the phone's indicators. Repeat with a muted mention and
-a broadcast. Interrupt paging, switch identities, remove and restore support,
-then roll back. Check for false clears, duplicate counts and cross-account rows.
+Use deterministic fake-relay journeys. Start a delta, receive a mention,
+acknowledge and dequeue a read, then deliver the old delta. Both the mention
+and the read must survive before refresh finishes. Exercise interrupted fills,
+the page cap, cache deletion, identity changes, refusal and support restoration.
+Queue a read before rollback and mark unread while disabled. Verify the newer
+unread survives re-enable, then repeat in reverse order.
+Repeat with mute then unmute. Check a live DM without a signal, a missed
+muted mention with Mentions closed, and a write returning rows but no totals.
+Return an unread ID outside the addressed query with a positive mention
+total. Verify the bell and Activity link work without guessing a channel or
+fetching the event. Open Mentions and verify the muted channel lights up
+and the mention appears once. Repeat with a remote read before discovery.
+Open one of two unread threads in the same DM. The other must remain
+reachable in Activity and Summary and count once on the icon.
+
+For a live smoke test, carry a DM, a thread with a nonbroadcast reply and a
+manually reopened thread. Verify both thread flags survive an unrelated DM
+read. Read the original DM on desktop while the phone is offline. Mark a
+reply unread on the phone and restart offline. Reconnect, verify the DM
+clears and the thread remains reachable, then read it on desktop and check
+the phone clears the matching indicators.
