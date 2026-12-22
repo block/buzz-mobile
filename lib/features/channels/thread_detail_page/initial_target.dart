@@ -35,9 +35,11 @@ double? _linkedReplyPlacement({
   if (!followsKeyboard) return null;
   final rowHeight = (row.itemTrailingEdge - row.itemLeadingEdge) * oldHeight;
   final composerTop = newHeight - bottomInset;
-  // Like the settle placement below, leave a row that cannot fit between the
-  // header and the composer.
-  if (rowHeight > composerTop - top) return null;
+  // A tall reply cannot clear the composer. Cancel the movement caused
+  // by the viewport anchor so the first line stays below the header.
+  if (rowHeight > composerTop - top) {
+    return oldPosition.pixels - anchor * (oldHeight - newHeight);
+  }
   final placedTop = math.max(
     top,
     math.min(rowTop, composerTop - Grid.xs - rowHeight),
@@ -101,37 +103,51 @@ void _useKeepLinkedReplyVisible({
   }, [enabled, target]);
 }
 
+/// Marks the initial target ready once it is laid out, after [place] has
+/// moved it to where the reader looks for it (its height is known by then).
+/// [place] returns whether it jumped; readiness then waits for the jump's
+/// layout, so whatever reads the target's position next sees the new spot.
+/// A reader who dragged meanwhile keeps their place.
 void _useInitialTargetReady(
   BuildContext context,
   int? targetIndex,
   ItemPositionsListener itemPositionsListener,
   ValueNotifier<bool> initialTargetReadyForHighlight,
-  ValueNotifier<bool> initialViewportReady,
-) {
+  ValueNotifier<bool> initialViewportReady, {
+  required ObjectRef<bool> userScrolled,
+  required bool Function(int index) place,
+}) {
   useEffect(() {
     if (targetIndex == null || initialTargetReadyForHighlight.value) {
       return null;
     }
-    var completionScheduled = false;
-    void markReadyAfterTargetLayout() {
-      if (completionScheduled ||
-          !itemPositionsListener.itemPositions.value.any(
-            (position) => position.index == targetIndex,
-          )) {
-        return;
-      }
-      completionScheduled = true;
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (!context.mounted) return;
-        initialTargetReadyForHighlight.value = true;
-        initialViewportReady.value = true;
-      });
+    final positions = itemPositionsListener.itemPositions;
+    void markReady() {
+      positions.removeListener(markReady);
+      if (!context.mounted) return;
+      initialTargetReadyForHighlight.value = true;
+      initialViewportReady.value = true;
     }
 
-    itemPositionsListener.itemPositions.addListener(markReadyAfterTargetLayout);
-    markReadyAfterTargetLayout();
-    return () => itemPositionsListener.itemPositions.removeListener(
-      markReadyAfterTargetLayout,
-    );
+    // The list reports positions after layout. The cached value can still
+    // describe the frame before the jump when the reply was already visible.
+    void onLayout() {
+      if (!positions.value.any((position) => position.index == targetIndex)) {
+        return;
+      }
+      positions.removeListener(onLayout);
+      if (!userScrolled.value && place(targetIndex)) {
+        positions.addListener(markReady);
+      } else {
+        markReady();
+      }
+    }
+
+    positions.addListener(onLayout);
+    return () {
+      positions
+        ..removeListener(onLayout)
+        ..removeListener(markReady);
+    };
   }, [targetIndex, initialTargetReadyForHighlight.value]);
 }

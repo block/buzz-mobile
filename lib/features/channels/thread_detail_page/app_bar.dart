@@ -4,8 +4,9 @@ FrostedAppBar _threadAppBar(
   BuildContext context,
   WidgetRef ref,
   Channel? channel,
-  String? currentPubkey,
-) {
+  String? currentPubkey, {
+  required String rootId,
+}) {
   final phone = usesPhoneConversationHeader(context);
   final stacked = phone || ConversationRailBackScope.enabledOf(context);
   final portraits =
@@ -40,8 +41,8 @@ FrostedAppBar _threadAppBar(
 
   // The title is the way into the conversation; native iOS and Flutter chrome
   // share this one action. Over its own channel it returns there, keeping any
-  // work in the thread; elsewhere it opens the channel unless covering the
-  // thread would lose a recording.
+  // work in the thread; elsewhere it opens the channel at the thread's root
+  // unless covering the thread would lose a recording.
   void openConversationFromTitle(Channel channel) {
     final route = ModalRoute.of(context);
     if (route is ThreadPageRoute &&
@@ -52,7 +53,11 @@ FrostedAppBar _threadAppBar(
     unawaited(
       openConversation(
         context,
-        ConversationTarget(channel: channel),
+        // Opening a DM reads through its newest loaded message. Show it.
+        ConversationTarget(
+          channel: channel,
+          messageId: channel.isDm ? null : rootId,
+        ),
         usePane: false,
         routeBuilder: ConversationRailBackScope.enabledOf(context)
             ? (builder) => ConversationPageRoute<void>(builder: builder)
@@ -112,7 +117,7 @@ FrostedAppBar _threadAppBar(
             },
           )
         : null,
-    [portraits, stacked, channel, currentPubkey],
+    [portraits, stacked, channel, currentPubkey, rootId],
   );
   return FrostedAppBar(
     horizontalInset: Theme.of(context).platform == TargetPlatform.android

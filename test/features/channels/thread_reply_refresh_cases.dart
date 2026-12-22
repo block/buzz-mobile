@@ -507,9 +507,8 @@ void threadReplyRefreshTests() {
         await tester.pumpAndSettle();
         final target = find.byKey(ValueKey('thread-message-${reply.id}'));
         if (diskArrivesFirst) {
-          final before =
-              tester.widget<DecoratedBox>(target).decoration as BoxDecoration;
-          expect(before.color, Colors.transparent);
+          final before = _landingDecoration(tester, target);
+          expect(before.color?.a ?? 0, 0);
           query.completeError(Exception('offline'));
         } else {
           expect(target, findsNothing);
@@ -521,8 +520,7 @@ void threadReplyRefreshTests() {
         }
         await tester.pump(const Duration(milliseconds: 50));
         await tester.pump(const Duration(milliseconds: 150));
-        final highlight =
-            tester.widget<DecoratedBox>(target).decoration as BoxDecoration;
+        final highlight = _landingDecoration(tester, target);
         expect(highlight.color!.a, greaterThan(0));
       },
     );
@@ -549,8 +547,7 @@ void threadReplyRefreshTests() {
     expect(state.isLoading, isTrue);
     expect(state.hasValue, isFalse);
     final target = find.byKey(ValueKey('thread-message-${reply.id}'));
-    final highlight =
-        tester.widget<DecoratedBox>(target).decoration as BoxDecoration;
+    final highlight = _landingDecoration(tester, target);
     expect(highlight.color!.a, greaterThan(0));
   });
 

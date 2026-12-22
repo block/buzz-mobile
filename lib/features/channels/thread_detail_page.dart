@@ -47,6 +47,7 @@ import 'channel_identity_names_provider.dart';
 import 'channel_link_navigation.dart';
 import 'package:buzz/shared/channels/open_channel_routes.dart';
 import 'open_conversation.dart';
+import 'landing_highlight.dart';
 import 'channel_messages_provider.dart';
 import 'channel_typing_provider.dart';
 import 'inline_agent_typing.dart';
@@ -96,7 +97,6 @@ part 'thread_detail_page/thread_message.dart';
 part 'thread_detail_page/avatar.dart';
 part 'thread_detail_page/app_bar.dart';
 part 'thread_detail_page/composer.dart';
-part 'thread_detail_page/landing_highlight.dart';
 part 'thread_detail_page/geometry.dart';
 part 'thread_detail_page/page_route.dart';
 
@@ -177,7 +177,7 @@ class _ThreadDetailView extends HookConsumerWidget {
     );
     final relayRepliesAvailable = relayReplyState.value != null;
     final initialTargetReadyForHighlight = useState(false);
-    final highlightedMessageId = _useLandingHighlight(
+    final landingHighlight = useLandingHighlight(
       context,
       initialMessageId,
       ready: initialTargetReadyForHighlight.value,
@@ -266,10 +266,7 @@ class _ThreadDetailView extends HookConsumerWidget {
         FrostedScaffold.yieldsHeaderToKeyboard(screenSize, geometry.keyboard)
         ? statusBarHeight
         : headerHeight;
-    final keepLinkedReplyVisible =
-        focusComposer &&
-        initialMessageId != null &&
-        defaultTargetPlatform == TargetPlatform.android;
+    final keepLinkedReplyVisible = focusComposer && initialMessageId != null;
     // Keep the route snapshot usable during loading. While the hydrated list
     // settles, the message-list view keeps the original message visible and
     // reveals the positioned list in one frame, for empty and populated threads.
@@ -551,6 +548,25 @@ class _ThreadDetailView extends HookConsumerWidget {
       itemPositionsListener,
       initialTargetReadyForHighlight,
       initialViewportReady,
+      userScrolled: userDragDetachedTailFollow,
+      place: (index) {
+        final alignment = landingAlignment(
+          itemPositionsListener,
+          index,
+          itemCount: replies.length + 2,
+          viewportHeight: viewportHeight(),
+          top: linkedReplyTop(),
+          bottom: bottomObstruction(),
+          // The list's own padding, as the message list sets it.
+          padding: (start: headerHeight, end: Grid.xs + bottomObstruction()),
+          reversed: false,
+        );
+        if (alignment == null || !itemScrollController.isAttached) {
+          return false;
+        }
+        itemScrollController.jumpTo(index: index, alignment: alignment);
+        return true;
+      },
     );
     // The saved index goes stale when a reply before the target is deleted or
     // arrives late, so find the linked reply again.
@@ -1012,7 +1028,13 @@ class _ThreadDetailView extends HookConsumerWidget {
                 ],
               )
             : null,
-        appBar: _threadAppBar(context, ref, channel, currentPubkey),
+        appBar: _threadAppBar(
+          context,
+          ref,
+          channel,
+          currentPubkey,
+          rootId: queryRootId,
+        ),
         body: Stack(
           fit: StackFit.expand,
           children: [
@@ -1099,7 +1121,7 @@ class _ThreadDetailView extends HookConsumerWidget {
                       channelNames: channelNamesMap,
                       channelId: channelId,
                       currentPubkey: currentPubkey,
-                      highlightedMessageId: highlightedMessageId,
+                      landingHighlight: landingHighlight,
                       allMessages: allMsgs,
                       isMember: isMember,
                       isArchived: isArchived,
