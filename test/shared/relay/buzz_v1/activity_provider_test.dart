@@ -619,6 +619,157 @@ void main() {
     });
   });
 
+  const room = 'a5f83450-f4a9-41a6-8190-73d99d534a8e';
+  int followReads() =>
+      relay.requests.where((r) => r.url.path.endsWith('/follows')).length;
+  void reconnect() {
+    session.set(SessionStatus.reconnecting);
+    session.set(SessionStatus.connected);
+  }
+
+  for (final missing in [404, 410]) {
+    test(
+      'follows alone lose support ($missing) and return with the same list',
+      () {
+        fakeAsync((async) {
+          followSync = true;
+          relay.follow(room, hex('1'), 'unfollowed', 60);
+          final container = start();
+          async.flushMicrotasks();
+          expect(container.read(relayThreadFollowsProvider), isNotEmpty);
+          followSync = false;
+          relay.failAfter(1, http.Response('', missing));
+          container.read(buzzV1ActivityProvider.notifier).syncActivity();
+          async.flushMicrotasks();
+          expect(discovered, hasLength(2));
+          expect(container.read(relayThreadFollowsProvider), isEmpty);
+          expect(container.read(buzzV1ActivityProvider), isNotNull);
+          followSync = true;
+          reconnect();
+          async.elapse(const Duration(seconds: 11));
+          expect(
+            container
+                .read(relayThreadFollowsProvider)[threadFollowKey(
+                  room,
+                  hex('1'),
+                )]
+                ?.follow,
+            RelayFollowState.unfollowed,
+          );
+          (container.read(readStateProvider.notifier) as _Follows).choose({
+            threadFollowKey(room, hex('2')): (follow: true, at: 80),
+          });
+          async.flushMicrotasks();
+          expect(relay.followOf(hex('2'))?['follow'], 'followed');
+        });
+      },
+    );
+  }
+
+  for (final pending in [false, true]) {
+    test(
+      'background during reconnect keeps forced follows (signal wait $pending)',
+      () {
+        fakeAsync((async) {
+          followSync = true;
+          signalListed = pending;
+          final container = start();
+          async.flushMicrotasks();
+          expect(followReads(), 1);
+          if (pending) lifecycle.set(AppLifecycleState.paused);
+          session.set(SessionStatus.reconnecting);
+          if (pending) lifecycle.set(AppLifecycleState.resumed);
+          session.set(SessionStatus.connected);
+          async.elapse(const Duration(milliseconds: 200));
+          expect(followReads(), 1);
+          lifecycle.set(AppLifecycleState.paused);
+          async.flushMicrotasks();
+          relay.follow(room, hex('1'), 'unfollowed', 60);
+          relay.queued.add(_delta(0, 1, changed: true));
+          lifecycle.set(AppLifecycleState.resumed);
+          async.elapse(const Duration(seconds: 12));
+          expect(followReads(), 2);
+          expect(
+            container.read(relayThreadFollowsProvider),
+            contains(threadFollowKey(room, hex('1'))),
+          );
+        });
+      },
+    );
+  }
+
+  test('a reconnect during an earlier follow GET takes one fresh pass', () {
+    fakeAsync((async) {
+      followSync = true;
+      final first = Completer<http.Response>();
+      relay.queued.addAll([
+        http.Response(
+          jsonEncode({
+            'rows': [],
+            'totals': {
+              'channel': 0,
+              'dm': 0,
+              'solo': 0,
+              'thread': 0,
+              'mention': 0,
+            },
+            'marker': '1.0',
+          }),
+          200,
+        ),
+        first.future,
+      ]);
+      final container = start();
+      async.flushMicrotasks();
+      expect(followReads(), 1);
+      relay.follow(room, hex('1'), 'unfollowed', 60);
+      reconnect();
+      async.elapse(const Duration(seconds: 11));
+      first.complete(
+        http.Response(
+          '{"follows":[],"next":0,"more":false,"reset":false}',
+          200,
+        ),
+      );
+      async.flushMicrotasks();
+      expect(followReads(), 2);
+      expect(
+        container.read(relayThreadFollowsProvider),
+        contains(threadFollowKey(room, hex('1'))),
+      );
+    });
+  });
+
+  test('signal reads consume covered ranges and fetch changes and gaps', () {
+    fakeAsync((async) {
+      followSync = true;
+      signalListed = true;
+      final container = start();
+      async.flushMicrotasks();
+      for (var i = 0; i < 5; i++) {
+        relay.queued.add(_delta(i, i + 1, changed: false));
+        session.signal();
+        async.elapse(const Duration(seconds: 3));
+        relay.queued.add(_delta(i + 1, i + 1, changed: false));
+        reconnect();
+        async.elapse(const Duration(seconds: 11));
+        expect(followReads(), 1);
+      }
+      relay.follow(room, hex('1'), 'unfollowed', 60);
+      relay.queued.add(_delta(5, 6, changed: true));
+      session.signal();
+      async.elapse(const Duration(seconds: 3));
+      expect(
+        container.read(relayThreadFollowsProvider),
+        contains(threadFollowKey(room, hex('1'))),
+      );
+      final before = followReads();
+      relay.queued.add(_delta(3, 4, changed: false));
+      session.signal();
+      async.elapse(const Duration(seconds: 3));
+      expect(followReads(), before + 1);
+    });
+  });
   test('first follows read waits for confirmed membership', () async {
     followSync = true;
     final container = start();

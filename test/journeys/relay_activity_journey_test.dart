@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:buzz/app.dart';
+import 'package:buzz/shared/read_state/read_state_provider.dart';
 import 'package:buzz/shared/community/community.dart';
 import 'package:buzz/shared/community/community_provider.dart';
 import 'package:buzz/shared/hosted/hosted_relay_auth.dart';
@@ -79,7 +80,10 @@ void main() {
               jsonEncode({
                 'self': relayKeys.public,
                 'buzz_v1': {'version': 2, 'base_path': '/buzz/v1'},
-                'supported_extensions': ['buzz-v1-read-state-signal'],
+                'supported_extensions': [
+                  'buzz-v1-read-state-signal',
+                  'buzz-v1-follow-sync',
+                ],
               }),
               200,
             );
@@ -90,7 +94,9 @@ void main() {
     Iterable<Object?> asked() => app.relay.reqs.where(
       (req) => req.skip(2).cast<Map<String, dynamic>>().any(_signal),
     );
-    expect(activity.requests, hasLength(1));
+    Iterable<http.Request> lists() =>
+        activity.requests.where((r) => r.url.path.endsWith('/activity'));
+    expect(lists(), hasLength(1));
     expect(asked(), hasLength(1));
 
     app.relay.drop();
@@ -101,7 +107,7 @@ void main() {
       nostr.Keys author, {
       required String to,
     }) async {
-      final before = activity.requests.length;
+      final before = lists().length;
       app.relay.deliver(
         app.relay.sign(
           kind: EventKind.readStateSignal,
@@ -112,7 +118,7 @@ void main() {
         ),
       );
       await app.settle();
-      return activity.requests.length - before;
+      return lists().length - before;
     }
 
     expect(
@@ -144,13 +150,27 @@ void main() {
       required int reads,
       bool first = false,
       bool missing = false,
+      bool empty = false,
+      bool unlisted = false,
+      bool mixed = false,
+      bool malformed = false,
+      bool overlap = false,
       List<String> others = const [],
     }) async {
-      final before = activity.requests.length;
+      final before = lists().length;
       final previous = posts;
       response = Completer();
-      container.read(buzzV1ActivityProvider.notifier).recordMarks([
-        ReadIntent.markThrough(_general, hex(token)),
+      final notifier = container.read(buzzV1ActivityProvider.notifier);
+      if (overlap) {
+        activity.hold = Completer();
+        unawaited(notifier.syncActivity());
+        await app.settle();
+        expect(lists(), hasLength(before + 1));
+      }
+      notifier.recordMarks([
+        if (unlisted || mixed)
+          ReadIntent.markThrough(_general, hex(token), rootId: hex('9')),
+        if (!unlisted) ReadIntent.markThrough(_general, hex(token)),
       ]);
       await app.settle();
       expect(posts, previous + 1);
@@ -158,15 +178,33 @@ void main() {
         signal(token);
         others.forEach(signal);
         await app.settle();
-        if (others.isEmpty) expect(activity.requests, hasLength(before));
+        if (others.isEmpty) expect(lists(), hasLength(before));
+      }
+      if (overlap) {
+        // B disappears after the POST is committed. The earlier GET returns A.
+        final fallback = channelRow(_general, at: 7);
+        (fallback['preview'] as Map)['id'] = hex('a');
+        activity.put(fallback);
+        activity.hold!.complete();
+        activity.hold = null;
+        await app.settle();
+        expect(
+          container.read(buzzV1ActivityProvider)?.rows['channel:$_general']?.at,
+          7,
+        );
       }
       response.complete(
         http.Response(
           jsonEncode({
             'outcomes': [
+              if (mixed) {'status': 'applied'},
               {'status': 'applied'},
             ],
-            if (!missing) 'rows': [channelRow(_general, at: at)],
+            if (!missing)
+              'rows': [
+                if (!empty) channelRow(_general, at: at),
+                if (malformed) {'bad': true},
+              ],
             'signal': token,
           }),
           200,
@@ -178,7 +216,7 @@ void main() {
         others.forEach(signal);
       }
       await app.settle();
-      expect(activity.requests.length - before, reads, reason: token);
+      expect(lists().length - before, reads, reason: token);
     }
 
     int? preview() => container
@@ -196,6 +234,81 @@ void main() {
     await write('e', at: 40, reads: 1, others: ['shared', 'different']);
     expect(preview(), 40);
     await write('f', at: 50, reads: 1, first: true, others: ['unmatched']);
+    await write('1', at: 60, reads: 2, overlap: true);
+    expect(preview(), 7);
+    await write('2', at: 0, reads: 0, empty: true, unlisted: true);
+    await write('3', at: 0, reads: 1, empty: true);
+    await write('4', at: 80, reads: 0, first: true, mixed: true);
+    expect(preview(), 80);
+    await write('5', at: 85, reads: 1, malformed: true);
+    expect(preview(), 80);
+
+    final readState = container.read(readStateProvider.notifier);
+    Future<void> follow(String id) async {
+      final previous = posts;
+      final saved = readState.setThreadFollow(_general, hex(id), true);
+      await app.settle();
+      expect(await saved, isTrue);
+      expect(posts, previous + 1);
+    }
+
+    http.Response applied(String token, Map<String, Object?> row) =>
+        http.Response(
+          jsonEncode({
+            'outcomes': [
+              {'status': 'applied'},
+            ],
+            'rows': [row],
+            'signal': token,
+          }),
+          200,
+        );
+    for (final id in ['6', '7']) {
+      final before = lists().length;
+      response = Completer();
+      await follow(id);
+      if (id == '6') {
+        signal(id);
+        await app.settle();
+      }
+      response.complete(applied(id, threadRow(hex(id), _general, at: 90)));
+      await app.settle();
+      if (id == '7') signal(id);
+      await app.settle();
+      expect(lists(), hasLength(before));
+      expect(
+        container.read(buzzV1ActivityProvider)?.rows,
+        contains('thread:${hex(id)}'),
+      );
+    }
+
+    // Neither concurrent writer can vouch for the list. Both signals share a read.
+    final before = lists().length;
+    final followReply = response = Completer();
+    await follow('8');
+    response = Completer();
+    final previous = posts;
+    container.read(buzzV1ActivityProvider.notifier).recordMarks([
+      ReadIntent.markThrough(_general, hex('8')),
+    ]);
+    await app.settle();
+    expect(posts, previous + 1);
+    signal('follow');
+    signal('mark');
+    await app.settle();
+    expect(lists(), hasLength(before));
+    followReply.complete(
+      applied('follow', threadRow(hex('8'), _general, at: 100)),
+    );
+    await app.settle();
+    response.complete(applied('mark', channelRow(_general, at: 100)));
+    await app.settle();
+    expect(lists(), hasLength(before + 1));
+    expect(preview(), 80);
+    expect(
+      container.read(buzzV1ActivityProvider)?.rows,
+      isNot(contains('thread:${hex('8')}')),
+    );
     await app.quit();
   });
 }

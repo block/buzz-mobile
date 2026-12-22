@@ -5,8 +5,7 @@ import 'package:flutter/foundation.dart';
 import 'activity_api.dart';
 import 'activity_store.dart';
 
-/// One binding, one POST at a time. A shared signal has different content
-/// from every individual write, so it always survives an exact match.
+/// Mark and follow writers share one timer. Only exact signals are covered.
 class ActivitySignals {
   ActivitySignals({
     required this.delay,
@@ -18,13 +17,38 @@ class ActivitySignals {
   final int Function() reads;
   final VoidCallback refresh;
   Timer? _timer;
-  bool _writing = false;
+  int _writers = 0;
+  bool _overlap = false;
   final _covered = <String>{};
   String? _candidate;
   int? _atRead;
   bool _unmatched = false;
 
-  void beginWrite() => _writing = true;
+  /// Only a POST that ran alone may replace cached previews. A GET already
+  /// running at entry may install a deletion before the delayed POST returns.
+  Future<IntentResponse> write(
+    List<ReadIntent> intents,
+    ActivityStore store,
+    Future<IntentResponse> Function(List<ReadIntent>) send,
+    bool Function() active,
+  ) async {
+    final started = store.readsStarted;
+    if (++_writers > 1 || !store.readyForFollows) _overlap = true;
+    try {
+      final result = await send(intents);
+      if (!_overlap && active()) {
+        await _cover(result, intents, store, started, active);
+      }
+      return result;
+    } finally {
+      if (--_writers == 0) {
+        _overlap = false;
+        if (_timer != null && !_timer!.isActive) _flush();
+        if (_candidate != null) _unmatched = true;
+        _candidate = null;
+      }
+    }
+  }
 
   void receive(String content) {
     if (_covered.contains(content)) return;
@@ -36,7 +60,7 @@ class ActivitySignals {
     }
     // One outstanding write can cover at most one distinct signal.
     // A second distinct signal guarantees this burst needs a read.
-    if (!_writing ||
+    if (_writers == 0 ||
         content.isEmpty ||
         content.length > 256 ||
         (_candidate != null && _candidate != content)) {
@@ -47,11 +71,12 @@ class ActivitySignals {
     _timer ??= Timer(delay(), _flush);
   }
 
-  Future<void> cover(
+  Future<void> _cover(
     IntentResponse result,
     List<ReadIntent> intents,
     ActivityStore store,
     int started,
+    bool Function() active,
   ) async {
     final signal = result.signal;
     if (signal == null ||
@@ -62,14 +87,31 @@ class ActivitySignals {
     final targets = {
       for (final row in result.rows) (row.channelId, row.rootId),
     };
+    final cached = store.state.rows;
     for (final (i, intent) in intents.indexed) {
-      if (result.outcomes[i] == IntentOutcome.applied &&
-          !targets.contains((intent.channelId, intent.rootId))) {
+      final id = intent.channelId;
+      final root = intent.rootId;
+      if (result.outcomes[i] != IntentOutcome.applied ||
+          targets.contains((id, root))) {
+        continue;
+      }
+      // An explicit empty list is complete for an unlisted target only.
+      if (root != null
+          ? cached.containsKey('thread:$root')
+          : cached.containsKey('channel:$id') ||
+                cached.containsKey('dm:$id') ||
+                cached.containsKey('solo:$id')) {
         return;
       }
     }
     try {
-      if (!await store.applyWriteRows(result.rows, started)) return;
+      if (!await store.applyWriteRows(
+        result.rows,
+        started,
+        () => !_overlap && active(),
+      )) {
+        return;
+      }
     } on Object catch (error) {
       // A cache failure must never turn committed writes into retries.
       debugPrint('Activity write rows failed: ${error.runtimeType}');
@@ -80,15 +122,10 @@ class ActivitySignals {
     if (_covered.length > 32) _covered.remove(_covered.first);
   }
 
-  void endWrite() {
-    _writing = false;
-    if (_timer != null && !_timer!.isActive) _flush();
-    if (_candidate != null) _unmatched = true;
-    _candidate = null;
-  }
-
   void _flush() {
-    if (_writing && !_unmatched && _candidate != null) return;
+    if (_writers > 0 && (_overlap || (!_unmatched && _candidate != null))) {
+      return;
+    }
     final needed = _atRead == reads() && (_unmatched || _candidate != null);
     clear();
     if (needed) refresh();

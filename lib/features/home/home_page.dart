@@ -1,7 +1,4 @@
-import 'package:buzz/shared/read_state/read_state_provider.dart'
-    show nipRsSettledProvider;
-import 'package:buzz/shared/relay/buzz_v1/activity_provider.dart'
-    show BuzzV1ActivitySwitch, buzzV1ActivityProvider;
+import 'package:buzz/shared/relay/buzz_v1/activity_provider.dart';
 import 'package:buzz/shared/widgets/header_menu_button.dart';
 import 'package:buzz/shared/theme/expressive.dart';
 import 'package:buzz/shared/widgets/reduce_motion.dart';
@@ -147,10 +144,7 @@ class HomePage extends StatelessWidget {
       _StableDisplayFeatures.wrap(HookConsumer(builder: _buildHome));
 
   Widget _buildHome(BuildContext context, WidgetRef ref, Widget? _) {
-    // Start the transfer without subscribing the phone UI to relay badges.
-    if (BuzzV1ActivitySwitch.enabled && ref.watch(nipRsSettledProvider)) {
-      ref.watch(buzzV1ActivityProvider.notifier);
-    }
+    watchRelayActivity(ref);
     useHomeFeedSnapshotCheckpoint(ref);
     final communityId = ref.watch(
       activeCommunityProvider.select((value) => value.value?.id),

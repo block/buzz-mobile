@@ -38,6 +38,8 @@ import 'activity_store.dart';
 
 export 'activity_switch.dart';
 
+part 'activity_carry_source.dart';
+
 /// What a relay's NIP-11 document offers: `buzz_v1` version 2,
 /// `buzz-v1-follow-sync`, and who signs the read-state signal (null when none).
 typedef BuzzV1Support = ({
@@ -178,6 +180,13 @@ final buzzV1ActivityProvider =
       BuzzV1ActivityNotifier.new,
     );
 
+/// Start the transfer without subscribing Home to relay badges.
+void watchRelayActivity(WidgetRef ref) {
+  if (BuzzV1ActivitySwitch.enabled && ref.watch(nipRsSettledProvider)) {
+    ref.watch(buzzV1ActivityProvider.notifier);
+  }
+}
+
 class BuzzV1ActivityNotifier extends Notifier<ActivityState?> {
   _ActivityBinding? _binding;
   ActivityMuteEdits? _edits;
@@ -250,7 +259,7 @@ class BuzzV1ActivityNotifier extends Notifier<ActivityState?> {
         origin,
         canSend: () => binding.sending && retained(),
       ),
-      connect: (followSync) {
+      connect: () {
         late final ActivityStore store;
         final client = BuzzV1Client(
           relayOrigin: origin,
@@ -275,28 +284,6 @@ class BuzzV1ActivityNotifier extends Notifier<ActivityState?> {
           storage: ref.read(buzzV1ActivityStorageProvider)(key),
           random: random,
         );
-        BuzzV1Client? followClient;
-        if (followSync) {
-          try {
-            followClient = BuzzV1Client(
-              relayOrigin: origin,
-              nsec: nsec,
-              pubkey: pubkey,
-              http: RelayHttpQueryClient(
-                // Follow writes are not gated by unread transfer eligibility,
-                // but stop when the activity list is refused or rate-limited.
-                client: ref.read(hostedHttpClientFactoryProvider)(
-                  canSend: () =>
-                      !binding._hidden && store.canSend && retained(),
-                ),
-              ),
-            );
-          } catch (_) {
-            store.dispose();
-            client.close();
-            rethrow;
-          }
-        }
         final changes = store.carried || !store.flagsKnown
             ? null
             : ref.listen(
@@ -313,30 +300,53 @@ class BuzzV1ActivityNotifier extends Notifier<ActivityState?> {
           random: random,
         );
         binding._closeChanges = changes?.close;
-        final follows = followClient != null
-            ? RelayFollowSync(
-                read: followClient.follows,
-                write: followClient.readState,
-                entries: () => ref.mounted
-                    ? ref
-                          .read(readStateProvider.notifier)
-                          .followsToSend(pubkey, config.baseUrl)
-                    : null,
-                channels: () =>
-                    (ref.mounted ? ref.read(memberChannelsProvider) : null) ??
-                    const {},
-                publish: (next) {
-                  if (ref.mounted && _binding == binding) {
-                    ref.read(relayThreadFollowsProvider.notifier).set(next);
-                  }
-                },
-                onWait: store.requestFailed,
-                waitUntil: () => store.blockedUntil,
-                random: random,
-              )
-            : null;
+        return (store: store, client: client);
+      },
+      connectFollows: (store) {
+        final followClient = BuzzV1Client(
+          relayOrigin: origin,
+          nsec: nsec,
+          pubkey: pubkey,
+          http: RelayHttpQueryClient(
+            // Follow writes are not gated by unread transfer eligibility,
+            // but stop when the activity list is refused or rate-limited.
+            client: ref.read(hostedHttpClientFactoryProvider)(
+              canSend: () => !binding._hidden && store.canSend && retained(),
+            ),
+          ),
+        );
+        late final RelayFollowSync follows;
+        follows = RelayFollowSync(
+          read: followClient.follows,
+          write: (batch) => binding._signals.write(
+            batch,
+            store,
+            followClient.readState,
+            () =>
+                binding._signalAuthor != null &&
+                !binding._closed &&
+                identical(binding._follows, follows),
+          ),
+          entries: () => ref.mounted
+              ? ref
+                    .read(readStateProvider.notifier)
+                    .followsToSend(pubkey, config.baseUrl)
+              : null,
+          channels: () =>
+              (ref.mounted ? ref.read(memberChannelsProvider) : null) ??
+              const {},
+          publish: (next) {
+            if (ref.mounted && _binding == binding) {
+              ref.read(relayThreadFollowsProvider.notifier).set(next);
+            }
+          },
+          onWait: store.requestFailed,
+          onMissing: binding._followMissing,
+          waitUntil: () => store.blockedUntil,
+          random: random,
+        );
         final subscriptions = <ProviderSubscription<Object?>>[];
-        if (follows != null && ref.mounted) {
+        if (ref.mounted) {
           // Only listen once discovery confirms the relay supports follow sync.
           subscriptions.add(
             ref.listen<int>(
@@ -359,22 +369,16 @@ class BuzzV1ActivityNotifier extends Notifier<ActivityState?> {
           );
         }
         return (
-          store: store,
-          client: client,
           follows: follows,
           closeFollows: () {
             for (final subscription in subscriptions) {
               subscription.close();
             }
-            followClient?.close();
-            if (followClient != null &&
-                ref.mounted &&
-                _binding == binding &&
-                !binding._closed) {
+            followClient.close();
+            if (ref.mounted && _binding == binding && !binding._closed) {
               ref.read(relayThreadFollowsProvider.notifier).set(const {});
             }
           },
-          closeClient: client.close,
         );
       },
       followSignal:
@@ -503,12 +507,10 @@ class BuzzV1ActivityNotifier extends Notifier<ActivityState?> {
   }
 }
 
-typedef _Connection = ({
-  ActivityStore store,
-  BuzzV1Client client,
-  RelayFollowSync? follows,
+typedef _Connection = ({ActivityStore store, BuzzV1Client client});
+typedef _FollowConnection = ({
+  RelayFollowSync follows,
   void Function() closeFollows,
-  void Function() closeClient,
 });
 
 /// How long a startup or resume-reconnect read waits for the signal REQ's EOSE
@@ -523,6 +525,7 @@ class _ActivityBinding {
     required this.settled,
     required this.hasMembership,
     required this.connect,
+    required this.connectFollows,
     required this.followSignal,
     required this.signalOwner,
     required this.onState,
@@ -531,7 +534,8 @@ class _ActivityBinding {
   final bool Function() settled;
   final bool Function() hasMembership;
   final Future<BuzzV1Support> Function() discover;
-  final _Connection Function(bool followSync) connect;
+  final _Connection Function() connect;
+  final _FollowConnection Function(ActivityStore) connectFollows;
 
   /// Follows the read-state signal, reconnects included, until the session
   /// changes [signalOwner]. Registers immediately so `cancel` can detach
@@ -575,9 +579,7 @@ class _ActivityBinding {
   /// Whether a request may go out now: in the foreground, not closed.
   bool get sending => !_background && !_closed;
   Timer? _jitter;
-  bool _jitterFollows = false;
   Timer? _readyFallback;
-  bool _readyFallbackResumed = false;
   late final _signals = ActivitySignals(
     delay: () => Duration(milliseconds: random.nextInt(2001)),
     reads: () => _store?.readsStarted ?? 0,
@@ -634,7 +636,11 @@ class _ActivityBinding {
       return null;
     }
     if (_store != null) {
-      if (!support.followSync) _retireFollows();
+      if (!support.followSync) {
+        _retireFollows();
+      } else if (_follows == null) {
+        _attachFollows(_store!);
+      }
       final previous = _signalAuthor;
       _signalAuthor = support.signalAuthor;
       if (_signalAuthor == null) {
@@ -647,23 +653,22 @@ class _ActivityBinding {
     }
     final _Connection opened;
     try {
-      opened = connect(support.followSync);
+      opened = connect();
     } on Object catch (error) {
       // Discovery answered; the next trigger builds the store again.
       debugPrint('buzz_v1 activity store failed to open: $error');
       _opening = null;
       return null;
     }
-    final (:store, :client, :follows, :closeFollows, :closeClient) = opened;
+    final (:store, :client) = opened;
     // Opened by a discovery that answered after the app left: it starts no
     // request until the resume, as one opened before would.
     if (_background) store.pause();
-    if (_background || _hidden) follows?.pause();
+
     _store = store;
     _client = client;
-    _follows = follows;
-    _closeFollows = closeFollows;
-    _closeClient = closeClient;
+    _closeClient = client.close;
+    if (support.followSync) _attachFollows(store);
     void publish() {
       if (!_hidden) onState(store.state);
     }
@@ -698,7 +703,31 @@ class _ActivityBinding {
   bool _retriedMissingRoute = false;
   bool get canTransfer => sending && _fresh && _store!.canSend && settled();
 
+  bool _lostFollows = false;
+
+  void _attachFollows(ActivityStore store) {
+    try {
+      final (:follows, :closeFollows) = connectFollows(store);
+      if (_background || _hidden) follows.pause();
+      _follows = follows;
+      _closeFollows = closeFollows;
+      _lostFollows = false;
+      _oweFollows(force: true);
+    } on Object catch (error) {
+      debugPrint('buzz_v1 follow client failed to open: ${error.runtimeType}');
+      _lostFollows = true;
+    }
+  }
+
+  // Check discovery once without retrying the missing route in a loop.
+  void _followMissing() {
+    if (!sending || _absent || _hidden) return;
+    _opening = null;
+    unawaited(_open());
+  }
+
   void _retireFollows() {
+    if (_follows != null) _lostFollows = true;
     _follows?.dispose();
     _follows = null;
     _closeFollows?.call();
@@ -708,6 +737,9 @@ class _ActivityBinding {
   void listRead() {
     _retriedMissingRoute = false;
     _fresh = true;
+    if (_store!.followChanges || _store!.unchangedFollows != null) {
+      _oweFollows(force: true);
+    }
     if (_hidden) {
       _hidden = false;
       onState(_store!.state);
@@ -743,13 +775,13 @@ class _ActivityBinding {
     if (!_posting && canTransfer) {
       _posting = true;
       final store = _store!;
-      final started = store.readsStarted;
-      _signals.beginWrite();
       try {
-        final result = await _client!.readState(intents);
-        if (!_closed && _signalAuthor != null && identical(store, _store)) {
-          await _signals.cover(result, intents, store, started);
-        }
+        final result = await _signals.write(
+          intents,
+          store,
+          _client!.readState,
+          () => !_closed && _signalAuthor != null && identical(store, _store),
+        );
         if (refresh &&
             !_closed &&
             result.outcomes.contains(IntentOutcome.applied)) {
@@ -762,7 +794,6 @@ class _ActivityBinding {
         debugPrint('Activity transfer failed: ${error.runtimeType}');
       } finally {
         _posting = false;
-        _signals.endWrite();
       }
     }
     return List.filled(intents.length, IntentOutcome.unknown);
@@ -841,46 +872,35 @@ class _ActivityBinding {
     if (_background) return;
     final fallback = _readyFallback;
     if (fallback != null) {
-      final resumed = _readyFallbackResumed && !_jitterFollows;
       fallback.cancel();
       _readyFallback = null;
-      _readyFallbackResumed = false;
       _jitter?.cancel();
-      _jitterFollows = false;
-      unawaited(sync(resumed: resumed));
+      unawaited(sync(follows: false));
       return;
     }
-    _readAfterJitter(follows: false);
+    _readAfterJitter();
   }
 
-  void _armReadyFallback({bool resumed = false}) {
+  void _armReadyFallback() {
     if (_closed || _background) return;
     _readyFallback?.cancel();
-    _readyFallbackResumed = resumed;
     final started = _store?.readsStarted ?? 0;
     _readyFallback = Timer(_signalReadyFallback, () {
-      final wasResumed = _readyFallbackResumed;
       _readyFallback = null;
-      _readyFallbackResumed = false;
       if (_closed || _background) return;
       if ((_store?.readsStarted ?? 0) == started) {
-        unawaited(sync(resumed: wasResumed));
-        return;
+        unawaited(sync(follows: false));
       }
-      _oweFollows(force: !wasResumed);
-      unawaited(_readFollows());
     });
   }
 
   void _flushReadyFallback() {
     final fallback = _readyFallback;
     if (fallback == null) return;
-    final resumed = _readyFallbackResumed;
     fallback.cancel();
     _readyFallback = null;
-    _readyFallbackResumed = false;
     if (_closed || _background) return;
-    unawaited(sync(resumed: resumed));
+    unawaited(sync(follows: false));
   }
 
   /// The first read, unless the app started in the background: then the
@@ -899,27 +919,27 @@ class _ActivityBinding {
     if (store == null || _closed || _background) return;
     await store.loaded;
     if (_closed || _background) return;
+    _oweFollows(force: !resumed);
     if (!_hidden &&
         store.hasMarker &&
         _signalAuthor != null &&
         !_signalReadyOnConnection &&
         _followedOwner != null) {
-      _armReadyFallback(resumed: resumed);
+      _armReadyFallback();
       return;
     }
-    _oweFollows(force: !resumed);
     await store.sync();
   }
 
   /// One read, unless the app is in the background: checked again once
   /// discovery answers, and the store checks before each request. [resumed]:
   /// the connection never dropped, so a recent follows read still holds.
-  Future<void> sync({bool resumed = false, bool follows = true}) async {
+  Future<void> sync({bool follows = true}) async {
     if (_closed || _absent || _background) return;
     final store = await _open();
     if (_closed) return;
     // A quick resume cannot cancel a reconnect that still needs a read.
-    if (follows) _oweFollows(force: !resumed);
+    if (follows) _oweFollows(force: true);
     if (_background || store == null) return;
     await store.sync();
   }
@@ -989,44 +1009,30 @@ class _ActivityBinding {
   /// app came back. A restart may also have turned `buzz_v1` on, so a relay
   /// that lacked it is asked again.
   void reconnected() {
-    if (_absent) {
+    _oweFollows(force: true);
+    if (_absent || _lostFollows) {
       _absent = false;
       _opening = null;
     }
     _jitter?.cancel();
-    _jitterFollows = false;
     if (_background) return;
     if (_resuming) {
       _resuming = false;
       unawaited(_readOnReadyOrNow());
       return;
     }
-    if (_readyFallback != null) {
-      _readyFallbackResumed = false;
-      return;
-    }
+    if (_readyFallback != null) return;
     _readAfterJitter();
   }
 
   /// One read after a random 0-10 s, unless another starts first. Asked
   /// again once the relay has the signal REQ, so no change falls between.
-  void _readAfterJitter({bool follows = true}) {
+  void _readAfterJitter() {
     if (_closed || _background) return;
-    final owedFollows =
-        follows || ((_jitter?.isActive ?? false) && _jitterFollows);
     _jitter?.cancel();
-    _jitterFollows = owedFollows;
     final started = _store?.readsStarted;
     _jitter = Timer(Duration(milliseconds: random.nextInt(10001)), () {
-      final readFollows = _jitterFollows;
-      _jitterFollows = false;
-      if (_store?.readsStarted == started) {
-        return unawaited(sync(follows: readFollows));
-      }
-      if (!readFollows) return;
-      // The store's own retry read the list meanwhile.
-      _oweFollows(force: true);
-      unawaited(_readFollows());
+      if (_store?.readsStarted == started) unawaited(sync(follows: false));
     });
   }
 
@@ -1059,10 +1065,8 @@ class _ActivityBinding {
     _background = true;
     _resuming = false;
     _jitter?.cancel();
-    _jitterFollows = false;
     _readyFallback?.cancel();
     _readyFallback = null;
-    _readyFallbackResumed = false;
     _signals.clear();
     _rediscover?.cancel();
     _store?.pause();
@@ -1074,7 +1078,6 @@ class _ActivityBinding {
     _closed = true;
     _unfollowSignal();
     _jitter?.cancel();
-    _jitterFollows = false;
     _readyFallback?.cancel();
     _readyFallback = null;
     _signals.clear();
@@ -1083,94 +1086,5 @@ class _ActivityBinding {
     _store?.dispose();
     _retireFollows();
     _closeClient?.call();
-  }
-}
-
-/// What the carryover reads of this device.
-final buzzV1CarrySourceProvider = Provider<CarryoverSource>(
-  _DeviceCarrySource.new,
-);
-
-/// Changes whenever what [buzzV1CarrySourceProvider] shows may have: the
-/// mutes or the channel list. The unread history settling notifies
-/// nothing; the carryover looks again on its own backoff.
-final buzzV1CarryChangesProvider = Provider.autoDispose<Object?>(
-  (ref) => (
-    ref.watch(channelMutesProvider.select((mutes) => mutes.version)),
-    ref.watch(channelsProvider),
-  ),
-);
-
-/// NIP-RS, the channel list and the mutes, read when the carryover asks.
-class _DeviceCarrySource implements CarryoverSource {
-  _DeviceCarrySource(this._ref);
-
-  final Ref _ref;
-
-  final _history = CarryHistoryReader();
-
-  ChannelsNotifier get _channels => _ref.read(channelsProvider.notifier);
-
-  @override
-  Set<String>? muted() {
-    final mutes = _ref.read(channelMutesProvider);
-    return mutes.isReady && mutes.relayLoaded ? mutedChannelIdsOf(mutes) : null;
-  }
-
-  @override
-  bool get confirmed => _channels.carryRosterReady;
-
-  @override
-  bool get evidenceReady => _history.ready(_channels);
-
-  /// From NIP-RS alone: no channel list or unread walk.
-  @override
-  bool get storesNothing =>
-      _ref.read(readStateProvider).contexts.isEmpty &&
-      _ref.read(readStateProvider.notifier).activeChannelOverrides.isEmpty;
-
-  /// Member channels the list shows, as the channel list highlights them.
-  @override
-  CarryInputs inputs() {
-    final notifier = _channels;
-    final readState = _ref.read(readStateProvider);
-    final hidden = notifier.hiddenDmIds;
-    final channels = [
-      for (final channel
-          in _ref.read(channelsProvider).value ?? const <Channel>[])
-        if (channel.isMember &&
-            !channel.isArchived &&
-            !hidden.contains(channel.id))
-          channel,
-    ];
-    final highlights = computeChannelListHighlights(
-      channels: channels,
-      readState: readState,
-      channelsNotifier: notifier,
-    );
-    for (final channel in channels) {
-      final extra = recoveredHighlights(
-        channel,
-        readState,
-        _history.events(channel.id),
-      );
-      if (extra.rowUnread) highlights.rowUnread.add(channel.id);
-      if (extra.attention) highlights.attention.add(channel.id);
-    }
-    final forced = readState.locallyForcedChannelIds;
-    return CarryInputs(
-      contexts: readState.contexts,
-      overridden: _ref.read(readStateProvider.notifier).activeChannelOverrides,
-      channels: [
-        for (final channel in channels)
-          CarryChannel(
-            id: channel.id,
-            dm: channel.isDm,
-            rowUnread: highlights.rowUnread.contains(channel.id),
-            attention: highlights.attention.contains(channel.id),
-            forced: forced.contains(channel.id),
-          ),
-      ],
-    );
   }
 }

@@ -418,6 +418,8 @@ class ActivityStore extends ChangeNotifier {
   /// [pause]d and not yet [unpause]d.
   bool get paused => _paused || _closed;
 
+  bool _followChanges = false;
+  bool get followChanges => _followChanges;
   int _readsStarted = 0;
   int get readsStarted => _readsStarted;
 
@@ -642,13 +644,17 @@ class ActivityStore extends ChangeNotifier {
   /// page one), and whether its rows or totals changed.
   Future<({_ActivityList list, ActivityChanges? changes, bool changed})>
   _readOnce(_ActivityList list, bool Function() dropped) async {
+    _followChanges = false;
     _unchangedFollows = null;
     // A fill stopped part way resumes before anything is read `since`.
     if (list.marker case final marker? when _resume == null) {
       final page = await _request(since: marker);
       if (!page.reset) {
         final result = await list.after(page);
-        if (!dropped()) _unchangedFollows = page.unchangedFollows;
+        if (!dropped()) {
+          _followChanges = page.followChanges;
+          _unchangedFollows = page.unchangedFollows;
+        }
         return result;
       }
     }
@@ -686,13 +692,18 @@ class ActivityStore extends ChangeNotifier {
 
   /// A write returns rows without a new marker or totals. Keep reading deltas
   /// from the previous marker. A racing list read wins, as does a newer preview.
-  Future<bool> applyWriteRows(List<ActivityRow> rows, int started) async {
+  Future<bool> applyWriteRows(
+    List<ActivityRow> rows,
+    int started,
+    bool Function() isolated,
+  ) async {
     final before = _list;
     bool current() =>
         !_closed &&
         !paused &&
         _reading == null &&
         _resume == null &&
+        isolated() &&
         started == readsStarted &&
         identical(before, _list);
     if (!current()) return false;
