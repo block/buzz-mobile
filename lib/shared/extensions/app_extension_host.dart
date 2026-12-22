@@ -368,7 +368,7 @@ class _ExtensionSubscription {
     bool current() => !_closed && identical(_owner, owner);
     var refused = false;
     try {
-      await session.subscribeWithStatus(
+      final (:ready, :cancel) = session.subscribeLive(
         _ExtensionReqFilter(
           _reopenFilters(),
           resumable: () => _storedDelivered,
@@ -378,8 +378,6 @@ class _ExtensionSubscription {
           delivered: _verify == null ? null : () => _newest,
         ),
         _deliver,
-        // Registered before AUTH, so [close] stops a replay after it.
-        onRegistered: _cleanups.add,
         onClosed: (message) {
           refused = true;
           if (current()) _fail(ExtensionSubscriptionClosed(message));
@@ -391,6 +389,9 @@ class _ExtensionSubscription {
           }
         },
       );
+      // Closing before AUTH must also cancel the queued replay.
+      _cleanups.add(cancel);
+      await ready;
     } on RelayClosedException catch (error, stackTrace) {
       // [onClosed] has already reported a refusal.
       if (!refused && current()) {

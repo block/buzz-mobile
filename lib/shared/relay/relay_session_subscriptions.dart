@@ -1,5 +1,97 @@
 part of 'relay_session.dart';
 
+extension _RelaySessionLiveSubscriptions on RelaySessionNotifier {
+  Future<void Function()> _subscribe(
+    NostrFilter filter,
+    void Function(NostrEvent) onEvent, {
+    void Function(String message)? onClosed,
+    void Function(RelaySubscriptionStatus status)? onStatusChanged,
+    bool resumeSince = true,
+  }) async {
+    final (:ready, :cancel) = subscribeLive(
+      filter,
+      onEvent,
+      onClosed: onClosed,
+      onStatusChanged: onStatusChanged,
+      resumeSince: resumeSince,
+    );
+    await ready;
+    return cancel;
+  }
+
+  String _nextSubId(String prefix) {
+    _subIdCounter++;
+    return '$prefix-$_subIdCounter';
+  }
+
+  void _sendLiveReq(String subId, _LiveSubscription subscription) {
+    if (subscription.reqGeneration == _connectionGeneration) {
+      subscription.ambiguousGeneration = _connectionGeneration;
+    }
+    subscription.reqGeneration = _connectionGeneration;
+    _sendReq(subId, subscription.replayFilter);
+  }
+
+  void _sendReq(String subId, NostrFilter filter) {
+    _socket?.send(['REQ', subId, ...filter.toReqFilters()]);
+  }
+
+  void _sendHeldHistory() {
+    for (final MapEntry(key: subId, value: sub)
+        in _historySubscriptions.entries) {
+      final filter = sub.heldFilter;
+      if (filter == null) continue;
+      sub.heldFilter = null;
+      _sendReq(subId, filter);
+    }
+  }
+
+  void _sendClose(String subId) {
+    _socket?.send(['CLOSE', subId]);
+  }
+
+  void _unsubscribe(String subId) {
+    final subscription = _liveSubscriptions[subId];
+    if (subscription == null) return;
+    _removeLiveSubscription(subId, subscription);
+    // Only a REQ sent on this authenticated socket has anything to close.
+    if (_socketConnected &&
+        subscription.reqGeneration == _connectionGeneration) {
+      _sendClose(subId);
+    }
+  }
+
+  void _removeLiveSubscription(String subId, _LiveSubscription subscription) {
+    if (_liveSubscriptions[subId] != subscription) return;
+    _liveSubscriptions.remove(subId);
+    _pendingClosedRetries.remove(subId);
+    subscription.closedRetryTimer?.cancel();
+    subscription.closedRetryTimer = null;
+    _recentDeliveryKeys.removeWhere((key) => key.startsWith('$subId:'));
+  }
+
+  void _resetClosedRetry(_LiveSubscription subscription) {
+    subscription.closedRetryAttempt = 0;
+    subscription.closedRetryTimer?.cancel();
+    subscription.closedRetryTimer = null;
+  }
+
+  void _cancelAllClosedRetries() {
+    _pendingClosedRetries.clear();
+    for (final subscription in _liveSubscriptions.values) {
+      subscription.closedRetryTimer?.cancel();
+      subscription.closedRetryTimer = null;
+    }
+  }
+
+  void _resetAllClosedRetries() {
+    _pendingClosedRetries.clear();
+    for (final subscription in _liveSubscriptions.values) {
+      _resetClosedRetry(subscription);
+    }
+  }
+}
+
 class _HistorySubscription {
   final List<NostrEvent> events = [];
   final Completer<List<NostrEvent>> completer;
@@ -120,85 +212,4 @@ class _BufferedEvent {
   final NostrEvent event;
 
   _BufferedEvent(this.subId, this.event);
-}
-
-extension _RelaySessionLiveSubscriptions on RelaySessionNotifier {
-  Future<void Function()> _subscribe(
-    NostrFilter filter,
-    void Function(NostrEvent) onEvent, {
-    void Function(String message)? onClosed,
-    void Function(RelaySubscriptionStatus status)? onStatusChanged,
-    void Function(void Function() cleanup)? onRegistered,
-    bool resumeSince = true,
-  }) async {
-    if (_disposed) throw StateError('Relay session is disposed');
-    final subId = _nextSubId('l');
-    final readyCompleter = Completer<void>();
-
-    final subscription = _LiveSubscription(
-      filter: filter,
-      onEvent: onEvent,
-      onClosed: onClosed,
-      onStatusChanged: onStatusChanged,
-      resumeSince: resumeSince,
-      readyCompleter: readyCompleter,
-    );
-    _liveSubscriptions[subId] = subscription;
-    void cleanup() {
-      // A rebuilt session has already forgotten it.
-      if (_liveSubscriptions[subId] != subscription) return;
-      _unsubscribe(subId);
-      if (!readyCompleter.isCompleted) readyCompleter.complete();
-    }
-
-    try {
-      onRegistered?.call(cleanup);
-    } catch (_) {
-      cleanup();
-      rethrow;
-    }
-    // The callback may already have cancelled it.
-    if (_liveSubscriptions[subId] != subscription) return cleanup;
-
-    // Before AUTH the relay closes it as auth-required, which is terminal.
-    // The replay on connect sends it instead.
-    if (_socketConnected) _sendLiveReq(subId, subscription);
-
-    try {
-      await readyCompleter.future.timeout(
-        const Duration(milliseconds: 500),
-        onTimeout: () {},
-      );
-    } catch (_) {
-      _liveSubscriptions.remove(subId);
-      _recentDeliveryKeys.removeWhere((key) => key.startsWith('$subId:'));
-      rethrow;
-    }
-    final liveSub = _liveSubscriptions[subId];
-    if (liveSub != null && liveSub.readyCompleter == readyCompleter) {
-      liveSub.readyCompleter = null;
-    }
-
-    return cleanup;
-  }
-
-  void _unsubscribe(String subId) {
-    final subscription = _liveSubscriptions[subId];
-    if (subscription == null) return;
-    _removeLiveSubscription(subId, subscription);
-    // Only a REQ sent on this authenticated socket has anything to close.
-    if (_socketConnected &&
-        subscription.reqGeneration == _connectionGeneration) {
-      _sendClose(subId);
-    }
-  }
-
-  void _removeLiveSubscription(String subId, _LiveSubscription subscription) {
-    if (_liveSubscriptions[subId] != subscription) return;
-    _liveSubscriptions.remove(subId);
-    _pendingClosedRetries.remove(subId);
-    subscription.closedRetryTimer?.cancel();
-    subscription.closedRetryTimer = null;
-    _recentDeliveryKeys.removeWhere((key) => key.startsWith('$subId:'));
-  }
 }
