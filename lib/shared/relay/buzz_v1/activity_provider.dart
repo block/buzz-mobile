@@ -583,7 +583,8 @@ class _ActivityBinding {
   late final _signals = ActivitySignals(
     delay: () => Duration(milliseconds: random.nextInt(2001)),
     reads: () => _store?.readsStarted ?? 0,
-    refresh: () => unawaited(sync(follows: false)),
+    // A reset or an omitted range cannot prove that follows are current.
+    refresh: () => unawaited(sync()),
   );
   String? _signalAuthor;
   Object? _followedOwner;

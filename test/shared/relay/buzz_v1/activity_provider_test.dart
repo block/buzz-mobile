@@ -740,6 +740,40 @@ void main() {
     });
   });
 
+  for (final reset in [true, false]) {
+    test(
+      'signal without a follow range picks up a remote mute (reset $reset)',
+      () {
+        fakeAsync((async) {
+          followSync = true;
+          signalListed = true;
+          final container = start();
+          async.flushMicrotasks();
+          expect(followReads(), 1);
+          relay.follow(room, hex('1'), 'unfollowed', 60);
+          final before = relay.requests.length;
+          if (reset) relay.expired.add(relay.marker);
+          session.signal();
+          async.elapse(const Duration(seconds: 3));
+          final pages = relay.requests
+              .skip(before)
+              .where((r) => r.url.path.endsWith('/activity'));
+          expect(pages.first.url.queryParameters, contains('since'));
+          expect(pages, hasLength(reset ? 2 : 1));
+          if (reset) {
+            expect(pages.last.url.queryParameters, isNot(contains('since')));
+          }
+          expect(followReads(), 2);
+          final choices = container.read(relayThreadFollowsProvider);
+          expect(
+            choices[threadFollowKey(room, hex('1'))]?.follow,
+            RelayFollowState.unfollowed,
+          );
+        });
+      },
+    );
+  }
+
   test('signal reads consume covered ranges and fetch changes and gaps', () {
     fakeAsync((async) {
       followSync = true;
@@ -913,9 +947,10 @@ void main() {
           .length;
       expect(followReads(), 1);
 
-      // Signal EOSE after empty startup and read-state signals skip /me/follows.
+      // Signal EOSE and a covered unchanged range skip /me/follows.
       session.follows.last.onStatus(RelaySubscriptionStatus.ready);
       async.elapse(const Duration(seconds: 10));
+      relay.queued.add(_delta(0, 0, changed: false));
       session.signal();
       async.elapse(const Duration(seconds: 2));
       expect(followReads(), 1);
@@ -955,9 +990,10 @@ void main() {
       async.flushMicrotasks();
       expect(relay.requests.where((r) => r.method == 'POST'), isEmpty);
 
+      relay.queued.add(_delta(0, 0, changed: false));
       session.signal();
       async.elapse(const Duration(seconds: 2));
-      // Recovery honors the one-minute follows floor while still sending the
+      // The covered range skips a follow read while still sending the
       // follow saved during the refusal.
       expect(followReads(), 3);
       expect(relay.requests.where((r) => r.method == 'POST'), hasLength(1));

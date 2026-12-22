@@ -24,8 +24,9 @@ class ActivitySignals {
   int? _atRead;
   bool _unmatched = false;
 
-  /// Only a POST that ran alone may replace cached previews. A GET already
-  /// running at entry may install a deletion before the delayed POST returns.
+  /// Decided: overlapping writes share a refresh. A signal arriving after
+  /// that refresh may cause one more read. Only isolated writes update previews.
+  /// An earlier GET can install a deletion before a delayed POST returns.
   Future<IntentResponse> write(
     List<ReadIntent> intents,
     ActivityStore store,

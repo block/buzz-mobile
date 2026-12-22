@@ -282,33 +282,42 @@ void main() {
       );
     }
 
-    // Neither concurrent writer can vouch for the list. Both signals share a read.
-    final before = lists().length;
-    final followReply = response = Completer();
-    await follow('8');
-    response = Completer();
-    final previous = posts;
-    container.read(buzzV1ActivityProvider.notifier).recordMarks([
-      ReadIntent.markThrough(_general, hex('8')),
-    ]);
-    await app.settle();
-    expect(posts, previous + 1);
-    signal('follow');
-    signal('mark');
-    await app.settle();
-    expect(lists(), hasLength(before));
-    followReply.complete(
-      applied('follow', threadRow(hex('8'), _general, at: 100)),
-    );
-    await app.settle();
-    response.complete(applied('mark', channelRow(_general, at: 100)));
-    await app.settle();
-    expect(lists(), hasLength(before + 1));
-    expect(preview(), 80);
-    expect(
-      container.read(buzzV1ActivityProvider)?.rows,
-      isNot(contains('thread:${hex('8')}')),
-    );
+    for (final lateEcho in [false, true]) {
+      // Neither concurrent writer can vouch for the list. Both signals share a read.
+      final before = lists().length;
+      final followReply = response = Completer();
+      final id = lateEcho ? '9' : '8';
+      await follow(id);
+      response = Completer();
+      final previous = posts;
+      container.read(buzzV1ActivityProvider.notifier).recordMarks([
+        ReadIntent.markThrough(_general, hex(id)),
+      ]);
+      await app.settle();
+      expect(posts, previous + 1);
+      signal('follow$id');
+      if (!lateEcho) signal('mark$id');
+      await app.settle();
+      expect(lists(), hasLength(before));
+      followReply.complete(
+        applied('follow$id', threadRow(hex(id), _general, at: 100)),
+      );
+      await app.settle();
+      response.complete(applied('mark$id', channelRow(_general, at: 100)));
+      await app.settle();
+      expect(lists(), hasLength(before + 1));
+      expect(preview(), 80);
+      expect(
+        container.read(buzzV1ActivityProvider)?.rows,
+        isNot(contains('thread:${hex(id)}')),
+      );
+      if (lateEcho) {
+        signal('mark$id');
+        await app.settle();
+        expect(lists().length - before, lessThanOrEqualTo(2));
+        expect(preview(), 80);
+      }
+    }
     await app.quit();
   });
 }
