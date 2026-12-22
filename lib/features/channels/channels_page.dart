@@ -74,6 +74,13 @@ import '../../shared/widgets/app_list.dart';
 import '../../shared/widgets/filter_chip_bar.dart';
 import 'channels_page/filters.dart';
 import 'channels_page/messages_activity.dart';
+import '../../shared/mentions/group_read.dart'
+    show
+        GroupReadStatus,
+        groupReadOfflineProvider,
+        groupReadOfflineText,
+        groupReadStatusProvider,
+        refreshGroupRead;
 import 'channels_page/messages_row_unread.dart';
 import 'conversation_row_icon.dart';
 import '../../shared/widgets/app_list_card.dart';
@@ -135,6 +142,8 @@ import '../../shared/read_state/read_state_provider.dart';
 import '../../shared/read_state/read_state_time.dart';
 
 part 'channels_page/body.dart';
+part 'channels_page/read_state_sync_notice.dart';
+part 'channels_page/unreads_group_read.dart';
 part 'channels_page/quick_filters.dart';
 part 'channels_page/home_buckets.dart';
 part 'channels_page/sections.dart';
@@ -768,6 +777,8 @@ class ChannelsPage extends HookConsumerWidget {
             onRefresh: () async {
               // Restart the reader for Solo chat and project placement.
               if (soloSliver != null) ref.invalidate(meGroupsProvider);
+              // The reader's group mentions too, on their own.
+              refreshGroupRead(ref);
               await Future.wait([
                 ref.read(channelsProvider.notifier).refresh(),
                 if (ref.read(channelFilterProvider) case final manager?)

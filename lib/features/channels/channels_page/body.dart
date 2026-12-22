@@ -289,6 +289,10 @@ class _SliverChannelsList extends HookConsumerWidget {
         ? _QuickFilter.all
         : quick.value;
     final filtered = quickFilter != _QuickFilter.all;
+    // Until read state is ready, Unreads says it is checking, as without groups.
+    final groupRead = quickFilter == _QuickFilter.unreads && readState.isReady
+        ? ref.watch(groupReadStatusProvider)
+        : GroupReadStatus.settled;
     final pinned = soloSliver == null
         ? null
         : ref.watch(channelPinsProvider).store.channels;
@@ -993,7 +997,23 @@ class _SliverChannelsList extends HookConsumerWidget {
           if (soloSliver != null) inset(keyedSolo!),
           inset(const SliverToBoxAdapter(child: _EmptyState())),
         ],
-        if (!empty && sections.isEmpty && filtered)
+        if (!empty &&
+            sections.isEmpty &&
+            filtered &&
+            groupRead != GroupReadStatus.settled)
+          inset(
+            SliverToBoxAdapter(
+              child: _UnreadsGroupRead(
+                failed: groupRead == GroupReadStatus.failed,
+              ),
+            ),
+          ),
+        if (!empty &&
+            sections.isEmpty &&
+            filtered &&
+            // "All caught up" waits until the reader's group mentions are
+            // known, as Home's caught-up state does.
+            groupRead == GroupReadStatus.settled)
           inset(
             SliverToBoxAdapter(
               child: Padding(
@@ -1090,67 +1110,6 @@ class _SliverChannelsList extends HookConsumerWidget {
       defaultOrder: keys,
       storageKey: orderKey,
       child: content,
-    );
-  }
-}
-
-/// Says when unread status is not syncing with other devices: retries on tap
-/// while connected, says it resumes on reconnect while offline, or, once the
-/// relay refused read state for the session, says how to recover.
-class _ReadStateSyncNotice extends ConsumerWidget {
-  const _ReadStateSyncNotice();
-
-  @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final (:failed, :unsupported) = ref.watch(
-      readStateProvider.select(
-        (state) =>
-            (failed: state.syncFailed, unsupported: state.syncUnsupported),
-      ),
-    );
-    final online = ref.watch(
-      relaySessionProvider.select(
-        (session) => session.status == SessionStatus.connected,
-      ),
-    );
-    // Unsupported outlasts unrelated successes: marks stay unsendable until
-    // a new session, so it does not depend on the current error.
-    if (!failed && !unsupported) return const SizedBox.shrink();
-    final text = Text(
-      unsupported
-          ? 'Unread status can’t sync with your other devices right now. Sign in again or restart Buzz to try again.'
-          : online
-          ? 'Unread status isn’t syncing with your other devices. Tap to retry.'
-          // Reconnecting resyncs read state on its own.
-          : 'Unread status isn’t syncing with your other devices. It will retry when you’re back online.',
-      style: context.textTheme.bodySmall?.copyWith(
-        color: context.colors.onSurfaceVariant,
-      ),
-    );
-    if (unsupported || !online) {
-      return Padding(
-        key: const Key('read-state-sync-notice'),
-        padding: const EdgeInsets.fromLTRB(
-          Grid.gutter,
-          Grid.xs,
-          Grid.gutter,
-          0,
-        ),
-        child: Padding(padding: const EdgeInsets.all(Grid.xs), child: text),
-      );
-    }
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(Grid.gutter, Grid.xs, Grid.gutter, 0),
-      child: Semantics(
-        button: true,
-        child: InkWell(
-          key: const Key('read-state-sync-notice'),
-          borderRadius: BorderRadius.circular(Radii.lg),
-          onTap: () =>
-              unawaited(ref.read(readStateProvider.notifier).retrySync()),
-          child: Padding(padding: const EdgeInsets.all(Grid.xs), child: text),
-        ),
-      ),
     );
   }
 }
