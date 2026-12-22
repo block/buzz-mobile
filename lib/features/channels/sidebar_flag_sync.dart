@@ -16,7 +16,6 @@ class SidebarFlagSync<T extends SidebarFlagEntry> {
     required this.pubkey,
     required this.relayUrl,
     required String coordinate,
-    bool rememberRevision = false,
     required SharedPreferences prefs,
     required String cacheKey,
     required Map<String, T> cachedFlags,
@@ -31,7 +30,6 @@ class SidebarFlagSync<T extends SidebarFlagEntry> {
     required VoidCallback onChanged,
     required Duration startupRetryBaseDelay,
   }) : _coordinate = coordinate,
-       _rememberRevision = rememberRevision,
        _prefs = prefs,
        _cacheKey = cacheKey,
        _confirmed = cachedFlags,
@@ -77,12 +75,11 @@ class SidebarFlagSync<T extends SidebarFlagEntry> {
   int _writeFailures = 0;
   int _startupAttempts = 0;
   bool _headLoaded = false;
-  // Only Activity mute import needs a lower bound across restarts. Other
-  // flags can start from a restored relay's history on the next launch.
-  final bool _rememberRevision;
-  ({int time, String id})? _latest;
-  bool get _current => _head?.id == _latest?.id;
-  bool get relayLoaded => _headLoaded && !_legacyCache && _current;
+  // A terminal decode failure ends startup retries, but it cannot authorize
+  // migration of the local cache. Only a newer readable head can do that.
+  NostrEvent? _unreadableHead;
+  bool get relayLoaded =>
+      _headLoaded && !_legacyCache && _unreadableHead == null;
   bool _liveSettled = false;
   bool _writing = false;
   bool _disposed = false;
@@ -115,12 +112,6 @@ class SidebarFlagSync<T extends SidebarFlagEntry> {
       final raw = _prefs.getString(_cacheKey);
       if (raw == null) return;
       final cached = jsonDecode(raw) as Map<String, dynamic>;
-      if (cached['revision'] case [
-        int time,
-        String id,
-      ] when _rememberRevision) {
-        _latest = (time: time, id: id);
-      }
       _legacyCache =
           _confirmed.isNotEmpty &&
           (!cached.containsKey('pending') || cached['legacyCache'] == true);
@@ -148,8 +139,6 @@ class SidebarFlagSync<T extends SidebarFlagEntry> {
         _cacheKey,
         jsonEncode({
           ..._encode(_confirmed),
-          if (_latest case final revision? when _rememberRevision)
-            'revision': [revision.time, revision.id],
           'pending': _encode(_pending)['channels'],
           if (_keptClears.isNotEmpty)
             'keptClears': _encode(_keptClears)['channels'],
@@ -238,14 +227,8 @@ class SidebarFlagSync<T extends SidebarFlagEntry> {
   }
 
   Future<bool> _recoverLegacyCache() async {
-    final head = await _writerHead();
-    // A concurrent recovery may already have migrated the edits. Its
-    // completion cannot discard the revision learned by this request.
-    if (!_legacyCache) {
-      if (head != null) return _acceptRead(head, verified: true);
-      return true;
-    }
-    final snapshot = _observeHead(head, writer: true)!;
+    final (head, snapshot) = await _writerHead();
+    if (!_legacyCache) return true;
 
     // Old caches combine confirmed entries with offline edits. At the cap,
     // an absent flag may have been evicted, so require it to postdate the
@@ -272,8 +255,8 @@ class SidebarFlagSync<T extends SidebarFlagEntry> {
       }
     }
     _head = head;
-    _replaceConfirmed(snapshot);
     _headNeedsWrite = head != null;
+    _replaceConfirmed(snapshot);
     _legacyCache = false;
     if (!await _persist() || !_active) return false;
     if (identical(_head, head)) _headNeedsWrite = false;
@@ -327,52 +310,36 @@ class SidebarFlagSync<T extends SidebarFlagEntry> {
     true,
   );
 
-  // Live, history and strong queries share one ordering boundary. A bad
-  // payload with a verified signature still supersedes every older snapshot.
-  Map<String, T>? _observeHead(NostrEvent? event, {required bool writer}) {
-    final latest = _latest;
-    if (latest != null &&
-        (event == null ||
-            event.createdAt < latest.time ||
-            (event.createdAt == latest.time &&
-                event.id.compareTo(latest.id) > 0))) {
-      if (writer) throw StateError('Writer is behind the observed flag head');
-      return null;
+  Future<bool> _acceptRead(NostrEvent event) async {
+    if (!_active || !_matches(event)) return false;
+    final blocked = _unreadableHead;
+    if (blocked != null &&
+        !_isNewer(event, blocked) &&
+        event.id != blocked.id) {
+      return true;
     }
-    if (event == null) return <String, T>{};
-    if (!writer && event.id == _head?.id && !_headNeedsWrite) return null;
-    final notify = relayLoaded;
-    _latest = (time: event.createdAt, id: event.id);
+    final head = _head;
+    if (head != null && !_isNewer(event, head)) {
+      if (!_headNeedsWrite || head.id != event.id) return true;
+    }
+    final Map<String, T> confirmed;
     try {
-      final snapshot = _decodeEvent(event);
-      // A live event can start legacy reconciliation, which itself awaits
-      // a strong query. Record this lower bound before yielding to it.
-      if (_rememberRevision && _legacyCache && !writer) unawaited(_persist());
-      return snapshot;
+      confirmed = _decodeEvent(event);
     } catch (error) {
       debugPrint('[$_coordinate] unreadable flag snapshot: $error');
-      if (_rememberRevision) unawaited(_persist());
+      final notify = relayLoaded;
+      _unreadableHead = event;
       if (notify) _onChanged();
-      if (writer) throw const FormatException('Unreadable writer flag record');
-      return null;
+      return true;
     }
-  }
-
-  Future<bool> _acceptRead(NostrEvent event, {bool verified = false}) async {
-    if (!_active || !_matches(event) || (!verified && !_verified(event))) {
-      return false;
-    }
-    final confirmed = _observeHead(event, writer: false);
-    if (confirmed == null) return true;
     if (_legacyCache) return await _recoverHead();
+    _unreadableHead = null;
     _head = event;
     _headNeedsWrite = true;
     _replaceConfirmed(confirmed);
-    // Publish the new view before another task can dispatch the old one.
-    final saved = _persist();
-    _onChanged();
-    if (!await saved || !_active) return false;
+    if (!await _persist() || !_active) return false;
     if (identical(_head, event)) _headNeedsWrite = false;
+    _onChanged();
     if (_writeFailures >= _maxWriteFailures) {
       _writeFailures = 0;
     }
@@ -434,34 +401,29 @@ class SidebarFlagSync<T extends SidebarFlagEntry> {
     });
   }
 
-  Future<NostrEvent?> _writerHead() async {
+  Future<(NostrEvent?, Map<String, T>)> _writerHead() async {
     final events = await _relay!.queryRelay([_filter(writer: true)]);
     if (!_active) throw StateError('Flag query belongs to a retired session');
-    if (events.isEmpty) return null;
+    if (events.isEmpty) return (null, <String, T>{});
     final event = events.single;
     if (!_matches(event)) throw const FormatException('Unexpected flag record');
-    if (!_verified(event)) {
-      throw const FormatException('Invalid flag signature');
-    }
-    return event;
-  }
-
-  bool _verified(NostrEvent event) {
     try {
       verifiedNostrEventFromJson(jsonEncode(event.toJson()));
-      return true;
+      return (event, _decodeEvent(event));
     } catch (_) {
-      return false;
+      throw const FormatException('Unreadable writer flag record');
     }
   }
 
-  Map<String, T> _acceptWriterHead(NostrEvent? head) {
-    final snapshot = _observeHead(head, writer: true)!;
-    final changed = _head?.id != head?.id;
+  void _acceptWriterHead(NostrEvent? head, Map<String, T> snapshot) {
+    final blocked = _unreadableHead;
+    if (blocked != null &&
+        head != null &&
+        (head.id == blocked.id || _isNewer(head, blocked))) {
+      _unreadableHead = null;
+    }
     _head = head;
     _replaceConfirmed(snapshot);
-    if (changed) _onChanged();
-    return snapshot;
   }
 
   Future<void> _writePending() async {
@@ -469,8 +431,14 @@ class SidebarFlagSync<T extends SidebarFlagEntry> {
     _writing = true;
     final headAtStart = _head;
     try {
-      final head = await _writerHead();
-      final snapshot = _acceptWriterHead(head);
+      final (head, snapshot) = await _writerHead();
+      final observed = _head;
+      if (observed != null && (head == null || _isNewer(observed, head))) {
+        throw StateError(
+          'Writer flag snapshot is older than the observed head',
+        );
+      }
+      _acceptWriterHead(head, snapshot);
       final edits = _nextWriteBatch();
       final settled = <String, T>{};
       final outgoing = Map.of(snapshot);
@@ -503,13 +471,14 @@ class SidebarFlagSync<T extends SidebarFlagEntry> {
         edits.removeWhere((id, _) => settled.containsKey(id));
       } else {
         if (!await _persist()) throw StateError('Flag edit is not journaled');
+        if (_active && observed?.id != head?.id) _onChanged();
       }
       if (!_active) return;
       if (edits.isEmpty) {
         _writeFailures = 0;
         return;
       }
-      if (!_current || _head?.id != head?.id) {
+      if (_head?.id != head?.id) {
         throw StateError('Flag head changed before publish');
       }
       boundSidebarFlags(outgoing, edits.keys.toSet());
@@ -525,11 +494,11 @@ class SidebarFlagSync<T extends SidebarFlagEntry> {
         ],
         createdAt: max(currentUnixSeconds(), (head?.createdAt ?? 0) + 1),
         // The relay can wait for its rate limiter before calling this.
-        mayPublish: () async => _active && _current && _head?.id == head?.id,
+        mayPublish: () async => _active && _head?.id == head?.id,
       );
-      final retained = await _writerHead();
+      final (retained, confirmed) = await _writerHead();
       if (retained != null && (_head == null || !_isNewer(_head!, retained))) {
-        _acceptWriterHead(retained);
+        _acceptWriterHead(retained, confirmed);
       }
       // A live snapshot can supersede the publish while readback is in flight.
       if (retained?.id != result.id || _head?.id != result.id) {

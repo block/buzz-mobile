@@ -8,7 +8,6 @@ import 'package:buzz/features/channels/channel_sections/channel_sections_provide
 import 'package:buzz/features/channels/channel_sort/channel_sort_provider.dart';
 import 'package:buzz/features/channels/channel_stars/channel_stars_provider.dart';
 import 'package:buzz/features/channels/channel_stars/channel_stars_storage.dart';
-import 'package:buzz/shared/relay/buzz_v1/activity_switch.dart';
 import 'package:buzz/shared/community/community.dart';
 import 'package:buzz/shared/community/community_provider.dart';
 import 'package:buzz/shared/read_state/read_state_format.dart';
@@ -622,45 +621,11 @@ void main() {
         return subject;
       }
 
-      for (final empty in [true, false]) {
-        for (final enabled in [false, true]) {
-          if (enabled && lane.dTag == 'channel-mutes') continue;
-          fakeAsyncTest(
-            'publish after relay restore (empty $empty, Activity $enabled)',
-            (clock) {
-              addTearDown(
-                () => BuzzV1ActivitySwitch.debugEnabledOverride = null,
-              );
-              BuzzV1ActivitySwitch.debugEnabledOverride = true;
-              relay.stored.add(
-                relay.event(lane.dTag, blob({'old': (true, t)}), t),
-              );
-              start(clock);
-              expect(subject.values(), {'old': true});
-              subject.dispose();
-
-              BuzzV1ActivitySwitch.debugEnabledOverride = enabled;
-              relay.stored.clear();
-              if (!empty) {
-                relay.stored.add(
-                  relay.event(lane.dTag, blob({'peer': (true, t - 1)}), t - 1),
-                );
-              }
-              start(clock).set('mine', true);
-              clock.elapse(const Duration(seconds: 5));
-              expect(relay.published, hasLength(1));
-              expect(subject.values(), {
-                if (!empty) 'peer': true,
-                'mine': true,
-              });
-            },
-          );
-        }
-      }
-
       for (final priorHead in [false, true]) {
         fakeAsyncTest('OK before echo keeps a coherent cursor '
             '(${priorHead ? 'stale prior id' : 'no prior id'})', (clock) {
+          const low =
+              '0000000000000000000000000000000000000000000000000000000000000000';
           if (priorHead) {
             relay.stored.add(relay.event(lane.dTag, blob({}), t + 30));
           }
@@ -672,32 +637,26 @@ void main() {
             priorHead ? t + 31 : inInclusiveRange(t, nowSeconds()),
           );
 
-          // IDs are hashes of signed records. Use their actual ordering
-          // instead of forging IDs to force a particular winner.
-          final peer = relay.event(
-            lane.dTag,
-            blob({'peer': (true, own.createdAt)}),
-            own.createdAt,
-          );
-          relay.emit(peer);
-          clock.elapse(const Duration(milliseconds: 20));
-          final winner = peer.id.compareTo(own.id) < 0 ? 'peer' : 'mine';
-          expect(subject.values(), {winner: true});
-
-          // Always exercise both directions of a tie, including a late loser.
-          final next = own.createdAt + 1;
-          final pair = [
-            for (final name in ['a', 'b'])
-              relay.event(lane.dTag, blob({name: (true, next)}), next),
-          ];
-          final aWins = pair.first.id.compareTo(pair.last.id) < 0;
-          final first = aWins ? pair.first : pair.last;
-          final last = aWins ? pair.last : pair.first;
-          for (final event in [last, first, last]) {
-            relay.emit(event);
-            clock.elapse(const Duration(milliseconds: 20));
+          // The OK beat the (never delivered) echo. A same-second peer that
+          // the relay retains over our event must still be adopted.
+          // A same-second peer with a higher ID must still lose.
+          final peerId = '${low.substring(1)}1';
+          expect(peerId.compareTo(own.id), lessThan(0));
+          for (final (name, id) in [
+            ('loser', ''.padLeft(64, 'f')),
+            ('peer', peerId),
+          ]) {
+            relay.emit(
+              relay.event(
+                lane.dTag,
+                blob({name: (true, own.createdAt)}),
+                own.createdAt,
+                id: id,
+              ),
+            );
           }
-          expect(subject.values(), {(aWins ? 'a' : 'b'): true});
+          clock.elapse(const Duration(milliseconds: 20));
+          expect(subject.values(), {'peer': true});
         });
       }
 
@@ -1574,8 +1533,6 @@ void main() {
       fakeAsyncTest('legacy migration waits for a readable writer head', (
         clock,
       ) {
-        BuzzV1ActivitySwitch.debugEnabledOverride = true;
-        addTearDown(() => BuzzV1ActivitySwitch.debugEnabledOverride = null);
         final cached = blob({'offline-clear': (false, t - 2)});
         unawaited(prefs.setString(legacyCacheKey(), jsonEncode(cached)));
         relay.stored.add(relay.event(lane.dTag, 'garbage', t - 5));
@@ -1584,15 +1541,8 @@ void main() {
         clock.elapse(const Duration(minutes: 2));
         expect(relay.writerQueries, [lane.dTag]);
         expect(relay.published, isEmpty);
-        if (lane.dTag == 'channel-mutes') {
-          final saved = jsonDecode(prefs.getString(legacyCacheKey())!);
-          expect(saved['channels'], cached['channels']);
-          expect(saved['legacyCache'], isTrue);
-          expect(saved['pending'], isEmpty);
-          expect(saved['revision'], [t - 5, relay.stored.single.id]);
-        } else {
-          expect(prefs.getString(legacyCacheKey()), jsonEncode(cached));
-        }
+        expect(prefs.getString(legacyCacheKey()), jsonEncode(cached));
+
         final valid = relay.event(
           lane.dTag,
           blob({'offline-clear': (true, t - 4)}),

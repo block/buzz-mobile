@@ -1,10 +1,6 @@
 part of 'activity_provider.dart';
 
 extension _ActivityTransfer on _ActivityBinding {
-  // The hosted client calls this after obtaining credentials, immediately
-  // before handing the request to HTTP.
-  bool get canPost => canTransfer && _carry?.allowDispatch() == true;
-
   bool get canTransfer =>
       sending && !_absent && _fresh && _store!.canSend && settled();
 
@@ -13,7 +9,6 @@ extension _ActivityTransfer on _ActivityBinding {
     List<ReadIntent> intents, {
     bool refresh = true,
   }) async {
-    final carry = _carry;
     if (!_posting && canTransfer) {
       _posting = true;
       final store = _store!;
@@ -38,7 +33,6 @@ extension _ActivityTransfer on _ActivityBinding {
         _posting = false;
       }
     }
-    carry?.transferFailed();
     return List.filled(intents.length, IntentOutcome.unknown);
   }
 }

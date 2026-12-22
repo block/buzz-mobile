@@ -287,7 +287,7 @@ class BuzzV1ActivityNotifier extends Notifier<ActivityState?> {
             client: ref.read(hostedHttpClientFactoryProvider)(
               canSend: () => store.canSend && retained(),
               canPost: () =>
-                  identical(binding._store, store) && binding.canPost,
+                  identical(binding._store, store) && binding.canTransfer,
             ),
           ),
         );
@@ -489,9 +489,8 @@ class BuzzV1ActivityNotifier extends Notifier<ActivityState?> {
         }
         if (was == true) return;
         connections++;
-        final reconnect = hadConnected;
-        if (reconnect) binding.invalidateDiscoveryOnReconnect();
         binding.carryTrigger();
+        final reconnect = hadConnected;
         hadConnected = true;
         // The session replays its live streams right after it says it is
         // connected: one added before that would be sent twice.
@@ -985,26 +984,17 @@ class _ActivityBinding {
     if (_background) _unfollowSignal();
   }
 
-  // Retire the previous answer synchronously. Even before the delayed
-  // check starts, an old negative answer could discard a new mute edit.
-  void invalidateDiscoveryOnReconnect() {
-    if (_checkingSupport ||
-        _absent ||
-        _lostFollows ||
-        _carry?.waitingForCarryState == true) {
-      _discoveryGeneration++;
-      _checkingSupport = true;
-      _absent = false;
-      _opening = null;
-    }
-  }
-
   /// Back after a drop. Every client reconnects at once after a relay
   /// restart, so each waits a random 0-10 s first; a resume reads at once
   /// (combined at EOSE when cached rows are already shown), since only this
   /// app came back. A restart may also have turned `buzz_v1` on, so a relay
   /// that lacked it is asked again.
   void reconnected() {
+    if (_absent || _lostFollows || _carry?.waitingForCarryState == true) {
+      _checkingSupport = true;
+      _absent = false;
+      _opening = null;
+    }
     _jitter?.cancel();
     if (_background) return;
     if (_resuming) {

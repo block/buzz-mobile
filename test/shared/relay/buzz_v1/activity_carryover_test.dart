@@ -1,16 +1,3 @@
-import 'package:buzz/features/channels/channel_mutes/channel_mutes_provider.dart'
-    show mutedChannelIdsOf, ChannelMutesState;
-import 'package:buzz/features/channels/channel_mutes/channel_mutes_manager.dart';
-import 'package:buzz/features/channels/channel_mutes/channel_mutes_storage.dart';
-import 'package:buzz/shared/relay/buzz_v1/activity_switch.dart';
-import 'package:buzz/shared/relay/relay.dart'
-    show
-        relayConfigProvider,
-        relaySessionProvider,
-        RelayConfigNotifier,
-        RelayConfig,
-        NostrEvent;
-import '../../../features/channels/sidebar_sync_fixture.dart';
 import 'package:buzz/shared/outbox/text_outbox_store.dart'
     show outboxDirectoryLookupProvider;
 import 'package:sqlite3/sqlite3.dart';
@@ -307,149 +294,6 @@ void main() {
       });
     }
   });
-
-  for (final path in [
-    'writer',
-    'legacy',
-    'readback',
-    'overlap',
-    'empty restart',
-    'old restart',
-  ]) {
-    test(
-      'carry waits for a readable replacement after a $path query',
-      () async {
-        BuzzV1ActivitySwitch.debugEnabledOverride = true;
-        addTearDown(() => BuzzV1ActivitySwitch.debugEnabledOverride = null);
-        final sidebar = SidebarRelay(keys: _keys);
-        final container = ProviderContainer(
-          overrides: [
-            relayConfigProvider.overrideWith(() => _MuteConfig()),
-            relaySessionProvider.overrideWith(() => sidebar.session),
-          ],
-        );
-        addTearDown(container.dispose);
-        container.read(relaySessionProvider);
-        const slot = 'channel-mutes';
-        NostrEvent snapshot(int time, bool muted) => sidebar.event(slot, {
-          'version': 1,
-          'channels': {
-            'general': {'muted': muted, 'updatedAt': time},
-          },
-        }, time);
-        final bad = sidebar.event(slot, {'version': 99, 'channels': {}}, 11);
-        if (path != 'overlap') sidebar.stored.add(snapshot(9, true));
-        final legacy = path == 'legacy' || path == 'overlap';
-        if (legacy) {
-          await prefs.setString(
-            channelMutesKey(_keys.public, _relayUrl),
-            jsonEncode({
-              'version': 1,
-              'channels': {
-                'old': {'muted': false, 'updatedAt': 1},
-              },
-            }),
-          );
-          sidebar.stored.add(
-            path == 'overlap'
-                ? sidebar.event(slot, {'version': 99, 'channels': {}}, 8)
-                : bad,
-          );
-        }
-        final source = _Source(channels: [unreadGeneral]);
-        late ChannelMutesManager manager;
-        void update() {
-          source.mutes = manager.relayLoaded
-              ? mutedChannelIdsOf(ChannelMutesState(store: manager.store))
-              : null;
-        }
-
-        ChannelMutesManager open() => ChannelMutesManager(
-          pubkey: _keys.public,
-          relayUrl: _relayUrl,
-          prefs: prefs,
-          crypto: ChannelMutesCrypto(_keys.nsec, _keys.public),
-          relaySession: sidebar.session,
-          signedEventRelay: sidebar.signer,
-          remoteEnabled: true,
-          onChanged: update,
-        );
-        manager = open();
-        addTearDown(manager.dispose);
-        await manager.initialize();
-        update();
-        final time = FakeAsync();
-        if (path == 'overlap') {
-          sidebar.stored.add(snapshot(9, true));
-          final first = sidebar.holdWriterResponse = Completer<void>();
-          manager.refreshFromRelay();
-          await pumpEventQueue();
-          final second = sidebar.holdWriterResponse = Completer<void>();
-          sidebar.stored.add(bad);
-          manager.refreshFromRelay();
-          await pumpEventQueue();
-          expect(sidebar.writerQueries, hasLength(3));
-          first.complete();
-          await pumpEventQueue();
-          expect(source.mutes, {'general'});
-          second.complete();
-          sidebar.holdWriterResponse = null;
-          await pumpEventQueue();
-          expect(source.mutes, isNull);
-        } else if (path.endsWith('restart')) {
-          time.run((clock) {
-            sidebar.emit(bad);
-            clock.elapse(const Duration(milliseconds: 50));
-          });
-          expect(source.mutes, isNull);
-          manager.dispose();
-          if (path == 'empty restart') sidebar.stored.clear();
-          manager = open();
-          addTearDown(manager.dispose);
-          await manager.initialize();
-          update();
-          expect(source.mutes, isNull);
-        } else if (!legacy) {
-          expect(source.mutes, {'general'});
-          sidebar.emit(sidebar.event(slot, {}, 20, id: 'f' * 64));
-          await pumpEventQueue();
-          expect(manager.relayLoaded, isTrue);
-          if (path == 'readback') {
-            sidebar.replaceNextPublish = (_) => bad;
-          } else {
-            sidebar.stored.add(bad);
-          }
-          time.run((clock) {
-            manager.unmuteChannel('other');
-            clock.elapse(const Duration(seconds: 5));
-          });
-          expect(sidebar.published.length, path == 'readback' ? 1 : 0);
-        }
-        relay.put(channelRow('general', at: 1, unread: true));
-        final run = start(source);
-        await trigger(run);
-        expect(posts(), isEmpty);
-        expect(run.store.mutesMoved, isFalse);
-        final before = sidebar.published.length;
-        time.run((clock) {
-          for (final stale in [null, snapshot(10, true)]) {
-            sidebar.stored.clear();
-            if (stale != null) sidebar.stored.add(stale);
-            manager.refreshFromRelay();
-            clock.elapse(const Duration(seconds: 5));
-            expect(manager.relayLoaded, isFalse);
-            expect(sidebar.published, hasLength(before));
-          }
-          sidebar.stored.add(snapshot(12, false));
-          manager.refreshFromRelay();
-          clock.elapse(const Duration(seconds: 10));
-        });
-        expect(source.mutes, isEmpty);
-        await run.carryover.run();
-        expect(sent(), [carry('general')]);
-      },
-    );
-  }
 
   test('nothing runs until the list answered this start, NIP-RS settled, the '
       'mutes are known and the roster is confirmed', () async {
@@ -766,29 +610,6 @@ void main() {
       expect(run.store.mutesMoved, isTrue);
     });
   });
-
-  test(
-    'only the current import batch is at risk while awaiting a reply',
-    () async {
-      final ids = {for (var i = 0; i <= activityMaxIntents; i++) 'room$i'};
-      for (final id in ids) {
-        relay.put(channelRow(id, at: 1));
-      }
-      final source = _Source(mutes: ids, contexts: {});
-      final run = start(source);
-      await run.store.sync();
-      final held = relay.hold = Completer<void>();
-      final work = run.carryover.run();
-      await pumpEventQueue();
-      final batch = flags.flags!.journal['pending'] as Map;
-      expect(batch, hasLength(activityMaxIntents));
-      source.mutes = batch.keys.cast<String>().toSet();
-      held.complete();
-      await work;
-      expect(posts(), hasLength(1));
-      expect(run.store.carried, isTrue);
-    },
-  );
 
   test('a carried flag that fails to save sends no '
       'carry again; the save is tried again after a backoff', () {
@@ -1681,9 +1502,4 @@ void main() {
     expect(backoff(30, 1), const Duration(minutes: 5));
     expect(backoff(30, 0), const Duration(seconds: 150));
   });
-}
-
-class _MuteConfig extends RelayConfigNotifier {
-  @override
-  RelayConfig build() => RelayConfig(baseUrl: _relayUrl, nsec: _keys.nsec);
 }

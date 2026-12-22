@@ -215,30 +215,6 @@ class ActivityCarryover {
     return outcomes;
   }
 
-  // Only an unsent import may be replanned. Once a request could have
-  // reached the relay, retries must resolve those exact operands first.
-  Set<String>? _newImport;
-  bool _withheld = false;
-
-  bool get _matchesImport {
-    final current = _readyMutes;
-    return current != null &&
-        (_newImport == null || setEquals(_newImport, current));
-  }
-
-  bool allowDispatch() {
-    if (_store.carried) return true;
-    if (!_matchesImport) return false;
-    _newImport = null;
-    return true;
-  }
-
-  // A timeout obtaining credentials can expire the request before the
-  // hosted client even asks for permission to send it.
-  void transferFailed() {
-    if (_newImport != null) _withheld = true;
-  }
-
   final VoidCallback? onCompleted;
   final CarryoverSource _source;
 
@@ -374,8 +350,7 @@ class ActivityCarryover {
       final muted = Set.of(current);
       // Replay unresolved writes before reversing them. An already-muted
       // relay row alone never gives this installation ownership.
-      final fresh = _pending.isEmpty;
-      if (fresh) {
+      if (_pending.isEmpty) {
         for (final intent in muteIntents(muted, _store.state.rows)) {
           final id = intent.channelId;
           if (!_owned.contains(id) && _known[id] != true) _pending[id] = true;
@@ -386,18 +361,11 @@ class ActivityCarryover {
         for (final id in _owned.difference(muted)) {
           if (_known[id] != false) _pending[id] = false;
         }
-        // Journal only the batch that might be sent. Later batches are
-        // recalculated from current mutes after the first answer.
-        var count = 0;
-        _pending.removeWhere((_, _) => ++count > activityMaxIntents);
       }
       if (_pending.isNotEmpty) {
         _useCarryState ??= carryStateAdvertised;
-        if (!await _checkpoint()) {
-          if (fresh) _pending.clear();
-          return _Stop.unknown;
-        }
-        if (waitingForCarryState) return _Stop.waiting;
+        if (!await _checkpoint()) return _Stop.unknown;
+        if (_readyMutes == null || waitingForCarryState) return _Stop.waiting;
         final writes = [
           for (final e in _pending.entries.take(activityMaxIntents))
             if (_useCarryState!)
@@ -406,23 +374,8 @@ class ActivityCarryover {
               ReadIntent.setState(e.key, muted: e.value),
         ];
         final access = _store.access;
-        _newImport = fresh ? muted : null;
-        _withheld = !_matchesImport;
-        final List<IntentOutcome> outcomes;
-        try {
-          outcomes = _withheld ? const [] : await send(writes);
-        } finally {
-          _newImport = null;
-        }
+        final outcomes = await send(writes);
         if (_closed || access != _store.access) return _Stop.waiting;
-        if (_withheld) {
-          if (fresh) {
-            _pending.clear();
-            if (!await _checkpoint()) return _Stop.unknown;
-          }
-          if (outcomes.isNotEmpty) return _Stop.unknown;
-          continue;
-        }
         for (var i = 0; i < writes.length; i++) {
           if (outcomes[i] == IntentOutcome.unknown) continue;
           final id = writes[i].channelId;
@@ -473,7 +426,7 @@ class ActivityCarryover {
     _store.muteEdits?.cutoff = null;
     final remaining = _plan!;
     while (remaining.isNotEmpty) {
-      if (_readyMutes == null) return _Stop.waiting;
+      if (!_ready) return _Stop.waiting;
       final writes = [
         for (final id in remaining.take(activityMaxIntents)) _restoreCarry(id),
       ];
@@ -489,7 +442,7 @@ class ActivityCarryover {
         return _Stop.unknown;
       }
     }
-    if (_readyMutes == null) return _Stop.waiting;
+    if (!_ready) return _Stop.waiting;
     if (!await _store.settleCarryover()) return _Stop.unknown;
     onCompleted?.call();
     return _drainEdits();
