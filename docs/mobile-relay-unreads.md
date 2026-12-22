@@ -9,8 +9,8 @@ and [activity contract](https://github.com/block/buzz/blob/main/docs/buzz-v1-act
 
 Keep `BUZZ_V1_ACTIVITY` off by default. The first enabled release carries
 existing unreads and sends marks while retaining local display. Only ship
-the display change in a later release, after desktop has switched. Enabling
-sync alone in the earlier build must never change what people see.
+the display change in a later release, after desktop has switched. The first
+release still derives unread indicators from local messages and read markers.
 
 Before enabling ordinary marks, including automatic reads, load and decrypt
 NIP-RS or confirm it is absent. Carry every conversation and listed thread
@@ -19,7 +19,9 @@ listed row. A missing marker alone is insufficient.
 Carry the thread itself even when its parent is highlighted. Wait for a known
 outcome for each transfer and save completion before releasing queued marks.
 The first ordinary mark on any device closes carryover for the entire account.
-Only flags transfer. Old mention counts and divider positions do not.
+Only unread flags transfer. A chat read on this phone before it began
+sending marks can appear unread at cutover if the relay still has it unread.
+Old mention counts and divider positions do not transfer.
 Legacy per-message flags live only in memory. There is no durable message
 history to import from those flags. The first writer release must capture
 new Mark unread actions, including Activity overrides. For a message, queue
@@ -38,10 +40,12 @@ Store transfer completion, whether display has switched, pending actions
 and rollback choices outside the disposable snapshot cache, keyed by origin
 and signer. Never repeat carryover to rebuild a cache.
 
-Import mutes once under the [compatibility rules](https://github.com/block/buzz/blob/main/docs/buzz-v1-activity.md#compatibility).
-After import use relay `state` plus pending `set_state` edits. Stop publishing
-mutes to synced preferences. Keep a device-only copy for offline and rollback
-display. Follow the contract's dated follow rules, including the DM exception.
+In the first enabled release, import mutes once under the [compatibility rules](https://github.com/block/buzz/blob/main/docs/buzz-v1-activity.md#compatibility).
+As soon as import completes, stop writing mutes to synced preferences.
+Use relay `state` plus pending `set_state` edits for mute settings then,
+including when filtering local unreads. A mute changed on desktop can
+therefore affect phone highlights before read positions switch. Keep a
+device-only copy for offline and rollback display. Follow the contract's dated follow rules, including the DM exception.
 
 ## What people see
 
@@ -153,10 +157,11 @@ even if since acknowledged, and all newer marks.
   still enabled. For a full stop ship with the switch off and use the
   existing local read path everywhere. Keep saving local actions throughout
   rollout. Remote-only changes may differ on rollback because the two stores
-  do not synchronize. For accounts already sending marks, keep appending
-  reads, unreads, mute and follow changes to the durable queue while
-  transport is off. Replay in order on re-enable. An offline unread followed
-  by a read during rollback ends read.
+  do not synchronize. From the moment a transfer plan is saved, even before
+  the first batch finishes, keep appending reads, unreads, mute and follow
+  changes to the durable queue while transport is off. On re-enable finish
+  any interrupted plan before replaying those actions in order. An offline
+  unread followed by a read during rollback ends read.
   Undated marks apply in relay arrival order. Replay can supersede an edit
   made on another device while this phone was offline.
   Never start a transfer for a new account while disabled.
