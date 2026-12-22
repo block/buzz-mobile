@@ -499,6 +499,7 @@ class _ActivityBinding {
   /// A follows read is owed once the list is current, and whether it is due
   /// even right after another.
   ({bool force})? _followsDue;
+  int _followsSyncs = 0;
 
   /// Whether a request may go out now: in the foreground, not closed.
   bool get sending => !_background && !_closed;
@@ -622,6 +623,7 @@ class _ActivityBinding {
       onState(_store!.state);
       if (!_background) {
         _follows?.unpause();
+        _oweFollows(force: true);
         unawaited(_readFollows());
       }
     }
@@ -759,7 +761,10 @@ class _ActivityBinding {
       if (_closed || _background) return;
       if ((_store?.readsStarted ?? 0) == started) {
         unawaited(sync(resumed: wasResumed));
+        return;
       }
+      _oweFollows(force: !wasResumed);
+      unawaited(_readFollows());
     });
   }
 
@@ -819,8 +824,10 @@ class _ActivityBinding {
       _armReadyFallback(resumed: resumed);
       return;
     }
+    final followsBefore = _followsSyncs;
     await store.sync();
-    _followsDue = (force: !resumed);
+    if (_followsSyncs != followsBefore) return;
+    _oweFollows(force: !resumed);
     await _readFollows();
   }
 
@@ -831,10 +838,16 @@ class _ActivityBinding {
     if (_closed || _absent || _background) return;
     final store = await _open();
     if (_closed || _background) return;
+    final followsBefore = _followsSyncs;
     await store?.sync();
-    if (!follows) return;
-    _followsDue = (force: !resumed);
+    if (!follows || _followsSyncs != followsBefore) return;
+    _oweFollows(force: !resumed);
     await _readFollows();
+  }
+
+  void _oweFollows({required bool force}) {
+    final due = _followsDue;
+    _followsDue = (force: force || (due?.force ?? false));
   }
 
   /// After the list, whose first read starts the account on the relay. When
@@ -847,7 +860,9 @@ class _ActivityBinding {
       return;
     }
     _followsDue = null;
-    await _follows?.sync(force: due.force);
+    if (_follows == null) return;
+    _followsSyncs++;
+    await _follows!.sync(force: due.force);
   }
 
   void _waitForTrigger() {
@@ -926,7 +941,7 @@ class _ActivityBinding {
       }
       if (!readFollows) return;
       // The store's own retry read the list meanwhile.
-      _followsDue = (force: true);
+      _oweFollows(force: true);
       unawaited(_readFollows());
     });
   }

@@ -508,11 +508,14 @@ void main() {
   });
 
   test('follows still refresh on foreground reconnect when signal EOSE resets '
-      'jitter, while read-state signals alone do not refetch follows', () {
+      'jitter, on fallback skipped by a retry, and when a signal recovers a '
+      'refused list', () {
     fakeAsync((async) {
+      const channel = 'a5f83450-f4a9-41a6-8190-73d99d534a8e';
       followSync = true;
       signalListed = true;
-      start(readState: _Follows());
+      final container = start(readState: _Follows());
+      final readState = container.read(readStateProvider.notifier) as _Follows;
       async.flushMicrotasks();
       int followReads() => relay.requests
           .where((r) => r.url.path == '/buzz/v1/me/follows')
@@ -533,6 +536,38 @@ void main() {
       session.follows.last.onStatus(RelaySubscriptionStatus.ready);
       async.elapse(const Duration(seconds: 10));
       expect(followReads(), 2);
+
+      // A store retry during the 1 s resume-reconnect fallback skips the
+      // duplicate list read but still refreshes follows.
+      relay.queued.add(http.Response('', 503));
+      session.signal();
+      async.elapse(const Duration(seconds: 2));
+      lifecycle.set(AppLifecycleState.paused);
+      session.set(SessionStatus.disconnected);
+      async.flushMicrotasks();
+      lifecycle.set(AppLifecycleState.resumed);
+      session.set(SessionStatus.connected);
+      async.elapse(const Duration(seconds: 2));
+      expect(followReads(), 3);
+      session.follows.last.onStatus(RelaySubscriptionStatus.ready);
+      async.elapse(const Duration(seconds: 10));
+
+      // A signal read that recovers a 403-hidden list marks follows owed so a
+      // follow saved while refused is synced without waiting for reconnect.
+      relay.queued.add(http.Response('', 403));
+      session.signal();
+      async.elapse(const Duration(seconds: 2));
+      expect(container.read(buzzV1ActivityProvider), isNull);
+      readState.choose({
+        threadFollowKey(channel, hex('5')): (follow: true, at: 70),
+      });
+      async.flushMicrotasks();
+      expect(relay.requests.where((r) => r.method == 'POST'), isEmpty);
+
+      session.signal();
+      async.elapse(const Duration(seconds: 2));
+      expect(followReads(), 4);
+      expect(relay.requests.where((r) => r.method == 'POST'), hasLength(1));
     });
   });
 
