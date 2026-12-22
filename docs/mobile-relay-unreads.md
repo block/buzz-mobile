@@ -15,7 +15,8 @@ release still derives unread indicators from local messages and read markers.
 Before enabling ordinary marks, including automatic reads, load and decrypt
 NIP-RS or confirm it is absent. Carry every conversation and listed thread
 shown unread, including persisted Activity overrides that still reopen a
-listed row. A missing marker alone is insufficient.
+listed row. Marks saved before per-account Activity state are not transferred
+because their account is unknown. A missing marker alone is insufficient.
 Carry the thread itself even when its parent is highlighted. Wait for a known
 outcome for each transfer and save completion before releasing queued marks.
 The first ordinary mark on any device closes carryover for the entire account.

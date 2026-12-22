@@ -7,6 +7,8 @@ import 'dart:convert';
 
 import 'package:buzz/shared/community/community.dart';
 import 'package:buzz/shared/community/community_provider.dart';
+import 'package:buzz/features/activity/activity_provider.dart';
+import 'package:buzz/shared/activity/feed_item.dart';
 import 'package:buzz/shared/hosted/builderlab_account.dart';
 import 'package:buzz/shared/hosted/hosted_relay_auth.dart';
 

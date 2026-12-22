@@ -13,6 +13,27 @@ extension ChannelCarryReadiness on ChannelsNotifier {
     discard.through = max(through, discard.through);
   }
 
+  // Authorship matters only if it can admit a reply Home didn't count.
+  bool _waitingForThreadInterest() {
+    if (_homeRoots.pending.isEmpty) return false;
+    final muted = _mutedChannelIds();
+    final unfollowed = _unfollowedRootIds();
+    final dms = {
+      for (final channel in _listState.asData?.value ?? const <Channel>[])
+        if (channel.isDm) channel.id,
+    };
+    return _homeRoots.pending.values.any((event) {
+      final id = event.channelId!;
+      final dm = dms.contains(id);
+      return !admitsUnread(event, id, isDm: dm, muted: muted) &&
+          !_unfollowedRootIdsIn(
+            dm,
+            muted.contains(id),
+            unfollowed,
+          ).contains(event.threadReference.rootId);
+    });
+  }
+
   bool get unreadCatchUpSettled =>
       _settledUnreadGeneration == _subscriptionVersion;
 }
@@ -37,6 +58,7 @@ class CarryHistoryReader {
     final ref = home._lifecycleRef;
     if (_reading ||
         !home.unreadCatchUpSettled ||
+        home._waitingForThreadInterest() ||
         home._historyFollowRevision != home._followRevision ||
         ref.read(unreadHistoryIncompleteProvider) ||
         !ref.read(appForegroundProvider)) {

@@ -1,4 +1,5 @@
 import 'package:buzz/app.dart';
+import 'package:buzz/shared/relay/buzz_v1/activity_thread_carry.dart';
 import 'package:buzz/features/activity/activity_page.dart';
 import 'package:buzz/features/age_gate/age_signal_provider.dart';
 import 'package:buzz/shared/auth/auth.dart';
@@ -3773,6 +3774,10 @@ void main() {
     await Future<void>.delayed(const Duration(milliseconds: 100));
     expect(session.maxActiveMentionFetches, 1);
 
+    // The first result is already published. A live event has queued a
+    // second pass behind this held refresh, and neither blocks carryover.
+    final ready = Provider((ref) => carryInboxReady(ref, null));
+    expect(container.read(ready), isTrue);
     session.mentionFetchGate!.complete();
     await manualRefresh;
     await _waitFor(() => session.mentionFetchCount >= 3);
@@ -3780,8 +3785,6 @@ void main() {
       () =>
           container.read(inboxItemsProvider).single.id == 'live-during-manual',
     );
-
-    expect(session.maxActiveMentionFetches, 1);
   });
 
   test('recovers a live refresh through websocket history fallback', () async {

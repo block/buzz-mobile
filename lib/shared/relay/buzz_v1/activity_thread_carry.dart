@@ -1,0 +1,142 @@
+import 'dart:async';
+
+import 'package:hooks_riverpod/hooks_riverpod.dart';
+
+import '../../../features/activity/activity_provider.dart';
+import '../../../features/activity/inbox_item.dart';
+import '../../../features/activity/inbox_local_state_provider.dart';
+import '../../../features/activity/inbox_read_state.dart';
+import '../../../features/channels/unread_badge/observed_unread_event.dart';
+import '../../read_state/read_state_format.dart';
+import '../../read_state/read_state_provider.dart';
+import 'activity_carryover.dart';
+
+bool hasInboxOverrides(Ref ref) =>
+    ref.read(inboxLocalStateProvider.notifier).carryBaselines.isNotEmpty;
+
+// Wait for Activity to publish its rows for this account. A partial feed
+// still lists its successful sources and observed events. Carry what is
+// shown at cutoff without starting another read of unrelated sources.
+bool carryInboxReady(Ref ref, void Function()? onReady) {
+  if (!ref.exists(activityProvider) && !hasInboxOverrides(ref)) return true;
+  final feed = ref.read(activityProvider);
+  // Live traffic can keep the refresh queue busy indefinitely. Only the
+  // initial load for this account needs to publish a result.
+  if (!feed.isLoading || feed.asData != null) return true;
+  if (onReady != null) {
+    unawaited(
+      ref
+          .read(activityProvider.future)
+          .then<void>(
+            (_) => Timer.run(onReady),
+            onError: (Object _) => Timer.run(onReady),
+          ),
+    );
+  }
+  return false;
+}
+
+/// One pass over the listed Activity rows, then each channel's admitted
+/// replies. Both sources can show the same thread.
+class ThreadCarry {
+  ThreadCarry(Ref ref, this.read) {
+    if (!ref.exists(activityProvider) && !hasInboxOverrides(ref)) return;
+    final local = ref.read(inboxLocalStateProvider);
+    final baselines = ref.read(inboxLocalStateProvider.notifier).carryBaselines;
+    for (final item in ref.read(inboxItemsProvider)) {
+      final channel = item.item.channelId;
+      if (channel == null) continue;
+      late final raw = inboxItemReadAt(
+        item,
+        markerOf: (key) => read.contexts[key],
+      );
+      late final legacyRoot = item.conversationId.startsWith('dm:')
+          ? null
+          : item.threadRootId;
+      for (final id in groupedInboxItemIds(item)) {
+        final baseline = baselines[id];
+        if (baseline == null || raw > baseline) continue;
+        final scope = local.unreadScopes[id];
+        final root = scope == null
+            ? legacyRoot
+            : scope.startsWith(threadContextPrefix)
+            ? scope.substring(threadContextPrefix.length)
+            : null;
+        if (root != null) {
+          _add(channel, root);
+        } else if (scope == null || scope == channel) {
+          reopened.add(channel);
+        }
+      }
+      for (final event in item.groupItems) {
+        if (event.channelId != channel) continue;
+        if (!isThreadReply(event.tags)) {
+          if (item.conversationId == 'dm:$channel' &&
+              read.contexts.containsKey(channel) &&
+              !isInboxEventRead(event, markerOf: read.effectiveTimestamp)) {
+            _unreadDms.add(channel);
+          }
+        }
+        // A reply also sent to the channel has a separate thread row.
+        // Its inbox read check only covers the channel and message.
+        final root = threadReferenceOf(event.tags).rootId;
+        if (root != null &&
+            _stored(channel, root) &&
+            (read.effectiveTimestamp(threadContextKey(root)) ?? 0) <
+                event.createdAt &&
+            (read.effectiveTimestamp(threadActivityContextKey(root)) ?? 0) <
+                event.createdAt &&
+            !isInboxEventRead(event, markerOf: read.effectiveTimestamp)) {
+          _add(channel, root);
+        }
+      }
+    }
+  }
+
+  final ReadStateState read;
+  final _unreadDms = <String>{};
+  final reopened = <String>{};
+  final roots = <String, Set<String>>{};
+
+  // Hidden DMs leave the directory, but Activity retains addressed mentions.
+  List<CarryChannel> hiddenMentions(Set<String> hidden) => [
+    for (final id in hidden)
+      if (_unreadDms.contains(id) ||
+          reopened.contains(id) ||
+          roots.containsKey(id))
+        CarryChannel(
+          id: id,
+          dm: true,
+          rowUnread: _unreadDms.contains(id),
+          reopened: reopened.contains(id),
+          unreadThreads: roots[id] ?? const {},
+        ),
+  ];
+
+  void _add(String channel, String root) => (roots[channel] ??= {}).add(root);
+
+  bool _stored(String channel, String root) =>
+      read.contexts.containsKey(channel) ||
+      read.contexts.containsKey(threadContextKey(root)) ||
+      read.contexts.containsKey(threadActivityContextKey(root));
+
+  void observe(String channel, Map<String, ObservedUnreadEvent>? events) {
+    if (events == null) return;
+    final through = read.effectiveTimestamp(channel);
+    for (final event in events.values) {
+      if (through != null && event.createdAt <= through) continue;
+      final root = event.rootId;
+      if (root == null ||
+          roots[channel]?.contains(root) == true ||
+          !_stored(channel, root)) {
+        continue;
+      }
+      final at = observedUnreadEventReadAt(
+        event,
+        channel,
+        read.effectiveTimestamp,
+      );
+      if (at == null || at < event.createdAt) _add(channel, root);
+    }
+  }
+}
