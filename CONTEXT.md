@@ -34,7 +34,7 @@ A place in a [community](#community) where its members exchange messages: a [cha
 
 ### Direct message
 
-A [conversation](#conversation) among up to nine people, named for those people instead of having a name of its own. [Agents](#agent) can be in it too. DM for short.
+A [conversation](#conversation) among up to nine people, with no name of its own. Each member sees it named for the other people in it, or for its [agents](#agent) when no other person is in it, as in a DM with a [Bestie](#bestie). DM for short.
 
 ### Solo chat
 
@@ -62,12 +62,12 @@ What a person has put in a [composer](#composer) and not yet sent. Each conversa
 
 ### Mention
 
-A reference to a person or [agent](#agent) in a message, written with `@`. It notifies them if they are in the [conversation](#conversation) or the mention adds them to it.
+A reference to a person or [agent](#agent) that a message carries, which notifies them if they are in the [conversation](#conversation) or the mention adds them to it. A person writes one with `@`, and the app adds one itself to a [notification reply](#notification-reply).
 _Avoid_: Tag
 
 ### Unread
 
-Not yet read by the person. A [conversation](#conversation) or [thread](#thread) is unread while it holds a message the person has not read. A person's read state synchronizes across their devices.
+The state of a [conversation](#conversation) or [thread](#thread) that holds something the person has yet to read: a message that counts toward their unread state, or their own mark as unread. Not every message counts: a reply in someone else's thread that the person does not follow can leave the conversation read. A person's read state synchronizes across their devices.
 
 ## Notifications
 
