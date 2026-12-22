@@ -2,6 +2,7 @@ part of 'activity_provider_test.dart';
 
 void _fallbackTests() {
   Future<HomeFeedResponse> load(_RecordingSessionNotifier session) async {
+    session.debugSetSessionStatus(SessionStatus.connected);
     final container = ProviderContainer(
       overrides: [
         relayConfigProvider.overrideWith(_FixedRelayConfigNotifier.new),
@@ -78,6 +79,7 @@ void _fallbackTests() {
     () async {
       final closed = RelayClosedException(RelayCall.history, 'error: busy');
       final session = _RecordingSessionNotifier()
+        ..debugSetSessionStatus(SessionStatus.connected)
         ..deliverHistory = (_, _) => throw closed;
       var current = true;
       final read = session.fetchHistoryWithRetry(
@@ -90,4 +92,48 @@ void _fallbackTests() {
       expect(session.histories, hasLength(1));
     },
   );
+
+  test('a held read can retry on the connection that answered it', () async {
+    final session = _RecordingSessionNotifier();
+    session.deliverHistory = (_, stored) {
+      if (session.histories.length == 1) {
+        session.debugSupersedeConnection();
+        session.debugSetSessionStatus(SessionStatus.connected);
+        throw RelayClosedException(RelayCall.history, 'error: busy');
+      }
+      return stored;
+    };
+    await session.fetchHistoryWithRetry(
+      NostrFilters.channelMetadata(['channel']),
+      isCurrent: () => true,
+    );
+    expect(session.histories, hasLength(2));
+  });
+
+  for (final replacement in [false, true]) {
+    testWidgets('skip a retry after disconnect (replacement: $replacement)', (
+      tester,
+    ) async {
+      final closed = RelayClosedException(RelayCall.history, 'error: busy');
+      final session = _RecordingSessionNotifier()
+        ..debugSetSessionStatus(SessionStatus.connected)
+        ..deliverHistory = (_, _) => throw closed;
+      final result = expectLater(
+        session.fetchHistoryWithRetry(
+          NostrFilters.channelMetadata(['channel']),
+          isCurrent: () => true,
+        ),
+        throwsA(same(closed)),
+      );
+      await tester.pump();
+      session.debugSetSessionStatus(SessionStatus.disconnected);
+      if (replacement) {
+        session.debugSupersedeConnection();
+        session.debugSetSessionStatus(SessionStatus.connected);
+      }
+      await tester.pump(const Duration(seconds: 1));
+      await result;
+      expect(session.histories, hasLength(1));
+    });
+  }
 }

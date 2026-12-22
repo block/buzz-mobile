@@ -16,11 +16,14 @@ extension RelayHistoryReads on RelaySessionNotifier {
       if (classifyRelayClosed(error.message) != RelayClosedClass.retryable) {
         rethrow;
       }
+      final connection = _connectionGeneration;
       final delay = relayProviderRetry(0, error);
       if (delay == null || elapsed.elapsed + delay >= timeout) rethrow;
       await Future<void>.delayed(delay);
       final remaining = timeout - elapsed.elapsed;
-      if (_disposed ||
+      // Reconnect refreshes Activity. Never queue a retry for a new socket.
+      if (!_isActiveConnection(connection) ||
+          !_socketConnected ||
           context != _contextGeneration ||
           _rateLimitGate.isActive ||
           remaining <= Duration.zero ||
