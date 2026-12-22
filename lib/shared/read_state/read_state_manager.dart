@@ -122,6 +122,14 @@ class ReadStateManager {
   // [_followSlots] by [_followPlacement]. [_remoteFollows] is every follow
   // coordinate observed, by slot.
   final List<String> _followSlots = [];
+  // Own follow entries and edit generations last confirmed by the journal or
+  // an accepted own head. Reverts and relay follow sync read only these.
+  final Map<String, Map<String, Object?>> _savedOwnFollows = {};
+  final Map<String, int> _savedFollowEdits = {};
+  final VoidCallback? _onSavedFollowsChanged;
+  SyncedFollows _lastNotifiedSavedFollows = (all: const {}, own: const {});
+  // The relay's own copy of the choices (`/buzz/v1`), when it keeps one.
+  final RelayFollows Function() _relayFollows;
   List<Set<String>> _followPlacement = [];
   final Map<String, Map<String, Object?>> _ownFollows = {};
   // Each own slot's unknown top-level fields, carried with that slot.
@@ -185,8 +193,10 @@ class ReadStateManager {
     required bool remoteEnabled,
     required VoidCallback onChanged,
     this.onSnapshotChanged,
+    VoidCallback? onSavedFollowsChanged,
     int Function()? now,
     bool Function()? isConnected,
+    RelayFollows Function()? relayFollows,
     required this.relayUrl,
   }) : _journalKey =
            '$pubkey:${Uri.encodeComponent(normalizeCommunityRelayUrl(relayUrl))}',
@@ -197,6 +207,8 @@ class ReadStateManager {
        _signedEventRelay = signedEventRelay,
        _remoteEnabled = remoteEnabled,
        _onChanged = onChanged,
+       _onSavedFollowsChanged = onSavedFollowsChanged,
+       _relayFollows = relayFollows ?? (() => const {}),
        _isConnected = isConnected ?? (() => true) {
     _journalOwner = _storage.claimJournal(_journalKey);
     _pendingViewportReads = _storage.pendingViewportReads(_journalKey);
@@ -204,6 +216,7 @@ class ReadStateManager {
     _slotId = _storage.getOrCreateSlotId(pubkey, relayUrl);
     _slots.add(_slotId);
     _hydrateFromLocalStorage();
+    _lastNotifiedSavedFollows = savedThreadFollows;
   }
 
   /// Whether the relay refused read state for this session, so publishing
@@ -511,11 +524,13 @@ class ReadStateManager {
     var bad = false;
     if (!_servesThisCommunity) return bad;
     decrypt ??= _crypto.decrypt;
+    var mergedFollow = false;
     for (final event in events) {
       final mine = event.pubkey.toLowerCase() == pubkey.toLowerCase();
       if (mine) {
         if (threadFollowsSlotOf(event) case final slot?) {
           _mergeFollowEvent(event, slot, decrypt);
+          mergedFollow = true;
           continue;
         }
       }
@@ -578,6 +593,7 @@ class ReadStateManager {
         }
       }
     }
+    if (mergedFollow) _noteSavedFollowsChanged();
     return bad;
   }
 
