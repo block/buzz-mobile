@@ -232,6 +232,55 @@ void main() {
     },
   );
 
+  test(
+    'a hidden DM carries an unread top-level mention with a saved marker',
+    () async {
+      const row = ActivityRow(
+        kind: ActivityRowKind.dm,
+        id: 'general',
+        channelId: 'general',
+        at: 10,
+        unread: false,
+        muted: false,
+      );
+      Future<List<String>> carried(Map<String, int> contexts) async {
+        final container = _container(
+          channels: [],
+          hidden: {'general'},
+          contexts: contexts,
+          feed: [
+            const FeedItem(
+              id: 'mention',
+              kind: 9,
+              pubkey: 'sender',
+              content: 'hello',
+              createdAt: 10,
+              channelId: 'general',
+              channelName: '',
+              category: 'mention',
+              tags: [
+                ['p', 'me'],
+              ],
+            ),
+          ],
+        );
+        final source = await _source(container);
+        await container.read(activityProvider.future);
+        final intents = carryIntents(source.inputs(), {}, {
+          activityRowKey(row.kind, row.id): row,
+        });
+        return [
+          for (final intent in intents)
+            if (intent.rootId == null) intent.channelId,
+        ];
+      }
+
+      expect(await carried({'general': 5}), ['general']);
+      expect(await carried({'general': 5, 'msg:mention': 10}), isEmpty);
+      expect(await carried({}), isEmpty);
+    },
+  );
+
   test('partial Activity still carries unrelated unreads and a reopened '
       'mention in a hidden DM', () async {
     final container = _container(

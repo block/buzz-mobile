@@ -68,7 +68,15 @@ class ThreadCarry {
         }
       }
       for (final event in item.groupItems) {
-        if (event.channelId != channel || !isThreadReply(event.tags)) continue;
+        if (event.channelId != channel) continue;
+        if (!isThreadReply(event.tags)) {
+          if (item.conversationId == 'dm:$channel' &&
+              read.contexts.containsKey(channel) &&
+              !isInboxEventRead(event, markerOf: read.effectiveTimestamp)) {
+            _unreadDms.add(channel);
+          }
+          continue;
+        }
         final root = threadReferenceOf(event.tags).rootId;
         if (root != null &&
             _stored(channel, root) &&
@@ -80,16 +88,20 @@ class ThreadCarry {
   }
 
   final ReadStateState read;
+  final _unreadDms = <String>{};
   final reopened = <String>{};
   final roots = <String, Set<String>>{};
 
   // Hidden DMs leave the directory, but Activity retains addressed mentions.
   List<CarryChannel> hiddenMentions(Set<String> hidden) => [
     for (final id in hidden)
-      if (reopened.contains(id) || roots.containsKey(id))
+      if (_unreadDms.contains(id) ||
+          reopened.contains(id) ||
+          roots.containsKey(id))
         CarryChannel(
           id: id,
           dm: true,
+          rowUnread: _unreadDms.contains(id),
           reopened: reopened.contains(id),
           unreadThreads: roots[id] ?? const {},
         ),
