@@ -187,6 +187,14 @@ void main() {
       reader.syncActivity();
       a.flushMicrotasks();
       expect(c.read(buzzV1ActivityProvider)?.status, ActivityStatus.ready);
+
+      // A successful read restores one retry for a later missing route.
+      final before = relay.requests.length;
+      relay.queued.add(http.Response('', 404));
+      reader.syncActivity();
+      a.flushMicrotasks();
+      expect(c.read(buzzV1ActivityProvider)?.status, ActivityStatus.ready);
+      expect(relay.requests.length, before + 2);
     });
   });
 
