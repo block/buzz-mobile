@@ -74,6 +74,74 @@ class _QuietScopes extends QuietAgentScopesNotifier {
 }
 
 void _threadInterestCases() {
+  _testWithClock(
+    'carryover waits for Home to recover an older own root after a failed lookup',
+    (clock) {
+      final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+      SharedPreferences.setMockInitialValues({});
+      late SharedPreferences prefs;
+      unawaited(
+        SharedPreferences.getInstance().then((value) {
+          prefs = value;
+        }),
+      );
+      clock.flushMicrotasks();
+      final root = 'a' * 64;
+      final relay =
+          _RootLookupRelay([
+              NostrEvent(
+                id: 'f' * 64,
+                pubkey: 'alice',
+                createdAt: now,
+                kind: 9,
+                tags: [
+                  ['h', _channelA],
+                  ['e', root, '', 'reply'],
+                ],
+                content: 'reply',
+                sig: '',
+              ),
+            ])
+            ..hold = Completer<void>()
+            ..fail = true;
+      final container = _buildContainer(
+        session: relay,
+        overrides: [
+          savedPrefsProvider.overrideWithValue(prefs),
+          readStateProvider.overrideWith(
+            () => _FixedReadState(
+              ReadStateState(
+                isReady: true,
+                pubkey: 'me',
+                contexts: const {},
+                version: 1,
+              ).copyWithContext(_channelA, now - 10),
+            ),
+          ),
+        ],
+      );
+      addTearDown(container.dispose);
+      container.read(channelsProvider);
+      clock.flushMicrotasks();
+      final carry = container.read(buzzV1CarrySourceProvider);
+      expect(relay.attempts, 1);
+      expect(
+        container.read(channelsProvider.notifier).unreadCatchUpSettled,
+        isTrue,
+      );
+      expect(carry.evidenceReady, isFalse);
+      relay.hold!.complete();
+      clock.flushMicrotasks();
+      expect(carry.evidenceReady, isFalse);
+      relay.fail = false;
+      relay.recentMessages = [];
+      clock.elapse(const Duration(seconds: 10));
+      expect(relay.attempts, 2);
+      expect(carry.evidenceReady, isTrue);
+      expect(carry.inputs().channels.single.unreadThreads, {root});
+    },
+  );
+
   for (final named in [false, true]) {
     _testWithClock(
       'a reply admitted by the root lookup is classified after it: '

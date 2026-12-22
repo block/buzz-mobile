@@ -37,6 +37,8 @@ class CarryHistoryReader {
     final ref = home._lifecycleRef;
     if (_reading ||
         !home.unreadCatchUpSettled ||
+        // Home can show badges before it knows which replies belong to our threads.
+        home._homeRoots.pending.isNotEmpty ||
         home._historyFollowRevision != home._followRevision ||
         ref.read(unreadHistoryIncompleteProvider) ||
         !ref.read(appForegroundProvider)) {
