@@ -105,6 +105,12 @@ only to mentions held at request start. Omission means read only strictly
 after the cutoff. Preserve later arrivals, marks pending at request start
 even if since acknowledged, and all newer marks.
 
+A late Mentions page must also respect newer coverage. If coverage changed
+while a page was in flight, discard that response including its cursor.
+Keep the current rows and retry the page from the same cursor while still
+needed, coalescing retries. Discard outstanding pages when the feed restarts.
+This also protects mentions the phone had never loaded.
+
 ## Reading and recovery
 
 - Apply the contract's live rules to verified subscription events once per
