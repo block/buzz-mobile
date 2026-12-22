@@ -9,6 +9,7 @@ import 'package:crypto/crypto.dart';
 import 'package:buzz/shared/relay/media_disk_cache.dart';
 import 'package:buzz/shared/relay/media_image.dart';
 import 'package:buzz/shared/utils/bounded_fetch.dart';
+import 'package:fake_async/fake_async.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
@@ -601,6 +602,74 @@ void main() {
         await _until(() => cache.saved.containsKey(served));
       });
     }
+
+    test('a load of the original stops waiting for a variant that is being '
+        'built or stalls, and never starts once abandoned', () {
+      fakeAsync((async) {
+        String photo(String byte) => '$_relayBase/media/${byte * 32}.png';
+        final (building, stalled, slow, left) = (
+          photo('d1'),
+          photo('d2'),
+          photo('d3'),
+          photo('d4'),
+        );
+        final auth = _auth();
+        final requested = <String>[];
+        final slowBody = StreamController<List<int>>();
+        final client = http_testing.MockClient.streaming((request, _) async {
+          final url = request.url.toString();
+          requested.add(url);
+          if (!url.contains('.medium.')) {
+            return http.StreamedResponse(const Stream.empty(), 500);
+          }
+          if (url.contains('d1d1')) {
+            return http.StreamedResponse(const Stream.empty(), 503);
+          }
+          if (url.contains('d3d3')) {
+            return http.StreamedResponse(slowBody.stream, 200);
+          }
+          return Completer<http.StreamedResponse>().future;
+        });
+        final leave = Completer<void>();
+        void load(String url, {MediaVariant? variant}) =>
+            MediaImageProvider(
+                  url: url,
+                  auth: auth,
+                  client: client,
+                  variant: variant,
+                  fullResolution: variant == null,
+                )
+                .loadEncodedBytes(
+                  cancel: variant == null && url == left
+                      ? leave.future
+                      : Completer<void>().future,
+                )
+                .ignore();
+        bool started(String url) => requested.contains(url);
+
+        for (final url in [building, stalled, slow, left]) {
+          load(url, variant: MediaVariant.medium);
+        }
+        async.flushMicrotasks();
+        for (final url in [building, stalled, slow, left]) {
+          load(url);
+        }
+        async.flushMicrotasks();
+        expect(started(building), isTrue);
+        expect(started(stalled), isFalse);
+        leave.complete();
+
+        // Bytes keep arriving for the slow one, so sharing it still pays.
+        for (var second = 0; second < 4; second++) {
+          slowBody.add([0]);
+          async.elapse(const Duration(seconds: 1));
+        }
+        expect(started(stalled), isTrue);
+        expect(started(slow), isFalse);
+        expect(started(left), isFalse);
+        async.elapse(const Duration(minutes: 5));
+      });
+    });
 
     test('shows a saved copy of another size at once', () async {
       final directory = await Directory.systemTemp.createTemp('media_variant');

@@ -475,7 +475,12 @@ class MediaImageProvider extends ImageProvider<MediaImageProvider> {
     final other = _inFlight[key];
     if (other != null && other != fetch) return _join(other, fetch);
     _inFlight[key] = fetch;
-    final served = await _variantDownloads[(url, auth)]?.original;
+    BoundedResponse? served;
+    if (_variantDownloads[(url, auth)] case final download?) {
+      served = await download.waitForOriginal(fetch.aborted);
+      // Everyone left during the wait, so don't start a request to cancel.
+      if (fetch.isAborted) throw FetchCancelledException(Uri.parse(url));
+    }
     fetch.source = url;
     final response =
         served ??
@@ -498,7 +503,15 @@ class MediaImageProvider extends ImageProvider<MediaImageProvider> {
   }) {
     final key = (url, auth);
     final download = _VariantDownload(
-      _fetch(source, abort, onProgress: onProgress),
+      (download) => _fetch(
+        source,
+        abort,
+        onProgress: (received, total) {
+          download.received.value = received;
+          onProgress?.call(received, total);
+        },
+        onBuilding: download.markBuilding,
+      ),
       isOriginal: (bytes) => isRelayOriginal(url, auth, bytes),
     );
     _variantDownloads
@@ -746,6 +759,7 @@ class MediaImageProvider extends ImageProvider<MediaImageProvider> {
     String source,
     Future<void> abort, {
     _ProgressCallback? onProgress,
+    VoidCallback? onBuilding,
   }) async {
     final cooldownKey = _cooldownKey(source);
     final until = _cooldownUntil[cooldownKey];
@@ -768,6 +782,7 @@ class MediaImageProvider extends ImageProvider<MediaImageProvider> {
       isVariant && response.statusCode == 503 && retry < _maxVariantRetries;
       retry++
     ) {
+      onBuilding?.call();
       await _waitForVariant(uri, response, retry, abort);
       response = await _get(uri, abort, cooldownKey, onProgress);
     }
