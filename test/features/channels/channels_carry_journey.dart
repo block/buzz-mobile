@@ -1,5 +1,11 @@
 part of 'channels_sync_journey_test.dart';
 
+class _HeldActivity extends ActivityNotifier {
+  final first = Completer<HomeFeedResponse>();
+  @override
+  Future<HomeFeedResponse> build() => first.future;
+}
+
 void _carryJourneys() {
   List<NostrEvent> member(FakeRelay relay, String id) => [
     relay.sign(
@@ -19,6 +25,43 @@ void _carryJourneys() {
       ],
     ),
   ];
+
+  test(
+    'carry evidence waits for the first Activity result after Home settles',
+    () async {
+      SharedPreferences.setMockInitialValues({});
+      final prefs = await SharedPreferences.getInstance();
+      fakeAsync((async) {
+        final relay = FakeRelay();
+        relay.seed(member(relay, _channel));
+        final activity = _HeldActivity();
+        final container = ProviderContainer(
+          overrides: [
+            ...relay.overrides,
+            savedPrefsProvider.overrideWithValue(prefs),
+            activityProvider.overrideWith(() => activity),
+          ],
+        );
+        addTearDown(container.dispose);
+        container.listen(channelsProvider, (_, _) {});
+        async.elapse(const Duration(seconds: 1));
+        final source = container.read(buzzV1CarrySourceProvider);
+        expect(source.evidenceReady, isTrue);
+        container.listen(activityProvider, (_, _) {});
+        expect(source.evidenceReady, isFalse);
+        activity.first.complete(
+          HomeFeedResponse(
+            mentions: [],
+            needsAction: [],
+            activity: [],
+            agentActivity: [],
+          ),
+        );
+        async.flushMicrotasks();
+        expect(source.evidenceReady, isTrue);
+      });
+    },
+  );
 
   test('mute controls save opposite edits in order after the cutoff', () async {
     SharedPreferences.setMockInitialValues({});

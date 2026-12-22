@@ -1,5 +1,9 @@
 import 'dart:async';
 
+import 'package:buzz/shared/relay/relay.dart' show myPubkeyProvider;
+import 'package:buzz/shared/theme/theme_provider.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
 import 'package:buzz/shared/relay/buzz_v1/activity_api.dart';
 import 'package:buzz/features/activity/activity_provider.dart';
 import 'package:buzz/features/activity/inbox_item.dart';
@@ -140,6 +144,7 @@ ProviderContainer _container({
   Map<String, List<ObservedUnreadEvent>> events = const {},
   Map<String, int> contexts = const {},
   Set<String> overrides = const {},
+  SharedPreferences? prefs,
   bool mutesReady = true,
   bool loaded = true,
   Set<String> muted = const {},
@@ -147,7 +152,11 @@ ProviderContainer _container({
   final container = ProviderContainer(
     overrides: [
       activityProvider.overrideWith(_PartialFeed.new),
-      inboxLocalStateProvider.overrideWith(_Local.new),
+      if (prefs == null) inboxLocalStateProvider.overrideWith(_Local.new),
+      if (prefs != null) ...[
+        savedPrefsProvider.overrideWithValue(prefs),
+        myPubkeyProvider.overrideWithValue('reader'),
+      ],
       inboxItemsProvider.overrideWithValue(
         buildInboxItems(feed, isDmChannel: hidden.contains),
       ),
@@ -167,7 +176,7 @@ Future<CarryoverSource> _source(ProviderContainer container) async {
   return container.read(buzzV1CarrySourceProvider);
 }
 
-FeedItem _reply(String id, String root) => FeedItem(
+FeedItem _reply(String id, String root, {bool broadcast = false}) => FeedItem(
   id: id,
   kind: 9,
   pubkey: 'sender',
@@ -177,11 +186,104 @@ FeedItem _reply(String id, String root) => FeedItem(
   channelName: 'general',
   category: 'mention',
   tags: [
-    ['e', root, '', 'reply'],
+    if (broadcast) ...[
+      ['broadcast', '1'],
+      ['e', root, '', 'root'],
+    ],
+    ['e', broadcast ? 'b' * 64 : root, '', 'reply'],
   ],
 );
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
+  test(
+    'broadcast replies carry their thread independently of the channel',
+    () async {
+      final root = 'a' * 64;
+      final row = ActivityRow(
+        kind: ActivityRowKind.thread,
+        id: root,
+        rootId: root,
+        channelId: 'general',
+        at: 10,
+        unread: false,
+        muted: false,
+      );
+      Future<List<String?>> carried(Map<String, int> markers) async {
+        final c = _container(
+          channels: [_channel('general')],
+          contexts: markers,
+          feed: [_reply('reply', root, broadcast: true)],
+        );
+        await c.read(activityProvider.future);
+        final source = await _source(c);
+        return [
+          for (final intent in carryIntents(source.inputs(), {}, {
+            row.key: row,
+          }))
+            intent.rootId,
+        ];
+      }
+
+      expect(await carried({'thread:$root': 5}), [root]);
+      expect(await carried({'general': 5}), [root]);
+      expect(await carried({}), isEmpty);
+      for (final key in [
+        'general',
+        'msg:reply',
+        'thread:$root',
+        'thread-activity:$root',
+      ]) {
+        expect(await carried({'general': 5, key: 10}), isEmpty, reason: key);
+      }
+    },
+  );
+
+  test(
+    'device-wide overrides stay local across an unrelated account save',
+    () async {
+      SharedPreferences.setMockInitialValues({
+        'activity_inbox_local_state_v1': '{"unread":["shared"]}',
+      });
+      final prefs = await SharedPreferences.getInstance();
+      final c = _container(
+        channels: [],
+        hidden: {'general'},
+        prefs: prefs,
+        feed: [_reply('shared', 'a' * 64)],
+      );
+      final source = await _source(c);
+      await c.read(activityProvider.future);
+      const row = ActivityRow(
+        kind: ActivityRowKind.dm,
+        id: 'general',
+        channelId: 'general',
+        at: 10,
+        unread: false,
+        muted: false,
+      );
+      List<String> carried() => [
+        for (final intent in carryIntents(source.inputs(), {}, {row.key: row}))
+          intent.channelId,
+      ];
+      expect(c.read(inboxLocalStateProvider).unreadIds, contains('shared'));
+      expect(carried(), isEmpty);
+      expect(source.storesNothing, isTrue);
+      c.read(inboxLocalStateProvider.notifier).markDone('other');
+      c.invalidate(inboxLocalStateProvider);
+      expect(c.read(inboxLocalStateProvider).unreadIds, contains('shared'));
+      expect(carried(), isEmpty);
+      expect(source.storesNothing, isTrue);
+      c.read(inboxLocalStateProvider.notifier).markUnread([
+        'shared',
+      ], baseline: 10);
+      c.invalidate(inboxLocalStateProvider);
+      expect(carried(), ['general']);
+      expect(source.storesNothing, isFalse);
+    },
+  );
+
   test(
     'cold Activity completion wakes carryover with an inbox-only reply',
     () async {

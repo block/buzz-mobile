@@ -12,7 +12,7 @@ import '../../read_state/read_state_provider.dart';
 import 'activity_carryover.dart';
 
 bool hasInboxOverrides(Ref ref) =>
-    ref.read(inboxLocalStateProvider).unreadBaselines.isNotEmpty;
+    ref.read(inboxLocalStateProvider.notifier).carryBaselines.isNotEmpty;
 
 // Wait for Activity to publish its rows for this account. A partial feed
 // still lists its successful sources and observed events. Carry what is
@@ -42,6 +42,7 @@ class ThreadCarry {
   ThreadCarry(Ref ref, this.read) {
     if (!ref.exists(activityProvider) && !hasInboxOverrides(ref)) return;
     final local = ref.read(inboxLocalStateProvider);
+    final baselines = ref.read(inboxLocalStateProvider.notifier).carryBaselines;
     for (final item in ref.read(inboxItemsProvider)) {
       final channel = item.item.channelId;
       if (channel == null) continue;
@@ -53,7 +54,7 @@ class ThreadCarry {
           ? null
           : item.threadRootId;
       for (final id in groupedInboxItemIds(item)) {
-        final baseline = local.unreadBaselines[id];
+        final baseline = baselines[id];
         if (baseline == null || raw > baseline) continue;
         final scope = local.unreadScopes[id];
         final root = scope == null
@@ -75,11 +76,16 @@ class ThreadCarry {
               !isInboxEventRead(event, markerOf: read.effectiveTimestamp)) {
             _unreadDms.add(channel);
           }
-          continue;
         }
+        // A reply also sent to the channel has a separate thread row.
+        // Its inbox read check only covers the channel and message.
         final root = threadReferenceOf(event.tags).rootId;
         if (root != null &&
             _stored(channel, root) &&
+            (read.effectiveTimestamp(threadContextKey(root)) ?? 0) <
+                event.createdAt &&
+            (read.effectiveTimestamp(threadActivityContextKey(root)) ?? 0) <
+                event.createdAt &&
             !isInboxEventRead(event, markerOf: read.effectiveTimestamp)) {
           _add(channel, root);
         }
