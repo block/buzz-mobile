@@ -63,6 +63,7 @@ What a person has put in a [composer](#composer) and not yet sent. Each conversa
 ### Mention
 
 A reference to a person or [agent](#agent) in a message, written with `@`. It notifies them if they are in the [conversation](#conversation) or the mention adds them to it.
+_Avoid_: Tag
 
 ### Unread
 
