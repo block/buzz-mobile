@@ -9,6 +9,7 @@ import '../../../features/activity/inbox_read_state.dart';
 import '../../../features/channels/unread_badge/observed_unread_event.dart';
 import '../../read_state/read_state_format.dart';
 import '../../read_state/read_state_provider.dart';
+import 'activity_carryover.dart';
 
 bool hasInboxOverrides(Ref ref) =>
     ref.read(inboxLocalStateProvider).unreadBaselines.isNotEmpty;
@@ -82,6 +83,18 @@ class ThreadCarry {
   final ReadStateState read;
   final reopened = <String>{};
   final roots = <String, Set<String>>{};
+
+  // Hidden DMs leave the directory, but Activity retains addressed mentions.
+  List<CarryChannel> hiddenMentions(Set<String> hidden) => [
+    for (final id in hidden)
+      if (reopened.contains(id) || roots.containsKey(id))
+        CarryChannel(
+          id: id,
+          dm: true,
+          reopened: reopened.contains(id),
+          unreadThreads: roots[id] ?? const {},
+        ),
+  ];
 
   void _add(String channel, String root) => (roots[channel] ??= {}).add(root);
 

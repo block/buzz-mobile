@@ -1166,16 +1166,7 @@ class _DeviceCarrySource implements CarryoverSource {
             reopened: threads.reopened.contains(channel.id),
             unreadThreads: threads.roots[channel.id] ?? const {},
           ),
-        // Hidden DMs leave the directory, but Activity retains addressed
-        // mentions. Only carry the rows still listed there.
-        for (final id in hidden)
-          if (threads.reopened.contains(id) || threads.roots.containsKey(id))
-            CarryChannel(
-              id: id,
-              dm: true,
-              reopened: threads.reopened.contains(id),
-              unreadThreads: threads.roots[id] ?? const {},
-            ),
+        ...threads.hiddenMentions(hidden),
       ],
     );
   }
