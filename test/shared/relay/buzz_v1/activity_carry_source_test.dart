@@ -1,3 +1,6 @@
+import 'dart:async';
+
+import 'package:buzz/shared/relay/buzz_v1/activity_api.dart';
 import 'package:buzz/features/activity/activity_provider.dart';
 import 'package:buzz/features/activity/inbox_item.dart';
 import 'package:buzz/features/activity/inbox_local_state_provider.dart';
@@ -179,6 +182,56 @@ FeedItem _reply(String id, String root) => FeedItem(
 );
 
 void main() {
+  test(
+    'cold Activity completion wakes carryover with an inbox-only reply',
+    () async {
+      final root = 'a' * 64;
+      final container = _container(
+        channels: [_channel('general')],
+        contexts: {'thread:$root': 5},
+        feed: [_reply('reply', root)],
+      );
+      final source = await _source(container);
+      final recovered = Completer<void>();
+      final ready = Provider((ref) => carryInboxReady(ref, recovered.complete));
+      container.read(activityProvider);
+      expect(container.read(ready), isFalse);
+      await recovered.future;
+      container.invalidate(ready);
+      expect(container.read(ready), isTrue);
+      expect(source.inputs().channels.single.unreadThreads, {root});
+    },
+  );
+
+  test(
+    'a reopened muted conversation carries without a saved marker',
+    () async {
+      final container = _container(
+        channels: [_channel('general')],
+        feed: [_reply('mention', 'a' * 64)],
+      );
+      container
+          .read(inboxLocalStateProvider.notifier)
+          .markUnread(['mention'], baseline: 0, scope: 'general');
+      final source = await _source(container);
+      const row = ActivityRow(
+        kind: ActivityRowKind.channel,
+        id: 'general',
+        channelId: 'general',
+        at: 10,
+        unread: false,
+        muted: true,
+      );
+      final intents = carryIntents(
+        source.inputs(),
+        {'general'},
+        {activityRowKey(row.kind, row.id): row},
+      );
+      expect(intents.single.channelId, 'general');
+      expect(intents.single.rootId, isNull);
+    },
+  );
+
   test('partial Activity still carries unrelated unreads and a reopened '
       'mention in a hidden DM', () async {
     final container = _container(
