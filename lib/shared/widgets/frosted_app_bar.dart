@@ -6,6 +6,7 @@ import 'package:duo_kit/duo_kit.dart';
 
 import 'duo_toolbar.dart';
 
+import 'dart:async';
 import 'dart:math' show max, min;
 
 import 'package:flutter/material.dart';
@@ -18,6 +19,7 @@ import 'package:flutter/rendering.dart'
         RenderProxyBox,
         RenderShiftedBox,
         TransformLayer;
+import 'package:flutter/services.dart' show HapticFeedback;
 import 'package:buzz/shared/theme/buzz_icons.dart';
 
 import '../theme/theme.dart';
@@ -214,6 +216,9 @@ class FrostedAppBar extends StatelessWidget {
   /// Whether to infer a back button from the current navigator.
   final bool automaticallyImplyLeading;
 
+  /// Play a selection click when the inferred Material Back button is pressed.
+  final bool hapticOnBack;
+
   /// Widget displayed in the center/title area.
   final Widget? title;
 
@@ -366,6 +371,7 @@ class FrostedAppBar extends StatelessWidget {
     this.railOnly = false,
     this.leading,
     this.automaticallyImplyLeading = true,
+    this.hapticOnBack = false,
     this.title,
     this.centerTitle = false,
     this.titleStyle,
@@ -909,7 +915,12 @@ class FrostedAppBar extends StatelessWidget {
                       width: 48,
                       height: 48,
                       child: IconButton(
-                        onPressed: () => Navigator.of(context).pop(),
+                        onPressed: () {
+                          if (hapticOnBack) {
+                            unawaited(HapticFeedback.selectionClick());
+                          }
+                          Navigator.of(context).pop();
+                        },
                         color: defaultTargetPlatform == TargetPlatform.android
                             ? context.colors.onSurface
                             : effectiveIconColor,

@@ -88,6 +88,7 @@ class ConversationRailBackScope extends InheritedWidget {
     final route = slot == null ? null : ModalRoute.of(context);
     final current =
         route?.isCurrent == true && ConversationPaneScope.isShownOf(context);
+    final latest = useRef(onPressed)..value = onPressed;
     useEffect(() {
       if (slot == null || !current || label == null) return null;
       var active = true;
@@ -96,7 +97,7 @@ class ConversationRailBackScope extends InheritedWidget {
         onPressed: onPressed == null
             ? null
             : () {
-                if (active && route?.isCurrent == true) onPressed();
+                if (active && route?.isCurrent == true) latest.value?.call();
               },
       );
       scheduleMicrotask(() {
@@ -110,7 +111,7 @@ class ConversationRailBackScope extends InheritedWidget {
           }
         });
       };
-    }, [slot, current, label, onPressed]);
+    }, [slot, route, current, label, onPressed != null]);
     return slot != null && route != null;
   }
 

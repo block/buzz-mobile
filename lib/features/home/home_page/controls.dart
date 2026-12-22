@@ -3,17 +3,20 @@ part of '../home_page.dart';
 extension _HomeControls on HomePage {
   /// Settings rises from the bottom like Search, on an opaque page that keeps
   /// the platform's Back gestures.
-  Route<void> _settingsRoute(bool reducedMotion) => BottomUpPageRoute<void>(
-    // As a Material page route does, so screen readers announce the new
-    // screen.
-    builder: (context) => Semantics(
-      scopesRoute: true,
-      explicitChildNodes: true,
-      child: settingsPageBuilder(context),
-    ),
-    reducedMotion: reducedMotion,
-    platformBackGestures: true,
-  );
+  Route<void> _settingsRoute(bool reducedMotion, {bool openPresence = false}) =>
+      BottomUpPageRoute<void>(
+        // As a Material page route does, so screen readers announce the new
+        // screen.
+        builder: (context) => Semantics(
+          scopesRoute: true,
+          explicitChildNodes: true,
+          child: (openPresence
+              ? presenceSettingsPageBuilder ?? settingsPageBuilder
+              : settingsPageBuilder)(context),
+        ),
+        reducedMotion: reducedMotion,
+        platformBackGestures: true,
+      );
 
   ({
     Widget Function() profileButton,
@@ -47,9 +50,15 @@ extension _HomeControls on HomePage {
   }) {
     final ios = defaultTargetPlatform == TargetPlatform.iOS;
     final reducedMotion = reduceMotionOf(context);
+    void openPresence() => cover(
+      () => Navigator.of(
+        context,
+      ).push(_settingsRoute(reducedMotion, openPresence: true)),
+    );
     final inboxLabel = hasUnreadInbox ? 'Activity, unread items' : 'Activity';
     Widget profileButton() => expressiveAndroid
         ? _ProfileMenuData(
+            openPresence: openPresence,
             child: (profile) => _AndroidProfileButton(
               profile: profile,
               openSettings: openSettings,
@@ -63,7 +72,8 @@ extension _HomeControls on HomePage {
                 materialIcon: BuzzIcons.user,
                 semanticLabel: 'Your profile',
                 onPressed: openSettings,
-                profileBuilder: (child) => _ProfileMenuData(child: child),
+                profileBuilder: (child) =>
+                    _ProfileMenuData(child: child, openPresence: openPresence),
               ),
             ],
           );
@@ -354,21 +364,19 @@ Widget _homeRail(
 }
 
 class _ProfileMenuData extends HookConsumerWidget {
-  const _ProfileMenuData({required this.child});
+  const _ProfileMenuData({required this.child, required this.openPresence});
+  final VoidCallback openPresence;
   final Widget Function(NavigationProfile) child;
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    // Android mounts this button before the menu opens. Share the directory
-    // cache with the feed and leave profile editing's reconnect reads to Settings.
+    // Android mounts this button at launch. Use only cached data here and
+    // let Settings fetch the profile when opened.
     final key = expressiveAndroid
         ? ref.watch(myPubkeyProvider)?.toLowerCase()
         : null;
     final profile = expressiveAndroid
         ? ref.watch(userCacheProvider.select((users) => users[key]))
         : ref.watch(profileProvider).asData?.value;
-    if (key != null && profile == null) {
-      ref.read(userCacheProvider.notifier).requestInBackground([key]);
-    }
     final presence = ref.watch(presenceProvider).value;
     final url = profile?.avatarUrl;
     final initial = profile?.initial ?? '?';
@@ -417,6 +425,7 @@ class _ProfileMenuData extends HookConsumerWidget {
         'away' => context.appColors.warning,
         _ => context.buzz.statusOffline,
       }).toARGB32(),
+      openPresence: openPresence,
       appearance: null,
       avatar: useFuture(future, preserveState: false).data,
     ));
@@ -484,7 +493,7 @@ Widget _workspaceList(
   required bool wide,
   required bool hasRail,
   required bool phoneNavigation,
-  required bool activitySelected,
+  required bool listOwnsFooter,
   required bool activityChatShown,
   required double? sidebarWidth,
   required double barTop,
@@ -516,13 +525,12 @@ Widget _workspaceList(
           padding: paneMedia.padding.copyWith(
             bottom: phoneNavigation
                 ? barTop + tabBarReserve
-                : paneMedia.padding.bottom + (activitySelected ? 0 : footer),
+                : paneMedia.padding.bottom + (listOwnsFooter ? 0 : footer),
           ),
           viewPadding: paneMedia.viewPadding.copyWith(
             bottom: phoneNavigation
                 ? tabBarReserve
-                : paneMedia.viewPadding.bottom +
-                      (activitySelected ? 0 : footer),
+                : paneMedia.viewPadding.bottom + (listOwnsFooter ? 0 : footer),
           ),
         ),
         child: destinations,

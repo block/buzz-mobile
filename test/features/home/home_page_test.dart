@@ -1634,6 +1634,34 @@ void main() {
       );
       expect(find.text('Search detail'), findsOneWidget);
     }
+    state.widget.focusNode.unfocus();
+    await tester.pumpAndSettle();
+    expect(
+      MediaQuery.viewPaddingOf(
+        tester.element(find.text('Search detail')),
+      ).bottom,
+      0,
+    );
+    expect(
+      MediaQuery.viewPaddingOf(tester.element(search)).bottom,
+      greaterThan(0),
+    );
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(find.text('Search detail'), findsNothing);
+    expect(search, findsOneWidget);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(bar().selectedTab, MobileTab.messages);
+    bar().selectTab(MobileTab.activity);
+    await tester.pumpAndSettle();
+    bar().selectTab(MobileTab.search);
+    await tester.pumpAndSettle();
+    FocusManager.instance.primaryFocus?.unfocus();
+    await tester.pumpAndSettle();
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(bar().selectedTab, MobileTab.activity);
     bar().selectTab(MobileTab.messages);
     await tester.pumpAndSettle();
     final listRight = tester.getRect(find.byType(ChannelsPage)).right;
@@ -2376,7 +2404,13 @@ void main() {
       addTearDown(tester.view.reset);
       const open = Size(914, 686);
       tester.view.physicalSize = const Size(1440, 900);
-      await pumpMessages(tester, await buildHome(agentsTab: true));
+      await pumpMessages(
+        tester,
+        await buildHome(
+          agentsTab: true,
+          extensions: const [_PageExtension(count: 12)],
+        ),
+      );
       final divider = find.byKey(const ValueKey('duo-divider'));
       await tester.drag(divider, const Offset(400, 0));
       await tester.pumpAndSettle();
@@ -2519,13 +2553,16 @@ void main() {
       final pane = messagesPane(tester);
       final selected = pane.selectedId;
       var taps = 0;
+      final revision = ValueNotifier(1);
+      addTearDown(revision.dispose);
       unawaited(
         pane.detailNavigator!.push(
           ConversationPageRoute<void>(
             builder: (context) => HookBuilder(
               builder: (context) {
+                final version = useValueListenable(revision);
                 ConversationRailBackScope.useHuddle(context, 'Huddle', () {
-                  taps++;
+                  taps += version;
                 });
                 return Scaffold(
                   body: Text(
@@ -2553,8 +2590,30 @@ void main() {
         lessThan(tester.getRect(huddle).top),
       );
       expect(tester.getRect(huddle).bottom, lessThan(tester.getRect(back).top));
+      final extensions = find.descendant(
+        of: rail,
+        matching: find.byType(ExtensionDestinationButton),
+      );
+      expect(extensions.evaluate().length, inInclusiveRange(1, 11));
+      final button = find.byKey(const ValueKey('channel-huddle-button'));
+      final initial = tester.widget(button);
+      revision.value = 2;
+      await tester.pumpAndSettle();
+      expect(tester.widget(button), same(initial));
       await tester.tap(huddle);
-      expect(taps, 1);
+      expect(taps, 2);
+      final nav = tester.widget(bar);
+      tester.view.viewInsets = const FakeViewPadding(bottom: 240);
+      await tester.pumpAndSettle();
+      expect(tester.widget(bar), same(nav));
+      expect(
+        tester.getRect(find.byKey(const ValueKey('home-bottom-new'))).bottom,
+        lessThanOrEqualTo(open.height - 240),
+      );
+      tester.view.resetViewInsets();
+      await tester.pumpAndSettle();
+      await tester.tap(huddle);
+      expect(taps, 4);
       await tester.tap(back);
       await tester.pumpAndSettle();
       expect(back, findsNothing);
@@ -3795,15 +3854,25 @@ void main() {
       var soloReads = 0;
       void onSoloRead() => soloReads++;
       final self = 'b' * 64;
+      final profiles = _HomeProfiles();
+      final overrides = [
+        myPubkeyProvider.overrideWithValue(self),
+        userCacheProvider.overrideWith(() => profiles),
+      ];
       await pumpMessages(
         tester,
-        await buildHome(
-          onSoloRead: onSoloRead,
-          overrides: [myPubkeyProvider.overrideWithValue(self)],
-        ),
+        await buildHome(onSoloRead: onSoloRead, overrides: overrides),
       );
       final container = ProviderScope.containerOf(
         tester.element(find.byType(HomePage)),
+      );
+      expect(profiles.background, isNot(contains(self)));
+      expect(
+        find.descendant(
+          of: find.byTooltip('Your profile'),
+          matching: find.byIcon(BuzzIcons.user),
+        ),
+        findsOneWidget,
       );
       container
           .read(userCacheProvider.notifier)
@@ -4060,7 +4129,7 @@ void main() {
         await buildHome(
           longSolo: true,
           onSoloRead: onSoloRead,
-          overrides: [myPubkeyProvider.overrideWithValue(self)],
+          overrides: overrides,
         ),
       );
       await tester.pumpAndSettle();
@@ -7269,6 +7338,16 @@ void main() {
 Widget _buildSettingsPage(BuildContext context) =>
     const Scaffold(body: Text('Your profile destination'));
 
+class _HomeProfiles extends UserCacheNotifier {
+  final background = <String>{};
+
+  @override
+  void requestInBackground(Iterable<String> pubkeys) {
+    background.addAll(pubkeys);
+    super.requestInBackground(pubkeys);
+  }
+}
+
 class _Channels extends ChannelsNotifier {
   @override
   Future<List<Channel>> build() async => [
@@ -7347,21 +7426,23 @@ class _ManyPins extends ChannelStarsNotifier {
   );
 }
 
-/// A fictional extension with one destination.
+/// A fictional extension with configurable destinations.
 final class _PageExtension extends BuzzExtension {
-  const _PageExtension();
+  const _PageExtension({this.count = 1});
+  final int count;
 
   @override
   String get id => 'example.page';
 
   @override
   List<ExtensionDestination> destinations(ExtensionHost host) => [
-    ExtensionDestination(
-      id: 'page',
-      label: 'Page',
-      icon: Icons.star_outline,
-      builder: (_) => const Text('Extension page'),
-    ),
+    for (var i = 0; i < count; i++)
+      ExtensionDestination(
+        id: i == 0 ? 'page' : 'page$i',
+        label: 'Page',
+        icon: Icons.star_outline,
+        builder: (_) => const Text('Extension page'),
+      ),
   ];
 }
 

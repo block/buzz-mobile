@@ -26,6 +26,7 @@ import 'package:buzz/shared/theme/buzz_icons.dart';
 import 'package:buzz/shared/push/dev_push_lease.dart';
 import 'package:buzz/shared/push/push_relay_capability_provider.dart';
 import 'package:buzz/shared/relay/app_lifecycle_provider.dart';
+import 'package:buzz/shared/relay/nip11_document.dart';
 import 'package:buzz/shared/widgets/app_list.dart';
 import 'package:buzz/shared/widgets/app_list_card.dart';
 import 'package:flutter/material.dart';
@@ -717,16 +718,58 @@ void main() {
         );
         await tester.pumpAndSettle();
 
+        void expectGroupColors(String key) {
+          final group = find.byKey(ValueKey(key));
+          final materials = find.descendant(
+            of: group,
+            matching: find.byType(Material),
+          );
+          final dark = brightness == Brightness.dark;
+          if (expressiveToolbar) {
+            final context = tester.element(group);
+            expect(
+              Theme.of(context).scaffoldBackgroundColor,
+              dark ? darkColorScheme.surface : lightColorScheme.surface,
+            );
+            // Android paints each row inside a transparent group.
+            expect(
+              tester.widget<Material>(materials.first).color,
+              Colors.transparent,
+            );
+            expect(
+              tester.widget<Material>(materials.at(1)).color,
+              dark
+                  ? context.buzz.surfacePopover
+                  : context.buzz.affordanceSubtle,
+            );
+            return;
+          }
+          expect(
+            Theme.of(tester.element(group)).scaffoldBackgroundColor,
+            dark
+                ? darkColorScheme.surfaceContainer
+                : lightColorScheme.surfaceContainerHighest,
+          );
+          expect(
+            tester.widget<Material>(materials.first).color,
+            dark
+                ? darkColorScheme.surfaceContainerHigh
+                : lightColorScheme.surface,
+          );
+        }
+
         expect(
           tester.widget<AppListCard>(find.byType(AppListCard).first).key,
           const ValueKey('status-identity-options'),
         );
+        expectGroupColors('status-identity-options');
         await tester.tap(find.text('Profile').first);
         await tester.pumpAndSettle();
         expect(find.text('Edit profile'), findsNothing);
         expect(find.text('Display name'), findsOneWidget);
         expect(find.text('Profile description'), findsOneWidget);
         expect(find.text('Edit photo'), findsOneWidget);
+        expectGroupColors('edit-profile-options');
         final optionCard = find.descendant(
           of: find.byKey(const ValueKey('edit-profile-options')),
           matching: find.byType(Material),
@@ -769,6 +812,10 @@ void main() {
         await tester.pumpAndSettle();
         expect(find.text('Profile editor destination'), findsOneWidget);
       },
+      variant: TargetPlatformVariant({
+        TargetPlatform.android,
+        TargetPlatform.iOS,
+      }),
     );
   }
 
@@ -844,7 +891,7 @@ void main() {
           savedPrefsProvider.overrideWithValue(prefs),
           verifiedProfileDiscoveryFetchProvider.overrideWith(
             (ref) =>
-                () async => discoveryDocument(authority),
+                () async => Nip11Document(discoveryDocument(authority)),
           ),
         ],
         child: MaterialApp(

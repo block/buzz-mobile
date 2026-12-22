@@ -47,15 +47,20 @@ class _AndroidFoldWorkspace extends HookWidget {
     final huddle = useValueNotifier<({String label, VoidCallback? onPressed})?>(
       null,
     );
-    final media = MediaQuery.of(context);
+    final navigation = railWidth > 0 && visible ? tabs(Axis.vertical) : null;
+    final create = navigation == null ? null : newButton((_) {});
+    // The sliver receives the actual height left after safe areas, the
+    // keyboard and the optional actions. Reuse controls between slot changes.
+    int? slots;
+    Widget? strip;
     // Keep the pane subtree mounted across folds. Only the available width changes.
     return Stack(
       fit: StackFit.expand,
       children: [
         Positioned.fill(
           right: railWidth,
-          child: MediaQuery(
-            data: railWidth == 0
+          child: MediaQueryOverride(
+            transform: (media) => railWidth == 0
                 ? media
                 : media
                       .removePadding(removeRight: true)
@@ -93,27 +98,13 @@ class _AndroidFoldWorkspace extends HookWidget {
                 buttonColor: chatOpen
                     ? context.colors.surface
                     : context.buzz.affordanceSubtle,
-                child: Padding(
-                  padding: EdgeInsets.only(
-                    top:
-                        media.viewPadding.top +
-                        (buzzNavigationRowHeight -
-                                androidNavigationActionSize) /
-                            2,
-                    right: media.viewPadding.right,
-                    bottom:
-                        math.max(
-                          media.viewPadding.bottom,
-                          media.viewInsets.bottom,
-                        ) +
-                        Grid.xs,
-                  ),
+                child: _RailInsets(
                   child: CustomScrollView(
                     primary: false,
                     slivers: [
-                      SliverFillRemaining(
-                        hasScrollBody: false,
+                      SliverToBoxAdapter(
                         child: Column(
+                          mainAxisSize: MainAxisSize.min,
                           children: [
                             KeyedSubtree(
                               key: const ValueKey('home-rail-profile'),
@@ -144,13 +135,6 @@ class _AndroidFoldWorkspace extends HookWidget {
                                         ),
                                       ),
                               ),
-                            ExtensionDestinationStrip(
-                              destinations: destinations,
-                              axis: Axis.vertical,
-                              size: floatingRowHeight,
-                              floating: true,
-                              canOpen: mayCover,
-                            ),
                             if (chatOpen)
                               ValueListenableBuilder(
                                 valueListenable: pane.railRoute,
@@ -179,12 +163,44 @@ class _AndroidFoldWorkspace extends HookWidget {
                                   );
                                 },
                               ),
-                            const Spacer(),
-                            tabs(Axis.vertical),
-                            const SizedBox(height: Grid.xxs),
-                            newButton((_) {}),
                           ],
                         ),
+                      ),
+                      SliverLayoutBuilder(
+                        builder: (context, constraints) {
+                          const reserved =
+                              MessagesNavigationBar.androidRailHeight +
+                              Grid.xxs +
+                              floatingRowHeight;
+                          final room =
+                              constraints.viewportMainAxisExtent -
+                              constraints.precedingScrollExtent -
+                              reserved;
+                          final count = (room ~/ (floatingRowHeight + Grid.xs))
+                              .clamp(0, destinations.length);
+                          if (slots != count) {
+                            slots = count;
+                            strip = ExtensionDestinationStrip(
+                              destinations: destinations.take(count).toList(),
+                              axis: Axis.vertical,
+                              size: floatingRowHeight,
+                              floating: true,
+                              canOpen: mayCover,
+                            );
+                          }
+                          return SliverFillRemaining(
+                            hasScrollBody: false,
+                            child: Column(
+                              children: [
+                                strip!,
+                                const Spacer(),
+                                navigation!,
+                                const SizedBox(height: Grid.xxs),
+                                create!,
+                              ],
+                            ),
+                          );
+                        },
                       ),
                     ],
                   ),
@@ -193,6 +209,28 @@ class _AndroidFoldWorkspace extends HookWidget {
             ),
           ),
       ],
+    );
+  }
+}
+
+class _RailInsets extends StatelessWidget {
+  const _RailInsets({required this.child});
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    final safe = MediaQuery.viewPaddingOf(context);
+    return Padding(
+      padding: EdgeInsets.only(
+        top:
+            safe.top +
+            (buzzNavigationRowHeight - androidNavigationActionSize) / 2,
+        right: safe.right,
+        bottom:
+            math.max(safe.bottom, MediaQuery.viewInsetsOf(context).bottom) +
+            Grid.xs,
+      ),
+      child: child,
     );
   }
 }

@@ -20,6 +20,8 @@ import 'package:buzz/shared/identity_names/identity_names.dart';
 import 'package:buzz/shared/identity_names/identity_names_provider.dart';
 import 'package:buzz/shared/outbox/text_outbox_store.dart';
 import 'package:buzz/shared/read_state/read_state_provider.dart';
+import 'package:buzz/shared/relay/buzz_v1/activity_provider.dart'
+    show memberChannelsProvider;
 import 'package:buzz/shared/relay/relay.dart';
 import 'package:buzz/shared/theme/theme.dart';
 import 'package:buzz_extension_api/buzz_extension_api.dart';
@@ -538,6 +540,7 @@ void main() {
     addTearDown(preview.close);
     var timelinePublishes = 0;
     var channelsPublishes = 0;
+    var memberChannelPublishes = 0;
     var composeBuilds = 0;
     var headerBuilds = 0;
     var messageListBuilds = 0;
@@ -552,9 +555,14 @@ void main() {
       channelsProvider,
       (_, _) => channelsPublishes++,
     );
+    final memberChannelsSub = container.listen(
+      memberChannelsProvider,
+      (_, _) => memberChannelPublishes++,
+    );
     addTearDown(() {
       timelineSub.close();
       channelsSub.close();
+      memberChannelsSub.close();
     });
 
     final previousRebuildHook = debugOnRebuildDirtyWidget;
@@ -837,11 +845,13 @@ void main() {
       final untouchedWidgetBefore = scenario.expectUntouchedRowReuse
           ? tester.widget(find.byKey(untouchedKey))
           : null;
+      final memberChannelsBefore = container.read(memberChannelsProvider);
 
       openerDeletionChanges = 0;
       previewIndexBuilds = 0;
       timelinePublishes = 0;
       channelsPublishes = 0;
+      memberChannelPublishes = 0;
       composeBuilds = 0;
       headerBuilds = 0;
       messageListBuilds = 0;
@@ -894,6 +904,17 @@ void main() {
           reason: '${scenario.name}: channelsProvider publishes',
         );
       }
+      expect(
+        memberChannelPublishes,
+        0,
+        reason:
+            '${scenario.name}: live bursts do not change channel membership',
+      );
+      expect(
+        identical(container.read(memberChannelsProvider), memberChannelsBefore),
+        isTrue,
+        reason: '${scenario.name}: memberChannelsProvider keeps map identity',
+      );
       expect(
         composeBuilds,
         lessThanOrEqualTo(scenario.maxComposeBuilds),

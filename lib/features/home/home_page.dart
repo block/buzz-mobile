@@ -94,6 +94,7 @@ part 'home_page/extension_room.dart';
 class HomePage extends HookConsumerWidget {
   const HomePage({
     required this.settingsPageBuilder,
+    this.presenceSettingsPageBuilder,
     required this.onAgents,
     required this.openBestieConversation,
     this.agentsTabBuilder,
@@ -104,6 +105,7 @@ class HomePage extends HookConsumerWidget {
   });
 
   final WidgetBuilder settingsPageBuilder;
+  final WidgetBuilder? presenceSettingsPageBuilder;
   final ValueChanged<BuildContext> onAgents;
 
   /// Builds the Agents tab with the shared header's [leading] and [actions],
@@ -385,6 +387,11 @@ class HomePage extends HookConsumerWidget {
           (homeSelected || activitySelected),
     );
 
+    final beforeSearch = useRef(MobileTab.messages);
+    final backFromSearch =
+        androidSplit &&
+        searchSelected &&
+        searchConversations.selectedId == null;
     // The only writer of the selected tab.
     bool changeTab(MobileTab tab) {
       if (!showSummary.value &&
@@ -419,6 +426,7 @@ class HomePage extends HookConsumerWidget {
         // for Messages, including any work staged in its composer.
         openedOnHome.value = false;
       }
+      if (tab == MobileTab.search) beforeSearch.value = currentTab;
       selectedTab.value = tab;
       return true;
     }
@@ -753,6 +761,16 @@ class HomePage extends HookConsumerWidget {
         ? floatingRowHeight +
               (expressiveToolbar ? Grid.xs : mobileTabBarBottomGap)
         : 0.0;
+    MediaQueryData overviewListMedia(MediaQueryData screen) {
+      final media = overviewTabMedia(screen);
+      return media.copyWith(
+        padding: media.padding.copyWith(bottom: media.padding.bottom + footer),
+        viewPadding: media.viewPadding.copyWith(
+          bottom: media.viewPadding.bottom + footer,
+        ),
+      );
+    }
+
     // Messages gives the hidden Inbox only its list width. Keep the
     // Activity workspace split so its detail never slides in from x=0.
     final activityWidth = sharedSplit ? window.width : null;
@@ -858,17 +876,7 @@ class HomePage extends HookConsumerWidget {
                           ? conversationClearance
                           : 0,
                       child: MediaQueryOverride(
-                        transform: (screen) {
-                          final media = overviewTabMedia(screen);
-                          return media.copyWith(
-                            padding: media.padding.copyWith(
-                              bottom: media.padding.bottom + footer,
-                            ),
-                            viewPadding: media.viewPadding.copyWith(
-                              bottom: media.viewPadding.bottom + footer,
-                            ),
-                          );
-                        },
+                        transform: overviewListMedia,
                         child: slide(
                           1,
                           ActivityPage(
@@ -940,9 +948,12 @@ class HomePage extends HookConsumerWidget {
               detailBottomClearance: phoneNavigation
                   ? conversationClearance
                   : 0,
-              child: SearchPage(
-                embedded: true,
-                tabReselection: reselections[MobileTab.search],
+              child: MediaQueryOverride(
+                transform: overviewListMedia,
+                child: SearchPage(
+                  embedded: true,
+                  tabReselection: reselections[MobileTab.search],
+                ),
               ),
             ),
           )
@@ -1073,7 +1084,7 @@ class HomePage extends HookConsumerWidget {
                       wide: wide,
                       hasRail: hasRail || androidRail,
                       phoneNavigation: phoneNavigation,
-                      activitySelected: activitySelected,
+                      listOwnsFooter: activitySelected || searchSelected,
                       activityChatShown: activityChatShown,
                       sidebarWidth: sidebarWidth,
                       barTop: barTop,
@@ -1148,6 +1159,9 @@ class HomePage extends HookConsumerWidget {
         AppShortcut.back
             when searchSelected && searchConversations.selectedId != null =>
           handles(searchConversations.maybePopConversation),
+        AppShortcut.back when backFromSearch => handles(
+          () => changeTab(beforeSearch.value),
+        ),
         AppShortcut.help => handles(
           covering(() => showKeyboardShortcutsHelp(context)),
         ),
@@ -1183,7 +1197,13 @@ class HomePage extends HookConsumerWidget {
               newButton: newMessageButton,
               destinations: extensionDestinations,
               mayCover: mayCover,
-              child: shortcuts,
+              child: PopScope<Object?>(
+                canPop: !backFromSearch,
+                onPopInvokedWithResult: (didPop, _) {
+                  if (!didPop && backFromSearch) changeTab(beforeSearch.value);
+                },
+                child: shortcuts,
+              ),
             ),
           )
         : shortcuts;

@@ -48,6 +48,7 @@ class MessagesNavigationBar extends HookWidget {
 
   /// The vertical tab group and Compose share a width on the iOS Duo rail.
   static const railWidth = 50.0;
+  static const androidRailHeight = _tabWidth * 3 + Grid.half * 2;
   static const railHeight = 170.0;
 
   const MessagesNavigationBar({
