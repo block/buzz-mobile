@@ -49,10 +49,12 @@ extension _ChannelSnapshots on ChannelsNotifier {
                 ),
           )
           .toList();
+      final highlights = storage!.readHighlights(pubkey, relay);
       for (final channel in channels) {
         authorities.acceptChannel(channel);
         final id = channel.id;
-        if (snapshot.highlights[id] case List hints) {
+        if (channel.isArchived) continue;
+        if (highlights[id] case List hints) {
           for (final hint in hints.take(2)) {
             if (hint case [
               String key,
@@ -91,24 +93,76 @@ extension _ChannelSnapshots on ChannelsNotifier {
     }
   }
 
-  void Function() _queueSnapshotWriter() {
-    var savedRevision = _observedUnreadRevisions.version;
+  // Encode only changed rows. Bound both the pending work and the saved
+  // value, even in a community too large to cache its channel list.
+  void Function(List<Channel>, Set<String>) _trackHighlights(
+    ChannelListSnapshotStorage storage,
+    ChannelListSnapshotToken token,
+  ) {
+    // Each row holds at most two event references. Keep the whole value
+    // under 64 Ki characters including the separators.
+    final rows = <String, String>{};
+    final dirty = <String>{};
+    Set<String>? active;
     Timer? pending;
+    void flush() {
+      pending = null;
+      final observed = observedUnreadEventsByChannel;
+      for (final id in dirty) {
+        final cached =
+            _cachedHighlights[id]?.values ?? const <ObservedUnreadEvent>[];
+        final hints = _highlightHints(
+          cached.followedBy(observed[id]?.values ?? const []),
+        );
+        rows.remove(id);
+        if (hints.isEmpty || id.length > 128) continue;
+        final row = '${jsonEncode(id)}:${jsonEncode(hints)}';
+        if (row.length > 500) continue;
+        if (rows.length >= maxHighlightChannels) rows.remove(rows.keys.first);
+        rows[id] = row;
+      }
+      dirty.clear();
+      final raw = '{${rows.values.join(',')}}';
+      unawaited(
+        storage.writeHighlights(token, raw).catchError((Object error) {
+          debugPrint('[ChannelsNotifier] highlight save failed: $error');
+          return false;
+        }),
+      );
+    }
+
+    void changed(String id) {
+      if (active != null && !active!.contains(id)) return;
+      dirty.remove(id);
+      if (dirty.length >= maxHighlightChannels) {
+        rows.remove(dirty.first);
+        dirty.remove(dirty.first);
+      }
+      dirty.add(id);
+      pending ??= Timer(const Duration(seconds: 1), flush);
+    }
+
+    _observedUnreadRevisions.onTouch = changed;
     _lifecycleRef.onDispose(() {
       pending?.cancel();
-      _cachedHighlights.clear();
+      _observedUnreadRevisions.onTouch = null;
     });
-    return () {
-      // Live posts and deletions can arrive long after the list fetch.
-      // Coalesce a burst and skip unrelated list updates such as typing.
-      if (_saveSnapshot != null &&
-          savedRevision != _observedUnreadRevisions.version) {
-        pending ??= Timer(const Duration(seconds: 1), () {
-          pending = null;
-          savedRevision = _observedUnreadRevisions.version;
-          final current = _listState.value;
-          if (current != null) _saveSnapshot?.call(current, _hiddenDmIds);
-        });
+    for (final id in _cachedHighlights.keys) {
+      rows[id] =
+          '${jsonEncode(id)}:${jsonEncode(_highlightHints(_cachedHighlights[id]!.values))}';
+    }
+    return (channels, hidden) {
+      final members = {
+        for (final c in channels)
+          if (c.isMember && !c.isArchived && !hidden.contains(c.id)) c.id,
+      };
+      active = members;
+      dirty.retainAll(members);
+      _cachedHighlights.removeWhere((id, _) => !members.contains(id));
+      final before = rows.length;
+      rows.removeWhere((id, _) => !members.contains(id));
+      if (before != rows.length) {
+        pending ??= Timer(const Duration(seconds: 1), flush);
       }
     };
   }
@@ -122,34 +176,14 @@ extension _ChannelSnapshots on ChannelsNotifier {
     // Capture removal ownership before network I/O. Community removal retires
     // this token even while the active provider is still being torn down.
     final token = storage.capture(pubkey, relay);
-    // Reuse unchanged channels across live bursts. A single new message
-    // must not walk up to a thousand events in every other channel.
-    final saved = <String, (int, List<List<Object?>>)>{};
+    final prune = _trackHighlights(storage, token);
     return (channels, hiddenDmIds) {
-      final observed = observedUnreadEventsByChannel;
-      final highlights = <String, List<List<Object?>>>{};
-      for (final channel in channels) {
-        if (!channel.isMember) continue;
-        final id = channel.id;
-        final events = observed[id] ?? _cachedHighlights[id];
-        if (events == null || events.isEmpty) continue;
-        final revision = _observedUnreadRevisions.of(id);
-        final previous = saved[id];
-        if (previous != null && previous.$1 == revision) {
-          highlights[id] = previous.$2;
-          continue;
-        }
-        final hints = _highlightHints(events.values);
-        saved[id] = (revision, hints);
-        highlights[id] = hints;
-      }
-      saved.removeWhere((id, _) => !highlights.containsKey(id));
+      prune(channels, hiddenDmIds);
       final snapshot = ChannelListSnapshot(
         channels: [
           for (final channel in channels)
             if (channel.isMember) channel.toJson(),
         ],
-        highlights: highlights,
         hiddenDmIds: hiddenDmIds,
         verifiedHuddleIds: Set.of(_verifiedHuddleIds),
       );

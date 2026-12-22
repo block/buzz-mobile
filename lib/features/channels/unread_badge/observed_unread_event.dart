@@ -42,7 +42,7 @@ class ObservedUnreadEvent {
 /// readers can reuse work derived from an unchanged channel.
 class ObservedUnreadRevisions {
   int _next = 0;
-  int get version => _next;
+  void Function(String)? onTouch;
   int _floor = 0;
   final Map<String, int> _byChannel = {};
 
@@ -56,6 +56,7 @@ class ObservedUnreadRevisions {
   void touch(String channelId) {
     _byChannel[channelId] = ++_next;
     derived.remove(channelId);
+    onTouch?.call(channelId);
   }
 
   void touchAll() {

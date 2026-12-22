@@ -297,12 +297,9 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
         (_hasLoaded ? state.value : null) ??
         _restoreSnapshot(pubkey, relayBaseUrl);
     if (snapshot != null) _hasCachedSnapshot = true;
-    final queueSnapshot = _queueSnapshotWriter();
     listenSelf((_, next) {
       final listed = next.value;
-      if (listed == null) return;
-      queueSnapshot();
-      if (!ref.exists(_openedAheadProvider)) return;
+      if (listed == null || !ref.exists(_openedAheadProvider)) return;
       ref.read(_openedAheadProvider.notifier).dropListed(listed);
     });
     _listenQuietAgentMessages();
@@ -374,6 +371,7 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
       _buildGeneration++;
       _refreshCoordinator.retireInFlight();
       _clearLiveSubscriptions();
+      _cachedHighlights.clear();
       _latestObservedByChannel.clear();
       _observedUnreadEventsByChannel.clear();
       _observedUnreadRevisions.touchAll();
@@ -715,7 +713,6 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
     _needsSnapshotRevalidation =
         latestEvents == null ||
         (!fetchLastMessage && _needsSnapshotRevalidation);
-    if (!_needsSnapshotRevalidation) _cachedHighlights.clear();
     if (latestEvents == null) _listReadRetry.schedule(_readListIfChanged);
     if (hiddenDmIds != null) {
       _channelListChangesRead = max(_channelListChangesRead, listChanges);

@@ -1,3 +1,5 @@
+import 'package:buzz/shared/channels/channel_list_snapshot.dart';
+import 'package:buzz/shared/theme/theme_provider.dart';
 import 'package:buzz/shared/relay/relay.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -31,10 +33,30 @@ void main() {
     await app.tapText('Unreads');
     expect(app.sees('launch'), isFalse);
     expect(app.badges, {'general': 'Unread'});
+    // Reconnect far enough to refresh the list, then lose the connection
+    // while unread history is still outstanding.
+    var held = false;
+    app.relay.holdQuery(
+      matching: (filter) {
+        if (filter['limit'] != 1000 || !filter.containsKey('#h')) return false;
+        return held = true;
+      },
+    );
     auth.complete();
     query.complete();
     await app.settle();
     expect(app.badges, {'general': 'Unread'});
+    expect(held, isTrue);
+    await app.quit();
+    final reconnect = app.relay.holdAuth();
+    final history = app.relay.holdQuery();
+    await app.launch();
+    await app.openTab('Messages');
+    await app.tapText('Unreads');
+    expect(app.badges, {'general': 'Unread'});
+    reconnect.complete();
+    history.complete();
+    await app.settle();
     await app.tapText('All');
 
     await app.tapText('general');
@@ -71,6 +93,70 @@ void main() {
     app.expectSees(['general']);
     await app.tapText('general');
     app.expectSees(['can someone review the launch plan?', 'on it']);
+    await app.quit();
+  });
+
+  testWidgets('a live mention keeps cached backlog until history catches up', (
+    tester,
+  ) async {
+    late _Writes storage;
+    final app = await AppJourney.start(
+      tester,
+      channels: {_general: 'general', _launch: 'launch'},
+      overrides: [
+        channelListSnapshotStorageProvider.overrideWith(
+          (ref) => storage = _Writes(ref.watch(savedPrefsProvider)),
+        ),
+      ],
+    );
+    await app.openTab('Messages');
+    final lists = storage.lists;
+    for (var i = 0; i < 8; i++) {
+      app.teammatePosts(_general, 'Update $i');
+    }
+    final original = app.teammatePosts(_general, 'Any updates?');
+    final other = app.teammatePosts(_launch, 'Schedule');
+    await app.settle();
+    expect(storage.lists, lists);
+    expect(storage.hints, 1);
+    await app.quit();
+
+    final history = app.relay.holdQuery(
+      matching: (filter) => filter['limit'] == 1000 && filter.containsKey('#h'),
+    );
+    await app.launch();
+    await app.openTab('Messages', firstFrameOnly: true);
+    final mention = app.teammatePosts(
+      _general,
+      'Can you check?',
+      mentionsMe: true,
+    );
+    await app.settle(const Duration(seconds: 1, milliseconds: 500));
+    String saved() => app.prefs.getString(
+      app.prefs.getKeys().singleWhere((k) => k.endsWith(':highlights')),
+    )!;
+    expect(saved(), contains(original.id));
+    expect(saved(), contains(mention.id));
+    expect(saved(), contains(other.id));
+    app.relay.deliver(
+      app.relay.sign(
+        kind: EventKind.nip29DeleteEvent,
+        tags: [
+          ['h', _general],
+          ['e', original.id],
+        ],
+      ),
+    );
+    await app.settle(const Duration(seconds: 2));
+    expect(saved(), isNot(contains(original.id)));
+    expect(saved(), contains(mention.id));
+
+    // An authoritative empty window must also retire a saved row.
+    app.relay.stored.removeWhere((event) => event.id == other.id);
+    history.complete();
+    await app.settle();
+    expect(app.badges.containsKey('launch'), isFalse);
+    expect(saved(), isNot(contains(other.id)));
     await app.quit();
   });
 
@@ -140,4 +226,25 @@ void main() {
     expect(app.sent(EventKind.streamMessage).single.content, 'reading now');
     await app.quit();
   });
+}
+
+class _Writes extends ChannelListSnapshotStorage {
+  _Writes(super.prefs);
+  int lists = 0;
+  int hints = 0;
+
+  @override
+  Future<bool> write(
+    ChannelListSnapshotToken token,
+    ChannelListSnapshot snapshot,
+  ) {
+    lists++;
+    return super.write(token, snapshot);
+  }
+
+  @override
+  Future<bool> writeHighlights(ChannelListSnapshotToken token, String raw) {
+    hints++;
+    return super.writeHighlights(token, raw);
+  }
 }

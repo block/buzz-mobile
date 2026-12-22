@@ -10,6 +10,9 @@ import '../theme/theme_provider.dart';
 
 const _keyPrefix = 'buzz.channel-list.v1';
 const _version = 1;
+const _suffix = ':highlights';
+const maxHighlightChannels = 128;
+const _maxHintLength = 64 * 1024;
 
 /// Snapshots beyond these bounds are not stored; the list loads from the relay.
 const maxChannelListSnapshotChannels = 2000;
@@ -21,14 +24,12 @@ class ChannelListSnapshot {
     required this.channels,
     required this.hiddenDmIds,
     this.verifiedHuddleIds = const {},
-    this.highlights = const {},
   });
 
   /// Member channel JSON in the shape of `Channel.toJson`.
   final List<Map<String, dynamic>> channels;
   final Set<String> hiddenDmIds;
   final Set<String> verifiedHuddleIds;
-  final Map<String, dynamic> highlights;
 }
 
 /// Permission to write one scope's snapshot, captured before a network fetch.
@@ -68,6 +69,29 @@ class ChannelListSnapshotStorage {
     return '$_keyPrefix:${pubkey.toLowerCase()}:${Uri.encodeComponent(relay)}';
   }
 
+  // A small independent value. A burst of live posts never serializes the
+  // list. Both keys share removal ownership and synchronous write admission.
+  Map<String, dynamic> readHighlights(String pubkey, String relay) {
+    try {
+      final raw = _prefs.getString('${key(pubkey, relay)}$_suffix');
+      if (raw == null || raw.length > _maxHintLength) return const {};
+      final map = jsonDecode(raw) as Map<String, dynamic>;
+      if (map.length <= maxHighlightChannels) return map;
+    } catch (_) {
+      // Bad optional data leaves the channel list usable.
+    }
+    return const {};
+  }
+
+  Future<bool> writeHighlights(ChannelListSnapshotToken token, String raw) {
+    if (raw.length > _maxHintLength ||
+        !_prefs.containsKey(token._key) ||
+        (_epochs[token._key] ?? 0) != token._epoch) {
+      return Future.value(false);
+    }
+    return _save(token, '${token._key}$_suffix', raw);
+  }
+
   /// Returns the scope's snapshot, or null when absent or unusable.
   ChannelListSnapshot? read(String pubkey, String relayUrl) {
     final key = ChannelListSnapshotStorage.key(pubkey, relayUrl);
@@ -90,10 +114,6 @@ class ChannelListSnapshotStorage {
         channels: [
           for (final channel in channels) channel as Map<String, dynamic>,
         ],
-        highlights: switch (json['highlights']) {
-          final Map<String, dynamic> hints => hints,
-          _ => const {},
-        },
         verifiedHuddleIds: {
           for (final id
               in (json['verified_huddle_ids'] as List<dynamic>? ?? []))
@@ -124,42 +144,39 @@ class ChannelListSnapshotStorage {
     ChannelListSnapshot snapshot,
   ) async {
     if ((_epochs[token._key] ?? 0) != token._epoch) return false;
-    final data = <String, dynamic>{
-      'v': _version,
-      'channels': snapshot.channels,
-      'hidden_dm_ids': snapshot.hiddenDmIds.toList()..sort(),
-      'verified_huddle_ids': snapshot.verifiedHuddleIds.toList()..sort(),
-      if (snapshot.highlights.isNotEmpty) 'highlights': snapshot.highlights,
-    };
-    var raw = snapshot.channels.length > maxChannelListSnapshotChannels
+    final raw = snapshot.channels.length > maxChannelListSnapshotChannels
         ? null
-        : jsonEncode(data);
-    // Optional hints must never displace a list that fits on its own.
-    var oversized =
-        raw != null && utf8.encode(raw).length > maxChannelListSnapshotBytes;
-    if (oversized && snapshot.highlights.isNotEmpty) {
-      data.remove('highlights');
-      raw = jsonEncode(data);
-      oversized = utf8.encode(raw).length > maxChannelListSnapshotBytes;
-    }
-    if (raw == null || oversized) {
+        : jsonEncode({
+            'v': _version,
+            'channels': snapshot.channels,
+            'hidden_dm_ids': snapshot.hiddenDmIds.toList()..sort(),
+            'verified_huddle_ids': snapshot.verifiedHuddleIds.toList()..sort(),
+          });
+    if (raw == null || utf8.encode(raw).length > maxChannelListSnapshotBytes) {
       // An older, smaller snapshot no longer describes this list.
       _savedValues.remove(token._key);
       await _prefs.remove(token._key);
       return false;
     }
-    if (_savedValues[token._key] == raw &&
-        _prefs.getString(token._key) == raw) {
+    return _save(token, token._key, raw);
+  }
+
+  Future<bool> _save(
+    ChannelListSnapshotToken token,
+    String key,
+    String raw,
+  ) async {
+    if (_savedValues[key] == raw && _prefs.getString(key) == raw) {
       return true;
     }
     // The token check and SharedPreferences' synchronous in-memory update run
     // without an intervening await, so a later remove always wins.
     // Failed platform writes still change SharedPreferences' memory cache.
     // Only skip values known to have been successfully persisted.
-    _savedValues.remove(token._key);
-    final saved = await _prefs.setString(token._key, raw);
+    _savedValues.remove(key);
+    final saved = await _prefs.setString(key, raw);
     if (saved && (_epochs[token._key] ?? 0) == token._epoch) {
-      _savedValues[token._key] = raw;
+      _savedValues[key] = raw;
     }
     return saved;
   }
@@ -175,7 +192,13 @@ class ChannelListSnapshotStorage {
   /// Retires and deletes snapshots without a stored community. Failed deletes
   /// remain on disk for retry at the next startup or community mutation.
   Future<void> removeOrphans(Set<String> retainedKeys) async {
-    final keys = {..._prefs.getKeys(), ..._epochs.keys};
+    final keys = {
+      for (final key in _prefs.getKeys())
+        key.endsWith(_suffix)
+            ? key.substring(0, key.length - _suffix.length)
+            : key,
+      ..._epochs.keys,
+    };
     // Start every deletion before yielding: later community additions must not
     // have a new writer retired by an older cleanup's delayed next iteration.
     await Future.wait([
@@ -189,8 +212,13 @@ class ChannelListSnapshotStorage {
 
   Future<void> _removeKey(String key) async {
     _savedValues.remove(key);
+    _savedValues.remove('$key$_suffix');
     _epochs[key] = (_epochs[key] ?? 0) + 1;
-    if (!await _prefs.remove(key)) {
+    final removed = await Future.wait([
+      _prefs.remove(key),
+      if (_prefs.containsKey('$key$_suffix')) _prefs.remove('$key$_suffix'),
+    ]);
+    if (removed.contains(false)) {
       throw StateError('Channel list snapshot could not be removed.');
     }
   }

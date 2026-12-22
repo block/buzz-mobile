@@ -137,6 +137,17 @@ void main() {
   test('removal retires tokens captured before it, on any instance', () async {
     final stale = storage.capture(_pubkey, _relay);
     await storage.write(stale, _snapshot());
+    const raw = '{"alpha":[]}';
+    expect(await storage.writeHighlights(stale, raw), isTrue);
+    final writes = store.writes;
+    expect(await storage.writeHighlights(stale, raw), isTrue);
+    expect(store.writes, writes);
+    expect(storage.readHighlights(_pubkey, _relay), contains('alpha'));
+    expect(storage.readHighlights('other', _relay), isEmpty);
+    await storage.removeOrphans({
+      ChannelListSnapshotStorage.key(_pubkey, _relay),
+    });
+    expect(storage.readHighlights(_pubkey, _relay), contains('alpha'));
 
     await ChannelListSnapshotStorage(prefs).remove(_pubkey, _relay);
 
@@ -145,6 +156,11 @@ void main() {
     expect(storage.read(_pubkey, _relay), isNull);
     final fresh = storage.capture(_pubkey, _relay);
     expect(await storage.write(fresh, _snapshot()), isTrue);
+    expect(await storage.writeHighlights(stale, raw), isFalse);
+    expect(storage.readHighlights(_pubkey, _relay), isEmpty);
+    expect(await storage.writeHighlights(fresh, raw), isTrue);
+    await storage.removeOrphans({});
+    expect(storage.readHighlights(_pubkey, _relay), isEmpty);
   });
 
   test('corrupt, unsupported and oversized data is discarded', () async {
@@ -164,18 +180,6 @@ void main() {
     }
 
     await storage.write(storage.capture(_pubkey, _relay), _snapshot());
-    final token = storage.capture(_pubkey, _relay);
-    final withHints = ChannelListSnapshot(
-      channels: _snapshot().channels,
-      hiddenDmIds: const {},
-      highlights: {
-        'dm-1': ['x' * maxChannelListSnapshotBytes],
-      },
-    );
-    expect(await storage.write(token, withHints), isTrue);
-    expect(storage.read(_pubkey, _relay)!.channels, withHints.channels);
-    expect(storage.read(_pubkey, _relay)!.highlights, isEmpty);
-
     final oversized = [
       for (var i = 0; i <= maxChannelListSnapshotChannels; i++) _channel,
     ];
