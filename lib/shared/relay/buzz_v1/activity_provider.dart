@@ -33,6 +33,7 @@ import 'activity_flags.dart';
 import 'activity_follows.dart';
 import 'activity_mute_edits.dart';
 import 'activity_switch.dart';
+import 'activity_signals.dart';
 import 'activity_store.dart';
 
 export 'activity_switch.dart';
@@ -383,7 +384,7 @@ class BuzzV1ActivityNotifier extends Notifier<ActivityState?> {
                         (tag) =>
                             tag.length > 1 && tag[0] == 'p' && tag[1] == pubkey,
                       )) {
-                    onSignal();
+                    onSignal(event.content);
                   }
                 },
                 onClosed: (_) => onClosed(),
@@ -518,7 +519,7 @@ class _ActivityBinding {
   /// `onClosed` when the relay ends it for good.
   final ({Future<void> ready, void Function() cancel}) Function({
     required String author,
-    required void Function() onSignal,
+    required void Function(String content) onSignal,
     required void Function() onReady,
     required void Function() onClosed,
   })
@@ -557,8 +558,11 @@ class _ActivityBinding {
   bool _jitterFollows = false;
   Timer? _readyFallback;
   bool _readyFallbackResumed = false;
-  Timer? _signalled;
-  int? _signalledAtRead;
+  late final _signals = ActivitySignals(
+    delay: () => Duration(milliseconds: random.nextInt(2001)),
+    reads: () => _store?.readsStarted ?? 0,
+    refresh: () => unawaited(sync(follows: false)),
+  );
   String? _signalAuthor;
   Object? _followedOwner;
   void Function()? _unfollow;
@@ -720,8 +724,14 @@ class _ActivityBinding {
   }) async {
     if (!_posting && canTransfer) {
       _posting = true;
+      final store = _store!;
+      final started = store.readsStarted;
+      _signals.beginWrite();
       try {
         final result = await _client!.readState(intents);
+        if (!_closed && _signalAuthor != null && identical(store, _store)) {
+          await _signals.cover(result, intents, store, started);
+        }
         if (refresh &&
             !_closed &&
             result.outcomes.contains(IntentOutcome.applied)) {
@@ -734,6 +744,7 @@ class _ActivityBinding {
         debugPrint('Activity transfer failed: ${error.runtimeType}');
       } finally {
         _posting = false;
+        _signals.endWrite();
       }
     }
     return List.filled(intents.length, IntentOutcome.unknown);
@@ -765,8 +776,10 @@ class _ActivityBinding {
     try {
       handle = followSignal(
         author: author,
-        onSignal: () {
-          if (_followGeneration == generation) _onSignal();
+        onSignal: (content) {
+          if (_followGeneration == generation && sending) {
+            _signals.receive(content);
+          }
         },
         onReady: () {
           if (_followGeneration == generation) _onSignalReady();
@@ -850,27 +863,6 @@ class _ActivityBinding {
     _readyFallbackResumed = false;
     if (_closed || _background) return;
     unawaited(sync(resumed: resumed));
-  }
-
-  /// Another device changed read state: one read after a random 0-2 s, which
-  /// signals that arrive meanwhile share. Skips the read if another read
-  /// started after the latest signal.
-  void _onSignal() {
-    if (_closed || _background) return;
-    _signalledAtRead = _store?.readsStarted ?? 0;
-    if (_signalled?.isActive ?? false) return;
-    _signalled = Timer(
-      Duration(milliseconds: random.nextInt(2001)),
-      _runSignalledSync,
-    );
-  }
-
-  void _runSignalledSync() {
-    final signalledAt = _signalledAtRead;
-    _signalledAtRead = null;
-    if (_closed || _background || signalledAt == null) return;
-    if ((_store?.readsStarted ?? 0) > signalledAt) return;
-    unawaited(sync(follows: false));
   }
 
   /// The first read, unless the app started in the background: then the
@@ -1050,8 +1042,7 @@ class _ActivityBinding {
     _readyFallback?.cancel();
     _readyFallback = null;
     _readyFallbackResumed = false;
-    _signalled?.cancel();
-    _signalledAtRead = null;
+    _signals.clear();
     _rediscover?.cancel();
     _store?.pause();
     _follows?.pause();
@@ -1065,8 +1056,7 @@ class _ActivityBinding {
     _jitterFollows = false;
     _readyFallback?.cancel();
     _readyFallback = null;
-    _signalled?.cancel();
-    _signalledAtRead = null;
+    _signals.clear();
     _rediscover?.cancel();
     _closePlan();
     _store?.dispose();

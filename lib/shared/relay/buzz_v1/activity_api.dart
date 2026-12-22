@@ -541,7 +541,15 @@ class ReadIntent {
 enum IntentOutcome { applied, blocked, invalid, unknown }
 
 class IntentResponse {
-  const IntentResponse(this.outcomes, this.rows, [this.follows = const []]);
+  const IntentResponse(
+    this.outcomes,
+    this.rows, [
+    this.follows = const [],
+    this.signal,
+  ]);
+
+  /// Content of the signal reserved for this write alone, with intact rows.
+  final String? signal;
 
   /// One per intent, in request order.
   final List<IntentOutcome> outcomes;
@@ -590,6 +598,7 @@ IntentResponse parseIntentResponse(Object? raw, int count) {
       continue;
     }
   }
+  final signal = body['signal'];
   return IntentResponse(
     [
       for (var i = 0; i < count; i++)
@@ -597,5 +606,12 @@ IntentResponse parseIntentResponse(Object? raw, int count) {
     ],
     rows,
     follows,
+    signal is String &&
+            signal.isNotEmpty &&
+            signal.length <= 256 &&
+            rows.isNotEmpty &&
+            rows.length == (body['rows'] as List).length
+        ? signal
+        : null,
   );
 }

@@ -661,6 +661,41 @@ class ActivityStore extends ChangeNotifier {
     });
   }
 
+  /// A write returns rows without a new marker or totals. Keep reading deltas
+  /// from the previous marker. A racing list read wins, as does a newer preview.
+  Future<bool> applyWriteRows(List<ActivityRow> rows, int started) async {
+    final before = _list;
+    bool current() =>
+        !_closed &&
+        !paused &&
+        _reading == null &&
+        _resume == null &&
+        started == readsStarted &&
+        identical(before, _list);
+    if (!current()) return false;
+    for (final row in rows) {
+      final old = before.rows[row.key];
+      if (old == null) continue;
+      if (old.at > row.at ||
+          (old.at == row.at && old.preview?.id != row.preview?.id) ||
+          (old.preview != null && row.preview == null)) {
+        return false;
+      }
+    }
+    final (:list, :changes, :changed) = await before.after(
+      ActivityPage(rows: rows, removed: const []),
+    );
+    if (!current() || rows.any((row) => list.rows[row.key] != row)) {
+      return false;
+    }
+    if (changed) {
+      _list = list;
+      _persist(changes);
+      _emit();
+    }
+    return true;
+  }
+
   /// One read, applied unless [clear] or [dispose] came first. Returns
   /// whether [state] changed.
   Future<bool> _readAndApply() async {
