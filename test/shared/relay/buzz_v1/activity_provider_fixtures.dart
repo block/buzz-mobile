@@ -93,6 +93,65 @@ class _Session extends RelaySessionNotifier {
   SessionState build() => SessionState(status: status);
 
   void set(SessionStatus next) => state = SessionState(status: next);
+
+  /// The live streams asked for, each with its handlers.
+  final follows =
+      <
+        ({
+          NostrFilter filter,
+          void Function(NostrEvent) onEvent,
+          void Function(RelaySubscriptionStatus) onStatus,
+        })
+      >[];
+  int unfollowed = 0;
+
+  /// A rebuild replaces it and drops every live stream.
+  Object owner = Object();
+
+  @override
+  Object get liveSubscriptionOwner => owner;
+
+  void signal({String? author}) => follows.last.onEvent(
+    NostrEvent(
+      id: hex('1'),
+      pubkey: author ?? hex('2'),
+      createdAt: 1,
+      kind: 24260,
+      tags: [
+        ['p', _keys.public],
+      ],
+      content: 'nonce',
+      sig: '',
+    ),
+  );
+
+  /// When set, the next [subscribeLive] keeps `ready` pending until completed.
+  Completer<void>? holdFollow;
+
+  @override
+  ({Future<void> ready, void Function() cancel}) subscribeLive(
+    NostrFilter filter,
+    void Function(NostrEvent) onEvent, {
+    void Function(String message)? onClosed,
+    void Function(RelaySubscriptionStatus status)? onStatusChanged,
+    bool resumeSince = true,
+  }) {
+    follows.add((
+      filter: filter,
+      onEvent: onEvent,
+      onStatus: onStatusChanged ?? (_) {},
+    ));
+    var cancelled = false;
+    final held = holdFollow;
+    return (
+      ready: held?.future ?? Future<void>.value(),
+      cancel: () {
+        if (cancelled) return;
+        cancelled = true;
+        unfollowed++;
+      },
+    );
+  }
 }
 
 class _Config extends RelayConfigNotifier {
@@ -106,6 +165,22 @@ class _Config extends RelayConfigNotifier {
 
   void switchTo(String baseUrl, {String? nsec}) =>
       state = RelayConfig(baseUrl: baseUrl, nsec: nsec ?? this.nsec);
+}
+
+class _HoldActivityClient extends http.BaseClient {
+  _HoldActivityClient(this._inner, this._takeHold);
+
+  final http.Client _inner;
+  final Completer<void>? Function() _takeHold;
+
+  @override
+  Future<http.StreamedResponse> send(http.BaseRequest request) async {
+    if (request.url.path == '/buzz/v1/me/activity') {
+      final hold = _takeHold();
+      if (hold != null) await hold.future;
+    }
+    return _inner.send(request);
+  }
 }
 
 /// Jitter at its top: the longest reconnect wait.

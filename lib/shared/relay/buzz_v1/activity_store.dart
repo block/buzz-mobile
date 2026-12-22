@@ -362,6 +362,10 @@ class ActivityStore extends ChangeNotifier {
   ({int after, int next})? _unchangedFollows;
   ({int after, int next})? get unchangedFollows => _unchangedFollows;
 
+  /// Whether the store holds a valid `since` marker from cache or a completed
+  /// read, so cached rows are already available and a `since` read suffices.
+  bool get hasMarker => _list.marker != null;
+
   /// When this run last saved the list; null before its first save.
   DateTime? _savedAt;
 
