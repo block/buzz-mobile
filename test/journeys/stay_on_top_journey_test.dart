@@ -225,6 +225,104 @@ void main() {
     await app.quit();
   });
 
+  testWidgets(
+    'opening during catch-up uses the timeline without fetching a saved target',
+    (tester) async {
+      final app = await AppJourney.start(
+        tester,
+        channels: {_general: 'general'},
+        overrides: [storageOverride()],
+      );
+      await app.openTab('Messages');
+      app.teammatePosts(_general, 'Earlier post');
+      final newest = app.teammatePosts(_general, 'Newest post');
+      await app.settle();
+      await app.quit();
+      final held = app.relay.holdQuery(
+        matching: (filter) =>
+            filter['limit'] == 1000 && filter.containsKey('#h'),
+      );
+      await app.launch();
+      await app.openTab('Messages', firstFrameOnly: true);
+      expect(app.badges, {'general': 'Unread'});
+      app.relay.reqs.clear();
+      app.relay.queries.clear();
+      await app.tapText('general');
+      await app.settle();
+      app.expectSees(['Earlier post', 'Newest post']);
+      final filters = [
+        for (final req in app.relay.reqs)
+          ...req.skip(2).cast<Map<String, dynamic>>(),
+        ...app.relay.queries.expand((batch) => batch),
+      ];
+      expect(
+        filters.where((f) => (f['ids'] as List?)?.contains(newest.id) == true),
+        isEmpty,
+      );
+      held.complete();
+      await app.settle();
+      await app.quit();
+    },
+  );
+
+  testWidgets(
+    'a saved post shows unread without choosing a jump or resetting history after deletion',
+    (tester) async {
+      final app = await AppJourney.start(
+        tester,
+        channels: {_general: 'general'},
+        overrides: [storageOverride()],
+      );
+      await app.openTab('Messages');
+      final post = app.teammatePosts(_general, 'While online');
+      await app.settle();
+      await app.quit();
+      app.relay.stored.removeWhere((event) => event.id == post.id);
+      app.relay.seed([
+        app.relay.sign(
+          kind: EventKind.nip29DeleteEvent,
+          tags: [
+            ['h', _general],
+            ['e', post.id],
+          ],
+        ),
+      ]);
+      final history = app.relay.holdQuery(
+        matching: (filter) =>
+            filter['limit'] == 1000 && filter.containsKey('#h'),
+      );
+      await app.launch();
+      await app.openTab('Messages', firstFrameOnly: true);
+      final container = ProviderScope.containerOf(
+        tester.element(find.byType(App)),
+        listen: false,
+      );
+      final channels = container.read(channelsProvider.notifier);
+      expect(app.badges, {'general': 'Unread'});
+      expect(
+        channels.observedUnreadEventsByChannel[_general]?[post.id],
+        isNull,
+      );
+      history.complete();
+      await app.settle();
+      expect(app.badges, isEmpty);
+      app.relay.queries.clear();
+      final refresh = channels.refresh();
+      await app.settle();
+      await refresh;
+      final requests = app.relay.queries
+          .expand((batch) => batch)
+          .where(
+            (filter) => filter['limit'] == 1000 && filter.containsKey('#h'),
+          );
+      expect(requests, isNotEmpty);
+      for (final request in requests) {
+        expect(request['since'], greaterThan(0));
+      }
+      await app.quit();
+    },
+  );
+
   testWidgets('a live mention keeps cached backlog until history catches up', (
     tester,
   ) async {
@@ -256,6 +354,30 @@ void main() {
     );
     await app.launch();
     await app.openTab('Messages', firstFrameOnly: true);
+    // A delayed live event can be older than the restored newest post.
+    final older = app.relay.sign(
+      kind: EventKind.streamMessage,
+      createdAt: original.createdAt - 1,
+      content: 'Delayed',
+      tags: [
+        ['h', _general],
+      ],
+    );
+    app.relay.deliver(older);
+    await app.settle(const Duration(milliseconds: 300));
+    final channels = ProviderScope.containerOf(
+      tester.element(find.byType(App)),
+      listen: false,
+    ).read(channelsProvider.notifier);
+    expect(
+      channels.observedUnreadEventsByChannel[_general],
+      contains(older.id),
+    );
+    channels.clearObservedUnreadCoveredByRead(_general, older.createdAt);
+    expect(
+      channels.unreadForDisplayAndMarkRead[_general],
+      contains(original.id),
+    );
     final mention = app.teammatePosts(
       _general,
       'Can you check?',

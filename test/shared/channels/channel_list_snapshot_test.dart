@@ -1,3 +1,5 @@
+import 'dart:async';
+import 'package:file/file.dart' as fs;
 import 'dart:io';
 import 'package:file/local.dart';
 import 'package:file/memory.dart';
@@ -168,6 +170,48 @@ void main() {
     },
   );
 
+  test(
+    'a busy cache keeps only the newest pending save and lets other scopes read',
+    () async {
+      final root = MemoryFileSystem().directory('/cache')..createSync();
+      final gate = _SlowDirectory(root);
+      final files = UnreadFiles(gate);
+      final first = files.write('a', 'first');
+      await gate.started.future;
+      final second = files.write('a', 'second');
+      final latest = files.write('a', 'latest');
+      try {
+        await files
+            .write('b', 'independent')
+            .timeout(const Duration(seconds: 2));
+        expect(await files.read('b'), 'independent');
+      } finally {
+        gate.resume.complete();
+        await Future.wait([first, second, latest]);
+      }
+      expect(await files.read('a'), 'latest');
+      expect(gate.creates, 3);
+    },
+  );
+
+  test(
+    'a failed orphan scan does not prevent sign-out and retries on the next sweep',
+    () async {
+      final root = MemoryFileSystem().directory('/cache')..createSync();
+      final gate = _SlowDirectory(root)..failScan = true;
+      await root.childFile('orphan').writeAsString('old');
+      final snapshots = ChannelListSnapshotStorage(
+        prefs,
+        files: UnreadFiles(gate),
+      );
+      await snapshots.removeOrphans({});
+      expect(await root.list().toList(), hasLength(1));
+      gate.failScan = false;
+      await snapshots.removeOrphans({});
+      expect(await root.list().toList(), isEmpty);
+    },
+  );
+
   test('removal retires tokens captured before it, on any instance', () async {
     final stale = storage.capture(_pubkey, _relay);
     await storage.write(stale, _snapshot());
@@ -257,4 +301,35 @@ class _SnapshotStore extends InMemorySharedPreferencesStore {
     if (failure == 'throw') throw StateError('disk failure');
     return super.setValue(type, key, value);
   }
+}
+
+class _SlowDirectory implements fs.Directory {
+  _SlowDirectory(this.root);
+  final fs.Directory root;
+  final started = Completer<void>();
+  final resume = Completer<void>();
+  int creates = 0;
+  bool failScan = false;
+  @override
+  Future<fs.Directory> create({bool recursive = false}) async {
+    if (++creates == 1) {
+      started.complete();
+      await resume.future;
+    }
+    return root.create(recursive: recursive);
+  }
+
+  @override
+  fs.File childFile(String name) => root.childFile(name);
+  @override
+  Future<bool> exists() => root.exists();
+  @override
+  Stream<fs.FileSystemEntity> list({
+    bool recursive = false,
+    bool followLinks = true,
+  }) => failScan
+      ? Stream.error(const FileSystemException('scan failed'))
+      : root.list(followLinks: followLinks);
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }

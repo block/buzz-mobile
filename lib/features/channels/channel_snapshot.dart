@@ -70,19 +70,7 @@ extension _ChannelSnapshots on ChannelsNotifier {
   }
 
   bool _retireRestored(String id) {
-    final events = _observedUnreadEventsByChannel[id];
-    if (events == null) return false;
-    final count = events.length;
-    events.removeWhere((_, event) => event.restored);
-    if (events.length == count) return false;
-    if (events.isEmpty) {
-      _observedUnreadEventsByChannel.remove(id);
-      _latestObservedByChannel.remove(id);
-    } else {
-      _latestObservedByChannel[id] = events.values
-          .map((e) => e.createdAt)
-          .reduce(max);
-    }
+    if (_restoredMarkers.remove(id) == null) return false;
     _observedUnreadRevisions.touch(id);
     return true;
   }
@@ -107,7 +95,9 @@ extension _ChannelSnapshots on ChannelsNotifier {
       pending = null;
       for (final id in dirty) {
         final hints = _highlightHints(
-          _observedUnreadEventsByChannel[id]?.values ?? const [],
+          (_observedUnreadEventsByChannel[id]?.values ??
+                  const <ObservedUnreadEvent>[])
+              .followedBy(_restoredMarkers[id]?.values ?? const []),
           pubkey,
         );
         final row = hints.isEmpty || id.length > 128
@@ -186,7 +176,11 @@ extension _ChannelSnapshots on ChannelsNotifier {
                   _unreadDeletedIdsByChannel[id]?.contains(key) == true) {
                 continue;
               }
-              final events = _observedUnreadEventsByChannel[id] ??= {};
+              if (_observedUnreadEventsByChannel[id]?.containsKey(key) ==
+                  true) {
+                continue;
+              }
+              final events = _restoredMarkers[id] ??= {};
               events.putIfAbsent(
                 key,
                 () => ObservedUnreadEvent(
@@ -198,10 +192,6 @@ extension _ChannelSnapshots on ChannelsNotifier {
                   channelCatchUp: catchUp,
                   restoredBypassesMute: bypass,
                 ),
-              );
-              _latestObservedByChannel[id] = max(
-                at,
-                _latestObservedByChannel[id] ?? 0,
               );
             }
           }
@@ -311,4 +301,25 @@ List<List<Object?>> _highlightHints(
         bypassesMute(e),
       ],
   ];
+}
+
+/// One view for both display and explicit read actions. Navigation, automatic
+/// reads and history pagination only see posts received from the relay.
+extension ChannelUnreadMarkers on ChannelsNotifier {
+  Map<String, Map<String, ObservedUnreadEvent>>
+  get unreadForDisplayAndMarkRead => _restoredMarkers.isEmpty
+      ? observedUnreadEventsByChannel
+      : _observedSnapshot(includeRestored: true);
+
+  Map<String, int> get latestForDisplay {
+    final latest = latestObservedByChannel;
+    if (_restoredMarkers.isEmpty) return latest;
+    final result = Map.of(latest);
+    for (final MapEntry(key: id, value: markers) in _restoredMarkers.entries) {
+      for (final marker in markers.values) {
+        result[id] = max(result[id] ?? 0, marker.createdAt);
+      }
+    }
+    return result;
+  }
 }

@@ -166,7 +166,7 @@ bool recordObservedUnreadEvent(
   int limit,
 ) {
   final eventsById = eventsByChannel.putIfAbsent(channelId, () => {});
-  if (eventsById[event.id]?.restored == false) return false;
+  if (eventsById.containsKey(event.id)) return false;
 
   eventsById[event.id] = event;
   if (eventsById.length <= limit) return true;

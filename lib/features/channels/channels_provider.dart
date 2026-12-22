@@ -151,6 +151,9 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
   Set<String> _authoredRootIds = {};
   String? _threadInterestPubkey;
   bool _hasLoaded = false;
+  // Latest markers have no complete message or history window. Only list
+  // highlights and explicit Mark read opt into them.
+  final _restoredMarkers = <String, Map<String, ObservedUnreadEvent>>{};
   Future<void>? _loadingHighlights;
   bool _hasCachedSnapshot = false;
   bool _needsSnapshotRevalidation = false;
@@ -368,6 +371,7 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
       _refreshCoordinator.retireInFlight();
       _clearLiveSubscriptions();
       _loadingHighlights = null;
+      _restoredMarkers.clear();
       _latestObservedByChannel.clear();
       _observedUnreadEventsByChannel.clear();
       _observedUnreadRevisions.touchAll();
@@ -985,6 +989,8 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
       mutedChannelIdsOf(ref.read(channelMutesProvider));
 
   void clearObservedUnreadForChannel(String channelId) {
+    // Live coverage says nothing about newer offline markers. The display
+    // view checks those against the read timestamp itself.
     _latestObservedByChannel.remove(channelId);
     _fullUnreadWindows.remove(channelId);
     if (_observedUnreadEventsByChannel.remove(channelId) != null) {

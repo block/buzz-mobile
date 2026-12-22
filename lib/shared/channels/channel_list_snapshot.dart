@@ -200,7 +200,13 @@ class ChannelListSnapshotStorage {
     // Start every deletion before yielding: later community additions must not
     // have a new writer retired by an older cleanup's delayed next iteration.
     await Future.wait([
-      ?files?.removeOrphans(retainedKeys),
+      ?files?.removeOrphans(retainedKeys).catchError((Object error) {
+        // This cache is disposable. Retry the scan on the next community
+        // change or launch, so sign-out can finish even on a file error.
+        debugPrint(
+          '[ChannelListSnapshotStorage] unread cleanup failed: $error',
+        );
+      }),
       for (final key in keys)
         if (key.startsWith('$_keyPrefix:') && !retainedKeys.contains(key))
           _removeKey(key).catchError((Object error) {
