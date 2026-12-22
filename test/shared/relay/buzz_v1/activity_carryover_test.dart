@@ -1,3 +1,15 @@
+import 'package:buzz/features/channels/channel_mutes/channel_mutes_provider.dart'
+    show mutedChannelIdsOf, ChannelMutesState;
+import 'package:buzz/features/channels/channel_mutes/channel_mutes_manager.dart';
+import 'package:buzz/features/channels/channel_mutes/channel_mutes_storage.dart';
+import 'package:buzz/shared/relay/relay.dart'
+    show
+        relayConfigProvider,
+        relaySessionProvider,
+        RelayConfigNotifier,
+        RelayConfig,
+        NostrEvent;
+import '../../../features/channels/sidebar_sync_fixture.dart';
 import 'package:buzz/shared/outbox/text_outbox_store.dart'
     show outboxDirectoryLookupProvider;
 import 'package:sqlite3/sqlite3.dart';
@@ -288,6 +300,104 @@ void main() {
       });
     }
   });
+
+  for (final path in ['writer', 'legacy', 'readback']) {
+    test(
+      'carry waits for a readable replacement after a $path query',
+      () async {
+        final sidebar = SidebarRelay(keys: _keys);
+        final container = ProviderContainer(
+          overrides: [
+            relayConfigProvider.overrideWith(() => _MuteConfig()),
+            relaySessionProvider.overrideWith(() => sidebar.session),
+          ],
+        );
+        addTearDown(container.dispose);
+        container.read(relaySessionProvider);
+        const slot = 'channel-mutes';
+        NostrEvent snapshot(int time, bool muted) => sidebar.event(slot, {
+          'version': 1,
+          'channels': {
+            'general': {'muted': muted, 'updatedAt': time},
+          },
+        }, time);
+        final bad = sidebar.event(slot, {'version': 99, 'channels': {}}, 11);
+        sidebar.stored.add(snapshot(9, true));
+        if (path == 'legacy') {
+          await prefs.setString(
+            channelMutesKey(_keys.public, _relayUrl),
+            jsonEncode({
+              'version': 1,
+              'channels': {
+                'old': {'muted': false, 'updatedAt': 1},
+              },
+            }),
+          );
+          sidebar.stored.add(bad);
+        }
+        final source = _Source(channels: [unreadGeneral]);
+        late final ChannelMutesManager manager;
+        void update() {
+          source.mutes = manager.relayLoaded
+              ? mutedChannelIdsOf(ChannelMutesState(store: manager.store))
+              : null;
+        }
+
+        manager = ChannelMutesManager(
+          pubkey: _keys.public,
+          relayUrl: _relayUrl,
+          prefs: prefs,
+          crypto: ChannelMutesCrypto(_keys.nsec, _keys.public),
+          relaySession: sidebar.session,
+          signedEventRelay: sidebar.signer,
+          remoteEnabled: true,
+          onChanged: update,
+        );
+        addTearDown(manager.dispose);
+        await manager.initialize();
+        update();
+        final time = FakeAsync();
+        if (path != 'legacy') {
+          expect(source.mutes, {'general'});
+          sidebar.emit(sidebar.event(slot, {}, 20, id: 'f' * 64));
+          await pumpEventQueue();
+          expect(manager.relayLoaded, isTrue);
+          if (path == 'readback') {
+            sidebar.replaceNextPublish = (_) => bad;
+          } else {
+            sidebar.stored.add(bad);
+          }
+          time.run((clock) {
+            manager.unmuteChannel('other');
+            clock.elapse(const Duration(seconds: 5));
+          });
+          expect(sidebar.published.length, path == 'readback' ? 1 : 0);
+        }
+        relay.put(channelRow('general', at: 1, unread: true));
+        final run = start(source);
+        await trigger(run);
+        expect(posts(), isEmpty);
+        expect(run.store.mutesMoved, isFalse);
+        final before = sidebar.published.length;
+        time.run((clock) {
+          for (final stale in [null, snapshot(10, true)]) {
+            sidebar.stored.clear();
+            if (stale != null) sidebar.stored.add(stale);
+            manager.refreshFromRelay();
+            clock.elapse(const Duration(seconds: 5));
+            expect(manager.relayLoaded, isFalse);
+            expect(sidebar.published, hasLength(before));
+          }
+          sidebar.stored.add(snapshot(12, false));
+          manager.refreshFromRelay();
+          clock.elapse(const Duration(seconds: 10));
+        });
+        expect(source.mutes, isEmpty);
+        await run.carryover.run();
+        expect(sent(), [carry('general')]);
+      },
+    );
+  }
 
   test('nothing runs until the list answered this start, NIP-RS settled, the '
       'mutes are known and the roster is confirmed', () async {
@@ -1491,4 +1601,9 @@ String? _threadCarry(Map<dynamic, dynamic> vector) {
         (channel['threads'] as List).isNotEmpty,
   );
   return threads ? 'thread carry is follow-up 200-1' : null;
+}
+
+class _MuteConfig extends RelayConfigNotifier {
+  @override
+  RelayConfig build() => RelayConfig(baseUrl: _relayUrl, nsec: _keys.nsec);
 }
