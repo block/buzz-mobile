@@ -133,6 +133,10 @@ class ChannelDetailsPage extends HookConsumerWidget {
     final memberSize = aligned ? Grid.md : Grid.lg;
     final memberPadding = aligned ? Grid.xs : Grid.xxs;
     final scrollController = useScrollController();
+    final openingProfile = useRef(false);
+    final fallbackKey = useMemoized(GlobalKey.new);
+    final pendingKey = useMemoized(GlobalKey.new);
+    final avatarKey = useMemoized(GlobalKey.new);
     final heroNameKey = useMemoized(GlobalKey.new);
     final collapsedTitleOffset = useRef<double?>(null);
     final showCollapsedTitle = useState(false);
@@ -342,24 +346,43 @@ class ChannelDetailsPage extends HookConsumerWidget {
         isDirectDm && participants.contains(resolvedCurrentPubkey)
         ? participants.where((pubkey) => pubkey != resolvedCurrentPubkey).single
         : null;
+    final counterpartProfile = userCache[counterpart];
     final profileRow = !solo && counterpart != null
         ? AppListRow(
             icon: BuzzIcons.userCircle,
             title: 'View profile',
             trailing: const _ChannelDetailsChevron(),
-            onTap: () => showUserProfileSheet(
-              context,
-              counterpart,
-              initiallyExpanded: true,
-              names: channelIdentityNamesProvider(resolvedChannel.id),
-              contextualActions: (_) => ChannelMemberProfileActions(
-                channel: resolvedChannel,
-                pubkey: counterpart,
-              ),
-            ),
+            onTap: () async {
+              if (openingProfile.value) return;
+              openingProfile.value = true;
+              try {
+                await showUserProfileSheet(
+                  context,
+                  counterpart,
+                  avatarOrigin:
+                      inSheet ||
+                          headerFrostProgress.value > 0 ||
+                          pendingKey.currentContext != null
+                      ? null
+                      : _visibleAvatarBounds(
+                          avatarKey,
+                          fallbackKey.currentContext == null
+                              ? counterpartProfile?.avatarUrl
+                              : null,
+                        ),
+                  initiallyExpanded: true,
+                  names: channelIdentityNamesProvider(resolvedChannel.id),
+                  contextualActions: (_) => ChannelMemberProfileActions(
+                    channel: resolvedChannel,
+                    pubkey: counterpart,
+                  ),
+                );
+              } finally {
+                openingProfile.value = false;
+              }
+            },
           )
         : null;
-    final counterpartProfile = userCache[counterpart];
     final identityNames = ref.watch(identityNameSourcesProvider);
     final displayName = counterpart != null
         ? dmParticipantNames(
@@ -866,6 +889,7 @@ class ChannelDetailsPage extends HookConsumerWidget {
         detailsChannel: resolvedChannel,
         solo: solo,
         heroAvatarUrl: counterpartProfile?.avatarUrl,
+        profileRow: profileRow,
         heroIsAgent: counterpartProfile?.isAgent ?? false,
         memberLabel: solo || isDirectDm ? null : memberLabel,
 
@@ -963,9 +987,12 @@ class ChannelDetailsPage extends HookConsumerWidget {
               currentChannelId: inSheet ? '' : resolvedChannel.id,
             ),
           ),
+          onAvatarTap: profileRow?.onTap,
           avatar: counterpart == null
               ? null
               : AvatarImage(
+                  captureKey: avatarKey,
+                  pendingKey: pendingKey,
                   key: const ValueKey('dm-details-avatar'),
                   imageUrl: counterpartProfile?.avatarUrl,
                   radius: 40,
@@ -977,6 +1004,7 @@ class ChannelDetailsPage extends HookConsumerWidget {
                           resolvedChannel,
                           currentPubkey: resolvedCurrentPubkey,
                         ),
+                    key: fallbackKey,
                     style: context.textTheme.headlineMedium?.copyWith(
                       color: context.colors.onPrimaryContainer,
                     ),
