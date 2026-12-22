@@ -100,7 +100,7 @@ class _EditPrefs extends Fake implements SharedPreferences {
   final failed = Completer<void>();
 
   @override
-  List<String>? getStringList(String key) => saved;
+  Object? get(String key) => saved;
 
   @override
   Future<bool> setStringList(String key, List<String> value) async {
@@ -416,6 +416,83 @@ void main() {
     expect(posts().last, [carry('general')]);
   });
 
+  test('broken edit does not strand saved or new taps', () async {
+    const key = 'buzz-v1-mute-edits.v1:scope';
+    await prefs.setStringList(key, [
+      '{"first":true}',
+      '{broken',
+      '{"second":false}',
+    ]);
+    flags.flags = const ActivityFlags(mutesMoved: true, carried: true);
+    final run = start(_Source());
+    run.store.muteEdits!
+      ..active = true
+      ..record('third', true);
+    await trigger(run);
+    expect(sent(), [
+      mute('first'),
+      mute('second', muted: false),
+      mute('third'),
+    ]);
+    expect(prefs.getStringList(key), isEmpty);
+  });
+
+  test('restart during mute POST remembers the later unmute', () async {
+    relay.put(channelRow('general', at: 1));
+    final source = _Source(mutes: {'general'});
+    final run = start(source);
+    await run.store.sync();
+    final hold = relay.hold = Completer<void>();
+    final pass = run.carryover.run();
+    await pumpEventQueue();
+    expect(sent(), [mute('general')]);
+    run.carryover.dispose();
+    run.store.dispose();
+    relay.hold = null;
+    hold.complete();
+    await pass;
+    source.mutes = {};
+    await trigger(start(source));
+    expect(sent(), [
+      mute('general'),
+      mute('general'),
+      mute('general', muted: false),
+    ]);
+  });
+
+  for (final edit in [false, true]) {
+    test(
+      'access loss during ${edit ? "edit" : "import"} keeps the mute pending',
+      () async {
+        relay.put(channelRow('general', at: 1));
+        if (edit) {
+          flags.flags = const ActivityFlags(mutesMoved: true, carried: true);
+        }
+        final run = start(_Source(mutes: {'general'}));
+        await run.store.sync();
+        final writer = run.store.muteEdits!;
+        if (edit) {
+          writer
+            ..active = true
+            ..record('general', true);
+        }
+        final hold = relay.hold = Completer<void>();
+        final pass = run.carryover.run();
+        await pumpEventQueue();
+        expect(sent(), [mute('general')]);
+        run.store.clear();
+        relay.hold = null;
+        hold.complete();
+        await pass;
+        if (edit) {
+          expect((await writer.firstSaved())?.key, 'general');
+        } else {
+          expect(flags.flags!.journal['pending'], {'general': true});
+        }
+      },
+    );
+  }
+
   test('an unknown outcome is sent again with the same operands; one that '
       'stays unknown backs off', () {
     fakeAsync((async) {
@@ -429,6 +506,10 @@ void main() {
       }
       unawaited(run.carryover.run());
       async.flushMicrotasks();
+      final attempts = sent().length;
+      run.carryover.evidenceChanged();
+      async.flushMicrotasks();
+      expect(sent(), hasLength(attempts));
       wait(async, const Duration(seconds: 24));
       expect(sent(), everyElement(carry('general')));
       expect(sent().length, greaterThan(4));

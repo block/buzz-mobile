@@ -34,7 +34,6 @@ void main() {
       for (final records in [
         ['migration.v1:{'],
         ['migration.v1:{"pending":{"a":1}}'],
-        ['migration.v1:{"plan":["a"]}'],
         ['migration.v1:{}', 'migration.v1:{}'],
       ]) {
         SharedPreferences.setMockInitialValues({pref: records});

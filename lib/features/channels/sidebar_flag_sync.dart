@@ -415,6 +415,17 @@ class SidebarFlagSync<T extends SidebarFlagEntry> {
     }
   }
 
+  void _acceptWriterHead(NostrEvent? head, Map<String, T> snapshot) {
+    final blocked = _unreadableHead;
+    if (blocked != null &&
+        head != null &&
+        (head.id == blocked.id || _isNewer(head, blocked))) {
+      _unreadableHead = null;
+    }
+    _head = head;
+    _replaceConfirmed(snapshot);
+  }
+
   Future<void> _writePending() async {
     if (!_active || _pending.isEmpty) return;
     _writing = true;
@@ -427,8 +438,7 @@ class SidebarFlagSync<T extends SidebarFlagEntry> {
           'Writer flag snapshot is older than the observed head',
         );
       }
-      _head = head;
-      _replaceConfirmed(snapshot);
+      _acceptWriterHead(head, snapshot);
       final edits = _nextWriteBatch();
       final settled = <String, T>{};
       final outgoing = Map.of(snapshot);
@@ -488,8 +498,7 @@ class SidebarFlagSync<T extends SidebarFlagEntry> {
       );
       final (retained, confirmed) = await _writerHead();
       if (retained != null && (_head == null || !_isNewer(_head!, retained))) {
-        _head = retained;
-        _replaceConfirmed(confirmed);
+        _acceptWriterHead(retained, confirmed);
       }
       // A live snapshot can supersede the publish while readback is in flight.
       if (retained?.id != result.id || _head?.id != result.id) {

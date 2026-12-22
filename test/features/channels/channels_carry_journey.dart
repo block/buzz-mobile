@@ -68,6 +68,9 @@ void _carryJourneys() {
     'marked',
     'read thread',
     'unread thread',
+    'late follow',
+    'deep follow',
+    'late deletion',
     'mention',
     'reconnect',
     'retry page',
@@ -84,6 +87,7 @@ void _carryJourneys() {
         final relay = FakeRelay();
         final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
         final thread = mode.endsWith(' thread');
+        final laterFollow = mode.endsWith(' follow');
         final root = 'a' * 64;
         final mention = relay.sign(
           kind: 9,
@@ -91,6 +95,18 @@ void _carryJourneys() {
           tags: [
             ['h', _channel],
             ['p', relay.pubkey],
+          ],
+        );
+        final recovered = relay.sign(
+          kind: 9,
+          createdAt: now - 5,
+          content: 'hello',
+          tags: [
+            ['h', _channel],
+            if (laterFollow) ...[
+              ['e', root, '', 'root'],
+              ['e', root, '', 'reply'],
+            ],
           ],
         );
         final withMention = mode == 'marked' || mode == 'mention';
@@ -107,7 +123,8 @@ void _carryJourneys() {
                   ['h', _channel],
                 ],
               ),
-          if (restart ||
+          if (mode == 'deep follow' ||
+              restart ||
               withMention ||
               [
                 'home',
@@ -121,7 +138,8 @@ void _carryJourneys() {
               relay.sign(
                 kind: mode == 'deletions' ? 5 : 9,
                 author:
-                    restart ||
+                    mode == 'deep follow' ||
+                        restart ||
                         withMention ||
                         ['self', 'reconnect', 'retry page'].contains(mode)
                     ? relay.keys
@@ -133,15 +151,7 @@ void _carryJourneys() {
                   if (mode == 'quiet') ['audience', 'agents'],
                 ],
               ),
-          if (!restart && hasPost && mode != 'live')
-            relay.sign(
-              kind: 9,
-              createdAt: now - 5,
-              content: 'hello',
-              tags: [
-                ['h', _channel],
-              ],
-            ),
+          if (!restart && hasPost && mode != 'live') recovered,
         ]);
         final auth = _HeldHeaders();
         addTearDown(auth.dispose);
@@ -161,6 +171,14 @@ void _carryJourneys() {
         container
             .read(readStateProvider.notifier)
             .markContextRead(_channel, now - 10);
+        if (laterFollow) {
+          unawaited(
+            container
+                .read(readStateProvider.notifier)
+                .setThreadFollow(_channel, root, false),
+          );
+          async.flushMicrotasks();
+        }
         if (thread) {
           final marks = container.read(readStateProvider.notifier);
           unawaited(marks.setThreadFollow(_channel, root, true));
@@ -267,9 +285,9 @@ void _carryJourneys() {
         final before = relay.queries.length;
         final hold = relay.holdQuery();
         if (mode != 'reconnect') mutes.unmuteChannel(_channel);
-        expect(carry.evidenceReady, !hasPost);
+        expect(carry.evidenceReady, !hasPost || mode == 'late follow');
         async.elapse(const Duration(milliseconds: 100));
-        expect(carry.evidenceReady, !hasPost);
+        expect(carry.evidenceReady, !hasPost || mode == 'late follow');
         expect(list.hasCompleteUnreadWindow(_added), isTrue);
         void traffic() {
           relay.deliver(
@@ -396,6 +414,62 @@ void _carryJourneys() {
                 .firstWhere((c) => c.id == _channel)
                 .rowUnread,
             isTrue,
+          );
+          return;
+        }
+        if (laterFollow) {
+          expect(carry.evidenceReady, isTrue);
+          final prior = carry.inputs().channels.firstWhere(
+            (c) => c.id == _channel,
+          );
+          expect(prior.attention || prior.rowUnread, isFalse);
+          final held = relay.holdQuery();
+          unawaited(
+            container
+                .read(readStateProvider.notifier)
+                .setThreadFollow(_channel, root, true),
+          );
+          async.flushMicrotasks();
+          expect(carry.evidenceReady, isFalse);
+          held.complete();
+          async.elapse(const Duration(seconds: 2));
+          if (!carry.evidenceReady) async.elapse(const Duration(seconds: 1));
+          expect(carry.evidenceReady, isTrue);
+          final next = carry.inputs().channels.firstWhere(
+            (c) => c.id == _channel,
+          );
+          expect(next.attention || next.rowUnread, isTrue);
+          return;
+        }
+        if (mode == 'late deletion') {
+          expect(carry.evidenceReady, isTrue);
+          expect(
+            carry
+                .inputs()
+                .channels
+                .firstWhere((c) => c.id == _channel)
+                .rowUnread,
+            isTrue,
+          );
+          relay.deliver(
+            relay.sign(
+              kind: 5,
+              createdAt: now,
+              tags: [
+                ['h', _channel],
+                ['e', recovered.id],
+              ],
+            ),
+          );
+          async.elapse(const Duration(milliseconds: 100));
+          expect(carry.evidenceReady, isTrue);
+          expect(
+            carry
+                .inputs()
+                .channels
+                .firstWhere((c) => c.id == _channel)
+                .rowUnread,
+            isFalse,
           );
           return;
         }

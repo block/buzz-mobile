@@ -28,8 +28,15 @@ final activityMuteEditsProvider = Provider.family<ActivityMuteEdits, String>((
 class ActivityMuteEdits extends ChangeNotifier {
   ActivityMuteEdits(this._prefs, String scope)
     : _key = 'buzz-v1-mute-edits.v1:$scope' {
-    try {
-      for (final raw in _prefs.getStringList(_key) ?? const <String>[]) {
+    final saved = _prefs.get(_key);
+    if (saved == null) return;
+    if (saved is! List) {
+      debugPrint('buzz_v1 mute edits: ${saved.runtimeType}');
+      return;
+    }
+    for (final entryValue in saved) {
+      try {
+        final raw = entryValue as String;
         if (raw.startsWith(_cutoffKey)) {
           cutoff = List<String>.from(
             jsonDecode(raw.substring(_cutoffKey.length)) as List,
@@ -40,9 +47,9 @@ class ActivityMuteEdits extends ChangeNotifier {
           jsonDecode(raw) as Map,
         ).entries.single;
         _pending.add(entry);
+      } on Object catch (error) {
+        debugPrint('buzz_v1 skipped mute edit: ${error.runtimeType}');
       }
-    } on Object {
-      _readable = false;
     }
   }
 
@@ -54,15 +61,14 @@ class ActivityMuteEdits extends ChangeNotifier {
   static const _cutoffKey = 'cutoff:';
   List<String>? cutoff;
   bool active = false;
-  bool _readable = true;
   // Removing the final edit still leaves a write owed across community switches.
   int _revision = 0;
   int _saved = 0;
-  bool get hasWork => !_readable || _pending.isNotEmpty || _saved != _revision;
+  bool get hasWork => _pending.isNotEmpty || _saved != _revision;
   Future<bool> _writes = Future.value(true);
 
   void record(String id, bool muted) {
-    if (!active || !_readable) return;
+    if (!active) return;
     _pending.add(MapEntry(id, muted));
     unawaited(_save());
     notifyListeners();
@@ -86,7 +92,6 @@ class ActivityMuteEdits extends ChangeNotifier {
   }
 
   Future<MapEntry<String, bool>?> firstSaved() async {
-    if (!_readable) return null;
     while (_saved != _revision) {
       if (!await _writes && !await _save()) return null;
     }
