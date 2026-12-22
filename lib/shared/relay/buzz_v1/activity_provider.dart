@@ -19,10 +19,12 @@ import '../../read_state/thread_follows_format.dart';
 import '../app_lifecycle_provider.dart';
 import '../media_disk_cache.dart' show mediaCacheRootProvider;
 import '../nip11_document.dart';
+import '../nostr_models.dart' show EventKind, NostrFilter;
 import '../relay_http_query_client.dart';
 import '../relay_provider.dart';
 import '../relay_session.dart' show relaySessionProvider;
-import '../relay_session_types.dart' show SessionStatus;
+import '../relay_session_types.dart'
+    show RelaySubscriptionStatus, SessionStatus;
 import '../../theme/theme_provider.dart' show savedPrefsProvider;
 import 'activity_api.dart';
 import 'activity_carryover.dart';
@@ -35,14 +37,20 @@ import 'activity_store.dart';
 
 export 'activity_switch.dart';
 
-/// Whether the relay at [origin] advertises `buzz_v1` version 2 in its
-/// NIP-11 document, and `buzz-v1-follow-sync` with it. Throws when the document can't be read: a
+/// What a relay's NIP-11 document offers: `buzz_v1` version 2,
+/// `buzz-v1-follow-sync`, and who signs the read-state signal (null when none).
+typedef BuzzV1Support = ({
+  bool activity,
+  bool followSync,
+  String? signalAuthor,
+});
+
+/// What the relay at [origin] offers, from its NIP-11 document. Throws when the document can't be read: a
 /// [Nip11StatusException] when the relay answered with another status.
 /// [canSend], checked as the request goes out, holds back one still waiting
 /// for its sign-in headers once it says no.
 typedef BuzzV1Discovery =
     Future<BuzzV1Support> Function(Uri origin, {bool Function()? canSend});
-typedef BuzzV1Support = ({bool activity, bool followSync});
 
 /// Read as the relay session reads NIP-11 for its snapshot: through the
 /// hosted relay client, which adds sign-in headers only for a relay that
@@ -59,6 +67,7 @@ final buzzV1DiscoveryProvider = Provider<BuzzV1Discovery>(
       return (
         activity: buzzV1Advertised(info),
         followSync: followSyncAdvertised(info),
+        signalAuthor: buzzV1SignalAuthor(info),
       );
     } finally {
       client.close();
@@ -349,6 +358,42 @@ class BuzzV1ActivityNotifier extends Notifier<ActivityState?> {
           closeClient: client.close,
         );
       },
+      followSignal:
+          ({
+            required author,
+            required onSignal,
+            required onReady,
+            required onClosed,
+          }) => ref
+              .read(relaySessionProvider.notifier)
+              .subscribeLive(
+                NostrFilter(
+                  kinds: const [EventKind.readStateSignal],
+                  tags: {
+                    '#p': [pubkey],
+                  },
+                  limit: 0,
+                ),
+                // A relay that lets anyone publish this kind could pass on a
+                // forged one, and each signal costs a read.
+                (event) {
+                  if (event.kind == EventKind.readStateSignal &&
+                      event.pubkey == author &&
+                      event.tags.any(
+                        (tag) =>
+                            tag.length > 1 && tag[0] == 'p' && tag[1] == pubkey,
+                      )) {
+                    onSignal();
+                  }
+                },
+                onClosed: (_) => onClosed(),
+                onStatusChanged: (status) {
+                  if (status == RelaySubscriptionStatus.ready) onReady();
+                },
+                resumeSince: false,
+              ),
+      signalOwner: () =>
+          ref.read(relaySessionProvider.notifier).liveSubscriptionOwner,
       onState: (next) {
         if (_binding == binding) state = next;
       },
@@ -369,14 +414,16 @@ class BuzzV1ActivityNotifier extends Notifier<ActivityState?> {
       if (ready) binding.carryTrigger();
     });
 
-    if (!ref.read(appForegroundProvider)) binding.backgrounded();
     bool connectedNow() =>
         ref.read(relaySessionProvider).status == SessionStatus.connected;
+    if (!ref.read(appForegroundProvider)) {
+      binding.backgrounded(connected: connectedNow());
+    }
     var connections = 0;
     // Foreground, not every `resumed`: Control Center, a system alert or the
     // app switcher pass through `inactive` without leaving the app.
     ref.listen(appForegroundProvider, (was, foreground) {
-      if (!foreground) return binding.backgrounded();
+      if (!foreground) return binding.backgrounded(connected: connectedNow());
       if (was != false) return;
       binding.resuming();
       binding.evidenceChanged();
@@ -396,11 +443,22 @@ class BuzzV1ActivityNotifier extends Notifier<ActivityState?> {
         (session) => session.status == SessionStatus.connected,
       ),
       (was, connected) {
-        if (!connected || was == true) return;
+        if (!connected) {
+          binding.disconnected();
+          return;
+        }
+        if (was == true) return;
         connections++;
         binding.carryTrigger();
-        hadConnected ? binding.reconnected() : binding.connected();
+        final reconnect = hadConnected;
         hadConnected = true;
+        // The session replays its live streams right after it says it is
+        // connected: one added before that would be sent twice.
+        scheduleMicrotask(() {
+          if (!ref.mounted || !connectedNow()) return;
+          unawaited(binding.follow());
+          reconnect ? binding.reconnected() : binding.connected();
+        });
       },
     );
     Future.microtask(binding.start);
@@ -434,6 +492,10 @@ typedef _Connection = ({
   void Function() closeClient,
 });
 
+/// How long a startup or resume-reconnect read waits for the signal REQ's EOSE
+/// when cached rows are already shown, before reading anyway.
+const _signalReadyFallback = Duration(seconds: 1);
+
 /// Discovery, the store and the triggers for one person on one relay.
 class _ActivityBinding {
   _ActivityBinding({
@@ -441,12 +503,27 @@ class _ActivityBinding {
     required this.discover,
     required this.settled,
     required this.connect,
+    required this.followSignal,
+    required this.signalOwner,
     required this.onState,
   });
 
   final bool Function() settled;
   final Future<BuzzV1Support> Function() discover;
   final _Connection Function(bool followSync) connect;
+
+  /// Follows the read-state signal, reconnects included, until the session
+  /// changes [signalOwner]. Registers immediately so `cancel` can detach
+  /// before `ready` settles; `onReady` runs each time the relay has the REQ,
+  /// `onClosed` when the relay ends it for good.
+  final ({Future<void> ready, void Function() cancel}) Function({
+    required String author,
+    required void Function() onSignal,
+    required void Function() onReady,
+    required void Function() onClosed,
+  })
+  followSignal;
+  final Object Function() signalOwner;
   final void Function(ActivityState?) onState;
   final math.Random random;
 
@@ -477,6 +554,16 @@ class _ActivityBinding {
   /// Whether a request may go out now: in the foreground, not closed.
   bool get sending => !_background && !_closed;
   Timer? _jitter;
+  bool _jitterFollows = false;
+  Timer? _readyFallback;
+  bool _readyFallbackResumed = false;
+  Timer? _signalled;
+  int? _signalledAtRead;
+  String? _signalAuthor;
+  Object? _followedOwner;
+  void Function()? _unfollow;
+  int _followGeneration = 0;
+  bool _signalReadyOnConnection = false;
   Timer? _rediscover;
   int _discoveryFailures = 0;
 
@@ -497,6 +584,8 @@ class _ActivityBinding {
           _waitForTrigger();
           _absent = true;
           _retireFollows();
+          _signalAuthor = null;
+          _unfollowSignal();
         case Nip11StatusException(:final statusCode)
             when statusCode != 408 && statusCode != 429 && statusCode < 500:
           _waitForTrigger();
@@ -516,10 +605,20 @@ class _ActivityBinding {
     if (!support.activity) {
       _absent = true;
       _retireFollows();
+      _signalAuthor = null;
+      _unfollowSignal();
       return null;
     }
     if (_store != null) {
       if (!support.followSync) _retireFollows();
+      final previous = _signalAuthor;
+      _signalAuthor = support.signalAuthor;
+      if (_signalAuthor == null) {
+        _unfollowSignal();
+      } else {
+        if (previous != _signalAuthor) _unfollowSignal();
+        if (!_background) unawaited(follow());
+      }
       return _store;
     }
     final _Connection opened;
@@ -548,6 +647,8 @@ class _ActivityBinding {
 
     store.addListener(publish);
     publish();
+    _signalAuthor = support.signalAuthor;
+    if (!_background) unawaited(follow());
     return store;
   }();
 
@@ -589,6 +690,7 @@ class _ActivityBinding {
       onState(_store!.state);
       if (!_background) {
         _follows?.unpause();
+        _oweFollows(force: false);
         unawaited(_readFollows());
       }
     }
@@ -637,10 +739,167 @@ class _ActivityBinding {
     return List.filled(intents.length, IntentOutcome.unknown);
   }
 
+  /// Asks for the signal where the relay lists it. Called on each connection
+  /// and on resume when detached in the background; it asks again only after
+  /// the relay ended the REQ, after background detach, or after a session
+  /// rebuild, which drops the REQ without a CLOSED.
+  Future<void> follow() async {
+    if (_closed || _background) return;
+    final author = _signalAuthor;
+    final owner = signalOwner();
+    if (author == null || _followedOwner == owner) return;
+    final generation = ++_followGeneration;
+    _followedOwner = owner;
+    _signalReadyOnConnection = false;
+    void ended() {
+      if (_followGeneration != generation) return;
+      if (_followedOwner == owner) {
+        _followedOwner = null;
+        _unfollow = null;
+        _signalReadyOnConnection = false;
+      }
+      _flushReadyFallback();
+    }
+
+    final ({Future<void> ready, void Function() cancel}) handle;
+    try {
+      handle = followSignal(
+        author: author,
+        onSignal: () {
+          if (_followGeneration == generation) _onSignal();
+        },
+        onReady: () {
+          if (_followGeneration == generation) _onSignalReady();
+        },
+        onClosed: ended,
+      );
+    } on Object catch (error) {
+      ended();
+      debugPrint('buzz_v1 read-state signal failed: $error');
+      return;
+    }
+    if (_closed || _followGeneration != generation || _followedOwner != owner) {
+      handle.cancel();
+      return;
+    }
+    _unfollow = handle.cancel;
+    try {
+      await handle.ready;
+      if (_closed || _followGeneration != generation) {
+        handle.cancel();
+      }
+    } on Object catch (error) {
+      // The other triggers keep the list current until the next connection.
+      ended();
+      debugPrint('buzz_v1 read-state signal failed: $error');
+    }
+  }
+
+  void _unfollowSignal() {
+    _followGeneration++;
+    _signalReadyOnConnection = false;
+    final unfollow = _unfollow;
+    _unfollow = null;
+    _followedOwner = null;
+    unfollow?.call();
+  }
+
+  void _onSignalReady() {
+    if (_closed) return;
+    _signalReadyOnConnection = true;
+    if (_background) return;
+    final fallback = _readyFallback;
+    if (fallback != null) {
+      final resumed = _readyFallbackResumed && !_jitterFollows;
+      fallback.cancel();
+      _readyFallback = null;
+      _readyFallbackResumed = false;
+      _jitter?.cancel();
+      _jitterFollows = false;
+      unawaited(sync(resumed: resumed));
+      return;
+    }
+    _readAfterJitter(follows: false);
+  }
+
+  void _armReadyFallback({bool resumed = false}) {
+    if (_closed || _background) return;
+    _readyFallback?.cancel();
+    _readyFallbackResumed = resumed;
+    final started = _store?.readsStarted ?? 0;
+    _readyFallback = Timer(_signalReadyFallback, () {
+      final wasResumed = _readyFallbackResumed;
+      _readyFallback = null;
+      _readyFallbackResumed = false;
+      if (_closed || _background) return;
+      if ((_store?.readsStarted ?? 0) == started) {
+        unawaited(sync(resumed: wasResumed));
+        return;
+      }
+      _oweFollows(force: !wasResumed);
+      unawaited(_readFollows());
+    });
+  }
+
+  void _flushReadyFallback() {
+    final fallback = _readyFallback;
+    if (fallback == null) return;
+    final resumed = _readyFallbackResumed;
+    fallback.cancel();
+    _readyFallback = null;
+    _readyFallbackResumed = false;
+    if (_closed || _background) return;
+    unawaited(sync(resumed: resumed));
+  }
+
+  /// Another device changed read state: one read after a random 0-2 s, which
+  /// signals that arrive meanwhile share. Skips the read if another read
+  /// started after the latest signal.
+  void _onSignal() {
+    if (_closed || _background) return;
+    _signalledAtRead = _store?.readsStarted ?? 0;
+    if (_signalled?.isActive ?? false) return;
+    _signalled = Timer(
+      Duration(milliseconds: random.nextInt(2001)),
+      _runSignalledSync,
+    );
+  }
+
+  void _runSignalledSync() {
+    final signalledAt = _signalledAtRead;
+    _signalledAtRead = null;
+    if (_closed || _background || signalledAt == null) return;
+    if ((_store?.readsStarted ?? 0) > signalledAt) return;
+    unawaited(sync(follows: false));
+  }
+
   /// The first read, unless the app started in the background: then the
   /// first resume reads.
   void start() {
-    if (!_background) unawaited(sync());
+    if (!_background) unawaited(_readOnReadyOrNow());
+  }
+
+  /// Shows cached rows right away and, when a saved list is present and a
+  /// signal REQ is awaiting its EOSE, combines the network read with EOSE
+  /// (falling back after [_signalReadyFallback]). When empty, reads page one
+  /// right away.
+  Future<void> _readOnReadyOrNow({bool resumed = false}) async {
+    if (_closed || _absent || _background) return;
+    final store = await _open();
+    if (store == null || _closed || _background) return;
+    await store.loaded;
+    if (_closed || _background) return;
+    if (!_hidden &&
+        store.hasMarker &&
+        _signalAuthor != null &&
+        !_signalReadyOnConnection &&
+        _followedOwner != null) {
+      _armReadyFallback(resumed: resumed);
+      return;
+    }
+    _oweFollows(force: !resumed);
+    await store.sync();
+    await _readFollows();
   }
 
   /// One read, unless the app is in the background: checked again once
@@ -650,10 +909,14 @@ class _ActivityBinding {
     if (_closed || _absent || _background) return;
     final store = await _open();
     if (_closed || _background) return;
+    if (follows) _oweFollows(force: !resumed);
     await store?.sync();
-    if (!follows) return;
-    _followsDue = (force: !resumed);
-    await _readFollows();
+    if (follows) await _readFollows();
+  }
+
+  void _oweFollows({required bool force}) {
+    final due = _followsDue;
+    _followsDue = (force: force || (due?.force ?? false));
   }
 
   /// After the list, whose first read starts the account on the relay. When
@@ -684,7 +947,7 @@ class _ActivityBinding {
     final wait = seconds * 1000 * (1 + random.nextDouble() / 4);
     _rediscover = Timer(
       Duration(milliseconds: wait.round()),
-      () => unawaited(sync()),
+      () => unawaited(_readOnReadyOrNow()),
     );
   }
 
@@ -695,31 +958,61 @@ class _ActivityBinding {
     if (_background) return;
     if (_resuming || (_store == null && _opening == null)) {
       _resuming = false;
-      unawaited(sync());
+      unawaited(_readOnReadyOrNow());
     }
   }
 
+  /// The session dropped. Detach in the background so a background reconnect
+  /// (such as a notification reply) does not replay a signal REQ against the
+  /// send quota.
+  void disconnected() {
+    _signalReadyOnConnection = false;
+    if (_background) _unfollowSignal();
+  }
+
   /// Back after a drop. Every client reconnects at once after a relay
-  /// restart, so each waits a random 0-10 s first; a resume reads at once,
-  /// since only this app came back. A restart may also have turned
-  /// `buzz_v1` on, so a relay that lacked it is asked again.
+  /// restart, so each waits a random 0-10 s first; a resume reads at once
+  /// (combined at EOSE when cached rows are already shown), since only this
+  /// app came back. A restart may also have turned `buzz_v1` on, so a relay
+  /// that lacked it is asked again.
   void reconnected() {
     if (_absent) {
       _absent = false;
       _opening = null;
     }
     _jitter?.cancel();
+    _jitterFollows = false;
     if (_background) return;
     if (_resuming) {
       _resuming = false;
-      unawaited(sync());
+      unawaited(_readOnReadyOrNow());
       return;
     }
+    if (_readyFallback != null) {
+      _readyFallbackResumed = false;
+      return;
+    }
+    _readAfterJitter();
+  }
+
+  /// One read after a random 0-10 s, unless another starts first. Asked
+  /// again once the relay has the signal REQ, so no change falls between.
+  void _readAfterJitter({bool follows = true}) {
+    if (_closed || _background) return;
+    final owedFollows =
+        follows || ((_jitter?.isActive ?? false) && _jitterFollows);
+    _jitter?.cancel();
+    _jitterFollows = owedFollows;
     final started = _store?.readsStarted;
     _jitter = Timer(Duration(milliseconds: random.nextInt(10001)), () {
-      if (_store?.readsStarted == started) return unawaited(sync());
+      final readFollows = _jitterFollows;
+      _jitterFollows = false;
+      if (_store?.readsStarted == started) {
+        return unawaited(sync(follows: readFollows));
+      }
+      if (!readFollows) return;
       // The store's own retry read the list meanwhile.
-      _followsDue = (force: true);
+      _oweFollows(force: true);
       unawaited(_readFollows());
     });
   }
@@ -733,30 +1026,47 @@ class _ActivityBinding {
     if (!_hidden) _follows?.unpause();
   }
 
-  /// The session was still connected after a resume: read now, unless a
-  /// connection already did.
+  /// The session was still connected after a resume: restore the signal
+  /// subscription if it was skipped or detached in the background, and read
+  /// once unless a connection already did.
   void resumedConnected() {
     if (!_resuming) return;
     _resuming = false;
-    unawaited(sync(resumed: true));
+    if (_signalAuthor != null && _followedOwner != signalOwner()) {
+      unawaited(follow());
+    }
+    unawaited(_readOnReadyOrNow(resumed: true));
   }
 
   /// In the background no trigger reads: a reconnect wait, discovery retry
   /// or store retry still running is dropped, a read or discovery in flight
   /// starts no further request, a connection made meanwhile reads nothing,
   /// and the next resume reads instead.
-  void backgrounded() {
+  void backgrounded({required bool connected}) {
     _background = true;
     _resuming = false;
     _jitter?.cancel();
+    _jitterFollows = false;
+    _readyFallback?.cancel();
+    _readyFallback = null;
+    _readyFallbackResumed = false;
+    _signalled?.cancel();
+    _signalledAtRead = null;
     _rediscover?.cancel();
     _store?.pause();
     _follows?.pause();
+    if (!connected) _unfollowSignal();
   }
 
   void dispose() {
     _closed = true;
+    _unfollowSignal();
     _jitter?.cancel();
+    _jitterFollows = false;
+    _readyFallback?.cancel();
+    _readyFallback = null;
+    _signalled?.cancel();
+    _signalledAtRead = null;
     _rediscover?.cancel();
     _closePlan();
     _store?.dispose();
