@@ -499,7 +499,6 @@ class _ActivityBinding {
   /// A follows read is owed once the list is current, and whether it is due
   /// even right after another.
   ({bool force})? _followsDue;
-  int _followsSyncs = 0;
 
   /// Whether a request may go out now: in the foreground, not closed.
   bool get sending => !_background && !_closed;
@@ -623,7 +622,7 @@ class _ActivityBinding {
       onState(_store!.state);
       if (!_background) {
         _follows?.unpause();
-        _oweFollows(force: true);
+        _oweFollows(force: false);
         unawaited(_readFollows());
       }
     }
@@ -824,10 +823,8 @@ class _ActivityBinding {
       _armReadyFallback(resumed: resumed);
       return;
     }
-    final followsBefore = _followsSyncs;
-    await store.sync();
-    if (_followsSyncs != followsBefore) return;
     _oweFollows(force: !resumed);
+    await store.sync();
     await _readFollows();
   }
 
@@ -838,11 +835,9 @@ class _ActivityBinding {
     if (_closed || _absent || _background) return;
     final store = await _open();
     if (_closed || _background) return;
-    final followsBefore = _followsSyncs;
+    if (follows) _oweFollows(force: !resumed);
     await store?.sync();
-    if (!follows || _followsSyncs != followsBefore) return;
-    _oweFollows(force: !resumed);
-    await _readFollows();
+    if (follows) await _readFollows();
   }
 
   void _oweFollows({required bool force}) {
@@ -860,9 +855,7 @@ class _ActivityBinding {
       return;
     }
     _followsDue = null;
-    if (_follows == null) return;
-    _followsSyncs++;
-    await _follows!.sync(force: due.force);
+    await _follows?.sync(force: due.force);
   }
 
   void _waitForTrigger() {

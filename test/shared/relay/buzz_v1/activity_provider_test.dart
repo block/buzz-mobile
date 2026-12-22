@@ -52,6 +52,9 @@ void main() {
 
   /// When set, discovery answers only once it completes.
   Completer<void>? holdDiscovery;
+
+  /// When set, the next `/me/activity` GET waits for it before answering.
+  Completer<void>? holdActivity;
   bool Function()? lastCanSend;
   bool Function()? discoveryCanSend;
 
@@ -70,6 +73,7 @@ void main() {
     signalListed = false;
     signalAuthor = hex('2');
     holdDiscovery = null;
+    holdActivity = null;
     addTearDown(() => BuzzV1ActivitySwitch.debugEnabledOverride = null);
   });
 
@@ -142,7 +146,11 @@ void main() {
               canPost: canPost,
             );
           }
-          return relay.client;
+          return _HoldActivityClient(relay.client, () {
+            final hold = holdActivity;
+            holdActivity = null;
+            return hold;
+          });
         }),
       ],
     );
@@ -566,16 +574,20 @@ void main() {
 
       session.signal();
       async.elapse(const Duration(seconds: 2));
-      expect(followReads(), 4);
+      // Recovery honors the one-minute follows floor while still sending the
+      // follow saved during the refusal.
+      expect(followReads(), 3);
       expect(relay.requests.where((r) => r.method == 'POST'), hasLength(1));
 
       // A quick return on the same connection keeps the one-minute follows
-      // floor, but a reconnect interrupting a same-socket resume forces follows.
+      // floor, while reconnect forces follows in both orders: before the read
+      // (interrupting a same-socket fallback) and during an in-flight resume
+      // read sharing the same store.sync() future.
       lifecycle.set(AppLifecycleState.paused);
       async.flushMicrotasks();
       lifecycle.set(AppLifecycleState.resumed);
       async.flushMicrotasks();
-      expect(followReads(), 4);
+      expect(followReads(), 3);
 
       lifecycle.set(AppLifecycleState.paused);
       session.set(SessionStatus.disconnected);
@@ -589,6 +601,21 @@ void main() {
       async.flushMicrotasks();
       session.follows.last.onStatus(RelaySubscriptionStatus.ready);
       async.elapse(const Duration(seconds: 10));
+      expect(followReads(), 4);
+
+      final inFlight = Completer<void>();
+      holdActivity = inFlight;
+      lifecycle.set(AppLifecycleState.paused);
+      async.flushMicrotasks();
+      lifecycle.set(AppLifecycleState.resumed);
+      async.flushMicrotasks();
+      session.set(SessionStatus.reconnecting);
+      session.set(SessionStatus.connected);
+      async.flushMicrotasks();
+      session.follows.last.onStatus(RelaySubscriptionStatus.ready);
+      async.elapse(const Duration(seconds: 10));
+      inFlight.complete();
+      async.flushMicrotasks();
       expect(followReads(), 5);
     });
   });
@@ -1662,6 +1689,22 @@ class _Config extends RelayConfigNotifier {
 
   void switchTo(String baseUrl, {String? nsec}) =>
       state = RelayConfig(baseUrl: baseUrl, nsec: nsec ?? this.nsec);
+}
+
+class _HoldActivityClient extends http.BaseClient {
+  _HoldActivityClient(this._inner, this._takeHold);
+
+  final http.Client _inner;
+  final Completer<void>? Function() _takeHold;
+
+  @override
+  Future<http.StreamedResponse> send(http.BaseRequest request) async {
+    if (request.url.path == '/buzz/v1/me/activity') {
+      final hold = _takeHold();
+      if (hold != null) await hold.future;
+    }
+    return _inner.send(request);
+  }
 }
 
 /// Jitter at its top: the longest reconnect wait.
