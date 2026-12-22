@@ -32,7 +32,7 @@ class FakeBuzzV1Relay {
   int repeatVersions = 0;
 
   /// Responses sent instead of the next requests' answers, oldest first.
-  final queued = <http.Response>[];
+  final queued = <FutureOr<http.Response>>[];
   final _failAt = <int, http.Response>{};
   final requests = <http.Request>[];
   final authEventIds = <String>[];

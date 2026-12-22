@@ -130,7 +130,10 @@ class MemberChannels extends Notifier<Map<String, bool>?> {
   @override
   Map<String, bool>? build() {
     ref.listen(channelsProvider, (_, next) {
-      final channels = next.value;
+      final channels =
+          ref.read(channelsProvider.notifier).hasConfirmedMembership
+          ? next.value
+          : null;
       if (channels == null) {
         if (state != null) state = null;
         return;
@@ -139,7 +142,10 @@ class MemberChannels extends Notifier<Map<String, bool>?> {
       state = _buildMap(channels);
     });
     final channels = ref.read(channelsProvider).value;
-    return channels == null ? null : _buildMap(channels);
+    return channels == null ||
+            !ref.read(channelsProvider.notifier).hasConfirmedMembership
+        ? null
+        : _buildMap(channels);
   }
 
   static Map<String, bool> _buildMap(List<Channel> channels) => {
@@ -214,6 +220,7 @@ class BuzzV1ActivityNotifier extends Notifier<ActivityState?> {
     late final _ActivityBinding binding;
     binding = _ActivityBinding(
       random: random,
+      hasMembership: () => ref.read(memberChannelsProvider) != null,
       settled: () =>
           retained() &&
           ref.read(nipRsSettledProvider) &&
@@ -244,6 +251,7 @@ class BuzzV1ActivityNotifier extends Notifier<ActivityState?> {
           muteEdits: ref.read(activityMuteEditsProvider(key)),
           read: client.activity,
           onRead: binding.listRead,
+          onReadIdle: binding._readFollows,
           onRefused: binding.refused,
           storage: ref.read(buzzV1ActivityStorageProvider)(key),
           random: random,
@@ -319,7 +327,11 @@ class BuzzV1ActivityNotifier extends Notifier<ActivityState?> {
           subscriptions.add(
             ref.listen<Map<String, bool>?>(memberChannelsProvider, (was, next) {
               if (next == null) return;
-              if (was == null) return follows.listed();
+              if (was == null) {
+                follows.listed();
+                unawaited(binding._readFollows());
+                return;
+              }
               if (next.keys.any((id) => !was.containsKey(id))) {
                 follows.joined();
               }
@@ -335,6 +347,12 @@ class BuzzV1ActivityNotifier extends Notifier<ActivityState?> {
               subscription.close();
             }
             followClient?.close();
+            if (followClient != null &&
+                ref.mounted &&
+                _binding == binding &&
+                !binding._closed) {
+              ref.read(relayThreadFollowsProvider.notifier).set(const {});
+            }
           },
           closeClient: client.close,
         );
@@ -483,6 +501,7 @@ class _ActivityBinding {
     required this.random,
     required this.discover,
     required this.settled,
+    required this.hasMembership,
     required this.connect,
     required this.followSignal,
     required this.signalOwner,
@@ -490,6 +509,7 @@ class _ActivityBinding {
   });
 
   final bool Function() settled;
+  final bool Function() hasMembership;
   final Future<BuzzV1Support> Function() discover;
   final _Connection Function(bool followSync) connect;
 
@@ -623,7 +643,6 @@ class _ActivityBinding {
     _closeClient = closeClient;
     void publish() {
       if (!_hidden) onState(store.state);
-      _readFollows();
     }
 
     store.addListener(publish);
@@ -672,7 +691,6 @@ class _ActivityBinding {
       if (!_background) {
         _follows?.unpause();
         _oweFollows(force: false);
-        unawaited(_readFollows());
       }
     }
     carryTrigger();
@@ -875,7 +893,6 @@ class _ActivityBinding {
     }
     _oweFollows(force: !resumed);
     await store.sync();
-    await _readFollows();
   }
 
   /// One read, unless the app is in the background: checked again once
@@ -884,10 +901,11 @@ class _ActivityBinding {
   Future<void> sync({bool resumed = false, bool follows = true}) async {
     if (_closed || _absent || _background) return;
     final store = await _open();
-    if (_closed || _background) return;
+    if (_closed) return;
+    // A quick resume cannot cancel a reconnect that still needs a read.
     if (follows) _oweFollows(force: !resumed);
-    await store?.sync();
-    if (follows) await _readFollows();
+    if (_background || store == null) return;
+    await store.sync();
   }
 
   void _oweFollows({required bool force}) {
@@ -900,12 +918,15 @@ class _ActivityBinding {
   Future<void> _readFollows() async {
     final due = _followsDue;
     if (due == null ||
+        !_fresh ||
+        _follows == null ||
+        !hasMembership() ||
         _hidden ||
-        _store?.state.status != ActivityStatus.ready) {
+        _store?.readyForFollows != true) {
       return;
     }
     _followsDue = null;
-    await _follows?.sync(force: due.force);
+    await _follows?.sync(force: due.force, unchanged: _store?.unchangedFollows);
   }
 
   void _waitForTrigger() {
