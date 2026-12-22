@@ -46,7 +46,7 @@ A message posted at the top level of a [channel](#channel) or [DM](#direct-messa
 
 ### Subthread
 
-A reply to the top-level message of a [thread](#thread), together with the replies under that reply. It exists as soon as the reply does, before anyone has replied to it.
+A reply in a [thread](#thread), together with the replies under it. It exists as soon as the reply does, before anyone has replied to it.
 
 _Avoid_: Sub-thread, nested thread
 
