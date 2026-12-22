@@ -1787,7 +1787,8 @@ class RunnerTests: XCTestCase {
     let format = try HuddleAudioFormats.makePCM()
     let frames = AVAudioFrameCount(HuddleAudioFormats.frameSamples)
     try engine.enableManualRenderingMode(.offline, format: format, maximumFrameCount: frames)
-    let playback = try HuddlePeerPlayback(engine: engine, pcmFormat: format)
+    var now: TimeInterval = 0
+    let playback = try HuddlePeerPlayback(engine: engine, pcmFormat: format, now: { now })
     defer {
       playback.release(from: engine)
       engine.stop()
@@ -1811,20 +1812,28 @@ class RunnerTests: XCTestCase {
         )
       }
     }
-    try enqueueFrames(0..<packetCount)
+    try enqueueFrames(0..<(packetCount - 1))
+    try engine.start()
+    try playback.drainOne()
+    XCTAssertFalse(try playback.resume(), "New peers wait for three packets before starting.")
+    engine.stop()
+    try enqueueFrames((packetCount - 1)..<packetCount)
 
     for _ in 0..<packetCount {
       try playback.drainOne()
     }
-    try playback.resume()
+    XCTAssertFalse(try playback.resume())
     XCTAssertFalse(player.isPlaying)
 
     try engine.start()
-    try playback.resume()
-    XCTAssertTrue(player.isPlaying)
-    playback.pause()
-    try playback.drainOne()
-    XCTAssertTrue(player.isPlaying)
+    // A disconnected player raises an AVFAudio exception even while the engine runs.
+    engine.disconnectNodeOutput(player)
+    for _ in 0..<packetCount {
+      try playback.drainOne()
+    }
+    XCTAssertTrue(engine.isRunning)
+    XCTAssertFalse(player.isPlaying)
+    engine.connect(player, to: engine.mainMixerNode, format: format)
 
     let output = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frames))
     func rendersAudio() throws -> Bool {
@@ -1833,7 +1842,14 @@ class RunnerTests: XCTestCase {
       let rendered = UnsafeBufferPointer(start: channel, count: Int(output.frameLength))
       return rendered.contains { abs($0) > 0.01 }
     }
-    XCTAssertTrue(try rendersAudio())
+    func drainUntilAudible() throws -> Bool {
+      try (0..<4).contains { _ in
+        try playback.drainOne()
+        return try rendersAudio()
+      }
+    }
+    XCTAssertTrue(
+      try drainUntilAudible(), "Failed starts must leave queued packets available to render.")
 
     engine.stop()
     try enqueueFrames(packetCount..<(2 * packetCount))
@@ -1842,20 +1858,38 @@ class RunnerTests: XCTestCase {
       engine.prepare()
       try engine.start()
     }
-    let recoveredAudio = try (0..<4).contains { _ in
-      try playback.drainOne()
-      return try rendersAudio()
-    }
-    XCTAssertTrue(recoveredAudio, "An already-playing peer should be audible after restart.")
+    XCTAssertTrue(try drainUntilAudible(), "An already-playing peer should be audible after restart.")
 
-    // Starting a disconnected player raises an AVFAudio exception even while the engine runs.
+    now = 2
     playback.pause()
     engine.disconnectNodeOutput(player)
-    XCTAssertThrowsError(try playback.resume()) { error in
+    try enqueueFrames((2 * packetCount)..<(3 * packetCount))
+    try HuddleAudioEngine.recoverPlayback(on: engine, playbacks: [playback]) {
+      XCTFail("The engine is already running.")
+    }
+    XCTAssertFalse(player.isPlaying)
+    now = 2.999
+    try playback.drainOne()
+    engine.connect(player, to: engine.mainMixerNode, format: format)
+    XCTAssertTrue(
+      try drainUntilAudible(), "An error in recovery should be retried by the playback tick.")
+
+    now = 4
+    playback.pause()
+    engine.disconnectNodeOutput(player)
+    try enqueueFrames((3 * packetCount)..<(4 * packetCount))
+    try HuddleAudioEngine.recoverPlayback(on: engine, playbacks: [playback]) {
+      XCTFail("The engine is already running.")
+    }
+    now = 4.999
+    try playback.drainOne()
+    now = 5
+    XCTAssertThrowsError(try playback.drainOne()) { error in
       guard let mediaError = error as? HuddleNativeMediaError, case .invalidState = mediaError else {
         XCTFail("Expected invalid playback state, got \(error)")
         return
       }
+      XCTAssertEqual(mediaError.errorDescription, "iOS could not start Huddle playback.")
     }
   }
 

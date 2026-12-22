@@ -1,5 +1,6 @@
 import AVFoundation
 import Foundation
+import os.log
 
 struct HuddleLocalOpusPacket {
   let sequence: Int
@@ -19,8 +20,8 @@ struct HuddleRemoteOpusPacket {
 
 struct HuddlePacketJitterQueue {
   private(set) var packets: [HuddleRemoteOpusPacket] = []
+  private(set) var isPrimed = false
   private var lastDrainedSequence: Int?
-  private var started = false
   let capacity: Int
   let startPackets: Int
 
@@ -41,11 +42,13 @@ struct HuddlePacketJitterQueue {
     } ?? packets.endIndex
     packets.insert(packet, at: index)
     if packets.count > capacity { packets.removeFirst() }
-    if packets.count >= startPackets { started = true }
+    if packets.count >= startPackets { isPrimed = true }
   }
 
+  var canDrain: Bool { isPrimed && !packets.isEmpty }
+
   mutating func drainOne() -> HuddleRemoteOpusPacket? {
-    guard started, !packets.isEmpty else { return nil }
+    guard canDrain else { return nil }
     let packet = packets.removeFirst()
     lastDrainedSequence = packet.sequence
     return packet
@@ -863,12 +866,16 @@ final class HuddleAudioEngine {
     let shouldPlay = running && !interrupted
     stateLock.unlock()
     guard shouldPlay else { return }
-    do {
-      for playback in peerPlaybacks.values {
+    var firstError: Error?
+    for playback in peerPlaybacks.values {
+      do {
         try playback.drainOne()
+      } catch {
+        firstError = firstError ?? error
       }
-    } catch {
-      reportFailure(code: "playback_failed", error: error)
+    }
+    if let firstError {
+      reportFailure(code: "playback_failed", error: firstError)
     }
   }
 
@@ -899,7 +906,7 @@ final class HuddleAudioEngine {
       try startEngine()
     }
     for playback in playbacks {
-      try playback.resume()
+      _ = try playback.resume()
     }
   }
 
@@ -974,8 +981,13 @@ final class HuddleAudioEngine {
 }
 
 final class HuddlePeerPlayback {
+  private static let log = Logger(subsystem: "xyz.block.buzz", category: "HuddlePlayback")
+  private static let startRetryWindow: TimeInterval = 1
+
   private let player: AVAudioPlayerNode
   private let decoder: HuddleOpusDecoder
+  private let now: () -> TimeInterval
+  private var startRetryDeadline: TimeInterval?
   private var jitterQueue = HuddlePacketJitterQueue(
     capacity: 10,
     startPackets: 3
@@ -983,9 +995,11 @@ final class HuddlePeerPlayback {
 
   init(
     engine: AVAudioEngine,
-    pcmFormat: AVAudioFormat
+    pcmFormat: AVAudioFormat,
+    now: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
   ) throws {
     decoder = try HuddleOpusDecoder()
+    self.now = now
     let player = AVAudioPlayerNode()
     self.player = player
     engine.attach(player)
@@ -997,34 +1011,60 @@ final class HuddlePeerPlayback {
   }
 
   func drainOne() throws {
-    // Keep incoming audio in the bounded jitter queue during engine recovery.
-    guard player.engine?.isRunning == true,
-      let packet = jitterQueue.drainOne()
-    else { return }
+    guard jitterQueue.canDrain || startRetryDeadline != nil else { return }
+    // Leave packets in the bounded jitter queue until the player can render them.
+    guard try resume(), let packet = jitterQueue.drainOne() else { return }
     let decoded = try decoder.decode(packet.opus)
     player.scheduleBuffer(decoded)
-    try resume()
   }
 
   func pause() {
+    startRetryDeadline = nil
     if player.isPlaying {
       player.pause()
     }
   }
 
-  func resume() throws {
-    guard !player.isPlaying, let engine = player.engine, engine.isRunning else { return }
-    // AVAudioEngine can stop on its own even between the check and play().
-    // A stopped engine is restarted by the queued route or interruption handler.
-    if !BuzzHuddleTryPlayAudioNode(player), engine.isRunning {
+  func resume() throws -> Bool {
+    guard let engine = player.engine, engine.isRunning else {
+      startRetryDeadline = nil
+      return false
+    }
+    if player.isPlaying {
+      startRetryDeadline = nil
+      return true
+    }
+    // Wait for the initial buffer. A primed player may have scheduled audio after a pause.
+    guard jitterQueue.isPrimed else { return false }
+
+    let deadline = startRetryDeadline
+    let attemptStartedAt = now()
+    let failure = BuzzHuddleAudioNodeStartFailure(player)
+    if let failure, deadline == nil {
+      Self.log.warning("Huddle player start failed: \(failure, privacy: .public)")
+    }
+    // The engine can stop during play(). Route or interruption recovery restarts it.
+    guard engine.isRunning else {
+      startRetryDeadline = nil
+      return false
+    }
+    guard let failure else {
+      startRetryDeadline = nil
+      return true
+    }
+    if let deadline, now() >= deadline {
+      Self.log.error("Huddle player could not start before the retry deadline: \(failure, privacy: .public)")
       throw HuddleNativeMediaError.invalidState("iOS could not start Huddle playback.")
     }
+    startRetryDeadline = deadline ?? (attemptStartedAt + Self.startRetryWindow)
+    return false
   }
 
   func release(from engine: AVAudioEngine) {
     player.stop()
     engine.disconnectNodeOutput(player)
     engine.detach(player)
+    startRetryDeadline = nil
     jitterQueue = HuddlePacketJitterQueue(capacity: 10, startPackets: 3)
   }
 }

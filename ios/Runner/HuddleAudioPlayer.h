@@ -2,23 +2,32 @@
 
 #import <AVFoundation/AVFoundation.h>
 
-// AVAudioPlayerNode raises an Objective-C exception if its engine stops just
-// before play. Convert that exception to a result Swift can handle.
-static inline BOOL BuzzHuddleTryPlayAudioNode(AVAudioPlayerNode * _Nonnull player) {
+// Even playAndReturnError: can raise an Objective-C exception. Return a
+// diagnostic Swift can log on failure, or nil if the player started.
+static inline NSString * _Nullable BuzzHuddleAudioNodeStartFailure(
+    AVAudioPlayerNode * _Nonnull player) {
   @try {
 #if defined(__IPHONE_27_0) && __IPHONE_OS_VERSION_MAX_ALLOWED >= __IPHONE_27_0
     if (@available(iOS 27.0, *)) {
       NSError *error = nil;
-      return [player playAndReturnError:&error];
+      if ([player playAndReturnError:&error]) {
+        return nil;
+      }
+      if (error == nil) {
+        return @"AVAudioPlayerNode start failed without an NSError";
+      }
+      id reason = error.userInfo[@"Reason"] ?: error.localizedFailureReason;
+      return [NSString stringWithFormat:@"%@ (%ld): %@", error.domain,
+          (long)error.code, reason ?: @"No reason provided"];
     }
 #endif
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
     [player play];
 #pragma clang diagnostic pop
-    return YES;
+    return nil;
   } @catch (NSException *exception) {
-    (void)exception;
-    return NO;
+    return [NSString stringWithFormat:@"%@: %@", exception.name,
+        exception.reason ?: @"No reason provided"];
   }
 }
