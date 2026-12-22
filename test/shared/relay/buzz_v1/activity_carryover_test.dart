@@ -241,7 +241,7 @@ void main() {
   group('shared carry vectors', () {
     for (final vector in vectors['carry'] as List) {
       final name = (vector as Map)['name'];
-      test(name, skip: _threadCarry(vector), () async {
+      test(name, () async {
         for (final row in vector['rows'] as List) {
           relay.put(Map<String, Object?>.from(row as Map));
         }
@@ -274,6 +274,11 @@ void main() {
               CarryChannel(
                 id: channel['id'] as String,
                 dm: channel['dm'] as bool,
+                unreadThreads: {
+                  for (final thread in channel['threads'] as List)
+                    if (thread['unread_count'] as int > 0)
+                      thread['root'] as String,
+                },
                 rowUnread: (channel['nip_rs'] as Map)['observed'] as int > 0,
                 attention: (channel['nip_rs'] as Map)['attention'] as int > 0,
                 forced:
@@ -1117,13 +1122,16 @@ void main() {
   test('restart during backoff skips an acknowledged carry', () async {
     relay
       ..put(channelRow('general', at: 1, unread: true))
-      ..put(channelRow('random', at: 1, unread: true));
+      ..put(threadRow(hex('a'), 'general', at: 1));
     final source = _Source(
       channels: [
-        unreadGeneral,
-        const CarryChannel(id: 'random', dm: false, rowUnread: true),
+        CarryChannel(
+          id: 'general',
+          dm: false,
+          rowUnread: true,
+          unreadThreads: {hex('a')},
+        ),
       ],
-      contexts: {'general': 5, 'random': 5},
     );
     final run = start(source);
     await run.store.sync();
@@ -1136,6 +1144,11 @@ void main() {
     unawaited(run.carryover.run());
     await pumpEventQueue();
     final settled = posts().first.first;
+    expect(run.store.carried, isFalse);
+    expect((posts().first.last as Map)['target'], {
+      'channel_id': 'general',
+      'root_id': hex('a'),
+    });
     run.carryover.dispose();
     run.store.dispose();
     relay.queued.clear();
@@ -1143,6 +1156,7 @@ void main() {
     await trigger(next);
     await pumpEventQueue();
     expect(next.store.carried, isTrue);
+    expect(posts().last, [posts().first.last]);
     expect(sent().where((v) => jsonEncode(v) == jsonEncode(settled)).length, 1);
   });
 
@@ -1183,18 +1197,4 @@ void main() {
     expect(backoff(30, 1), const Duration(minutes: 5));
     expect(backoff(30, 0), const Duration(seconds: 150));
   });
-}
-
-/// Why a shared carry vector is skipped: a channel the relay lists has
-/// unread threads, so its outcome turns on thread carry. Null when it runs.
-String? _threadCarry(Map<dynamic, dynamic> vector) {
-  final listed = {
-    for (final row in vector['rows'] as List) (row as Map)['channel_id'],
-  };
-  final threads = (vector['channels'] as List).any(
-    (channel) =>
-        listed.contains((channel as Map)['id']) &&
-        (channel['threads'] as List).isNotEmpty,
-  );
-  return threads ? 'thread carry is follow-up 200-1' : null;
 }

@@ -34,6 +34,7 @@ import 'activity_follows.dart';
 import 'activity_mute_edits.dart';
 import 'activity_switch.dart';
 import 'activity_store.dart';
+import 'activity_thread_carry.dart';
 
 export 'activity_switch.dart';
 
@@ -1107,13 +1108,14 @@ class _DeviceCarrySource implements CarryoverSource {
   bool get confirmed => _channels.carryRosterReady;
 
   @override
-  bool get evidenceReady => _history.ready(_channels);
+  bool get evidenceReady => _history.ready(_channels) && carryInboxReady(_ref);
 
-  /// From NIP-RS alone: no channel list or unread walk.
+  /// From saved markers alone: no channel list or unread walk.
   @override
   bool get storesNothing =>
       _ref.read(readStateProvider).contexts.isEmpty &&
-      _ref.read(readStateProvider.notifier).activeChannelOverrides.isEmpty;
+      _ref.read(readStateProvider.notifier).activeChannelOverrides.isEmpty &&
+      !hasInboxOverrides(_ref);
 
   /// Member channels the list shows, as the channel list highlights them.
   @override
@@ -1134,7 +1136,11 @@ class _DeviceCarrySource implements CarryoverSource {
       readState: readState,
       channelsNotifier: notifier,
     );
+    final threads = ThreadCarry(_ref, readState);
+    final observed = notifier.unreadForDisplayAndMarkRead;
     for (final channel in channels) {
+      threads.observe(channel.id, observed[channel.id]);
+      threads.observe(channel.id, _history.events(channel.id));
       final extra = recoveredHighlights(
         channel,
         readState,
@@ -1155,6 +1161,8 @@ class _DeviceCarrySource implements CarryoverSource {
             rowUnread: highlights.rowUnread.contains(channel.id),
             attention: highlights.attention.contains(channel.id),
             forced: forced.contains(channel.id),
+            reopened: threads.reopened.contains(channel.id),
+            unreadThreads: threads.roots[channel.id] ?? const {},
           ),
       ],
     );

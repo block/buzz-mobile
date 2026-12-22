@@ -1,3 +1,7 @@
+import 'package:buzz/features/activity/activity_provider.dart';
+import 'package:buzz/features/activity/inbox_item.dart';
+import 'package:buzz/features/activity/inbox_local_state_provider.dart';
+import 'package:buzz/shared/activity/feed_item.dart';
 import 'package:buzz/features/channels/channel.dart';
 import 'package:buzz/features/channels/channel_mutes/channel_mutes_provider.dart';
 import 'package:buzz/features/channels/channel_mutes/channel_mutes_storage.dart';
@@ -107,8 +111,14 @@ class _Mutes extends ChannelMutesNotifier {
   );
 }
 
+class _Local extends InboxLocalStateNotifier {
+  @override
+  InboxLocalState build() => const InboxLocalState.empty();
+}
+
 ProviderContainer _container({
   required List<Channel> channels,
+  List<FeedItem> feed = const [],
   Map<String, List<ObservedUnreadEvent>> events = const {},
   Map<String, int> contexts = const {},
   Set<String> overrides = const {},
@@ -118,6 +128,8 @@ ProviderContainer _container({
 }) {
   final container = ProviderContainer(
     overrides: [
+      inboxLocalStateProvider.overrideWith(_Local.new),
+      inboxItemsProvider.overrideWithValue(buildInboxItems(feed)),
       channelsProvider.overrideWith(() => _Channels(channels, events)),
       readStateProvider.overrideWith(() => _Reads(contexts, overrides)),
       channelMutesProvider.overrideWith(
@@ -134,7 +146,57 @@ Future<CarryoverSource> _source(ProviderContainer container) async {
   return container.read(buzzV1CarrySourceProvider);
 }
 
+FeedItem _reply(String id, String root) => FeedItem(
+  id: id,
+  kind: 9,
+  pubkey: 'sender',
+  content: 'reply',
+  createdAt: 10,
+  channelId: 'general',
+  channelName: 'general',
+  category: 'mention',
+  tags: [
+    ['e', root, '', 'reply'],
+  ],
+);
+
 void main() {
+  test('Activity overrides reopen a listed group until a newer raw read, '
+      'even without a channel marker', () async {
+    final root = 'a' * 64;
+    final stale = 'b' * 64;
+    final container = _container(
+      channels: [_channel('general')],
+      feed: [
+        _reply('saved', root),
+        _reply('older', stale),
+        _reply('newer', stale),
+      ],
+      contexts: {'thread:$root': 10, 'thread:$stale': 10, 'msg:newer': 11},
+      events: {
+        'general': [
+          _event('missing', 20, root: 'other'),
+          _event('read', 10, root: stale),
+        ],
+      },
+    );
+    final local = container.read(inboxLocalStateProvider.notifier);
+    local.markUnread(['saved'], baseline: 10, scope: 'thread:$root');
+    local.markUnread(['older'], baseline: 10, scope: 'thread:$stale');
+    final source = await _source(container);
+    expect(source.inputs().channels.single.unreadThreads, {root});
+    final empty = _container(
+      channels: [_channel('general')],
+      feed: [_reply('saved', root)],
+    );
+    empty.read(inboxLocalStateProvider.notifier).markUnread([
+      'saved',
+    ], baseline: 0);
+    final legacy = await _source(empty);
+    expect(legacy.storesNothing, isFalse);
+    expect(legacy.inputs().channels.single.unreadThreads, {root});
+  });
+
   test('the device source carries the member channels the list shows, as '
       'the list highlights them', () async {
     final container = _container(
@@ -168,6 +230,7 @@ void main() {
     expect(inputs.overridden, isEmpty);
 
     final general = channels['general']!;
+    expect(general.unreadThreads, {'root'});
     expect(general.rowUnread, isTrue);
     expect(general.attention, isTrue);
     expect(general.dm, isFalse);

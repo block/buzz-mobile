@@ -17,6 +17,8 @@ class CarryChannel {
     this.rowUnread = false,
     this.attention = false,
     this.forced = false,
+    this.unreadThreads = const {},
+    this.reopened = false,
   });
 
   final String id;
@@ -31,6 +33,12 @@ class CarryChannel {
 
   /// Marked unread by hand: the channel, or a message in it.
   final bool forced;
+
+  /// Roots with stored read evidence or a live Activity override.
+  final Set<String> unreadThreads;
+
+  /// Activity reopened the conversation even if NIP-RS has no position.
+  final bool reopened;
 }
 
 /// What NIP-RS holds and shows, read when the carryover asks.
@@ -64,8 +72,8 @@ abstract interface class CarryoverSource {
   /// so a channel that shows no unread has none.
   bool get evidenceReady;
 
-  /// NIP-RS stores no read position or unread at all, so nothing can be
-  /// carried, whatever the evidence shows. Read from NIP-RS alone, as it is
+  /// Neither NIP-RS nor Activity stores any state, so nothing can be
+  /// carried, whatever the evidence shows. Read from stored markers alone, as it is
   /// asked on every pass while the unread history is incomplete: never by
   /// walking the channel list's unread events, as [inputs] does.
   bool get storesNothing;
@@ -99,20 +107,39 @@ bool _rowUnread(CarryChannel channel, bool muted) =>
     ((channel.rowUnread || channel.attention) &&
         (channel.dm || !muted || channel.attention));
 
-/// One `carry_unread` per channel or DM the relay lists that NIP-RS shows
-/// unread with stored state. Threads are not carried yet: their rule waits
-/// for a follow-up.
+/// A thread and its parent can both be unread. Match each independently.
 List<ReadIntent> carryIntents(
   CarryInputs inputs,
   Set<String> muted,
   Map<String, ActivityRow> rows,
 ) => [
-  for (final channel in inputs.channels)
+  for (final channel in inputs.channels) ...[
     if (_listed(rows, channel.id) &&
-        _channelStored(inputs, channel.id) &&
-        _rowUnread(channel, muted.contains(channel.id)))
+        (channel.reopened ||
+            (_channelStored(inputs, channel.id) &&
+                _rowUnread(channel, muted.contains(channel.id)))))
       ReadIntent.carryUnread(channel.id),
+    for (final root in channel.unreadThreads)
+      if (rows[activityRowKey(ActivityRowKind.thread, root)]?.channelId ==
+          channel.id)
+        ReadIntent.carryUnread(channel.id, rootId: root),
+  ],
 ];
+
+// Keep existing channel keys. Neither validated identifier admits a colon.
+String _carryKey(ReadIntent intent) => intent.rootId == null
+    ? intent.channelId
+    : '${intent.channelId}:${intent.rootId}';
+
+ReadIntent _restoreCarry(String key) {
+  final separator = key.indexOf(':');
+  return separator < 0
+      ? ReadIntent.carryUnread(key)
+      : ReadIntent.carryUnread(
+          key.substring(0, separator),
+          rootId: key.substring(separator + 1),
+        );
+}
 
 /// `set_state muted` for each conversation muted here that the relay lists
 /// and doesn't show muted yet.
@@ -142,7 +169,7 @@ enum _Stop {
 
 /// One-time move from NIP-RS per docs/buzz-v1-activity.md. Apply the
 /// current mutes first. Once the roster and history are ready, freeze the
-/// unread channels and DMs. Checkpoint each response before retrying only
+/// unread conversations and threads. Checkpoint each response before retrying only
 /// unknown outcomes or sending another batch. A failed save retries first.
 class ActivityCarryover {
   ActivityCarryover({
@@ -332,7 +359,7 @@ class ActivityCarryover {
           muted,
           _store.state.rows,
         ))
-          intent.channelId,
+          _carryKey(intent),
       };
       _store.muteEdits
         ?..cutoff = _plan!.toList()
@@ -350,15 +377,14 @@ class ActivityCarryover {
     while (remaining.isNotEmpty) {
       if (!_ready) return _Stop.waiting;
       final writes = [
-        for (final id in remaining.take(activityMaxIntents))
-          ReadIntent.carryUnread(id),
+        for (final id in remaining.take(activityMaxIntents)) _restoreCarry(id),
       ];
       final access = _store.access;
       final answers = await send(writes);
       if (_closed || access != _store.access) return _Stop.waiting;
       for (var i = 0; i < writes.length; i++) {
         if (answers[i] != IntentOutcome.unknown) {
-          remaining.remove(writes[i].channelId);
+          remaining.remove(_carryKey(writes[i]));
         }
       }
       if (!await _checkpoint() || answers.contains(IntentOutcome.unknown)) {
