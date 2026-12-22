@@ -447,26 +447,26 @@ final class BuzzPushSnapshotEnrichmentTests: XCTestCase {
     let committed = try send(sut, encoded(frame(session: session)))
     XCTAssertNil(committed, "Only a committed frame completes cleanly")
     XCTAssertEqual(try slotCount(), 1)
+    let stale = try send(sut, encoded(frame(session: UUID().uuidString)))
+    XCTAssertEqual(code(stale), "verified_names_not_current")
+    let invalid = try send(sut, encoded(frame(session: session, disabled: NSNumber(value: 1))))
+    XCTAssertEqual(code(invalid), "verified_names_rejected")
+    let missing = try send(sut, ["section": "verifiedNames"])
+    XCTAssertEqual(code(missing), "verified_names_rejected")
+    let unencoded = try send(sut, frame(session: session))
     XCTAssertEqual(
-      code(try send(sut, encoded(frame(session: UUID().uuidString)))), "verified_names_not_current")
-    XCTAssertEqual(
-      code(try send(sut, encoded(frame(session: session, disabled: NSNumber(value: 1))))),
-      "verified_names_rejected")
-    XCTAssertEqual(code(try send(sut, ["section": "verifiedNames"])), "verified_names_rejected")
-    XCTAssertEqual(
-      code(try send(sut, frame(session: session))), "verified_names_rejected",
-      "Fields without encoded bytes are not a frame")
+      code(unencoded), "verified_names_rejected", "Fields without encoded bytes are not a frame")
     XCTAssertEqual(try slotCount(), 1)
-    XCTAssertEqual(
-      code(try send(bridge(at: nil), encoded(frame(session: session)))),
-      "verified_names_unavailable")
+    let unavailable = try send(bridge(at: nil), encoded(frame(session: session)))
+    XCTAssertEqual(code(unavailable), "verified_names_unavailable")
 
     // Signing out queues a sweep behind earlier frames; the next frame's reply follows it.
-    XCTAssertEqual(try send(sut, [
+    let signedOut = try send(sut, [
       "section": "communities", "communities": [[String: Any]](), "signingKeys": [String: String](),
-    ]) as? [String: String], [:])
-    XCTAssertEqual(
-      code(try send(sut, encoded(frame(session: session)))), "verified_names_not_current")
+    ])
+    XCTAssertEqual(signedOut as? [String: String], [:])
+    let afterSignOut = try send(sut, encoded(frame(session: session)))
+    XCTAssertEqual(code(afterSignOut), "verified_names_not_current")
     XCTAssertEqual(try slotCount(), 0)
   }
 
