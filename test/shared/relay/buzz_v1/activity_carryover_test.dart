@@ -2,6 +2,7 @@ import 'package:buzz/features/channels/channel_mutes/channel_mutes_provider.dart
     show mutedChannelIdsOf, ChannelMutesState;
 import 'package:buzz/features/channels/channel_mutes/channel_mutes_manager.dart';
 import 'package:buzz/features/channels/channel_mutes/channel_mutes_storage.dart';
+import 'package:buzz/shared/relay/buzz_v1/activity_switch.dart';
 import 'package:buzz/shared/relay/relay.dart'
     show
         relayConfigProvider,
@@ -318,6 +319,8 @@ void main() {
     test(
       'carry waits for a readable replacement after a $path query',
       () async {
+        BuzzV1ActivitySwitch.debugEnabledOverride = true;
+        addTearDown(() => BuzzV1ActivitySwitch.debugEnabledOverride = null);
         final sidebar = SidebarRelay(keys: _keys);
         final container = ProviderContainer(
           overrides: [

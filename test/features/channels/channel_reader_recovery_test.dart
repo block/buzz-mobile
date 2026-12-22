@@ -8,6 +8,7 @@ import 'package:buzz/features/channels/channel_sections/channel_sections_provide
 import 'package:buzz/features/channels/channel_sort/channel_sort_provider.dart';
 import 'package:buzz/features/channels/channel_stars/channel_stars_provider.dart';
 import 'package:buzz/features/channels/channel_stars/channel_stars_storage.dart';
+import 'package:buzz/shared/relay/buzz_v1/activity_switch.dart';
 import 'package:buzz/shared/community/community.dart';
 import 'package:buzz/shared/community/community_provider.dart';
 import 'package:buzz/shared/read_state/read_state_format.dart';
@@ -619,6 +620,42 @@ void main() {
         subject.init();
         clock.flushMicrotasks();
         return subject;
+      }
+
+      for (final empty in [true, false]) {
+        for (final enabled in [false, true]) {
+          if (enabled && lane.dTag == 'channel-mutes') continue;
+          fakeAsyncTest(
+            'publish after relay restore (empty $empty, Activity $enabled)',
+            (clock) {
+              addTearDown(
+                () => BuzzV1ActivitySwitch.debugEnabledOverride = null,
+              );
+              BuzzV1ActivitySwitch.debugEnabledOverride = true;
+              relay.stored.add(
+                relay.event(lane.dTag, blob({'old': (true, t)}), t),
+              );
+              start(clock);
+              expect(subject.values(), {'old': true});
+              subject.dispose();
+
+              BuzzV1ActivitySwitch.debugEnabledOverride = enabled;
+              relay.stored.clear();
+              if (!empty) {
+                relay.stored.add(
+                  relay.event(lane.dTag, blob({'peer': (true, t - 1)}), t - 1),
+                );
+              }
+              start(clock).set('mine', true);
+              clock.elapse(const Duration(seconds: 5));
+              expect(relay.published, hasLength(1));
+              expect(subject.values(), {
+                if (!empty) 'peer': true,
+                'mine': true,
+              });
+            },
+          );
+        }
       }
 
       for (final priorHead in [false, true]) {
@@ -1537,6 +1574,8 @@ void main() {
       fakeAsyncTest('legacy migration waits for a readable writer head', (
         clock,
       ) {
+        BuzzV1ActivitySwitch.debugEnabledOverride = true;
+        addTearDown(() => BuzzV1ActivitySwitch.debugEnabledOverride = null);
         final cached = blob({'offline-clear': (false, t - 2)});
         unawaited(prefs.setString(legacyCacheKey(), jsonEncode(cached)));
         relay.stored.add(relay.event(lane.dTag, 'garbage', t - 5));
@@ -1545,12 +1584,15 @@ void main() {
         clock.elapse(const Duration(minutes: 2));
         expect(relay.writerQueries, [lane.dTag]);
         expect(relay.published, isEmpty);
-        final saved = jsonDecode(prefs.getString(legacyCacheKey())!);
-        expect(saved['channels'], cached['channels']);
-        expect(saved['legacyCache'], isTrue);
-        expect(saved['pending'], isEmpty);
-        expect(saved['revision'], [t - 5, relay.stored.single.id]);
-
+        if (lane.dTag == 'channel-mutes') {
+          final saved = jsonDecode(prefs.getString(legacyCacheKey())!);
+          expect(saved['channels'], cached['channels']);
+          expect(saved['legacyCache'], isTrue);
+          expect(saved['pending'], isEmpty);
+          expect(saved['revision'], [t - 5, relay.stored.single.id]);
+        } else {
+          expect(prefs.getString(legacyCacheKey()), jsonEncode(cached));
+        }
         final valid = relay.event(
           lane.dTag,
           blob({'offline-clear': (true, t - 4)}),

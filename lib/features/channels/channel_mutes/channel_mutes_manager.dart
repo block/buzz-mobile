@@ -2,6 +2,7 @@ import 'package:flutter/foundation.dart';
 import 'package:nostr/nostr.dart' as nostr;
 
 import '../../../shared/crypto/nip44.dart';
+import '../../../shared/relay/buzz_v1/activity_switch.dart';
 import '../sidebar_flag_sync.dart';
 import 'channel_mutes_storage.dart';
 
@@ -54,6 +55,7 @@ class ChannelMutesManager extends SidebarFlagSync<ChannelMuteEntry> {
     @visibleForTesting super.startupRetryBaseDelay = const Duration(seconds: 2),
   }) : super(
          coordinate: 'channel-mutes',
+         rememberRevision: BuzzV1ActivitySwitch.enabled,
          cacheKey: channelMutesKey(pubkey, relayUrl),
          cachedFlags: ChannelMutesStorage(
            prefs,

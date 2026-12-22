@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'package:buzz/features/channels/channel_mutes/channel_mutes_storage.dart';
+import 'package:buzz/shared/relay/buzz_v1/activity_switch.dart';
 import 'package:buzz/shared/relay/relay.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:buzz/features/channels/channel_mutes/channel_mutes_manager.dart';
@@ -21,6 +22,8 @@ void main() {
     'restart',
   ]) {
     test('migration waits for a readable mute head ($path)', () async {
+      BuzzV1ActivitySwitch.debugEnabledOverride = true;
+      addTearDown(() => BuzzV1ActivitySwitch.debugEnabledOverride = null);
       SharedPreferences.setMockInitialValues({});
       final relay = SidebarRelay();
       final container = ProviderContainer(

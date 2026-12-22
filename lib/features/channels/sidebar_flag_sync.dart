@@ -16,6 +16,7 @@ class SidebarFlagSync<T extends SidebarFlagEntry> {
     required this.pubkey,
     required this.relayUrl,
     required String coordinate,
+    bool rememberRevision = false,
     required SharedPreferences prefs,
     required String cacheKey,
     required Map<String, T> cachedFlags,
@@ -30,6 +31,7 @@ class SidebarFlagSync<T extends SidebarFlagEntry> {
     required VoidCallback onChanged,
     required Duration startupRetryBaseDelay,
   }) : _coordinate = coordinate,
+       _rememberRevision = rememberRevision,
        _prefs = prefs,
        _cacheKey = cacheKey,
        _confirmed = cachedFlags,
@@ -75,9 +77,9 @@ class SidebarFlagSync<T extends SidebarFlagEntry> {
   int _writeFailures = 0;
   int _startupAttempts = 0;
   bool _headLoaded = false;
-  // The revision survives replacement of this manager. Only decoding the
-  // matching event in this session supplies a usable snapshot. Empty history
-  // is authoritative only before we have seen any verified event.
+  // Only Activity mute import needs a lower bound across restarts. Other
+  // flags can start from a restored relay's history on the next launch.
+  final bool _rememberRevision;
   ({int time, String id})? _latest;
   bool get _current => _head?.id == _latest?.id;
   bool get relayLoaded => _headLoaded && !_legacyCache && _current;
@@ -113,7 +115,10 @@ class SidebarFlagSync<T extends SidebarFlagEntry> {
       final raw = _prefs.getString(_cacheKey);
       if (raw == null) return;
       final cached = jsonDecode(raw) as Map<String, dynamic>;
-      if (cached['revision'] case [int time, String id]) {
+      if (cached['revision'] case [
+        int time,
+        String id,
+      ] when _rememberRevision) {
         _latest = (time: time, id: id);
       }
       _legacyCache =
@@ -143,7 +148,7 @@ class SidebarFlagSync<T extends SidebarFlagEntry> {
         _cacheKey,
         jsonEncode({
           ..._encode(_confirmed),
-          if (_latest case final revision?)
+          if (_latest case final revision? when _rememberRevision)
             'revision': [revision.time, revision.id],
           'pending': _encode(_pending)['channels'],
           if (_keptClears.isNotEmpty)
@@ -342,11 +347,11 @@ class SidebarFlagSync<T extends SidebarFlagEntry> {
       final snapshot = _decodeEvent(event);
       // A live event can start legacy reconciliation, which itself awaits
       // a strong query. Record this lower bound before yielding to it.
-      if (_legacyCache && !writer) unawaited(_persist());
+      if (_rememberRevision && _legacyCache && !writer) unawaited(_persist());
       return snapshot;
     } catch (error) {
       debugPrint('[$_coordinate] unreadable flag snapshot: $error');
-      unawaited(_persist());
+      if (_rememberRevision) unawaited(_persist());
       if (notify) _onChanged();
       if (writer) throw const FormatException('Unreadable writer flag record');
       return null;
