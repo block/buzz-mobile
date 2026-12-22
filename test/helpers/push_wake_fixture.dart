@@ -9,10 +9,15 @@ import 'package:buzz/shared/push/push_wake_avatars.dart';
 import 'package:buzz/shared/push/push_wake_resolver.dart';
 import 'package:buzz/shared/push/shown_message_store.dart';
 import 'package:buzz/shared/relay/nostr_models.dart';
+import 'package:flutter/foundation.dart' show listEquals;
+import 'package:flutter_test/flutter_test.dart'
+    show addTearDown, expect, isEmpty;
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:nostr/nostr.dart' as nostr;
 import 'package:uuid/uuid.dart';
+
+import 'mentions_filter_rules.dart';
 
 /// The present, as every part of a wake journey sees it.
 final pushWakeClock = DateTime.utc(2026, 11, 15, 12);
@@ -22,7 +27,12 @@ final pushWakeClock = DateTime.utc(2026, 11, 15, 12);
 /// `POST /query` over a [MockClient]. The resolver, its shown-message store
 /// (real files in [directory]) and the eligibility rules are the real ones.
 class PushWakeFixture {
-  PushWakeFixture(this.directory);
+  PushWakeFixture(this.directory) {
+    // A wake goes on without a read the relay refuses, so the test must not.
+    addTearDown(() {
+      expect([for (final relay in relays) ...relay.refusals], isEmpty);
+    });
+  }
 
   final Directory directory;
   final relays = <FakePushRelay>[];
@@ -154,6 +164,9 @@ class FakePushRelay {
 
   /// Answers mentions reads with this instead.
   http.Response Function()? mentionsResponse;
+
+  /// Why it refused mentions reads the real relay would refuse.
+  final refusals = <String>[];
 
   /// Never answers.
   bool silent = false;
@@ -330,7 +343,7 @@ class FakePushRelay {
     final filters = (jsonDecode(request.body) as List)
         .cast<Map<String, dynamic>>();
     queries.add(filters);
-    if (filters.any(_isMentionsRead)) return _mentions(filters);
+    if (isMentionsReq(filters)) return _mentions(filters);
     if (laterPagesFail && filters.any((f) => f.containsKey('until'))) {
       throw const SocketException('connection refused');
     }
@@ -402,54 +415,38 @@ class FakePushRelay {
     );
   }
 
-  static bool _isMentionsRead(Map<String, dynamic> filter) =>
-      (filter['#t'] as List?)?.contains('buzz:mentions-groups') ?? false;
-
-  /// The kinds the relay's mentions read takes: NIP-LM's, and those whose `g`
-  /// tags mention groups.
-  static const _mentionsKinds = {
-    9, 40002, 40003, 40007, 45001, 45003, 46010, //
-  };
-
   /// The relay's read of mentions of me: events that tag me with `p` or a
-  /// group I'm in with `g`. It takes only its own filter, alone, for the
-  /// signed-in reader, and refuses one that names no kinds or others.
+  /// group I'm in with `g`. It refuses what the real relay does, and anything
+  /// but the shape a wake sends: the marker pair and nothing beside it.
   Future<http.Response> _mentions(List<Map<String, dynamic>> filters) async {
-    final filter = filters.single;
+    final filter = filters.first;
     final limit = filter['limit'];
     final since = filter['since'];
     final kinds = filter['kinds'];
-    if (kinds is! List ||
-        kinds.isEmpty ||
-        !_mentionsKinds.containsAll(kinds) ||
-        filter.keys.toSet().difference({
-          'kinds',
-          '#t',
-          '#p',
-          'since',
-          'limit',
-          'consistency',
-        }).isNotEmpty ||
-        jsonEncode(filter['#t']) !=
-            jsonEncode(['buzz:mentions', 'buzz:mentions-groups']) ||
-        jsonEncode(filter['#p']) != jsonEncode([me.pubkey]) ||
-        limit is! int ||
-        since is! int ||
-        filter['consistency'] != 'strong') {
-      return http.Response('bad mentions filter', 400);
+    var refusal = mentionsQueryRefusal(filters, reader: me.pubkey);
+    if (refusal == null &&
+        (limit is! int ||
+            since is! int ||
+            filter['consistency'] != 'strong' ||
+            !listEquals(filter['#t'] as List?, const [
+              'buzz:mentions',
+              'buzz:mentions-groups',
+            ]) ||
+            filter.length != 6)) {
+      refusal = 'not a wake\'s mentions read: $filter';
     }
-    bool mentionsMe(NostrEvent e) => e.tags.any(
-      (t) =>
-          t.length > 1 &&
-          ((t[0] == 'p' && t[1] == me.pubkey) ||
-              (t[0] == 'g' && myGroups.contains(t[1]))),
-    );
+    if (refusal != null) {
+      refusals.add(refusal);
+      return http.Response(jsonEncode({'error': refusal}), 400);
+    }
+    bool mentionsMe(NostrEvent e) =>
+        mentionsMatch(filter, e, reader: me.pubkey, inGroup: myGroups.contains);
     final answer =
         events
             .where(
               (e) =>
-                  e.createdAt >= since &&
-                  kinds.contains(e.kind) &&
+                  e.createdAt >= (since as int) &&
+                  (kinds as List).contains(e.kind) &&
                   mentionsMe(e),
             )
             .toList()
@@ -458,7 +455,7 @@ class FakePushRelay {
     final response = mentionsResponse;
     if (response != null) return response();
     return http.Response(
-      jsonEncode([for (final e in answer.take(limit)) e.toJson()]),
+      jsonEncode([for (final e in answer.take(limit as int)) e.toJson()]),
       200,
       headers: {'content-type': 'application/json'},
     );

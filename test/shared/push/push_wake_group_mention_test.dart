@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:buzz/shared/push/push_wake_resolver.dart';
@@ -10,6 +11,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:nostr/nostr.dart' as nostr;
 
+import '../../helpers/mentions_filter_rules.dart';
 import '../../helpers/push_wake_fixture.dart';
 
 // Room for a busy runner; no scenario here depends on how fast it is.
@@ -36,6 +38,35 @@ void main() {
     for (final query in relay.queries)
       if (query.any((filter) => filter.containsKey('#t'))) query,
   ];
+
+  test('the test relay refuses and records what no wake may send', () async {
+    final relay = fixture.addCommunity();
+    final pair = pushWakeMentionsFilter(relay.me.pubkey, 1);
+    Future<int> post(Map<String, dynamic> changes) async =>
+        (await fixture.client.post(
+          Uri.parse('https://${relay.host}/query'),
+          headers: {'Authorization': 'Nostr test'},
+          body: jsonEncode([
+            {...pair, ...changes},
+          ]),
+        )).statusCode;
+
+    expect(await post({}), 200);
+    expect(relay.refusals, isEmpty);
+    for (final changes in <Map<String, dynamic>>[
+      {'#t': 'buzz:mentions'},
+      {
+        '#t': ['buzz:mentions'],
+      },
+      {'kinds': <int>[]},
+      {'since': -1},
+      {'consistency': 'weak'},
+    ]) {
+      expect(await post(changes), 400, reason: '$changes');
+      expect(relay.refusals, hasLength(1), reason: '$changes');
+      relay.refusals.clear();
+    }
+  });
 
   test('a group mention alerts once, beside a mention by name', () async {
     final relay = fixture.addCommunity()..groupsOptIn = true;
@@ -349,6 +380,8 @@ void main() {
     final friend = relay.person('Friend');
     final failures = <String, http.Response Function()>{
       'refused': () => http.Response('bad filter', 400),
+      'group mentions off': () =>
+          http.Response(jsonEncode({'error': groupMentionsOff}), 400),
       'busy': () => http.Response('busy', 503),
       'unreachable': () => throw const SocketException('connection refused'),
       'malformed': () => http.Response(
