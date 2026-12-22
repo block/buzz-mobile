@@ -13,19 +13,30 @@ extension ChannelCarryReadiness on ChannelsNotifier {
     discard.through = max(through, discard.through);
   }
 
-  // Authorship matters only if it can admit a reply Home didn't count.
+  // A broadcast already counts in Home, but authorship can add its thread.
   bool _waitingForThreadInterest() {
     if (_homeRoots.pending.isEmpty) return false;
     final muted = _mutedChannelIds();
     final unfollowed = _unfollowedRootIds();
-    final dms = {
+    final reads = _lifecycleRef.read(readStateProvider);
+    final quiet = _quietAgents;
+    final channels = {
       for (final channel in _listState.asData?.value ?? const <Channel>[])
-        if (channel.isDm) channel.id,
+        channel.id: channel,
     };
     return _homeRoots.pending.values.any((event) {
       final id = event.channelId!;
-      final dm = dms.contains(id);
-      return !admitsUnread(event, id, isDm: dm, muted: muted) &&
+      final channel = channels[id];
+      if (channel == null ||
+          !_eligibleForRootRecovery(event, channel, reads, quiet)) {
+        return false;
+      }
+      final dm = channel.isDm;
+      final observed = _observedUnreadEventsByChannel[id]?[event.id];
+      final canGainAttention =
+          _isBroadcastReply(event) && observed?.attention != true;
+      return (canGainAttention ||
+              !admitsUnread(event, id, isDm: dm, muted: muted)) &&
           !_unfollowedRootIdsIn(
             dm,
             muted.contains(id),

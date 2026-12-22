@@ -530,6 +530,20 @@ extension _UnreadCatchUp on ChannelsNotifier {
     }
   }
 
+  // Recheck the current window both before waiting and when the lookup
+  // returns. A read or deletion can retire a reply while its root is pending.
+  bool _eligibleForRootRecovery(
+    NostrEvent event,
+    Channel channel,
+    ReadStateState reads,
+    QuietAgentMessages quiet,
+  ) =>
+      !_isQuiet(event, channel, quiet) &&
+      event.createdAt >
+          (reads.effectiveTimestamp(channel.id, now: currentUnixSeconds()) ??
+              0) &&
+      !isUnreadDeleted(event.id, channelId: channel.id);
+
   Future<void> _recoverHomeThreadRoots(
     RelaySessionNotifier session,
     List<NostrEvent> events,
@@ -695,16 +709,7 @@ extension _UnreadCatchUp on ChannelsNotifier {
             missingRoots[channel.id]?.contains(root) != true ||
             !_authoredRootIds.contains(root) ||
             event.pubkey == myPk ||
-            _isQuiet(event, channel, recordQuiet) ||
-            event.createdAt <=
-                (reads.effectiveTimestamp(
-                      channel.id,
-                      now: currentUnixSeconds(),
-                    ) ??
-                    0) ||
-            _unscopedUnreadDeletedIds.contains(event.id) ||
-            _unreadDeletedIdsByChannel[channel.id]?.contains(event.id) ==
-                true ||
+            !_eligibleForRootRecovery(event, channel, reads, recordQuiet) ||
             !shouldNotifyForEvent(
               event,
               myPk,
