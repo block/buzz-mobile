@@ -4585,6 +4585,9 @@ void main() {
     testWidgets(
       'Mark unread from the message sheet holds after it closes',
       (tester) async {
+        final sink = RecordedMarks();
+        BuzzV1ActivitySwitch.debugEnabledOverride = true;
+        addTearDown(() => BuzzV1ActivitySwitch.debugEnabledOverride = null);
         final readState = _SynchronousReadStateNotifier(
           const ReadStateState(
             isReady: true,
@@ -4597,6 +4600,7 @@ void main() {
         addTearDown(pane.dispose);
         await tester.pumpWidget(
           _buildTestable(
+            extraOverrides: [buzzV1ActivityProvider.overrideWith(() => sink)],
             messages: [
               _textMsg(
                 id: threadIdRoot,
@@ -4630,6 +4634,7 @@ void main() {
             find.descendant(of: page, matching: findRichText(text)),
           );
           await tester.pumpAndSettle();
+          sink.marks.clear();
           await tester.tap(find.text('Mark unread'));
           await tester.pumpAndSettle();
           await tester.pump(const Duration(milliseconds: 300));
@@ -4637,6 +4642,13 @@ void main() {
 
         await markUnread(find.byType(ChannelDetailPage), 'Root');
         expect(readState.state.isForcedUnread('msg:$threadIdRoot'), isTrue);
+        expect(
+          sink.marks.single.toWire(),
+          const ReadIntent.markUnread(
+            _channelId,
+            messageId: threadIdRoot,
+          ).toWire(),
+        );
 
         await tester.tap(
           find.byKey(const ValueKey('thread-summary-$threadIdRoot')),
@@ -4644,6 +4656,14 @@ void main() {
         await tester.pumpAndSettle();
         await markUnread(find.byType(ThreadDetailPage), 'Answer');
         expect(readState.state.isForcedUnread('msg:$threadIdR1'), isTrue);
+        expect(
+          sink.marks.single.toWire(),
+          const ReadIntent.markUnread(
+            _channelId,
+            rootId: threadIdRoot,
+            messageId: threadIdR1,
+          ).toWire(),
+        );
       },
       variant: TargetPlatformVariant({
         TargetPlatform.android,

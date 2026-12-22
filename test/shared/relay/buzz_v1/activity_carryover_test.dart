@@ -1162,6 +1162,29 @@ void main() {
     },
   );
 
+  test(
+    'uncertain message unread retains its anchor before a later read',
+    () async {
+      const unread = ReadIntent.markUnread(
+        'room',
+        rootId: 'root',
+        messageId: 'first',
+      );
+      const later = ReadIntent.markThrough('room', 'last', rootId: 'root');
+      final writer = reopen();
+      writer.recordMarks([unread, later]);
+      final batch = await writer.savedBatch();
+      expect(batch.single.toWire(), unread.toWire());
+      await writer.checkpointBatch(batch, [IntentOutcome.unknown]);
+
+      final retry = reopen();
+      final pending = await retry.savedBatch();
+      expect(pending.single.toWire(), unread.toWire());
+      await retry.checkpointBatch(pending, [IntentOutcome.applied]);
+      expect((await retry.savedBatch()).single.toWire(), later.toWire());
+    },
+  );
+
   test('a failed channel holds its next mark across restart', () async {
     final previous = debugRunBuzzV1Decode;
     debugRunBuzzV1Decode = Isolate.run;
