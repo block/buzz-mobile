@@ -568,6 +568,28 @@ void main() {
       async.elapse(const Duration(seconds: 2));
       expect(followReads(), 4);
       expect(relay.requests.where((r) => r.method == 'POST'), hasLength(1));
+
+      // A quick return on the same connection keeps the one-minute follows
+      // floor, but a reconnect interrupting a same-socket resume forces follows.
+      lifecycle.set(AppLifecycleState.paused);
+      async.flushMicrotasks();
+      lifecycle.set(AppLifecycleState.resumed);
+      async.flushMicrotasks();
+      expect(followReads(), 4);
+
+      lifecycle.set(AppLifecycleState.paused);
+      session.set(SessionStatus.disconnected);
+      session.set(SessionStatus.connected);
+      async.flushMicrotasks();
+      lifecycle.set(AppLifecycleState.resumed);
+      async.flushMicrotasks();
+      async.elapse(const Duration(milliseconds: 200));
+      session.set(SessionStatus.reconnecting);
+      session.set(SessionStatus.connected);
+      async.flushMicrotasks();
+      session.follows.last.onStatus(RelaySubscriptionStatus.ready);
+      async.elapse(const Duration(seconds: 10));
+      expect(followReads(), 5);
     });
   });
 

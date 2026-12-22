@@ -737,7 +737,7 @@ class _ActivityBinding {
     if (_background) return;
     final fallback = _readyFallback;
     if (fallback != null) {
-      final resumed = _readyFallbackResumed;
+      final resumed = _readyFallbackResumed && !_jitterFollows;
       fallback.cancel();
       _readyFallback = null;
       _readyFallbackResumed = false;
@@ -900,6 +900,9 @@ class _ActivityBinding {
   /// send quota.
   void disconnected() {
     _signalReadyOnConnection = false;
+    _readyFallback?.cancel();
+    _readyFallback = null;
+    _readyFallbackResumed = false;
     if (_background) _unfollowSignal();
   }
 
