@@ -397,7 +397,9 @@ final class BuzzPushSnapshotEnrichmentTests: XCTestCase {
         loadSigningKey: { communityID, _ in communityID == "joined" ? key : nil }
       )
     }
-    enum ReplyError: Error { case incomplete(XCTWaiter.Result, timeout: TimeInterval) }
+    enum ReplyError: Error {
+      case incomplete(waiterResult: XCTWaiter.Result.RawValue, timeout: TimeInterval)
+    }
     func send(_ bridge: BuzzPushSnapshotBridge, _ arguments: [String: Any]) throws -> Any? {
       let call = FlutterMethodCall(methodName: "syncPushSnapshot", arguments: arguments)
       let completed = expectation(description: "bridge replied")
@@ -412,7 +414,9 @@ final class BuzzPushSnapshotEnrichmentTests: XCTestCase {
       let result = withExtendedLifetime(bridge) {
         XCTWaiter().wait(for: [completed], timeout: timeout)
       }
-      guard result == .completed else { throw ReplyError.incomplete(result, timeout: timeout) }
+      guard result == .completed else {
+        throw ReplyError.incomplete(waiterResult: result.rawValue, timeout: timeout)
+      }
       return received
     }
     func code(_ value: Any?) -> String? { (value as? FlutterError)?.code }
