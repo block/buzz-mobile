@@ -408,6 +408,7 @@ class BuzzV1ActivityNotifier extends Notifier<ActivityState?> {
       final history = carrySource._history;
       history.onRecovered = binding.evidenceChanged;
       ref.onDispose(() => history.onRecovered = null);
+      ref.onDispose(history.resetRootWait);
     }
     ref.onDispose(binding.dispose);
     ref.listen(nipRsSettledProvider, (_, ready) {

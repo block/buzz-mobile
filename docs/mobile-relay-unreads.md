@@ -23,10 +23,15 @@ The first ordinary mark on any device closes carryover for the entire account.
 Only unread flags transfer. A chat read on this phone before it began
 sending marks can appear unread at cutover if the relay still has it unread.
 Old mention counts and divider positions do not transfer.
-For a reply also sent to a channel, wait for the root author lookup if
-it could add the thread to Activity or give the channel an attention dot,
-even if only the thread has a saved read position. Skip replies already
-earning attention, read or deleted replies and roots excluded by unfollow.
+
+Carryover waits up to eight seconds total to learn who started threads.
+The clock starts at the first blocked lookup and keeps running through
+retries and time in the background so repeated interruptions cannot hold
+queued marks indefinitely. When the app can proceed, it uses what it knows.
+If only the author lookup could establish interest and it is still missing,
+the thread is not carried as unread. Replies also sent to the channel
+already count there and do not trigger this wait, so their threads can
+still be missed.
 
 Legacy per-message flags live only in memory. There is no durable message
 history to import from those flags. The first writer release must capture

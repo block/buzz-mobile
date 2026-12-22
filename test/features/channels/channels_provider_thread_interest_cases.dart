@@ -73,121 +73,116 @@ class _QuietScopes extends QuietAgentScopesNotifier {
   void set(QuietAgentScopes scopes) => state = scopes;
 }
 
-class _RootReads extends _FixedReadState {
-  _RootReads(super.fixed);
-  void readThrough(int at) => state = state.copyWithContext(_channelA, at);
-}
-
 void _threadInterestCases() {
-  for (final reason in ['dm', 'mention', 'followed', 'read', 'deleted']) {
-    _testWithClock(
-      'carryover can proceed with a pending broadcast root ($reason)',
-      (clock) {
-        final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
-        final root = 'a' * 64;
-        final relay = _RootLookupRelay(
-          [
-            NostrEvent(
-              id: 'f' * 64,
-              pubkey: 'alice',
-              createdAt: now,
-              kind: 9,
-              tags: [
-                ['h', _channelA],
-                ['broadcast', '1'],
-                if (reason == 'mention' ||
-                    reason == 'read' ||
-                    reason == 'deleted')
-                  ['p', 'me'],
-                ['e', root, '', 'reply'],
-              ],
-              content: 'reply',
-              sig: '',
-            ),
+  for (final mode in ['retry', 'read', 'deleted', 'answered', 'background']) {
+    _testWithClock('carryover root budget: $mode', (clock) {
+      final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+      final root = 'a' * 64;
+      final id = 'f' * 64;
+      final relay = _RootLookupRelay([
+        NostrEvent(
+          id: id,
+          pubkey: 'alice',
+          createdAt: now,
+          kind: 9,
+          tags: [
+            ['h', _channelA],
+            ['e', root, '', 'reply'],
           ],
-          channelTypes: {_channelA: reason == 'dm' ? 'dm' : 'stream'},
-        )..hold = Completer<void>();
-        final follows = _TestFollows();
-        SharedPreferences.setMockInitialValues({});
-        late SharedPreferences prefs;
-        unawaited(
-          SharedPreferences.getInstance().then((value) {
-            prefs = value;
-          }),
-        );
-        clock.flushMicrotasks();
-        final c = _buildContainer(
-          session: relay,
-          follows: follows,
-          overrides: [
-            savedPrefsProvider.overrideWithValue(prefs),
-            readStateProvider.overrideWith(
-              () => _RootReads(
-                ReadStateState(
-                  isReady: true,
-                  pubkey: 'me',
-                  contexts: {'thread:$root': now - 10},
-                  version: 1,
-                ),
+          content: 'reply',
+          sig: '',
+        ),
+      ])..fail = mode == 'retry';
+      if (!relay.fail) relay.hold = Completer<void>();
+      SharedPreferences.setMockInitialValues({});
+      late SharedPreferences prefs;
+      unawaited(
+        SharedPreferences.getInstance().then((value) {
+          prefs = value;
+        }),
+      );
+      clock.flushMicrotasks();
+      final c = _buildContainer(
+        session: relay,
+        overrides: [
+          savedPrefsProvider.overrideWithValue(prefs),
+          readStateProvider.overrideWith(
+            () => _FixedReadState(
+              ReadStateState(
+                isReady: true,
+                pubkey: 'me',
+                contexts: {
+                  _channelA: now - 10,
+                  if (mode == 'read') 'msg:$id': now,
+                },
+                version: 1,
               ),
             ),
-          ],
+          ),
+        ],
+      );
+      addTearDown(c.dispose);
+      c.read(channelsProvider);
+      clock.flushMicrotasks();
+      final home = c.read(channelsProvider.notifier);
+      final carry = c.read(buzzV1CarrySourceProvider);
+      var wakes = 0;
+      final reader = CarryHistoryReader()..onRecovered = () => wakes++;
+      expect(relay.attempts, 1);
+      expect(reader.ready(home), isFalse);
+      expect(carry.evidenceReady, isFalse);
+      if (mode == 'deleted') {
+        relay.emit(
+          NostrEvent(
+            id: 'delete',
+            pubkey: 'alice',
+            createdAt: now + 1,
+            kind: 5,
+            tags: [
+              ['h', _channelA],
+              ['e', id],
+            ],
+            content: '',
+            sig: '',
+          ),
         );
-        addTearDown(c.dispose);
-        c.read(threadFollowsProvider);
-        if (reason == 'followed') follows.choose(followed: {root});
-        c.read(channelsProvider);
         clock.flushMicrotasks();
-        c.read(activityProvider);
-        clock.flushMicrotasks();
-        final carry = c.read(buzzV1CarrySourceProvider);
-        expect(relay.attempts, 1);
-        expect(carry.inputs().channels.single.attention, isTrue);
-        if (reason == 'read') {
-          (c.read(readStateProvider.notifier) as _RootReads).readThrough(now);
-          c
-              .read(channelsProvider.notifier)
-              .clearObservedUnreadCoveredByRead(_channelA, now);
-        } else if (reason == 'deleted') {
-          relay.emit(
-            NostrEvent(
-              id: 'delete',
-              pubkey: 'alice',
-              createdAt: now + 1,
-              kind: 5,
-              tags: [
-                ['h', _channelA],
-                ['e', 'f' * 64],
-              ],
-              content: '',
-              sig: '',
-            ),
-          );
-        }
-        clock.flushMicrotasks();
-        if (reason == 'read' || reason == 'deleted') {
-          expect(carry.inputs().channels.single.attention, isFalse);
-        }
-        expect(relay.hold!.isCompleted, isFalse);
-        expect(c.read(activityProvider).isLoading, isFalse);
-        expect(carry.evidenceReady, isTrue);
+        expect(home.isUnreadDeleted(id, channelId: _channelA), isTrue);
+      }
+      clock.elapse(const Duration(seconds: 4));
+      expect(carry.evidenceReady, isFalse);
+      if (mode == 'answered') {
         relay.hold!.complete();
         clock.flushMicrotasks();
-      },
-    );
+        expect(carry.evidenceReady, isTrue);
+        expect(carry.inputs().channels.single.unreadThreads, {root});
+        return;
+      }
+      if (mode == 'background') {
+        (c.read(appLifecycleProvider.notifier) as _FakeAppLifecycleNotifier)
+            .pause();
+      }
+      clock.elapse(const Duration(milliseconds: 3999));
+      expect(carry.evidenceReady, isFalse);
+      expect(wakes, 0);
+      clock.elapse(const Duration(milliseconds: 1));
+      if (mode == 'background') {
+        expect(carry.evidenceReady, isFalse);
+        c.invalidate(appLifecycleProvider);
+        clock.flushMicrotasks();
+      }
+      expect(carry.evidenceReady, isTrue);
+      expect(reader.ready(home), isTrue);
+      expect(wakes, 1);
+      if (mode == 'retry') expect(relay.attempts, greaterThan(1));
+      expect(carry.inputs().channels.single.unreadThreads, isEmpty);
+      relay.hold?.complete();
+      clock.flushMicrotasks();
+    });
   }
-  for (final (fails, broadcast, threadOnly) in [
-    (true, false, false),
-    (false, false, false),
-    (false, true, false),
-    (false, true, true),
-  ]) {
+  for (final fails in [true, false]) {
     _testWithClock(
-      threadOnly
-          ? 'carry waits for the broadcast root with only a thread marker'
-          : broadcast
-          ? 'carry waits for a seen broadcast to gain attention after a root retry'
-          : 'Home retries an older own root once when a list refresh ${fails ? 'fails' : 'succeeds'}',
+      'Home retries an older own root once when a list refresh ${fails ? 'fails' : 'succeeds'}',
       (clock) {
         final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
         SharedPreferences.setMockInitialValues({});
@@ -208,7 +203,6 @@ void _threadInterestCases() {
                   kind: 9,
                   tags: [
                     ['h', _channelA],
-                    if (broadcast) ['broadcast', '1'],
                     ['e', root, '', 'reply'],
                   ],
                   content: 'reply',
@@ -226,16 +220,9 @@ void _threadInterestCases() {
                 ReadStateState(
                   isReady: true,
                   pubkey: 'me',
-                  contexts: {
-                    if (threadOnly)
-                      'thread:$root': now - 10
-                    else ...{
-                      _channelA: now - 10,
-                      if (broadcast) 'seen:$_channelA': now,
-                    },
-                  },
+                  contexts: const {},
                   version: 1,
-                ),
+                ).copyWithContext(_channelA, now - 10),
               ),
             ),
           ],
@@ -243,10 +230,6 @@ void _threadInterestCases() {
         addTearDown(container.dispose);
         container.read(channelsProvider);
         clock.flushMicrotasks();
-        if (threadOnly) {
-          container.read(activityProvider);
-          clock.flushMicrotasks();
-        }
         final carry = container.read(buzzV1CarrySourceProvider);
         expect(relay.attempts, 1);
         expect(
@@ -254,9 +237,6 @@ void _threadInterestCases() {
           isTrue,
         );
         expect(carry.evidenceReady, isFalse);
-        if (broadcast) {
-          expect(carry.inputs().channels.single.attention, isFalse);
-        }
         relay.hold!.complete();
         clock.flushMicrotasks();
         expect(carry.evidenceReady, isFalse);
@@ -276,12 +256,7 @@ void _threadInterestCases() {
         clock.flushMicrotasks();
         expect(relay.attempts, 2);
         expect(carry.evidenceReady, isTrue);
-        final row = carry.inputs().channels.single;
-        if (broadcast && !threadOnly) {
-          expect(row.attention, isTrue);
-        } else {
-          expect(row.unreadThreads, {root});
-        }
+        expect(carry.inputs().channels.single.unreadThreads, {root});
       },
     );
   }
