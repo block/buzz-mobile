@@ -799,6 +799,64 @@ void main() {
     );
   }
 
+  for (final path in ['startup', 'second reconnect', 'background']) {
+    test('a stale discovery cannot discard Unmute ($path)', () {
+      fakeAsync((clock) {
+        final startup = path == 'startup';
+        final background = path == 'background';
+        if (startup) holdDiscovery = Completer<void>();
+        followSync = true;
+        final container = start();
+        settled.set(true);
+        clock.flushMicrotasks();
+        if (!startup) {
+          followSync = false;
+          relay.failAfter(1, http.Response('', 404));
+          container.read(buzzV1ActivityProvider.notifier).syncActivity();
+          clock.flushMicrotasks();
+          expect(discovered, hasLength(2));
+          holdDiscovery = Completer<void>();
+          reconnect();
+          clock.elapse(const Duration(seconds: 11));
+        }
+        expect(discovered, hasLength(startup ? 1 : 3));
+        reconnect();
+        clock.flushMicrotasks();
+        container.read(channelMutesProvider.notifier).unmuteChannel('general');
+        clock.flushMicrotasks();
+        final key = activityStorageKey(
+          _keys.public,
+          'https://relay.example.org',
+        );
+        final edits = container.read(activityMuteEditsProvider(key));
+        expect(edits.hasWork, isTrue);
+
+        // The old connection answers before the new check can start.
+        if (background) lifecycle.set(AppLifecycleState.paused);
+        advertised = background
+            ? Nip11StatusException(404, Uri.parse('https://relay.example.org'))
+            : false;
+        holdDiscovery!.complete();
+        holdDiscovery = null;
+        clock.flushMicrotasks();
+        expect(edits.hasWork, isTrue);
+        expect(relay.intents, isEmpty);
+
+        advertised = true;
+        followSync = true;
+        if (background) lifecycle.set(AppLifecycleState.resumed);
+        clock.elapse(const Duration(seconds: 10));
+        expect(discovered, hasLength(startup ? 2 : 4));
+        // Pending edits retry at 2, 6 and 14 seconds with the maximum jitter.
+        clock.elapse(const Duration(seconds: 4));
+        expect(relay.intents, [
+          const ReadIntent.setState('general', muted: false).toWire(),
+        ]);
+        expect(edits.hasWork, isFalse);
+      });
+    });
+  }
+
   for (final pending in [false, true]) {
     test(
       'background during reconnect keeps forced follows (signal wait $pending)',
