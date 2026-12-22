@@ -116,8 +116,10 @@ This also protects mentions the phone had never loaded.
 - Apply the contract's live rules to verified subscription events once per
   flush. Incoming messages send no signal. Update conversations, threads,
   broadcasts and mentions immediately, respecting mutes and agents-only
-  exclusions. Own sends here read the row. For own posts from elsewhere
-  preserve unread and coalesce the prescribed delayed delta.
+  exclusions. An ordinary send here updates the preview but preserves a
+  manual unread flag or rewind and its read position. Otherwise it reads
+  the row. For own posts from elsewhere preserve unread and coalesce the
+  prescribed delayed delta.
 - Apply a queued mark immediately and retain it outside the disposable cache.
   Update highlights, groups and counts together, including known mentions
   through the anchor in that scope. Withhold uncertain numbers offline.
@@ -126,11 +128,6 @@ This also protects mentions the phone had never loaded.
   in its timeline or thread. Respect the account floor and any earlier unread.
   Capture the divider on entry before marking read. Use `unread_from` or
   `read_through` per the contract, including its missing-anchor rule.
-- After an accepted [notification reply](adr/0004-notification-reply.md),
-  flush the same scoped mark through the notified message to durable storage
-  even without a window. Never wait for carryover or an activity POST to finish
-  the reply. Keep existing notification removal rules. A relay unread flag
-  alone cannot establish which delivered notifications a remote read covered.
 - Reuse returned rows only for an uncontested write. A missing row response
   never cancels an applied outcome. After writes settle, run one unfiltered
   `since` through the shared sync loop for a mention badge or open feed,
@@ -172,6 +169,22 @@ This also protects mentions the phone had never loaded.
   made on another device while this phone was offline.
   Never start a transfer for a new account while disabled.
 
+## Experimental notification replies
+
+After an accepted [notification reply](adr/0004-notification-reply.md),
+durably queue a read through the notified message in its timeline or thread,
+even without a window. Never wait for carryover or an activity POST to finish
+the reply. Keep existing notification removal rules. A relay unread flag
+alone cannot identify which delivered notifications a remote read covered.
+
+With sync enabled, replying to notification A after B arrives in the same
+thread or Solo chat can mark B read on every device, even if the phone
+never received B. [Posting the reply advances the sender's read position](https://github.com/block/buzz/blob/789aeed5901dec348b18ddcbde8700de347ba0bf/docs/buzz-v1-activity.md#L702-L706)
+unless a manual unread protects it. The separate `mark_through` A cannot
+undo that advance and can itself clear a manual unread in A's scope.
+Do not guess where to rewind. That could undo a desktop read. We accept
+this limitation for rollout because notification replies are experimental.
+
 ## Verification
 
 Use deterministic fake-relay journeys. Start a delta, receive a mention,
@@ -180,7 +193,12 @@ and the read must survive before refresh finishes. Exercise interrupted fills,
 the page cap, cache deletion, identity changes, refusal and support restoration.
 Queue a read before rollback and mark unread while disabled. Verify the newer
 unread survives re-enable, then repeat in reverse order.
-Repeat with mute then unmute. Check a live DM without a signal, a missed
+Repeat with mute then unmute. Pause transfer with an unread channel in
+the saved plan. Read it during rollback and verify it stays read after replay.
+Return an old first page after a desktop read cleared a mention via a delta.
+Verify the mention stays read. Post to a manually reopened thread and check
+its unread flag and position survive.
+Check a live DM without a signal, a missed
 muted mention with Mentions closed, and a write returning rows but no totals.
 Return an unread ID outside the addressed query with a positive mention
 total. Verify the bell and Activity link work without guessing a channel or
