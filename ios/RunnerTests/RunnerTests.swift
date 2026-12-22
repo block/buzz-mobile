@@ -1879,7 +1879,7 @@ class RunnerTests: XCTestCase {
     XCTAssertTrue(
       try healthyAudio || waitForScheduledAudio(),
       "The other peer should render audio during a retry streak.")
-    healthyPlayer.volume = 0
+    healthyPlayer.stop()
 
     engine.connect(player, to: engine.mainMixerNode, format: format)
     now = 0.6
