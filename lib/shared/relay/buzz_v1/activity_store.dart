@@ -344,6 +344,10 @@ class ActivityStore extends ChangeNotifier {
   int _readsStarted = 0;
   int get readsStarted => _readsStarted;
 
+  /// Whether the store holds a valid `since` marker from cache or a completed
+  /// read, so cached rows are already available and a `since` read suffices.
+  bool get hasMarker => _list.marker != null;
+
   /// When this run last saved the list; null before its first save.
   DateTime? _savedAt;
 
