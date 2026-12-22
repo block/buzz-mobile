@@ -35,6 +35,21 @@ bool followSyncAdvertised(Object? info) {
   return extensions is List && extensions.contains('buzz-v1-follow-sync');
 }
 
+/// Who signs the read-state signal, by which the relay tells a person's
+/// connections that another of their devices changed read state: the relay's
+/// own key, or null when its NIP-11 document lists no signal or no key.
+String? buzzV1SignalAuthor(Object? info) {
+  if (info is! Map) return null;
+  final extensions = info['supported_extensions'];
+  final self = info['self'];
+  return extensions is List &&
+          extensions.contains('buzz-v1-read-state-signal') &&
+          self is String &&
+          _hex.hasMatch(self)
+      ? self
+      : null;
+}
+
 enum ActivityRowKind { channel, dm, solo, thread }
 
 /// One conversation or thread. The preview keeps only its id, author and
