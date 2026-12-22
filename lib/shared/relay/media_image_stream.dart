@@ -185,6 +185,22 @@ class _SlowedFrame implements ui.FrameInfo {
   Duration get duration => const Duration(milliseconds: 100);
 }
 
+/// A download of one of an image's variants, which may turn out to be the
+/// original.
+class _VariantDownload {
+  _VariantDownload(this.response, {required this.isOriginal});
+
+  final Future<BoundedResponse> response;
+  final Future<bool> Function(Uint8List bytes) isOriginal;
+
+  /// [response] when it holds the original's bytes, else null, also when the
+  /// download fails. Hashed at most once, and only when first asked for.
+  late final Future<BoundedResponse?> original = response.then(
+    (response) async => await isOriginal(response.bytes) ? response : null,
+    onError: (Object _) => null,
+  );
+}
+
 /// One download shared by every load of the same URL, auth scope and role
 /// (direct or thumbnail fallback). It is aborted once every load waiting for
 /// it has been abandoned, and a load that arrives after that starts a new

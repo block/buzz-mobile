@@ -57,6 +57,31 @@ Future<Uint8List> _square(int size) async {
 MediaGetAuthService _auth({String? nsec, DateTime Function()? now}) =>
     MediaGetAuthService(baseUrl: _relayBase, nsec: nsec, now: now);
 
+/// A disk cache in memory, so tests can order loads without real I/O.
+class _MemoryDiskCache extends Fake implements MediaDiskCache {
+  final saved = <String, Uint8List>{};
+
+  @override
+  bool get isClosed => false;
+
+  @override
+  Future<void> get closed => Completer<void>().future;
+
+  @override
+  Future<MediaDiskCacheHit?> read(String url) async {
+    final bytes = saved[url];
+    return bytes == null ? null : (bytes: bytes, isStale: false);
+  }
+
+  @override
+  Future<void> write(
+    String url,
+    Uint8List bytes, {
+    required bool immutable,
+    String extension = 'file',
+  }) async => saved[url] = bytes;
+}
+
 /// Polls [done] until it holds, failing after five seconds.
 Future<void> _until(bool Function() done) async {
   final deadline = DateTime.now().add(const Duration(seconds: 5));
@@ -517,52 +542,65 @@ void main() {
       expect(await cache.contains(galleryLarge), isFalse);
     });
 
-    test('a load of the original while its variant downloads waits for it, '
-        'and reuses it when the relay served the original', () async {
-      final directory = await Directory.systemTemp.createTemp('media_variant');
-      final cache = MediaDiskCache.open(directory);
-      addTearDown(() async {
-        await cache.dispose();
-        await directory.delete(recursive: true);
-      });
-      final served = '$_relayBase/media/${sha256.convert(_pngBytes)}.png';
-      final built = '$_relayBase/media/${'c3' * 32}.png';
-      final auth = _auth();
-      final requested = <String>[];
-      final release = Completer<void>();
-      final client = http_testing.MockClient((request) async {
-        requested.add(request.url.toString());
-        await release.future;
-        return http.Response.bytes(_pngBytes, 200);
-      });
-      Future<Uint8List> load(String url, {MediaVariant? variant}) =>
-          MediaImageProvider(
-            url: url,
-            auth: auth,
-            client: client,
-            diskCache: cache,
-            variant: variant,
-            fullResolution: variant == null,
-          ).loadEncodedBytes(cancel: Completer<void>().future);
+    // A prefetch has no disk cache; a background download runs behind a saved
+    // smaller copy.
+    for (final (name, previewSaves, savedMedium) in [
+      ('preview', true, false),
+      ('prefetch', false, false),
+      ('background', true, true),
+    ]) {
+      test('a load of the original waits for a $name variant download, and '
+          'reuses and saves it when the relay served the original', () async {
+        final cache = _MemoryDiskCache();
+        final served = '$_relayBase/media/${sha256.convert(_pngBytes)}.png';
+        final built = '$_relayBase/media/${'c3' * 32}.png';
+        final auth = _auth();
+        final requested = <String>[];
+        final release = Completer<void>();
+        final client = http_testing.MockClient((request) async {
+          requested.add(request.url.toString());
+          await release.future;
+          return http.Response.bytes(_pngBytes, 200);
+        });
+        Future<Uint8List> load(
+          String url, {
+          MediaVariant? variant,
+          bool saves = true,
+        }) => MediaImageProvider(
+          url: url,
+          auth: auth,
+          client: client,
+          diskCache: saves ? cache : null,
+          variant: variant,
+          fullResolution: variant == null,
+        ).loadEncodedBytes(cancel: Completer<void>().future);
 
-      // A preload of the original starts while the preview still downloads.
-      final previews = [
-        for (final url in [served, built])
-          load(url, variant: MediaVariant.medium),
-      ];
-      await _until(() => requested.length == 2);
-      final originals = [load(served), load(built)];
-      await Future<void>.delayed(const Duration(milliseconds: 50));
-      expect(requested, hasLength(2));
-      release.complete();
-      expect(
-        await Future.wait([...previews, ...originals]),
-        everyElement(_pngBytes),
-      );
-      // Only the built copy, whose bytes aren't its original's, needs the
-      // original downloaded.
-      expect(requested.where((url) => !url.contains('.medium.')), [built]);
-    });
+        if (savedMedium) {
+          for (final url in [served, built]) {
+            cache.saved[url.replaceFirst('.png', '.medium.webp')] = _pngBytes;
+          }
+        }
+        final previews = [
+          for (final url in [served, built])
+            load(url, variant: MediaVariant.large, saves: previewSaves),
+        ];
+        await _until(() => requested.length == 2);
+        final originals = [load(served), load(built)];
+        // Nothing here waits on real I/O, so this runs both loads up to the
+        // point where they need the network.
+        await pumpEventQueue();
+        expect(requested, everyElement(endsWith('.large.webp')));
+        release.complete();
+        expect(
+          await Future.wait([...previews, ...originals]),
+          everyElement(_pngBytes),
+        );
+        // Only the built copy, whose bytes aren't its original's, needs the
+        // original downloaded.
+        expect(requested.where((url) => !url.contains('.large.')), [built]);
+        await _until(() => cache.saved.containsKey(served));
+      });
+    }
 
     test('shows a saved copy of another size at once', () async {
       final directory = await Directory.systemTemp.createTemp('media_variant');
