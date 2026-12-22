@@ -30,19 +30,19 @@ _Avoid_: Device
 
 ### Conversation
 
-A place in a [community](#community) where its members exchange messages: a [channel](#channel), a [DM](#dm) or a [Solo chat](#solo-chat).
+A place in a [community](#community) where its members exchange messages: a [channel](#channel), a [DM](#direct-message) or a [Solo chat](#solo-chat).
 
-### DM
+### Direct message
 
-A [conversation](#conversation) among up to nine people, named for those people instead of having a name of its own. [Agents](#agent) can be in it too. Short for direct message.
+A [conversation](#conversation) among up to nine people, named for those people instead of having a name of its own. [Agents](#agent) can be in it too. DM for short.
 
 ### Solo chat
 
-A [conversation](#conversation) that a person starts in order to work with [agents](#agent). It is private until its owner gives others access, and its messages take no [thread](#thread) replies.
+A [conversation](#conversation) that a person starts in order to work with [agents](#agent). It is private until its owner gives others access, and its messages take no [thread](#thread) replies. Chat for short.
 
 ### Thread
 
-A message posted at the top level of a [channel](#channel) or [DM](#dm), together with the replies under it.
+A message posted at the top level of a [channel](#channel) or [DM](#direct-message), together with the replies under it.
 
 ### Subthread
 
@@ -140,7 +140,7 @@ _Avoid_: Forward, post
 
 ### Share target
 
-A [conversation](#conversation) offered among the share sheet's suggested destinations: an existing [channel](#channel) or [DM](#dm), or a new [Solo chat](#solo-chat). Share targets are learned from top-level messages a person sends in a conversation; [thread](#thread) replies and incoming messages never count.
+A [conversation](#conversation) offered among the share sheet's suggested destinations: an existing [channel](#channel) or [DM](#direct-message), or a new [Solo chat](#solo-chat). Share targets are learned from top-level messages a person sends in a conversation; [thread](#thread) replies and incoming messages never count.
 
 _Avoid_: Recipient, contact, suggestion
 
@@ -160,7 +160,7 @@ _Avoid_: Default agent, main agent, assistant
 
 ### Quick send
 
-Sending a message to Buzz from outside the app (Siri, Shortcuts, the Action button) without opening Buzz. A quick send to the [Bestie](#bestie) posts the message in the person's [DM](#dm) with the Bestie.
+Sending a message to Buzz from outside the app (Siri, Shortcuts, the Action button) without opening Buzz. A quick send to the [Bestie](#bestie) posts the message in the person's [DM](#direct-message) with the Bestie.
 
 _Avoid_: Siri message, dictation, background send
 
@@ -172,6 +172,6 @@ A named [conversation](#conversation) that members of a [community](#community) 
 
 ### Open-channel directory
 
-The open, listed [channels](#channel) of a [community](#community) that a person can find and preview without being a member. Private channels, [DMs](#dm) and unlisted channels are never in it. A client's saved copy is the set it last saw, so a channel that has since turned private, unlisted or deleted can linger in it until the next full read.
+The open, listed [channels](#channel) of a [community](#community) that a person can find and preview without being a member. Private channels, [DMs](#direct-message) and unlisted channels are never in it. A client's saved copy is the set it last saw, so a channel that has since turned private, unlisted or deleted can linger in it until the next full read.
 
 _Avoid_: Channel list, public channels, discovery
