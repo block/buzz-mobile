@@ -408,6 +408,7 @@ class BuzzV1ActivityNotifier extends Notifier<ActivityState?> {
       final history = carrySource._history;
       history.onRecovered = binding.evidenceChanged;
       ref.onDispose(() => history.onRecovered = null);
+      ref.onDispose(carrySource._inbox.reset);
     }
     ref.onDispose(binding.dispose);
     ref.listen(nipRsSettledProvider, (_, ready) {
@@ -1096,6 +1097,7 @@ class _DeviceCarrySource implements CarryoverSource {
   final Ref _ref;
 
   final _history = CarryHistoryReader();
+  final _inbox = CarryInboxWait();
 
   ChannelsNotifier get _channels => _ref.read(channelsProvider.notifier);
 
@@ -1110,7 +1112,7 @@ class _DeviceCarrySource implements CarryoverSource {
 
   @override
   bool get evidenceReady =>
-      _history.ready(_channels) && carryInboxReady(_ref, _history.onRecovered);
+      _history.ready(_channels) && _inbox.ready(_ref, _history.onRecovered);
 
   /// From saved markers alone: no channel list or unread walk.
   @override
@@ -1138,7 +1140,7 @@ class _DeviceCarrySource implements CarryoverSource {
       readState: readState,
       channelsNotifier: notifier,
     );
-    final threads = ThreadCarry(_ref, readState);
+    final threads = ThreadCarry(_ref, readState, _inbox);
     final observed = notifier.unreadForDisplayAndMarkRead;
     for (final channel in channels) {
       threads.observe(channel.id, observed[channel.id]);

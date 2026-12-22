@@ -17,8 +17,18 @@ NIP-RS or confirm it is absent. Carry every conversation and listed thread
 shown unread, including persisted Activity overrides that still reopen a
 listed row. Marks saved before per-account Activity state are not transferred
 because their account is unknown. A missing marker alone is insufficient.
-Carry the thread itself even when its parent is highlighted. Wait for a known
-outcome for each transfer and save completion before releasing queued marks.
+Carry the thread itself even when its parent is highlighted.
+Wait for the first Activity result. If a replacement is loading and the
+held result is incomplete or omitted current DMs, give it up to eight
+seconds from the first such check. Further reloads share that deadline.
+If a replacement source fails, carryover keeps its eligible held rows
+for the same account and community. Exclude ordinary messages from DMs
+the person left. This does not change the rows shown in Inbox.
+Carryover uses the rows Activity holds when the reload finishes or the
+time limit expires. It can miss a late reply or a reopened mention that
+a newer mention pushes off the newest page during that wait.
+Wait for a known outcome for each transfer
+and save completion before releasing queued marks.
 The first ordinary mark on any device closes carryover for the entire account.
 Only unread flags transfer. A chat read on this phone before it began
 sending marks can appear unread at cutover if the relay still has it unread.
