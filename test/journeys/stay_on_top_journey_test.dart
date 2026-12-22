@@ -122,9 +122,12 @@ void main() {
       app.relay.holdAuth();
       app.relay.holdQuery();
       await app.launch();
-      await app.openTab('Messages');
+      await app.openTab('Messages', firstFrameOnly: true);
       app.expectSees(['general']);
-      await app.tapText('Unreads');
+      await tester.tap(find.text('Unreads').first);
+      await app.settle(const Duration(milliseconds: 400));
+      app.expectSees(['Checking for unread messages…']);
+      await app.settle(const Duration(seconds: 6));
       if (launch == 0) {
         expect(app.badges, {'general': 'Unread'});
         await tester.longPress(find.text('general'));
