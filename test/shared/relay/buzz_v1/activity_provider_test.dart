@@ -617,6 +617,26 @@ void main() {
       inFlight.complete();
       async.flushMicrotasks();
       expect(followReads(), 5);
+
+      // A foreground disconnect during the 1 s fallback leaves the fallback
+      // running so HTTP still refreshes even if the socket stays down.
+      lifecycle.set(AppLifecycleState.paused);
+      session.set(SessionStatus.disconnected);
+      session.set(SessionStatus.connected);
+      async.flushMicrotasks();
+      final beforeDrop = relay.requests
+          .where((r) => r.url.path == '/buzz/v1/me/activity')
+          .length;
+      lifecycle.set(AppLifecycleState.resumed);
+      async.flushMicrotasks();
+      session.set(SessionStatus.disconnected);
+      async.elapse(const Duration(seconds: 1));
+      expect(
+        relay.requests
+            .where((r) => r.url.path == '/buzz/v1/me/activity')
+            .length,
+        beforeDrop + 1,
+      );
     });
   });
 

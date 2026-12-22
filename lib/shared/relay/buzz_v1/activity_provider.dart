@@ -893,9 +893,6 @@ class _ActivityBinding {
   /// send quota.
   void disconnected() {
     _signalReadyOnConnection = false;
-    _readyFallback?.cancel();
-    _readyFallback = null;
-    _readyFallbackResumed = false;
     if (_background) _unfollowSignal();
   }
 
@@ -915,6 +912,10 @@ class _ActivityBinding {
     if (_resuming) {
       _resuming = false;
       unawaited(_readOnReadyOrNow());
+      return;
+    }
+    if (_readyFallback != null) {
+      _readyFallbackResumed = false;
       return;
     }
     _readAfterJitter();
