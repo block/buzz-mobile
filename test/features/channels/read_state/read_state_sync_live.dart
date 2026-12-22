@@ -94,7 +94,7 @@ extension on _SyncFixture {
           decodeThreadFollowsBlob(
             crypto.decrypt(second.content),
           )!.choices[threadFollowKey(channel, root)],
-          (follow: false, at: clock),
+          (follow: false, at: clock + 3601),
         );
       });
 

@@ -6,6 +6,8 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 
+import '../relay/buzz_v1/activity_provider.dart'
+    show relayThreadFollowsProvider;
 import '../relay/relay.dart';
 import '../theme/theme_provider.dart';
 import '../community/community_provider.dart';
@@ -192,6 +194,12 @@ class ReadStateNotifier extends Notifier<ReadStateState> {
       onSnapshotChanged: () {
         if (_manager == manager) _snapshotRevision.value++;
       },
+      onSavedFollowsChanged: () {
+        if (_manager == manager) {
+          ref.read(savedThreadFollowsSignalProvider.notifier).notify();
+        }
+      },
+      relayFollows: () => ref.read(relayThreadFollowsProvider),
       isConnected: () =>
           ref.read(relaySessionProvider).status == SessionStatus.connected,
     );
@@ -210,6 +218,11 @@ class ReadStateNotifier extends Notifier<ReadStateState> {
         _manager = null;
       }
     });
+
+    ref.listen(
+      relayThreadFollowsProvider,
+      (_, _) => _emitManagerState(manager, quiet: true),
+    );
 
     ref.listen(appLifecycleProvider, (_, next) {
       if (next == AppLifecycleState.paused ||
@@ -401,6 +414,14 @@ class ReadStateNotifier extends Notifier<ReadStateState> {
       _currentManager?.setThreadFollow(channelId, rootId, follow) ??
       Future.value(false);
 
+  /// The confirmed synced choices, and the ones of them made on this device,
+  /// to send to the relay. Null unless read state is [pubkey]'s on [relayUrl].
+  SyncedFollows? followsToSend(String pubkey, String relayUrl) {
+    final manager = _manager;
+    if (manager?.pubkey != pubkey || manager?.relayUrl != relayUrl) return null;
+    return manager!.savedThreadFollows;
+  }
+
   /// See [ReadStateFollows.threadFollowsReady].
   bool get threadFollowsReady => _manager?.threadFollowsReady ?? false;
 
@@ -555,6 +576,20 @@ final nipRsSettledProvider = Provider<bool>((ref) {
       !state.loadPending &&
       notifier._manager?.snapshotRead == true;
 });
+
+/// Bumped whenever durably saved or remote NIP-RS thread follow choices change,
+/// without rebuilding screens watching [readStateProvider].
+final savedThreadFollowsSignalProvider =
+    NotifierProvider<SavedThreadFollowsSignal, int>(
+      SavedThreadFollowsSignal.new,
+    );
+
+class SavedThreadFollowsSignal extends Notifier<int> {
+  @override
+  int build() => 0;
+
+  void notify() => state++;
+}
 
 /// The channels the reader marked unread themselves. Read state publishes a
 /// new value on every read-marker advance; this one notifies only when the

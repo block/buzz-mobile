@@ -212,6 +212,38 @@ class _ActivityList {
   }
 }
 
+/// Exponential backoff with jitter after [failures] in a row, or the relay's
+/// `Retry-After` when that is longer.
+Duration buzzV1RetryDelay(Object? error, int failures, math.Random random) {
+  final exponent = math.min(failures - 1, 20);
+  final backoff = math.min(
+    _backoffMax.inMilliseconds,
+    _backoffBase.inMilliseconds * (1 << exponent),
+  );
+  final jittered = (backoff * (0.5 + random.nextDouble() / 2)).round();
+  final asked = error is BuzzV1Exception
+      ? math.min(
+          error.retryAfter?.inMilliseconds ?? 0,
+          _retryAfterMax.inMilliseconds,
+        )
+      : 0;
+  return Duration(milliseconds: math.max(asked, jittered));
+}
+
+/// A failure that may clear by itself: the network, a timeout (including
+/// 408), the relay busy (429) or failing (5xx), or sign-in that couldn't
+/// reach its server. Any other refusal, an account signed out or denied,
+/// or a malformed answer won't, so it waits for the next start, resume,
+/// reconnect or join instead.
+bool buzzV1Transient(Object error) => switch (error) {
+  BuzzV1Exception(:final status) =>
+    status == 408 || status == 429 || status >= 500,
+  AccountFailure.unavailable => true,
+  AccountFailure() || FormatException() => false,
+  // Includes a request not asked for while paused: the fill resumes after it.
+  _ => true,
+};
+
 /// Thrown in place of a request asked for while the store is paused.
 class _Paused implements Exception {
   const _Paused();
@@ -240,6 +272,7 @@ class ActivityStore extends ChangeNotifier {
   final VoidCallback? onRead;
   final void Function(int)? onRefused;
   DateTime? _blockedUntil;
+  DateTime? get blockedUntil => _blockedUntil;
   bool get canSend =>
       !paused &&
       (_blockedUntil == null || !clock.now().isBefore(_blockedUntil!));
@@ -262,7 +295,7 @@ class ActivityStore extends ChangeNotifier {
   }
 
   void _respectWait(BuzzV1Exception error) {
-    if (_transient(error) && error.retryAfter != null) {
+    if (buzzV1Transient(error) && error.retryAfter != null) {
       final until = clock.now().add(
         Duration(
           milliseconds: math.min(
@@ -485,7 +518,7 @@ class ActivityStore extends ChangeNotifier {
         page = await _request(before: next);
       } on Object catch (error) {
         if (dropped()) rethrow;
-        if (_transient(error)) {
+        if (buzzV1Transient(error)) {
           _resume = (list: list, cursor: next, pages: pages, at: started);
         } else if (resume != null && _refusedCursor(error)) {
           // The relay no longer takes the cursor: start over now.
@@ -504,7 +537,7 @@ class ActivityStore extends ChangeNotifier {
       try {
         delta = await _request(since: list.marker);
       } on Object catch (error) {
-        if (!dropped() && _transient(error)) {
+        if (!dropped() && buzzV1Transient(error)) {
           _resume = (list: list, cursor: null, pages: pages, at: started);
         }
         rethrow;
@@ -532,39 +565,6 @@ class ActivityStore extends ChangeNotifier {
     return (list: await _fill(dropped), changes: null, changed: true);
   }
 
-  /// Exponential backoff with jitter, or the relay's `Retry-After` when
-  /// that is longer.
-  Duration _retryDelay(Object error) {
-    final exponent = math.min(_failures - 1, 20);
-    final backoff = math.min(
-      _backoffMax.inMilliseconds,
-      _backoffBase.inMilliseconds * (1 << exponent),
-    );
-    final jittered = (backoff * (0.5 + _random.nextDouble() / 2)).round();
-    final asked = error is BuzzV1Exception
-        ? math.min(
-            error.retryAfter?.inMilliseconds ?? 0,
-            _retryAfterMax.inMilliseconds,
-          )
-        : 0;
-    return Duration(milliseconds: math.max(asked, jittered));
-  }
-
-  /// A failure that may clear by itself: the network, a timeout (including
-  /// 408), the relay busy (429) or failing (5xx), or sign-in that couldn't
-  /// reach its server. Any other refusal, an account signed out or denied,
-  /// or a malformed answer won't, so it waits for the next start, resume,
-  /// reconnect or join instead.
-  static bool _transient(Object error) => switch (error) {
-    BuzzV1Exception(:final status) =>
-      status == 408 || status == 429 || status >= 500,
-    AccountFailure.unavailable => true,
-    AccountFailure() || FormatException() => false,
-    // A request not asked for while paused: the fill resumes after it.
-    _Paused() => true,
-    _ => true,
-  };
-
   void _failed(Object error) {
     final known = _list.rows.isNotEmpty || _list.marker != null;
     _status = known ? ActivityStatus.stale : ActivityStatus.failed;
@@ -572,13 +572,13 @@ class ActivityStore extends ChangeNotifier {
     // A refusal sets no wait, even with `Retry-After`: the next start,
     // foreground, reconnect or join is what reads again, and access that
     // came back is read at once.
-    if (!_transient(error)) {
+    if (!buzzV1Transient(error)) {
       _retryAt = null;
       _failures = 0;
       return;
     }
     _failures++;
-    _retryAt = clock.now().add(_retryDelay(error));
+    _retryAt = clock.now().add(buzzV1RetryDelay(error, _failures, _random));
     _armRetry();
   }
 
