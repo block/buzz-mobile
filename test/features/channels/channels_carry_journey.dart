@@ -60,6 +60,8 @@ void _carryJourneys() {
     expect(edits.hasWork, isTrue);
     await edits.firstSaved();
     final reopened = ActivityMuteEdits(prefs, key, () async => root);
+    expect(await reopened.savedBatch(), isEmpty);
+    reopened.resolveDiscovery(true);
     final batch = await reopened.savedBatch();
     final first = batch.single;
     expect((first.channelId, first.muted), (_channel, true));

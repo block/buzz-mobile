@@ -24,6 +24,8 @@ typedef _Change = ({
   List<ReadIntent> append,
   List<int> remove,
   bool automatic,
+  bool pendingMute,
+  bool? support,
   List<String>? cutoff,
 });
 
@@ -53,10 +55,19 @@ class ActivityMuteEdits extends ChangeNotifier {
   Future<bool>? _writing;
   bool get hasWork => _pending.isNotEmpty || _head?.isNotEmpty != false;
 
-  void record(String id, bool muted) {
+  void record(String id, bool muted, {bool pending = false}) {
     // A tap is an explicit choice even while history is loading.
     // The carryover still gates dispatch of every queued edit.
-    _enqueue(append: [ReadIntent.setState(id, muted: muted)]);
+    _enqueue(
+      append: [ReadIntent.setState(id, muted: muted)],
+      pendingMute: pending,
+    );
+  }
+
+  // Serialize the answer behind taps already being saved, even if the
+  // directory is unavailable. Later taps cannot overtake this change.
+  void resolveDiscovery(bool supported) {
+    _enqueue(append: const [], support: supported);
   }
 
   void recordAutomaticMarks(List<ReadIntent> marks) => _marks(marks, true);
@@ -83,12 +94,19 @@ class ActivityMuteEdits extends ChangeNotifier {
     _enqueue(append: List.of(marks), automatic: automatic);
   }
 
-  void _enqueue({required List<ReadIntent> append, bool automatic = false}) {
+  void _enqueue({
+    required List<ReadIntent> append,
+    bool automatic = false,
+    bool pendingMute = false,
+    bool? support,
+  }) {
     _unsaved += append.length;
     _pending.add((
       append: append,
       remove: const <int>[],
       automatic: automatic,
+      pendingMute: pendingMute,
+      support: support,
       cutoff: cutoff,
     ));
     unawaited(flush());
@@ -153,11 +171,15 @@ class ActivityMuteEdits extends ChangeNotifier {
           remove: change.remove,
           cutoff: change.cutoff ?? cutoff,
           automaticLimit: change.automatic ? automaticLimit : null,
+          pendingMute: change.pendingMute,
+          support: change.support,
           restoring: false,
         );
         _head = result.head;
         if (result.full) _reportFull();
-        if (change.remove.isNotEmpty) _reportedFull = false;
+        if (change.remove.isNotEmpty || change.support == false) {
+          _reportedFull = false;
+        }
         _unsaved -= change.append.length;
         _pending.removeFirst();
       }
@@ -178,6 +200,7 @@ class ActivityMuteEdits extends ChangeNotifier {
     final channels = <String>{};
     final exclusive = <String>{};
     for (final row in _head!) {
+      if (row.pending) break;
       final edit = row.action;
       // Forward reads commute. An unread or mute must wait for earlier
       // outcomes in this channel and must itself settle before later reads.
@@ -214,6 +237,8 @@ class ActivityMuteEdits extends ChangeNotifier {
       _pending.add((
         append: const <ReadIntent>[],
         remove: ids,
+        pendingMute: false,
+        support: null,
         automatic: false,
         cutoff: null,
       ));

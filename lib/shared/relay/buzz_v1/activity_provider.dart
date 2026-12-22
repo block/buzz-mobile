@@ -197,7 +197,9 @@ class BuzzV1ActivityNotifier extends Notifier<ActivityState?> {
   void recordMute(String key, String channelId, bool muted) {
     if (!_accepting) return;
     final edits = ref.read(activityMuteEditsProvider(key));
-    if (identical(edits, _edits)) edits.record(channelId, muted);
+    if (identical(edits, _edits)) {
+      edits.record(channelId, muted, pending: _binding!._checkingSupport);
+    }
   }
 
   void recordMarks(List<ReadIntent> marks) {
@@ -254,6 +256,7 @@ class BuzzV1ActivityNotifier extends Notifier<ActivityState?> {
     late final _ActivityBinding binding;
     binding = _ActivityBinding(
       random: random,
+      resolveDiscovery: edits.resolveDiscovery,
       hasMembership: () => ref.read(memberChannelsProvider) != null,
       settled: () =>
           retained() &&
@@ -528,6 +531,7 @@ class _ActivityBinding {
   _ActivityBinding({
     required this.random,
     required this.discover,
+    required this.resolveDiscovery,
     required this.settled,
     required this.hasMembership,
     required this.connect,
@@ -540,6 +544,9 @@ class _ActivityBinding {
   final bool Function() settled;
   final bool Function() hasMembership;
   final Future<BuzzV1Support> Function() discover;
+  final void Function(bool) resolveDiscovery;
+  bool _checkingSupport = true;
+  int _discoveryGeneration = 0;
   final _Connection Function() connect;
   final _FollowConnection Function(ActivityStore) connectFollows;
 
@@ -604,16 +611,20 @@ class _ActivityBinding {
   /// as not offering `buzz_v1`; any other refusal, or an account signed out
   /// or denied, waits for the next trigger.
   Future<ActivityStore?> _open() => _opening ??= () async {
+    final generation = ++_discoveryGeneration;
+    _checkingSupport = true;
     final BuzzV1Support support;
     try {
       support = await discover();
     } on Object catch (error) {
+      if (_closed || generation != _discoveryGeneration) return null;
       debugPrint('buzz_v1 discovery failed: $error');
       _opening = null;
       switch (error) {
         case Nip11StatusException(statusCode: 404 || 410):
           _waitForTrigger();
           _absent = true;
+          resolveDiscovery(false);
           _retireFollows();
           _signalAuthor = null;
           _unfollowSignal();
@@ -630,11 +641,12 @@ class _ActivityBinding {
       }
       return null;
     }
-    _rediscover?.cancel();
-    _discoveryFailures = 0;
-    if (_closed) return null;
+    if (_closed || generation != _discoveryGeneration) return null;
+    _waitForTrigger();
+    _checkingSupport = false;
+    _absent = !support.activity;
+    resolveDiscovery(support.activity);
     if (!support.activity) {
-      _absent = true;
       _retireFollows();
       _signalAuthor = null;
       _unfollowSignal();
@@ -708,7 +720,8 @@ class _ActivityBinding {
   bool _fresh = false;
   bool _posting = false;
   bool _retriedMissingRoute = false;
-  bool get canTransfer => sending && _fresh && _store!.canSend && settled();
+  bool get canTransfer =>
+      sending && !_absent && _fresh && _store!.canSend && settled();
 
   bool _lostFollows = false;
 
@@ -1005,6 +1018,7 @@ class _ActivityBinding {
   /// that lacked it is asked again.
   void reconnected() {
     if (_absent || _lostFollows || _carry?.waitingForCarryState == true) {
+      _checkingSupport = true;
       _absent = false;
       _opening = null;
     }

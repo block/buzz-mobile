@@ -1240,6 +1240,47 @@ void main() {
     },
   );
 
+  for (final supported in [false, true]) {
+    test(
+      'restart preserves earlier retries and mute order (support $supported)',
+      () async {
+        final writer = reopen();
+        writer.record('general', false);
+        final sent = await writer.savedBatch();
+        await writer.checkpointBatch(sent, [IntentOutcome.unknown]);
+        writer.record('general', true, pending: true);
+        writer.recordMarks([ReadIntent.markRead('general', 'later')]);
+        expect(await writer.flush(), isTrue);
+
+        final retry = reopen();
+        final first = await retry.savedBatch();
+        expect(
+          first.single.toWire(),
+          const ReadIntent.setState('general', muted: false).toWire(),
+        );
+        await retry.checkpointBatch(first, [IntentOutcome.applied]);
+        expect(await retry.savedBatch(), isEmpty);
+        expect(retry.hasWork, isTrue);
+        retry.resolveDiscovery(supported);
+        expect(await retry.flush(), isTrue);
+
+        final restored = reopen();
+        // A later loss of support cannot undo an earlier confirmation.
+        restored.resolveDiscovery(false);
+        restored.resolveDiscovery(true);
+        if (supported) {
+          final mute = await restored.savedBatch();
+          expect(
+            mute.single.toWire(),
+            const ReadIntent.setState('general', muted: true).toWire(),
+          );
+          await restored.checkpointBatch(mute, [IntentOutcome.applied]);
+        }
+        expect((await restored.savedBatch()).single.messageId, 'later');
+      },
+    );
+  }
+
   test(
     'batch mentions, retry unknowns before opposite actions and import once',
     () async {

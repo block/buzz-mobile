@@ -9,7 +9,7 @@ import 'package:sqlite3/sqlite3.dart';
 import 'activity_api.dart';
 import 'activity_client.dart' show runBuzzV1OffIsolate;
 
-typedef EditRecord = ({int id, ReadIntent action});
+typedef EditRecord = ({int id, ReadIntent action, bool pending});
 typedef EditWindow = ({List<EditRecord> head, List<String>? cutoff, bool full});
 
 // Keep this isolate entry point separate from the provider and its listeners.
@@ -22,6 +22,8 @@ Future<EditWindow> updateEditRecords({
   required List<String>? cutoff,
   required int? automaticLimit,
   required bool restoring,
+  bool pendingMute = false,
+  bool? support,
 }) => runBuzzV1OffIsolate(() {
   final file = File(
     p.join(root.path, 'reads-${sha256.convert(utf8.encode(scope))}.sqlite'),
@@ -38,6 +40,19 @@ Future<EditWindow> updateEditRecords({
     db.execute(
       'CREATE TABLE IF NOT EXISTS metadata (key TEXT PRIMARY KEY, value TEXT NOT NULL)',
     );
+    // The marker and its edit commit together. Older databases contain
+    // only confirmed edits, including any imported from preferences.
+    db.execute(
+      'CREATE TABLE IF NOT EXISTS pending_mutes (id INTEGER PRIMARY KEY)',
+    );
+    if (support != null) {
+      if (!support) {
+        db.execute(
+          'DELETE FROM edits WHERE id IN (SELECT id FROM pending_mutes)',
+        );
+      }
+      db.execute('DELETE FROM pending_mutes');
+    }
     final insert = db.prepare('INSERT INTO edits(action) VALUES (?)');
     var full = false;
     try {
@@ -100,6 +115,11 @@ Future<EditWindow> updateEditRecords({
       }
       for (final action in append.take(room)) {
         insert.execute([jsonEncode(action.toWire())]);
+        if (pendingMute) {
+          db.execute('INSERT INTO pending_mutes VALUES (?)', [
+            db.lastInsertRowId,
+          ]);
+        }
       }
       if (append.isNotEmpty && cutoff != null) {
         db.execute("INSERT OR IGNORE INTO metadata VALUES ('cutoff', ?)", [
@@ -111,14 +131,19 @@ Future<EditWindow> updateEditRecords({
     }
     final head = [
       for (final row in db.select(
-        'SELECT id,action FROM edits ORDER BY id LIMIT ?',
+        'SELECT edits.id,action,pending_mutes.id AS pending FROM edits '
+        'LEFT JOIN pending_mutes USING(id) ORDER BY edits.id LIMIT ?',
         [activityMaxIntents],
       ))
-        (id: row['id'] as int, action: _decode(row['action'] as String)),
+        (
+          pending: row['pending'] != null,
+          id: row['id'] as int,
+          action: _decode(row['action'] as String),
+        ),
     ];
     // A valid frozen plan can be the only readable legacy record.
     // Keep it through restore until the writer drains its edits.
-    if (head.isEmpty && !restoring) {
+    if (head.isEmpty && !restoring && support == null) {
       db.execute("DELETE FROM metadata WHERE key='cutoff'");
     }
     final frozen = restoring

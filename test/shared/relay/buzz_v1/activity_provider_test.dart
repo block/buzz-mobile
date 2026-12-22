@@ -255,37 +255,67 @@ void main() {
   }
 
   for (final absence in [false, 404, 410]) {
-    test(
-      'mute after confirmed absence stays local on upgrade ($absence)',
-      () async {
-        advertised = absence is int
-            ? Nip11StatusException(
-                absence,
-                Uri.parse('https://relay.example.org'),
-              )
-            : false;
-        final container = start(carryState: true);
-        await pumpEventQueue();
-        expect(discovered, isNotEmpty);
-        container.read(channelMutesProvider.notifier).muteChannel('general');
-        final key = activityStorageKey(
-          _keys.public,
-          'https://relay.example.org',
-        );
-        final edits = container.read(activityMuteEditsProvider(key));
-        await edits.flush();
-        await pumpEventQueue();
-        carry.mutes = {};
-        advertised = true;
-        settled.set(true);
-        container.invalidate(buzzV1ActivityProvider);
-        await pumpEventQueue();
-        expect(discovered.length, greaterThan(1));
-        expect(relay.intents, isEmpty);
-        expect(await edits.savedBatch(), isEmpty);
-      },
-    );
+    for (final pending in [false, true]) {
+      test(
+        'mute stays local on upgrade (absence $absence, pending $pending)',
+        () async {
+          advertised = absence is int
+              ? Nip11StatusException(
+                  absence,
+                  Uri.parse('https://relay.example.org'),
+                )
+              : false;
+          if (pending) holdDiscovery = Completer<void>();
+          final container = start(carryState: true);
+          await pumpEventQueue();
+          expect(discovered, isNotEmpty);
+          container.read(channelMutesProvider.notifier).muteChannel('general');
+          final key = activityStorageKey(
+            _keys.public,
+            'https://relay.example.org',
+          );
+          final edits = container.read(activityMuteEditsProvider(key));
+          await edits.flush();
+          holdDiscovery?.complete();
+          await pumpEventQueue();
+          carry.mutes = {};
+          advertised = true;
+          settled.set(true);
+          container.invalidate(buzzV1ActivityProvider);
+          await pumpEventQueue();
+          expect(discovered.length, greaterThan(1));
+          expect(relay.intents, isEmpty);
+          expect(await edits.savedBatch(), isEmpty);
+        },
+      );
+    }
   }
+  test(
+    'a temporary discovery failure keeps a tap for the next successful check',
+    () async {
+      advertised = Nip11StatusException(
+        503,
+        Uri.parse('https://relay.example.org'),
+      );
+      holdDiscovery = Completer<void>();
+      final container = start(carryState: true);
+      await pumpEventQueue();
+      container.read(channelMutesProvider.notifier).muteChannel('general');
+      final key = activityStorageKey(_keys.public, 'https://relay.example.org');
+      final edits = container.read(activityMuteEditsProvider(key));
+      holdDiscovery!.complete();
+      await pumpEventQueue();
+      expect(await edits.savedBatch(), isEmpty);
+      expect(edits.hasWork, isTrue);
+      advertised = true;
+      container.invalidate(buzzV1ActivityProvider);
+      await pumpEventQueue();
+      expect(
+        (await edits.savedBatch()).single.toWire(),
+        const ReadIntent.setState('general', muted: true).toWire(),
+      );
+    },
+  );
 
   test('a known unsupported relay does not collect read marks', () async {
     advertised = false;
