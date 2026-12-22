@@ -262,6 +262,7 @@ class ActivityStore extends ChangeNotifier {
   ActivityStore({
     required ActivityRead read,
     this.onRead,
+    this.onReadIdle,
     this.muteEdits,
     ActivityFlagStorage? flags,
     this.onRefused,
@@ -326,6 +327,19 @@ class ActivityStore extends ChangeNotifier {
 
   /// Only a network answer can release transfers, never a saved marker.
   final VoidCallback? onRead;
+
+  /// Once after the last successful pass, including an automatic retry.
+  final VoidCallback? onReadIdle;
+
+  // A ready list may still be from a previous pass or from disk.
+  bool _readSucceeded = false;
+  bool get readyForFollows =>
+      _reading == null &&
+      _readSucceeded &&
+      !paused &&
+      _retryAt == null &&
+      _status == ActivityStatus.ready;
+
   final void Function(int)? onRefused;
   DateTime? _blockedUntil;
   Duration? get remainingWait {
@@ -406,6 +420,10 @@ class ActivityStore extends ChangeNotifier {
 
   int _readsStarted = 0;
   int get readsStarted => _readsStarted;
+
+  // Only the latest successful delta can cover a follow read.
+  ({int after, int next})? _unchangedFollows;
+  ({int after, int next})? get unchangedFollows => _unchangedFollows;
 
   /// Whether the store holds a valid `since` marker from cache or a completed
   /// read, so cached rows are already available and a `since` read suffices.
@@ -624,10 +642,15 @@ class ActivityStore extends ChangeNotifier {
   /// page one), and whether its rows or totals changed.
   Future<({_ActivityList list, ActivityChanges? changes, bool changed})>
   _readOnce(_ActivityList list, bool Function() dropped) async {
+    _unchangedFollows = null;
     // A fill stopped part way resumes before anything is read `since`.
     if (list.marker case final marker? when _resume == null) {
       final page = await _request(since: marker);
-      if (!page.reset) return list.after(page);
+      if (!page.reset) {
+        final result = await list.after(page);
+        if (!dropped()) _unchangedFollows = page.unchangedFollows;
+        return result;
+      }
     }
     return (list: await _fill(dropped), changes: null, changed: true);
   }
@@ -712,6 +735,7 @@ class ActivityStore extends ChangeNotifier {
       if (changed || _markerDue) _persist(changes);
       _answered = true;
       if (changed || before != _status) _state = null;
+      _readSucceeded = !paused;
       onRead?.call();
       return changed || before != _status;
     } on Object catch (error) {
@@ -746,6 +770,7 @@ class ActivityStore extends ChangeNotifier {
         _status = ActivityStatus.loading;
         _emit();
       }
+      _readSucceeded = false;
       if (await _readAndApply()) _emit();
     } while (_again && !_closed && !_paused);
   }
@@ -778,6 +803,7 @@ class ActivityStore extends ChangeNotifier {
       _run().whenComplete(() {
         _reading = null;
         done.complete();
+        if (readyForFollows) onReadIdle?.call();
       }),
     );
     return done.future;
@@ -788,6 +814,7 @@ class ActivityStore extends ChangeNotifier {
   /// its rows and cursor for the next read after [unpause].
   void pause() {
     _paused = true;
+    _readSucceeded = false;
     _retryTimer?.cancel();
   }
 

@@ -190,26 +190,20 @@ class ActivityCarryover {
 
   late final _journal = _store.migrationJournal;
   late final _owned = Set<String>.from(_journal['owned'] ?? []);
-  late final _done = Set<String>.from(_journal['done'] ?? []);
   late final _pending = Map<String, bool>.from(_journal['pending'] ?? {});
   late final _known = Map<String, bool>.from(_journal['known'] ?? {});
   late Set<String>? _plan = _journal['plan'] == null
       ? _store.muteEdits?.cutoff?.toSet()
       : Set<String>.from(_journal['plan']);
-  late final _baseline = Set<String>.from(_journal['baseline'] ?? []);
   bool _dirty = false;
   Future<bool> _checkpoint() async {
     _dirty = true;
     final saved = await _store.checkpoint(
       jsonEncode({
         'owned': _owned.toList(),
-        'done': _done.toList(),
         'pending': _pending,
         'known': _known,
-        if (_plan != null) ...{
-          'plan': _plan!.toList(),
-          'baseline': _baseline.toList(),
-        },
+        if (_plan != null) 'plan': _plan!.toList(),
       }),
     );
     _dirty = !saved;
@@ -356,14 +350,13 @@ class ActivityCarryover {
       }
       if (!_source.confirmed) return _Stop.waiting;
       if (!_evidenceReady()) return _Stop.evidence;
-      _baseline.addAll(muted);
       _plan = {
         for (final intent in carryIntents(
           _source.inputs(),
           muted,
           _store.state.rows,
         ))
-          if (!_done.contains(intent.channelId)) intent.channelId,
+          intent.channelId,
       };
       _store.muteEdits
         ?..cutoff = _plan!.toList()

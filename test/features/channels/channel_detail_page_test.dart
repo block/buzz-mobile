@@ -2,6 +2,8 @@ import '../../shared/relay/buzz_v1/recorded_marks.dart';
 import 'package:buzz/shared/relay/buzz_v1/activity_api.dart' show ReadIntent;
 import 'package:buzz/shared/relay/buzz_v1/activity_provider.dart'
     show buzzV1ActivityProvider, BuzzV1ActivitySwitch;
+import 'package:buzz/shared/widgets/app_route_observer.dart';
+import 'package:buzz/shared/widgets/android_foldable.dart';
 import 'package:buzz/features/channels/text_outbox_provider.dart';
 import 'package:buzz/shared/outbox/text_outbox_store.dart';
 import 'package:buzz/shared/widgets/native_profile_sheet.dart';
@@ -7875,7 +7877,6 @@ void main() {
                           }
                           final channel = await resolveChannelToOpen(
                             context,
-                            ref,
                             _channelId,
                           );
                           expect(channel!.membershipAuthority, a);
@@ -22091,10 +22092,16 @@ void main() {
       });
     }
 
+    final screens = ValueVariant<Size>({
+      const Size(400, 800),
+      const Size(400, 640),
+      const Size(900, 700),
+    });
     testWidgets('a stream header badge follows retention changes', (
       tester,
     ) async {
-      tester.view.physicalSize = const Size(400, 800);
+      final size = screens.currentValue!;
+      tester.view.physicalSize = size;
       tester.view.devicePixelRatio = 1;
       addTearDown(tester.view.reset);
       Channel stream({int? ttlSeconds, DateTime? deadline}) => Channel(
@@ -22112,13 +22119,21 @@ void main() {
       );
       final initial = stream(ttlSeconds: 3600);
       var current = initial;
+      final app = _buildTestable(
+        messages: const [],
+        channel: initial,
+        channelsNotifier: _FakeChannelsNotifier([initial]),
+        channelDetails: () => ChannelDetails.fromChannel(current),
+      );
       await tester.pumpWidget(
-        _buildTestable(
-          messages: const [],
-          channel: initial,
-          channelsNotifier: _FakeChannelsNotifier([initial]),
-          channelDetails: () => ChannelDetails.fromChannel(current),
-        ),
+        size == const Size(400, 800)
+            ? app
+            : AndroidFoldable(
+                child: ConversationRailBackScope(
+                  enabled: size.width >= 600,
+                  child: app,
+                ),
+              ),
       );
       await tester.pumpAndSettle();
       final badge = find.byKey(const Key('chat-ephemeral-badge'));
@@ -22160,7 +22175,7 @@ void main() {
       container.invalidate(_detailsFor(container));
       await tester.pumpAndSettle();
       expect(badge, findsNothing);
-    });
+    }, variant: screens);
 
     testWidgets('an idle chat counts its cleanup down each minute', (
       tester,
@@ -22367,6 +22382,9 @@ void main() {
                   .initiallyExpanded,
               isTrue,
             );
+            // Finish the native session before disposing its navigator.
+            Navigator.of(tester.element(find.byType(UserProfileSheet))).pop();
+            await tester.pumpAndSettle();
           }
           expect(tester.takeException(), isNull);
           await tester.pumpWidget(const SizedBox());
@@ -24472,6 +24490,57 @@ void main() {
   });
 
   group('Channel links', () {
+    testWidgets('native profile links open after the full screen returns', (
+      tester,
+    ) async {
+      const bridge = MethodChannel('buzz/profile_sheet');
+      final restored = Completer<bool>();
+      final messenger = tester.binding.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(bridge, (call) async {
+        if (call.method == 'dismiss') return restored.future;
+        return true;
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(bridge, null));
+      await tester.pumpWidget(
+        _buildTestable(
+          messages: const [],
+          channels: [
+            _channel(
+              id: _ChannelMetadataRelaySession.unlistedId,
+              name: 'garden',
+            ),
+          ],
+          home: const Scaffold(body: Text('Home')),
+        ),
+      );
+      await tester.pumpAndSettle();
+      unawaited(
+        showNativeProfileSheet<void>(
+          context: tester.element(find.text('Home')),
+          builder: (_) => const Center(
+            child: MessageContent(
+              content:
+                  '[Garden](buzz://channel/${_ChannelMetadataRelaySession.unlistedId})',
+            ),
+          ),
+          fallback: () async {},
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tapAt(linkCenter(tester, 'Garden'));
+      await tester.pumpAndSettle();
+      expect(find.text('Home'), findsOneWidget);
+      restored.complete(false);
+      await tester.pumpAndSettle();
+      expect(
+        tester
+            .widget<ChannelDetailPage>(find.byType(ChannelDetailPage))
+            .channel
+            .name,
+        'garden',
+      );
+    });
+
     testWidgets('tapping a channel link opens that channel', (tester) async {
       final randomChannel = _channel(id: 'random-channel', name: 'random');
       final observer = _TestNavigatorObserver();
@@ -24558,8 +24627,8 @@ void main() {
         final initialPushCount = observer.pushCount;
         await tester.tap(find.text('#random', findRichText: true));
         await tester.pump();
-        // A second tap while the first is still resolving is ignored.
-        await tester.tap(find.text('#random', findRichText: true));
+        expect(find.bySemanticsLabel('Opening conversation'), findsOneWidget);
+        await tester.binding.handlePopRoute();
         await tester.pump();
         expect(relay.metadataLookups, ['8c1d2e3f-0000-4000-8000-00000000000a']);
 
@@ -24568,7 +24637,7 @@ void main() {
         await tester.pump();
         if (toast == null) {
           await tester.pumpAndSettle();
-          expect(observer.pushCount, initialPushCount + 1);
+          expect(observer.pushCount, initialPushCount + 2);
           final opened = tester.widget<ChannelDetailPage>(
             find.byType(ChannelDetailPage).last,
           );
@@ -24576,7 +24645,7 @@ void main() {
           expect(opened.channel.isMember, isFalse);
         } else {
           expect(find.text(toast), findsOneWidget);
-          expect(observer.pushCount, initialPushCount);
+          expect(observer.pushCount, initialPushCount + 1);
           // The failed tap releases its lock, so tapping again retries.
           await tester.tap(find.text('#random', findRichText: true));
           await tester.pump();
@@ -24694,9 +24763,10 @@ void main() {
           await tester.pumpAndSettle();
           await tester.tap(link.last);
           await tester.pump();
-          Navigator.of(
+          final route = ModalRoute.of(
             tester.element(find.byType(ChannelDetailPage).last),
-          ).pop();
+          )!;
+          route.navigator!.removeRoute(route);
           await tester.pumpAndSettle();
         }
         await tester.tap(link);
@@ -24709,7 +24779,7 @@ void main() {
         relay.gate.complete();
         await tester.pumpAndSettle();
         // The discarded lookup opens nothing; the new tap opens once.
-        expect(observer.pushCount, initialPushCount + extraPushes + 1);
+        expect(observer.pushCount, initialPushCount + extraPushes + 3);
       });
     }
 
@@ -29938,6 +30008,12 @@ class _ChannelMetadataRelaySession extends _IdentityUpdateRelaySession {
   static const unlistedId = '8c1d2e3f-0000-4000-8000-00000000000a';
 
   @override
+  Future<List<NostrEvent>> queryRelay(
+    List<NostrFilter> filters, {
+    Duration timeout = const Duration(seconds: 8),
+  }) => fetchHistory(filters.first, timeout: timeout);
+
+  @override
   Future<List<NostrEvent>> fetchHistory(
     NostrFilter filter, {
     Duration timeout = const Duration(seconds: 8),
@@ -30033,6 +30109,12 @@ class _FakeChannelsNotifier extends ChannelsNotifier {
       ));
     }
   }
+
+  @override
+  Future<List<Channel>> fetchFresh({
+    bool fetchDirectory = false,
+    bool fetchLastMessage = true,
+  }) async => _channels;
 
   void setChannels(List<Channel> channels) {
     _publishRevisions(channels);

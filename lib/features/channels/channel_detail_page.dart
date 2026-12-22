@@ -195,6 +195,7 @@ double _conversationHeaderHeight(
   context,
   titleContentHeight: titleContentHeight,
   bottomHeight: _channelHeaderBottom(context),
+  stackedFoldTitle: ConversationRailBackScope.enabledOf(context),
   alignWithStatusRegion: true,
 );
 
@@ -574,7 +575,9 @@ class _ResolvedChannelDetailPage extends HookConsumerWidget {
         isConnectionInProgress &&
         !messagesNotifier.hasLoadedMessages &&
         !timeline.isShowingPreview;
-    final appBarTitleContentHeight = usesPhoneConversationHeader(context)
+    final appBarTitleContentHeight =
+        usesPhoneConversationHeader(context) ||
+            ConversationRailBackScope.enabledOf(context)
         ? phoneChatHeaderHeight
         : defaultTargetPlatform == TargetPlatform.android
         ? max(
