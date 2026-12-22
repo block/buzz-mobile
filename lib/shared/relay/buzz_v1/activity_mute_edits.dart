@@ -116,10 +116,21 @@ class ActivityMuteEdits extends ChangeNotifier {
         int page(String k) =>
             k == prefix ? 0 : int.parse(k.substring(prefix.length + 1));
         keys.sort((a, b) => page(a).compareTo(page(b)));
+        final legacy = <String>[];
+        for (final key in keys) {
+          final saved = _prefs.get(key);
+          if (saved is List) {
+            legacy.addAll(saved.whereType<String>());
+          } else {
+            debugPrint(
+              'Skipping unreadable Activity page: ${saved.runtimeType}',
+            );
+          }
+        }
         final restored = await updateEditRecords(
           root: directory,
           scope: _scope,
-          legacy: [for (final key in keys) ..._prefs.getStringList(key)!],
+          legacy: legacy,
           append: const [],
           remove: const [],
           cutoff: null,

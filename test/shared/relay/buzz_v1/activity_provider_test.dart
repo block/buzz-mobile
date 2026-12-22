@@ -8,6 +8,7 @@ import 'dart:math' as math;
 
 import 'package:buzz/features/age_gate/age_signal_provider.dart';
 import 'package:buzz/features/channels/channel.dart';
+import 'package:buzz/features/channels/channel_mutes/channel_mutes_provider.dart';
 import 'package:buzz/features/channels/channels_provider.dart';
 import 'package:buzz/shared/community/community.dart';
 import 'package:buzz/shared/community/community_provider.dart';
@@ -231,6 +232,61 @@ void main() {
     },
   );
 
+  for (final reason in ['restricted', 'removed', 'unreadable']) {
+    test('mute stays local when the account is $reason', () async {
+      final key = activityStorageKey(_keys.public, 'https://relay.example.org');
+      if (reason == 'unreadable') {
+        await prefs.setStringList('buzz-v1-activity-steps.v1:$key', [
+          'migration.v1:{',
+        ]);
+      }
+      final container = start();
+      await pumpEventQueue();
+      if (reason == 'restricted') {
+        await container.read(ageSignalProvider.notifier).request();
+      }
+      if (reason == 'removed') members.leave();
+      container.read(channelMutesProvider.notifier).muteChannel('general');
+      expect(
+        await container.read(activityMuteEditsProvider(key)).savedBatch(),
+        isEmpty,
+      );
+    });
+  }
+
+  for (final absence in [false, 404, 410]) {
+    test(
+      'mute after confirmed absence stays local on upgrade ($absence)',
+      () async {
+        advertised = absence is int
+            ? Nip11StatusException(
+                absence,
+                Uri.parse('https://relay.example.org'),
+              )
+            : false;
+        final container = start(carryState: true);
+        await pumpEventQueue();
+        expect(discovered, isNotEmpty);
+        container.read(channelMutesProvider.notifier).muteChannel('general');
+        final key = activityStorageKey(
+          _keys.public,
+          'https://relay.example.org',
+        );
+        final edits = container.read(activityMuteEditsProvider(key));
+        await edits.flush();
+        await pumpEventQueue();
+        carry.mutes = {};
+        advertised = true;
+        settled.set(true);
+        container.invalidate(buzzV1ActivityProvider);
+        await pumpEventQueue();
+        expect(discovered.length, greaterThan(1));
+        expect(relay.intents, isEmpty);
+        expect(await edits.savedBatch(), isEmpty);
+      },
+    );
+  }
+
   test('a known unsupported relay does not collect read marks', () async {
     advertised = false;
     final container = start();
@@ -259,7 +315,7 @@ void main() {
       container.read(buzzV1ActivityProvider);
       final key = activityStorageKey(_keys.public, 'https://relay.example.org');
       final edits = container.read(activityMuteEditsProvider(key));
-      edits.record('general', true);
+      container.read(channelMutesProvider.notifier).muteChannel('general');
       await edits.flush();
       expect(relay.intents, isEmpty);
       settled.set(true);
@@ -565,7 +621,7 @@ void main() {
   });
 
   test('follow sync shares Retry-After both ways with transfers, runs while '
-      'transfer is ineligible, skips follows on applied transfer, and retires '
+      'transfer is ineligible, checks follows after transfer, and retires '
       'when 404 rediscovery drops follow support', () {
     fakeAsync((async) {
       const channel = 'a5f83450-f4a9-41a6-8190-73d99d534a8e';
@@ -587,7 +643,7 @@ void main() {
       async.flushMicrotasks();
       expect(relay.followOf(hex('1'))?['follow'], 'followed');
 
-      // 2. An applied transfer refreshes activity alone, not /me/follows.
+      // 2. The transfer refresh lacks a covered range, so check follows.
       settled.set(true);
       int followReads() => relay.requests
           .where((r) => r.url.path == '/buzz/v1/me/follows')
@@ -595,7 +651,7 @@ void main() {
       final readsBeforeTransfer = followReads();
       reader.transferUnreads(one);
       async.flushMicrotasks();
-      expect(followReads(), readsBeforeTransfer);
+      expect(followReads(), readsBeforeTransfer + 1);
 
       // 3. Transfer 429 Retry-After defers a follow tap until the shared
       // deadline expires, then retries and sends it.
@@ -762,40 +818,45 @@ void main() {
     });
   });
 
-  for (final reset in [true, false]) {
-    test(
-      'signal without a follow range picks up a remote mute (reset $reset)',
-      () {
-        fakeAsync((async) {
-          followSync = true;
-          signalListed = true;
-          final container = start();
-          async.flushMicrotasks();
-          expect(followReads(), 1);
-          relay.follow(room, hex('1'), 'unfollowed', 60);
-          final before = relay.requests.length;
-          if (reset) relay.expired.add(relay.marker);
-          session.signal();
-          async.elapse(const Duration(seconds: 3));
-          final pages = relay.requests
-              .skip(before)
-              .where((r) => r.url.path.endsWith('/activity'));
-          expect(pages.first.url.queryParameters, contains('since'));
-          expect(pages, hasLength(reset ? 2 : 1));
-          if (reset) {
-            expect(pages.last.url.queryParameters, isNot(contains('since')));
-          }
-          expect(followReads(), 2);
-          final choices = container.read(relayThreadFollowsProvider);
-          expect(
-            choices[threadFollowKey(room, hex('1'))]?.follow,
-            RelayFollowState.unfollowed,
-          );
-        });
-      },
-    );
+  for (final duringReady in [false, true]) {
+    for (final reset in [true, false]) {
+      test(
+        'signal without a follow range picks up a remote mute (reset $reset, ready $duringReady)',
+        () {
+          fakeAsync((async) {
+            followSync = true;
+            signalListed = true;
+            final container = start();
+            async.flushMicrotasks();
+            expect(followReads(), 1);
+            relay.follow(room, hex('1'), 'unfollowed', 60);
+            final before = relay.requests.length;
+            if (duringReady) {
+              session.follows.last.onStatus(RelaySubscriptionStatus.ready);
+              async.elapse(const Duration(seconds: 9));
+            }
+            if (reset) relay.expired.add(relay.marker);
+            session.signal();
+            async.elapse(const Duration(seconds: 3));
+            final pages = relay.requests
+                .skip(before)
+                .where((r) => r.url.path.endsWith('/activity'));
+            expect(pages.first.url.queryParameters, contains('since'));
+            expect(pages, hasLength(reset ? 2 : 1));
+            if (reset) {
+              expect(pages.last.url.queryParameters, isNot(contains('since')));
+            }
+            expect(followReads(), 2);
+            final choices = container.read(relayThreadFollowsProvider);
+            expect(
+              choices[threadFollowKey(room, hex('1'))]?.follow,
+              RelayFollowState.unfollowed,
+            );
+          });
+        },
+      );
+    }
   }
-
   test('signal reads consume covered ranges and fetch changes and gaps', () {
     fakeAsync((async) {
       followSync = true;
@@ -918,7 +979,7 @@ void main() {
     });
   }
 
-  test('follows are read on every reconnect and join, but not again on a quick '
+  test('follows are read on reconnect, join and an uncovered quick '
       'return to the app', () async {
     const channel = 'a5f83450-f4a9-41a6-8190-73d99d534a8e';
     followSync = true;
@@ -930,28 +991,28 @@ void main() {
     lifecycle.set(AppLifecycleState.paused);
     lifecycle.set(AppLifecycleState.resumed);
     await pumpEventQueue();
-    expect(reads(), 1);
+    expect(reads(), 2);
     lifecycle.set(AppLifecycleState.paused);
     session.set(SessionStatus.reconnecting);
     lifecycle.set(AppLifecycleState.resumed);
     session.set(SessionStatus.connected);
     await pumpEventQueue();
-    expect(reads(), 2);
+    expect(reads(), 3);
     container.read(memberOf.notifier).state = {channel: false, 'new': false};
     await pumpEventQueue();
-    expect(reads(), 3);
+    expect(reads(), 4);
     // Also when the person was in none.
     container.read(memberOf.notifier).state = {};
     await pumpEventQueue();
     container.read(memberOf.notifier).state = {channel: false};
     await pumpEventQueue();
-    expect(reads(), 4);
+    expect(reads(), 5);
     // The channel list loading is not a join.
     container.read(memberOf.notifier).state = null;
     await pumpEventQueue();
     container.read(memberOf.notifier).state = {channel: false};
     await pumpEventQueue();
-    expect(reads(), 4);
+    expect(reads(), 5);
   });
 
   test('follows still refresh on foreground reconnect when signal EOSE resets '
@@ -969,7 +1030,8 @@ void main() {
           .length;
       expect(followReads(), 1);
 
-      // Signal EOSE and a covered unchanged range skip /me/follows.
+      // Both readiness and signal reads have a covered unchanged range.
+      relay.queued.add(_delta(0, 0, changed: false));
       session.follows.last.onStatus(RelaySubscriptionStatus.ready);
       async.elapse(const Duration(seconds: 10));
       relay.queued.add(_delta(0, 0, changed: false));
@@ -997,6 +1059,7 @@ void main() {
       session.set(SessionStatus.connected);
       async.elapse(const Duration(seconds: 2));
       expect(followReads(), 3);
+      relay.queued.add(_delta(0, 0, changed: false));
       session.follows.last.onStatus(RelaySubscriptionStatus.ready);
       async.elapse(const Duration(seconds: 10));
 
@@ -1020,10 +1083,10 @@ void main() {
       expect(followReads(), 3);
       expect(relay.requests.where((r) => r.method == 'POST'), hasLength(1));
 
-      // A quick return on the same connection keeps the one-minute follows
-      // floor, while reconnect forces follows in both orders: before the read
+      // A covered quick return skips follows. Exercise reconnect before a read
       // (interrupting a same-socket fallback) and during an in-flight resume
       // read sharing the same store.sync() future.
+      relay.queued.add(_delta(0, 0, changed: false));
       lifecycle.set(AppLifecycleState.paused);
       async.flushMicrotasks();
       lifecycle.set(AppLifecycleState.resumed);

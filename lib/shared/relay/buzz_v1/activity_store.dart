@@ -415,8 +415,6 @@ class ActivityStore extends ChangeNotifier {
   /// [pause]d and not yet [unpause]d.
   bool get paused => _paused || _closed;
 
-  bool _followChanges = false;
-  bool get followChanges => _followChanges;
   int _readsStarted = 0;
   int get readsStarted => _readsStarted;
 
@@ -641,7 +639,6 @@ class ActivityStore extends ChangeNotifier {
   /// page one), and whether its rows or totals changed.
   Future<({_ActivityList list, ActivityChanges? changes, bool changed})>
   _readOnce(_ActivityList list, bool Function() dropped) async {
-    _followChanges = false;
     _unchangedFollows = null;
     // A fill stopped part way resumes before anything is read `since`.
     if (list.marker case final marker? when _resume == null) {
@@ -649,7 +646,6 @@ class ActivityStore extends ChangeNotifier {
       if (!page.reset) {
         final result = await list.after(page);
         if (!dropped()) {
-          _followChanges = page.followChanges;
           _unchangedFollows = page.unchangedFollows;
         }
         return result;

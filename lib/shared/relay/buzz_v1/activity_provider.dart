@@ -194,6 +194,12 @@ class BuzzV1ActivityNotifier extends Notifier<ActivityState?> {
   bool get _accepting =>
       _binding?._absent == false && _binding?._store?.flagsKnown != false;
 
+  void recordMute(String key, String channelId, bool muted) {
+    if (!_accepting) return;
+    final edits = ref.read(activityMuteEditsProvider(key));
+    if (identical(edits, _edits)) edits.record(channelId, muted);
+  }
+
   void recordMarks(List<ReadIntent> marks) {
     if (_accepting) _edits?.recordMarks(marks);
   }
@@ -572,9 +578,7 @@ class _ActivityBinding {
   bool _background = false;
   bool _closed = false;
 
-  /// A follows read is owed once the list is current, and whether it is due
-  /// even right after another.
-  ({bool force})? _followsDue;
+  bool _followsDue = false;
 
   /// Whether a request may go out now: in the foreground, not closed.
   bool get sending => !_background && !_closed;
@@ -715,7 +719,7 @@ class _ActivityBinding {
       _follows = follows;
       _closeFollows = closeFollows;
       _lostFollows = false;
-      _oweFollows(force: true);
+      _followsDue = true;
     } on Object catch (error) {
       debugPrint('buzz_v1 follow client failed to open: ${error.runtimeType}');
       _lostFollows = true;
@@ -740,15 +744,14 @@ class _ActivityBinding {
   void listRead() {
     _retriedMissingRoute = false;
     _fresh = true;
-    if (_store!.followChanges || _store!.unchangedFollows != null) {
-      _oweFollows(force: true);
-    }
+    // Any Activity read can consume a signal. Only a covered unchanged
+    // range lets the follow client safely skip its own request.
+    _followsDue = true;
     if (_hidden) {
       _hidden = false;
       onState(_store!.state);
       if (!_background) {
         _follows?.unpause();
-        _oweFollows(force: false);
       }
     }
     carryTrigger();
@@ -788,7 +791,7 @@ class _ActivityBinding {
         if (refresh &&
             !_closed &&
             result.outcomes.contains(IntentOutcome.applied)) {
-          unawaited(sync(follows: false));
+          unawaited(sync());
         }
         return result.outcomes;
       } on BuzzV1Exception catch (error) {
@@ -878,7 +881,7 @@ class _ActivityBinding {
       fallback.cancel();
       _readyFallback = null;
       _jitter?.cancel();
-      unawaited(sync(follows: false));
+      unawaited(sync());
       return;
     }
     _readAfterJitter();
@@ -892,7 +895,7 @@ class _ActivityBinding {
       _readyFallback = null;
       if (_closed || _background) return;
       if ((_store?.readsStarted ?? 0) == started) {
-        unawaited(sync(follows: false));
+        unawaited(sync());
       }
     });
   }
@@ -903,7 +906,7 @@ class _ActivityBinding {
     fallback.cancel();
     _readyFallback = null;
     if (_closed || _background) return;
-    unawaited(sync(follows: false));
+    unawaited(sync());
   }
 
   /// The first read, unless the app started in the background: then the
@@ -916,13 +919,12 @@ class _ActivityBinding {
   /// signal REQ is awaiting its EOSE, combines the network read with EOSE
   /// (falling back after [_signalReadyFallback]). When empty, reads page one
   /// right away.
-  Future<void> _readOnReadyOrNow({bool resumed = false}) async {
+  Future<void> _readOnReadyOrNow() async {
     if (_closed || _absent || _background) return;
     final store = await _open();
     if (store == null || _closed || _background) return;
     await store.loaded;
     if (_closed || _background) return;
-    _oweFollows(force: !resumed);
     if (!_hidden &&
         store.hasMarker &&
         _signalAuthor != null &&
@@ -935,28 +937,18 @@ class _ActivityBinding {
   }
 
   /// One read, unless the app is in the background: checked again once
-  /// discovery answers, and the store checks before each request. [resumed]:
-  /// the connection never dropped, so a recent follows read still holds.
-  Future<void> sync({bool follows = true}) async {
+  /// discovery answers, and the store checks before each request.
+  Future<void> sync() async {
     if (_closed || _absent || _background) return;
     final store = await _open();
-    if (_closed) return;
-    // A quick resume cannot cancel a reconnect that still needs a read.
-    if (follows) _oweFollows(force: true);
-    if (_background || store == null) return;
+    if (_closed || _background || store == null) return;
     await store.sync();
-  }
-
-  void _oweFollows({required bool force}) {
-    final due = _followsDue;
-    _followsDue = (force: force || (due?.force ?? false));
   }
 
   /// After the list, whose first read starts the account on the relay. When
   /// that read failed, the store's own retry gets here.
   Future<void> _readFollows() async {
-    final due = _followsDue;
-    if (due == null ||
+    if (!_followsDue ||
         !_fresh ||
         _follows == null ||
         !hasMembership() ||
@@ -964,8 +956,8 @@ class _ActivityBinding {
         _store?.readyForFollows != true) {
       return;
     }
-    _followsDue = null;
-    await _follows?.sync(force: due.force, unchanged: _store?.unchangedFollows);
+    _followsDue = false;
+    await _follows?.sync(force: true, unchanged: _store?.unchangedFollows);
   }
 
   void _waitForTrigger() {
@@ -1012,7 +1004,6 @@ class _ActivityBinding {
   /// app came back. A restart may also have turned `buzz_v1` on, so a relay
   /// that lacked it is asked again.
   void reconnected() {
-    _oweFollows(force: true);
     if (_absent || _lostFollows || _carry?.waitingForCarryState == true) {
       _absent = false;
       _opening = null;
@@ -1035,7 +1026,7 @@ class _ActivityBinding {
     _jitter?.cancel();
     final started = _store?.readsStarted;
     _jitter = Timer(Duration(milliseconds: random.nextInt(10001)), () {
-      if (_store?.readsStarted == started) unawaited(sync(follows: false));
+      if (_store?.readsStarted == started) unawaited(sync());
     });
   }
 
@@ -1057,7 +1048,7 @@ class _ActivityBinding {
     if (_signalAuthor != null && _followedOwner != signalOwner()) {
       unawaited(follow());
     }
-    unawaited(_readOnReadyOrNow(resumed: true));
+    unawaited(_readOnReadyOrNow());
   }
 
   /// In the background no trigger reads: a reconnect wait, discovery retry

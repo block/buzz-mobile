@@ -182,7 +182,6 @@ class ActivityPage {
     this.marker,
     this.reset = false,
     this.unchangedFollows,
-    this.followChanges = false,
   });
 
   final List<ActivityRow> rows;
@@ -197,8 +196,6 @@ class ActivityPage {
 
   /// The marker is too old or too much changed: read page one again.
   final bool reset;
-
-  final bool followChanges;
 
   /// A relay guarantee for the interval (after, next] of a since read.
   final ({int after, int next})? unchangedFollows;
@@ -344,10 +341,6 @@ ActivityPage parseActivityPage(Object? raw) {
     next: _token(raw['next'], _cursor),
     marker: marker,
     reset: reset == true,
-    followChanges: switch (raw['follow_changes']) {
-      {'changed': true} => true,
-      _ => false,
-    },
     unchangedFollows: switch (raw['follow_changes']) {
       {'changed': false, 'after': int after, 'next': int next}
           when reset != true &&

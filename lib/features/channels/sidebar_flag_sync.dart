@@ -229,6 +229,7 @@ class SidebarFlagSync<T extends SidebarFlagEntry> {
   Future<bool> _recoverLegacyCache() async {
     final (head, snapshot) = await _writerHead();
     if (!_legacyCache) return true;
+    _checkWriterHead(head);
 
     // Old caches combine confirmed entries with offline edits. At the cap,
     // an absent flag may have been evicted, so require it to postdate the
@@ -255,8 +256,8 @@ class SidebarFlagSync<T extends SidebarFlagEntry> {
       }
     }
     _head = head;
-    _headNeedsWrite = head != null;
     _replaceConfirmed(snapshot);
+    _headNeedsWrite = head != null;
     _legacyCache = false;
     if (!await _persist() || !_active) return false;
     if (identical(_head, head)) _headNeedsWrite = false;
@@ -415,13 +416,17 @@ class SidebarFlagSync<T extends SidebarFlagEntry> {
     }
   }
 
-  void _acceptWriterHead(NostrEvent? head, Map<String, T> snapshot) {
+  void _checkWriterHead(NostrEvent? head) {
     final blocked = _unreadableHead;
     if (blocked != null &&
-        head != null &&
-        (head.id == blocked.id || _isNewer(head, blocked))) {
-      _unreadableHead = null;
+        (head == null || (head.id != blocked.id && !_isNewer(head, blocked)))) {
+      throw StateError('Writer has not caught up to the unreadable head');
     }
+    _unreadableHead = null;
+  }
+
+  void _acceptWriterHead(NostrEvent? head, Map<String, T> snapshot) {
+    _checkWriterHead(head);
     _head = head;
     _replaceConfirmed(snapshot);
   }
@@ -494,7 +499,8 @@ class SidebarFlagSync<T extends SidebarFlagEntry> {
         ],
         createdAt: max(currentUnixSeconds(), (head?.createdAt ?? 0) + 1),
         // The relay can wait for its rate limiter before calling this.
-        mayPublish: () async => _active && _head?.id == head?.id,
+        mayPublish: () async =>
+            _active && _unreadableHead == null && _head?.id == head?.id,
       );
       final (retained, confirmed) = await _writerHead();
       if (retained != null && (_head == null || !_isNewer(_head!, retained))) {

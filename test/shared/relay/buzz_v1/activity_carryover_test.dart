@@ -417,8 +417,7 @@ void main() {
     ]);
     flags.flags = const ActivityFlags(mutesMoved: true, carried: true);
     final run = start(_Source());
-    run.store.muteEdits!
-      ..record('third', true);
+    run.store.muteEdits!.record('third', true);
     await trigger(run);
     expect(sent(), [
       mute('first'),
@@ -463,8 +462,7 @@ void main() {
         await run.store.sync();
         final writer = run.store.muteEdits!;
         if (edit) {
-          writer
-            ..record('general', true);
+          writer.record('general', true);
         }
         final hold = relay.hold = Completer<void>();
         final pass = run.carryover.run();
@@ -1204,6 +1202,41 @@ void main() {
       ]);
       expect(await reopen().firstSaved(), isNull);
       expect(run.store.carried, isTrue);
+    },
+  );
+
+  test('a frozen cutoff survives a corrupt edit and an early tap', () async {
+    const key = 'buzz-v1-mute-edits.v1:scope';
+    await prefs.setStringList(key, ['cutoff:["general"]', '{broken']);
+    final writer = reopen();
+    writer.record('general', false);
+    expect(await writer.flush(), isTrue);
+    final restored = reopen();
+    expect((await restored.firstSaved())?.muted, isFalse);
+    expect(restored.cutoff, ['general']);
+  });
+
+  test(
+    'a malformed legacy entry preserves valid edits and later taps',
+    () async {
+      const key = 'buzz-v1-mute-edits.v1:scope';
+      await prefs.setStringList(key, [
+        '{"first":true}',
+        '{',
+        'mark:{}',
+        'cutoff:[1]',
+        '{"second":false}',
+      ]);
+      await prefs.setString('$key/1', 'unreadable');
+      final writer = reopen();
+      writer.record('third', true);
+      expect(await writer.flush(), isTrue);
+      expect(prefs.containsKey(key), isFalse);
+      expect((await reopen().savedBatch()).map((e) => e.toWire()), [
+        const ReadIntent.setState('first', muted: true).toWire(),
+        const ReadIntent.setState('second', muted: false).toWire(),
+        const ReadIntent.setState('third', muted: true).toWire(),
+      ]);
     },
   );
 

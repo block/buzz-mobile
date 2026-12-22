@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:crypto/crypto.dart';
+import 'package:flutter/foundation.dart' show debugPrint;
 import 'package:path/path.dart' as p;
 import 'package:sqlite3/sqlite3.dart';
 
@@ -45,21 +46,35 @@ Future<EditWindow> updateEditRecords({
       if (legacy.isNotEmpty &&
           db.select("SELECT 1 FROM metadata WHERE key='imported'").isEmpty) {
         for (final raw in legacy) {
-          if (raw.startsWith('cutoff:')) {
-            db.execute("INSERT OR IGNORE INTO metadata VALUES ('cutoff', ?)", [
-              raw.substring(7),
-            ]);
-          } else if (raw.startsWith('mark:')) {
-            insert.execute([raw.substring(5)]);
-          } else {
-            final entry = Map<String, bool>.from(
-              jsonDecode(raw) as Map,
-            ).entries.single;
-            insert.execute([
-              jsonEncode(
+          final cutoffRecord = raw.startsWith('cutoff:');
+          final String value;
+          try {
+            if (cutoffRecord) {
+              value = raw.substring(7);
+              List<String>.from(jsonDecode(value) as List);
+            } else if (raw.startsWith('mark:')) {
+              value = raw.substring(5);
+              _decode(value);
+            } else {
+              final entry = Map<String, bool>.from(
+                jsonDecode(raw) as Map,
+              ).entries.single;
+              value = jsonEncode(
                 ReadIntent.setState(entry.key, muted: entry.value).toWire(),
-              ),
+              );
+            }
+          } on Object catch (error) {
+            debugPrint(
+              'Skipping unreadable Activity edit: ${error.runtimeType}',
+            );
+            continue;
+          }
+          if (cutoffRecord) {
+            db.execute("INSERT OR IGNORE INTO metadata VALUES ('cutoff', ?)", [
+              value,
             ]);
+          } else {
+            insert.execute([value]);
           }
         }
         db.execute("INSERT INTO metadata VALUES ('imported','1')");
@@ -101,7 +116,11 @@ Future<EditWindow> updateEditRecords({
       ))
         (id: row['id'] as int, action: _decode(row['action'] as String)),
     ];
-    if (head.isEmpty) db.execute("DELETE FROM metadata WHERE key='cutoff'");
+    // A valid frozen plan can be the only readable legacy record.
+    // Keep it through restore until the writer drains its edits.
+    if (head.isEmpty && !restoring) {
+      db.execute("DELETE FROM metadata WHERE key='cutoff'");
+    }
     final frozen = restoring
         ? (db
                   .select("SELECT value FROM metadata WHERE key='cutoff'")
