@@ -135,6 +135,7 @@ class ChannelDetailsPage extends HookConsumerWidget {
     final scrollController = useScrollController();
     final openingProfile = useRef(false);
     final fallbackKey = useMemoized(GlobalKey.new);
+    final pendingKey = useMemoized(GlobalKey.new);
     final avatarKey = useMemoized(GlobalKey.new);
     final heroNameKey = useMemoized(GlobalKey.new);
     final collapsedTitleOffset = useRef<double?>(null);
@@ -358,7 +359,10 @@ class ChannelDetailsPage extends HookConsumerWidget {
                 await showUserProfileSheet(
                   context,
                   counterpart,
-                  avatarOrigin: inSheet || headerFrostProgress.value > 0
+                  avatarOrigin:
+                      inSheet ||
+                          headerFrostProgress.value > 0 ||
+                          pendingKey.currentContext != null
                       ? null
                       : _visibleAvatarBounds(
                           avatarKey,
@@ -993,7 +997,7 @@ class ChannelDetailsPage extends HookConsumerWidget {
               ? null
               : AvatarImage(
                   captureKey: avatarKey,
-                  fallbackWhileLoading: true,
+                  pendingKey: pendingKey,
                   key: const ValueKey('dm-details-avatar'),
                   imageUrl: counterpartProfile?.avatarUrl,
                   radius: 40,

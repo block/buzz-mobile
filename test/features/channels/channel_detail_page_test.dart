@@ -21992,13 +21992,14 @@ void main() {
       expect(tooltip(), contains('in 1 minute.'));
     });
 
-    for (final (participants, viaAvatar) in const [
-      (['self', 'alice'], false),
-      (['self', 'alice'], true),
-      (['self', 'alice', 'bob'], false),
+    for (final (participants, viaAvatar, reduced) in const [
+      (['self', 'alice'], false, false),
+      (['self', 'alice'], false, true),
+      (['self', 'alice'], true, false),
+      (['self', 'alice', 'bob'], false, false),
     ]) {
       testWidgets(
-        'native DM title opens conversation details for ${participants.length} members (avatar $viaAvatar)',
+        'native DM title opens conversation details for ${participants.length} members (avatar $viaAvatar, reduced $reduced)',
         (tester) async {
           debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
           addTearDown(() => debugDefaultTargetPlatformOverride = null);
@@ -22171,6 +22172,13 @@ void main() {
             addTearDown(
               () => messenger.setMockMethodCallHandler(profileBridge, null),
             );
+            if (reduced) {
+              tester.platformDispatcher.accessibilityFeaturesTestValue =
+                  const FakeAccessibilityFeatures(reduceMotion: true);
+              addTearDown(
+                tester.platformDispatcher.clearAccessibilityFeaturesTestValue,
+              );
+            }
             await tester.tap(viaAvatar ? avatar : viewProfile);
             if (viaAvatar) await tester.tap(avatar);
             // Image rasterization runs outside the fake widget-test clock.
@@ -22180,16 +22188,22 @@ void main() {
               );
               await tester.idle();
             }
-            expect(calls['prepare']?['avatarImage'], isNotEmpty);
+            expect(
+              calls['prepare']?['avatarImage'],
+              reduced ? isNull : isNotEmpty,
+            );
             await tester.pumpAndSettle();
             expect(preparations, 1);
-            expect(calls['prepare']?['avatarOrigin'], [
-              origin.left,
-              origin.top,
-              origin.width,
-              origin.height,
-            ]);
-            expect(calls['present']?['avatarDestination'], hasLength(4));
+            expect(
+              calls['prepare']?['avatarOrigin'],
+              reduced
+                  ? null
+                  : [origin.left, origin.top, origin.width, origin.height],
+            );
+            expect(
+              calls['present']?['avatarDestination'],
+              reduced ? isNull : hasLength(4),
+            );
             expect(
               tester
                   .widget<UserProfileSheet>(find.byType(UserProfileSheet))

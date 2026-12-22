@@ -285,8 +285,10 @@ class UserProfileSheet extends HookConsumerWidget {
     final photoTransform = useTransformationController(keys: [photoOpen.value]);
     final swipeStart = useRef<Offset?>(null);
     final pointers = useMemoized(() => <int>{}, [photoOpen.value]);
-    final flight = NativeProfileSheet.maybeOf(context)?.avatarFlight;
-    useListenable(flight);
+    // The flight is fixed for this route. Detent changes belong to the layout.
+    final flight = context
+        .getInheritedWidgetOfExactType<NativeProfileSheet>()
+        ?.avatarFlight;
     final localPortraitKey = useMemoized(GlobalKey.new);
     final portraitKey = flight?.portraitKey ?? localPortraitKey;
 
@@ -407,6 +409,17 @@ class UserProfileSheet extends HookConsumerWidget {
 
     final edgeToEdgeRoster =
         !isAgent && Theme.of(context).platform == TargetPlatform.iOS;
+    Widget portrait({required Widget child}) {
+      final hidden = hideHeaderPortrait.value && avatarUrl != null;
+      if (flight == null) return Opacity(opacity: hidden ? 0 : 1, child: child);
+      return ValueListenableBuilder<bool>(
+        valueListenable: flight,
+        builder: (_, flying, child) =>
+            Opacity(opacity: flying || hidden ? 0 : 1, child: child),
+        child: child,
+      );
+    }
+
     return ProfileSheetLayout(
       avatarUrl: avatarUrl,
       agent: isAgent,
@@ -437,12 +450,7 @@ class UserProfileSheet extends HookConsumerWidget {
               dimension: edgeToEdgeRoster
                   ? teamPortraitSize
                   : profilePortraitSize,
-              child: Opacity(
-                opacity:
-                    flight?.value == true ||
-                        (hideHeaderPortrait.value && avatarUrl != null)
-                    ? 0
-                    : 1,
+              child: portrait(
                 child: Stack(
                   clipBehavior: Clip.none,
                   children: [

@@ -345,7 +345,9 @@ void main() {
         bool showsPicture() =>
             find.text('M').evaluate().isEmpty &&
             tester.widget<RawImage>(find.byType(RawImage)).image != null;
+        final pendingKey = GlobalKey();
         Widget avatar(String url, double radius) => AvatarImage(
+          pendingKey: pendingKey,
           imageUrl: url,
           radius: radius,
           fallback: const Text('M'),
@@ -355,6 +357,8 @@ void main() {
         await show(tester, avatar(first, 20));
         expect(showsPicture(), isTrue);
 
+        expect(pendingKey.currentContext, isNull);
+
         // Later loads hang, so the next size and the next picture stay
         // pending while the old picture is checked.
         final pending = Completer<http.Response>();
@@ -363,6 +367,7 @@ void main() {
         expect(showsPicture(), isTrue, reason: 'new size');
         await show(tester, avatar('https://elsewhere.example/next.png', 32));
         expect(showsPicture(), isTrue, reason: 'new picture');
+        expect(pendingKey.currentContext, isNotNull);
         pending.complete(http.Response('', 404));
         await show(tester, const SizedBox());
       },
