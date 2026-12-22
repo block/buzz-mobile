@@ -507,6 +507,35 @@ void main() {
     expect(reads(), 4);
   });
 
+  test('follows still refresh on foreground reconnect when signal EOSE resets '
+      'jitter, while read-state signals alone do not refetch follows', () {
+    fakeAsync((async) {
+      followSync = true;
+      signalListed = true;
+      start(readState: _Follows());
+      async.flushMicrotasks();
+      int followReads() => relay.requests
+          .where((r) => r.url.path == '/buzz/v1/me/follows')
+          .length;
+      expect(followReads(), 1);
+
+      // Signal EOSE after empty startup and read-state signals skip /me/follows.
+      session.follows.last.onStatus(RelaySubscriptionStatus.ready);
+      async.elapse(const Duration(seconds: 10));
+      session.signal();
+      async.elapse(const Duration(seconds: 2));
+      expect(followReads(), 1);
+
+      // Foreground reconnect owes a follows read even when EOSE resets jitter.
+      session.set(SessionStatus.reconnecting);
+      session.set(SessionStatus.connected);
+      async.elapse(const Duration(seconds: 5));
+      session.follows.last.onStatus(RelaySubscriptionStatus.ready);
+      async.elapse(const Duration(seconds: 10));
+      expect(followReads(), 2);
+    });
+  });
+
   test('a message in a channel does not count as a change of channels', () {
     final container = ProviderContainer(
       overrides: [channelsProvider.overrideWith(_Channels.new)],

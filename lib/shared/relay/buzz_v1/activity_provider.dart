@@ -503,6 +503,7 @@ class _ActivityBinding {
   /// Whether a request may go out now: in the foreground, not closed.
   bool get sending => !_background && !_closed;
   Timer? _jitter;
+  bool _jitterFollows = false;
   Timer? _readyFallback;
   bool _readyFallbackResumed = false;
   Timer? _signalled;
@@ -739,6 +740,7 @@ class _ActivityBinding {
       _readyFallback = null;
       _readyFallbackResumed = false;
       _jitter?.cancel();
+      _jitterFollows = false;
       unawaited(sync(resumed: resumed));
       return;
     }
@@ -897,6 +899,7 @@ class _ActivityBinding {
       _opening = null;
     }
     _jitter?.cancel();
+    _jitterFollows = false;
     if (_background) return;
     if (_resuming) {
       _resuming = false;
@@ -910,13 +913,18 @@ class _ActivityBinding {
   /// again once the relay has the signal REQ, so no change falls between.
   void _readAfterJitter({bool follows = true}) {
     if (_closed || _background) return;
+    final owedFollows =
+        follows || ((_jitter?.isActive ?? false) && _jitterFollows);
     _jitter?.cancel();
+    _jitterFollows = owedFollows;
     final started = _store?.readsStarted;
     _jitter = Timer(Duration(milliseconds: random.nextInt(10001)), () {
+      final readFollows = _jitterFollows;
+      _jitterFollows = false;
       if (_store?.readsStarted == started) {
-        return unawaited(sync(follows: follows));
+        return unawaited(sync(follows: readFollows));
       }
-      if (!follows) return;
+      if (!readFollows) return;
       // The store's own retry read the list meanwhile.
       _followsDue = (force: true);
       unawaited(_readFollows());
@@ -952,6 +960,7 @@ class _ActivityBinding {
     _background = true;
     _resuming = false;
     _jitter?.cancel();
+    _jitterFollows = false;
     _readyFallback?.cancel();
     _readyFallback = null;
     _readyFallbackResumed = false;
@@ -967,6 +976,7 @@ class _ActivityBinding {
     _closed = true;
     _unfollowSignal();
     _jitter?.cancel();
+    _jitterFollows = false;
     _readyFallback?.cancel();
     _readyFallback = null;
     _signalled?.cancel();
