@@ -867,7 +867,10 @@ class MediaImageViewerPage extends HookConsumerWidget {
                   ),
                 ),
               ),
-            if (images[currentIndex.value].previewDecodeWidth != null &&
+            // Not while the pager moves: the bar resolves the photo itself, so
+            // passing one whose download was abandoned would restart it.
+            if (pageSettled.value &&
+                images[currentIndex.value].previewDecodeWidth != null &&
                 fullResolutionIndices.value.contains(currentIndex.value))
               Positioned(
                 top: inRail ? 0 : MediaQuery.paddingOf(context).top,

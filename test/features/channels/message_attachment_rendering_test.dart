@@ -409,8 +409,11 @@ void main() {
         '$_base/media/${hash * 32}.png',
     ];
     final requests = <String>[];
+    // Originals never finish, so leaving a photo abandons its download.
+    final held = Completer<void>();
     final client = MockClient((request) async {
       requests.add(request.url.toString());
+      if (urls.contains(request.url.toString())) await held.future;
       return http.Response.bytes(base64Decode(mediaCodecFixtures['png']!), 200);
     });
     await tester.pumpWidget(
@@ -423,8 +426,9 @@ void main() {
         ],
         child: MaterialApp(
           home: MediaImageViewerPage(
-            imageUrl: urls.first,
-            heroTag: urls.first,
+            initialIndex: 1,
+            imageUrl: urls[1],
+            heroTag: urls[1],
             galleryItems: [
               for (final url in urls)
                 MediaViewerImage(
@@ -440,19 +444,22 @@ void main() {
     );
     Iterable<String> originals() => requests.where(urls.contains);
     Future<void> waitForOriginal(String url) async {
-      for (var frame = 0; frame < 100; frame++) {
-        await tester.pump(const Duration(milliseconds: 50));
+      for (var frame = 0; frame < 600; frame++) {
+        await tester.pump(const Duration(milliseconds: 8));
         if (originals().contains(url)) return;
       }
       fail('Never requested $url');
     }
 
+    await waitForOriginal(urls[1]);
+    await tester.tap(find.byKey(const ValueKey('page-indicator-dot-0')));
     await waitForOriginal(urls.first);
-    expect(originals(), [urls.first]);
 
+    // Passes the abandoned photo and one never opened.
     await tester.tap(find.byKey(const ValueKey('page-indicator-dot-3')));
     await waitForOriginal(urls.last);
-    expect(originals(), [urls.first, urls.last]);
+    expect(originals(), [urls[1], urls.first, urls.last]);
+    held.complete();
   });
 
   for (final title in ['(Video title)', r'"A \"preview\""']) {
