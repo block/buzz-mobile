@@ -186,44 +186,51 @@ void main() {
     },
   );
 
-  testWidgets('unmuting while muted history is pending keeps restored unread', (
-    tester,
-  ) async {
-    final app = await AppJourney.start(
-      tester,
-      channels: {_general: 'general'},
-      overrides: [storageOverride()],
-    );
-    await app.openTab('Messages');
-    app.teammatePosts(_general, 'Before mute');
-    await app.settle();
-    ChannelMutesNotifier mutes() => ProviderScope.containerOf(
-      tester.element(find.byType(App)),
-      listen: false,
-    ).read(channelMutesProvider.notifier);
-    mutes().muteChannel(_general);
-    await app.settle();
-    expect(app.badges, isEmpty);
-    await app.quit();
-    var queried = false;
-    final held = app.relay.holdQuery(
-      matching: (filter) {
-        if (filter['limit'] != 1000 || !filter.containsKey('#h')) return false;
-        return queried = true;
+  for (final offline in [true, false]) {
+    testWidgets(
+      'unmuting restores unread while waiting for ${offline ? 'connection' : 'history'}',
+      (tester) async {
+        final app = await AppJourney.start(
+          tester,
+          channels: {_general: 'general'},
+          overrides: [storageOverride()],
+        );
+        await app.openTab('Messages');
+        app.teammatePosts(_general, 'Before mute');
+        await app.settle();
+        ChannelMutesNotifier mutes() => ProviderScope.containerOf(
+          tester.element(find.byType(App)),
+          listen: false,
+        ).read(channelMutesProvider.notifier);
+        mutes().muteChannel(_general);
+        await app.settle();
+        expect(app.badges, isEmpty);
+        await app.quit();
+        var queried = false;
+        final auth = offline ? app.relay.holdAuth() : null;
+        final held = app.relay.holdQuery(
+          matching: (filter) {
+            if (filter['limit'] != 1000 || !filter.containsKey('#h')) {
+              return false;
+            }
+            return queried = true;
+          },
+        );
+        await app.launch();
+        await app.openTab('Messages', firstFrameOnly: true);
+        expect(queried, !offline);
+        expect(app.badges, isEmpty);
+        mutes().unmuteChannel(_general);
+        await app.settle(const Duration(milliseconds: 500));
+        expect(app.badges, {'general': 'Unread'});
+        auth?.complete();
+        held.complete();
+        await app.settle();
+        expect(app.badges, {'general': 'Unread'});
+        await app.quit();
       },
     );
-    await app.launch();
-    await app.openTab('Messages', firstFrameOnly: true);
-    expect(queried, isTrue);
-    expect(app.badges, isEmpty);
-    mutes().unmuteChannel(_general);
-    await app.settle(const Duration(milliseconds: 500));
-    expect(app.badges, {'general': 'Unread'});
-    held.complete();
-    await app.settle();
-    expect(app.badges, {'general': 'Unread'});
-    await app.quit();
-  });
+  }
 
   testWidgets(
     'opening during catch-up uses the timeline without fetching a saved target',

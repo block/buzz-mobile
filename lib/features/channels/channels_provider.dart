@@ -389,9 +389,12 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
       unawaited(
         Future<void>.microtask(() async {
           await _loadingHighlights;
-          if (waitingForInitialConnection) await connected.future;
           if (!ref.mounted || buildGeneration != _buildGeneration) return;
           _listenThreadFollows();
+          if (waitingForInitialConnection) {
+            await connected.future;
+            if (!ref.mounted || buildGeneration != _buildGeneration) return;
+          }
           await _refreshInBackground();
         }),
       );
