@@ -197,9 +197,13 @@ class BuzzV1ActivityNotifier extends Notifier<ActivityState?> {
   void recordMute(String key, String channelId, bool muted) {
     if (!_accepting) return;
     final edits = ref.read(activityMuteEditsProvider(key));
-    if (identical(edits, _edits)) {
-      edits.record(channelId, muted, pending: _binding!._checkingSupport);
+    if (!identical(edits, _edits)) return;
+    // Discovery can still be in flight before the store loads its flags.
+    if (_binding!._store == null &&
+        ref.read(buzzV1ActivityFlagsProvider)(key).load() == null) {
+      return;
     }
+    edits.record(channelId, muted, pending: _binding!._checkingSupport);
   }
 
   void recordMarks(List<ReadIntent> marks) {

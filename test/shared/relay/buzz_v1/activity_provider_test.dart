@@ -232,6 +232,31 @@ void main() {
     },
   );
 
+  test(
+    'early tap with unreadable saved flags leaves only earlier work',
+    () async {
+      final key = activityStorageKey(_keys.public, 'https://relay.example.org');
+      await prefs.setStringList('buzz-v1-activity-steps.v1:$key', [
+        'migration.v1:{',
+      ]);
+      holdDiscovery = Completer<void>();
+      final container = start(carryState: true);
+      await pumpEventQueue();
+      final edits = container.read(activityMuteEditsProvider(key));
+      edits.record('previous', false);
+      await edits.flush();
+      container.read(channelMutesProvider.notifier).muteChannel('general');
+      await edits.flush();
+      holdDiscovery!.complete();
+      await pumpEventQueue();
+      await edits.flush();
+      final restored = ActivityMuteEdits(prefs, key, () async => root);
+      expect((await restored.savedBatch()).map((e) => e.channelId), [
+        'previous',
+      ]);
+    },
+  );
+
   for (final reason in ['restricted', 'removed', 'unreadable']) {
     test('mute stays local when the account is $reason', () async {
       final key = activityStorageKey(_keys.public, 'https://relay.example.org');
