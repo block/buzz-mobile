@@ -164,6 +164,18 @@ void main() {
     }
 
     await storage.write(storage.capture(_pubkey, _relay), _snapshot());
+    final token = storage.capture(_pubkey, _relay);
+    final withHints = ChannelListSnapshot(
+      channels: _snapshot().channels,
+      hiddenDmIds: const {},
+      highlights: {
+        'dm-1': ['x' * maxChannelListSnapshotBytes],
+      },
+    );
+    expect(await storage.write(token, withHints), isTrue);
+    expect(storage.read(_pubkey, _relay)!.channels, withHints.channels);
+    expect(storage.read(_pubkey, _relay)!.highlights, isEmpty);
+
     final oversized = [
       for (var i = 0; i <= maxChannelListSnapshotChannels; i++) _channel,
     ];

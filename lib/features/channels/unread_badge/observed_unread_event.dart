@@ -42,6 +42,7 @@ class ObservedUnreadEvent {
 /// readers can reuse work derived from an unchanged channel.
 class ObservedUnreadRevisions {
   int _next = 0;
+  int get version => _next;
   int _floor = 0;
   final Map<String, int> _byChannel = {};
 

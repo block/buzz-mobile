@@ -21,12 +21,14 @@ class ChannelListSnapshot {
     required this.channels,
     required this.hiddenDmIds,
     this.verifiedHuddleIds = const {},
+    this.highlights = const {},
   });
 
   /// Member channel JSON in the shape of `Channel.toJson`.
   final List<Map<String, dynamic>> channels;
   final Set<String> hiddenDmIds;
   final Set<String> verifiedHuddleIds;
+  final Map<String, dynamic> highlights;
 }
 
 /// Permission to write one scope's snapshot, captured before a network fetch.
@@ -88,6 +90,10 @@ class ChannelListSnapshotStorage {
         channels: [
           for (final channel in channels) channel as Map<String, dynamic>,
         ],
+        highlights: switch (json['highlights']) {
+          final Map<String, dynamic> hints => hints,
+          _ => const {},
+        },
         verifiedHuddleIds: {
           for (final id
               in (json['verified_huddle_ids'] as List<dynamic>? ?? []))
@@ -118,15 +124,25 @@ class ChannelListSnapshotStorage {
     ChannelListSnapshot snapshot,
   ) async {
     if ((_epochs[token._key] ?? 0) != token._epoch) return false;
-    final raw = snapshot.channels.length > maxChannelListSnapshotChannels
+    final data = <String, dynamic>{
+      'v': _version,
+      'channels': snapshot.channels,
+      'hidden_dm_ids': snapshot.hiddenDmIds.toList()..sort(),
+      'verified_huddle_ids': snapshot.verifiedHuddleIds.toList()..sort(),
+      if (snapshot.highlights.isNotEmpty) 'highlights': snapshot.highlights,
+    };
+    var raw = snapshot.channels.length > maxChannelListSnapshotChannels
         ? null
-        : jsonEncode({
-            'v': _version,
-            'channels': snapshot.channels,
-            'hidden_dm_ids': snapshot.hiddenDmIds.toList()..sort(),
-            'verified_huddle_ids': snapshot.verifiedHuddleIds.toList()..sort(),
-          });
-    if (raw == null || utf8.encode(raw).length > maxChannelListSnapshotBytes) {
+        : jsonEncode(data);
+    // Optional hints must never displace a list that fits on its own.
+    var oversized =
+        raw != null && utf8.encode(raw).length > maxChannelListSnapshotBytes;
+    if (oversized && snapshot.highlights.isNotEmpty) {
+      data.remove('highlights');
+      raw = jsonEncode(data);
+      oversized = utf8.encode(raw).length > maxChannelListSnapshotBytes;
+    }
+    if (raw == null || oversized) {
       // An older, smaller snapshot no longer describes this list.
       _savedValues.remove(token._key);
       await _prefs.remove(token._key);

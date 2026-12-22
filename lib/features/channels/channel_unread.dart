@@ -73,7 +73,12 @@ _computeHighlights({
         );
 
   for (final channel in channels) {
-    final latestObserved = latestObservedByChannel[channel.id];
+    final saved = latestObservedByChannel[channel.id] == null
+        ? channelsNotifier.cachedHighlights(channel.id)
+        : null;
+    final latestObserved =
+        latestObservedByChannel[channel.id] ??
+        saved?.values.map((e) => e.createdAt).reduce((a, b) => a > b ? a : b);
     final revision = revisionOf?.call(channel.id);
     final cached = memo?[channel.id];
     final int flags;
@@ -88,7 +93,7 @@ _computeHighlights({
         readState: readState,
         forced: forcedChannelIds.contains(channel.id),
         latestObserved: latestObserved,
-        observedEvents: observedEventsByChannel[channel.id],
+        observedEvents: saved ?? observedEventsByChannel[channel.id],
         separateAttention: separateAttention,
       );
       if (memo != null && revision != null) {

@@ -20,7 +20,20 @@ void main() {
     await app.settle();
     expect(app.badges, {'general': 'Unread'});
 
+    // Cold launch without relay answers. The list alone can't tell an
+    // incoming post from our own message.
+    await app.quit();
+    final auth = app.relay.holdAuth();
+    final query = app.relay.holdQuery();
+    await app.launch();
+    await app.openTab('Messages');
+    app.expectSees(['general', 'launch']);
     await app.tapText('Unreads');
+    expect(app.sees('launch'), isFalse);
+    expect(app.badges, {'general': 'Unread'});
+    auth.complete();
+    query.complete();
+    await app.settle();
     expect(app.badges, {'general': 'Unread'});
     await app.tapText('All');
 
@@ -36,6 +49,15 @@ void main() {
     await app.back();
     expect(app.badges, isEmpty);
     expect(app.sent(EventKind.readState), isNotEmpty);
+
+    await app.quit();
+    app.relay.holdAuth();
+    app.relay.holdQuery();
+    await app.launch();
+    await app.openTab('Messages');
+    await app.tapText('Unreads');
+    expect(app.badges, isEmpty);
+    expect(app.sees('general'), isFalse);
 
     // A teammate posts while the app is closed. The launch catch-up finds it
     // behind Home, and Messages has it in the frame that brings it up.

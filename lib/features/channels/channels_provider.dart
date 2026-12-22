@@ -151,6 +151,11 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
   Set<String> _authoredRootIds = {};
   String? _threadInterestPubkey;
   bool _hasLoaded = false;
+  // Display only. Never let a cached hint deduplicate a real relay event.
+  final _cachedHighlights = <String, Map<String, ObservedUnreadEvent>>{};
+  Map<String, ObservedUnreadEvent>? cachedHighlights(String id) =>
+      _cachedHighlights[id];
+
   bool _hasCachedSnapshot = false;
   bool _needsSnapshotRevalidation = false;
   bool _backgroundRefreshInFlight = false;
@@ -292,9 +297,12 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
         (_hasLoaded ? state.value : null) ??
         _restoreSnapshot(pubkey, relayBaseUrl);
     if (snapshot != null) _hasCachedSnapshot = true;
+    final queueSnapshot = _queueSnapshotWriter();
     listenSelf((_, next) {
       final listed = next.value;
-      if (listed == null || !ref.exists(_openedAheadProvider)) return;
+      if (listed == null) return;
+      queueSnapshot();
+      if (!ref.exists(_openedAheadProvider)) return;
       ref.read(_openedAheadProvider.notifier).dropListed(listed);
     });
     _listenQuietAgentMessages();
@@ -707,6 +715,7 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
     _needsSnapshotRevalidation =
         latestEvents == null ||
         (!fetchLastMessage && _needsSnapshotRevalidation);
+    if (!_needsSnapshotRevalidation) _cachedHighlights.clear();
     if (latestEvents == null) _listReadRetry.schedule(_readListIfChanged);
     if (hiddenDmIds != null) {
       _channelListChangesRead = max(_channelListChangesRead, listChanges);
