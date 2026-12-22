@@ -2798,9 +2798,28 @@ void main() {
       await tester.tap(huddle);
       expect(taps, 2);
       final nav = tester.widget(bar);
-      tester.view.viewInsets = const FakeViewPadding(bottom: 240);
-      await tester.pumpAndSettle();
-      expect(tester.widget(bar), same(nav));
+      final profileControl = tester.widget(profile);
+      final paneFeatures = MediaQuery.displayFeaturesOf(
+        tester.element(divider),
+      );
+      for (final bottom in [80.0, 160.0, 240.0]) {
+        tester.view.displayFeatures = [
+          for (final feature in tester.view.displayFeatures)
+            ui.DisplayFeature(
+              bounds: feature.bounds,
+              type: feature.type,
+              state: feature.state,
+            ),
+        ];
+        tester.view.viewInsets = FakeViewPadding(bottom: bottom);
+        await tester.pumpAndSettle();
+        expect(tester.widget(profile), same(profileControl));
+        expect(tester.widget(bar), same(nav));
+        expect(
+          MediaQuery.displayFeaturesOf(tester.element(divider)),
+          same(paneFeatures),
+        );
+      }
       expect(
         tester.getRect(find.byKey(const ValueKey('home-bottom-new'))).bottom,
         lessThanOrEqualTo(open.height - 240),
@@ -2820,7 +2839,12 @@ void main() {
       await tester.pumpAndSettle();
       expect(railColor(), theme.colors.surface);
       expect(find.byType(SearchPage), findsOneWidget);
+      // Removing the fold alone must update the layout, even at the same size.
       tester.view.displayFeatures = [];
+      await tester.pumpAndSettle();
+      expect(rail, findsNothing);
+      expect(tester.widget<MessagesNavigationBar>(bar).axis, Axis.horizontal);
+      expect(MediaQuery.displayFeaturesOf(tester.element(divider)), isEmpty);
       tester.view.physicalSize = const Size(457, 686);
       await tester.pumpAndSettle();
       expect(tester.widget<MessagesNavigationBar>(bar).axis, Axis.horizontal);

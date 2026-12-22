@@ -17,6 +17,32 @@ double _androidFoldRailWidth(BuildContext context) {
       : 0;
 }
 
+// Android decodes a new list on each keyboard frame. MediaQuery compares
+// this aspect by identity, so preserve it while the geometry is unchanged.
+class _StableDisplayFeatures extends HookWidget {
+  const _StableDisplayFeatures({required this.child});
+
+  static Widget wrap(Widget child) =>
+      defaultTargetPlatform == TargetPlatform.android
+      ? _StableDisplayFeatures(child: child)
+      : child;
+
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    final media = MediaQuery.of(context);
+    final features = useRef(media.displayFeatures);
+    if (!listEquals(features.value, media.displayFeatures)) {
+      features.value = media.displayFeatures;
+    }
+    return MediaQuery(
+      data: media.copyWith(displayFeatures: features.value),
+      child: child,
+    );
+  }
+}
+
 class _AndroidFoldWorkspace extends HookWidget {
   const _AndroidFoldWorkspace({
     required this.pane,
@@ -47,6 +73,21 @@ class _AndroidFoldWorkspace extends HookWidget {
     final huddle = useValueNotifier<({String label, VoidCallback? onPressed})?>(
       null,
     );
+    final features = MediaQuery.displayFeaturesOf(context);
+    final paneWidth = MediaQuery.sizeOf(context).width - railWidth;
+    // A camera entirely in the rail cannot cover the chat.
+    final paneFeatures = useMemoized(
+      () => railWidth == 0
+          ? features
+          : features
+                .where(
+                  (feature) =>
+                      feature.type != DisplayFeatureType.cutout ||
+                      feature.bounds.left < paneWidth,
+                )
+                .toList(growable: false),
+      [features, paneWidth, railWidth],
+    );
     final navigation = railWidth > 0 && visible ? tabs(Axis.vertical) : null;
     final create = navigation == null ? null : newButton((_) {});
     // The sliver receives the actual height left after safe areas, the
@@ -66,15 +107,7 @@ class _AndroidFoldWorkspace extends HookWidget {
                       .removePadding(removeRight: true)
                       .copyWith(
                         size: _workspaceSize(media.size, railWidth),
-                        // A camera entirely in the rail cannot cover the chat.
-                        displayFeatures: media.displayFeatures
-                            .where(
-                              (feature) =>
-                                  feature.type != DisplayFeatureType.cutout ||
-                                  feature.bounds.left <
-                                      media.size.width - railWidth,
-                            )
-                            .toList(),
+                        displayFeatures: paneFeatures,
                       ),
             child: ConversationRailBackScope(
               enabled: railWidth > 0 && visible,

@@ -93,7 +93,7 @@ part 'home_page/tab_memory.dart';
 part 'home_page/held_messages_layout.dart';
 part 'home_page/extension_room.dart';
 
-class HomePage extends HookConsumerWidget {
+class HomePage extends StatelessWidget {
   const HomePage({
     required this.settingsPageBuilder,
     this.presenceSettingsPageBuilder,
@@ -139,7 +139,10 @@ class HomePage extends HookConsumerWidget {
   final WidgetBuilder? communityInvitePageBuilder;
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  Widget build(BuildContext context) =>
+      _StableDisplayFeatures.wrap(HookConsumer(builder: _buildHome));
+
+  Widget _buildHome(BuildContext context, WidgetRef ref, Widget? _) {
     useHomeFeedSnapshotCheckpoint(ref);
     final communityId = ref.watch(
       activeCommunityProvider.select((value) => value.value?.id),
