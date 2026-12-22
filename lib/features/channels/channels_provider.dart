@@ -151,11 +151,7 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
   Set<String> _authoredRootIds = {};
   String? _threadInterestPubkey;
   bool _hasLoaded = false;
-  // Display only. Never let a cached hint deduplicate a real relay event.
-  final _cachedHighlights = <String, Map<String, ObservedUnreadEvent>>{};
-  Map<String, ObservedUnreadEvent>? cachedHighlights(String id) =>
-      _cachedHighlights[id];
-
+  Future<void>? _loadingHighlights;
   bool _hasCachedSnapshot = false;
   bool _needsSnapshotRevalidation = false;
   bool _backgroundRefreshInFlight = false;
@@ -305,7 +301,7 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
     _listenQuietAgentMessages();
     _saveSnapshot = pubkey == null
         ? null
-        : _captureSnapshotWriter(pubkey, relayBaseUrl);
+        : _captureSnapshotWriter(pubkey, relayBaseUrl, snapshot);
     final connected = Completer<void>();
     var connectionVersion = 0;
     final sessionState = ref.read(relaySessionProvider);
@@ -371,7 +367,7 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
       _buildGeneration++;
       _refreshCoordinator.retireInFlight();
       _clearLiveSubscriptions();
-      _cachedHighlights.clear();
+      _loadingHighlights = null;
       _latestObservedByChannel.clear();
       _observedUnreadEventsByChannel.clear();
       _observedUnreadRevisions.touchAll();
@@ -388,6 +384,7 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
       // Install local data before starting work that can notify listeners.
       unawaited(
         Future<void>.microtask(() async {
+          await _loadingHighlights;
           if (waitingForInitialConnection) await connected.future;
           if (!ref.mounted || buildGeneration != _buildGeneration) return;
           _listenThreadFollows();

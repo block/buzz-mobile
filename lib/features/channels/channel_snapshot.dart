@@ -49,33 +49,9 @@ extension _ChannelSnapshots on ChannelsNotifier {
                 ),
           )
           .toList();
-      final highlights = storage!.readHighlights(pubkey, relay);
       for (final channel in channels) {
         authorities.acceptChannel(channel);
-        final id = channel.id;
-        if (channel.isArchived) continue;
-        if (highlights[id] case List hints) {
-          for (final hint in hints.take(2)) {
-            if (hint case [
-              String key,
-              int at,
-              String? root,
-              bool dot,
-              bool catchUp,
-            ]) {
-              (_cachedHighlights[id] ??= {})[key] = ObservedUnreadEvent(
-                id: key,
-                createdAt: at,
-                rootId: root,
-                highPriority: false,
-                countsTowardBadge: dot,
-                channelCatchUp: catchUp,
-              );
-            }
-          }
-        }
       }
-
       _hiddenDmIds = Set.unmodifiable(snapshot.hiddenDmIds);
       _hasLoaded = true;
       _hasCachedSnapshot = true;
@@ -93,11 +69,31 @@ extension _ChannelSnapshots on ChannelsNotifier {
     }
   }
 
+  bool _retireRestored(String id) {
+    final events = _observedUnreadEventsByChannel[id];
+    if (events == null) return false;
+    final count = events.length;
+    events.removeWhere((_, event) => event.restored);
+    if (events.length == count) return false;
+    if (events.isEmpty) {
+      _observedUnreadEventsByChannel.remove(id);
+      _latestObservedByChannel.remove(id);
+    } else {
+      _latestObservedByChannel[id] = events.values
+          .map((e) => e.createdAt)
+          .reduce(max);
+    }
+    _observedUnreadRevisions.touch(id);
+    return true;
+  }
+
   // Encode only changed rows. Bound both the pending work and the saved
   // value, even in a community too large to cache its channel list.
   void Function(List<Channel>, Set<String>) _trackHighlights(
     ChannelListSnapshotStorage storage,
     ChannelListSnapshotToken token,
+    List<Channel>? snapshot,
+    String pubkey,
   ) {
     // Each row holds at most two event references. Keep the whole value
     // under 64 Ki characters including the separators.
@@ -105,29 +101,39 @@ extension _ChannelSnapshots on ChannelsNotifier {
     final dirty = <String>{};
     Set<String>? active;
     Timer? pending;
+    String? lastSaved;
+    var revision = 0;
     void flush() {
       pending = null;
-      final observed = observedUnreadEventsByChannel;
       for (final id in dirty) {
-        final cached =
-            _cachedHighlights[id]?.values ?? const <ObservedUnreadEvent>[];
         final hints = _highlightHints(
-          cached.followedBy(observed[id]?.values ?? const []),
+          _observedUnreadEventsByChannel[id]?.values ?? const [],
+          pubkey,
         );
+        final row = hints.isEmpty || id.length > 128
+            ? null
+            : '${jsonEncode(id)}:${jsonEncode(hints)}';
+        if (rows[id] == row) continue;
         rows.remove(id);
-        if (hints.isEmpty || id.length > 128) continue;
-        final row = '${jsonEncode(id)}:${jsonEncode(hints)}';
-        if (row.length > 500) continue;
+        if (row == null || row.length > 500) continue;
         if (rows.length >= maxHighlightChannels) rows.remove(rows.keys.first);
         rows[id] = row;
       }
       dirty.clear();
       final raw = '{${rows.values.join(',')}}';
+      if (raw == lastSaved) return;
+      lastSaved = raw;
+      final writing = ++revision;
       unawaited(
-        storage.writeHighlights(token, raw).catchError((Object error) {
-          debugPrint('[ChannelsNotifier] highlight save failed: $error');
-          return false;
-        }),
+        storage
+            .writeHighlights(token, raw)
+            .then((ok) {
+              if (!ok && writing == revision) lastSaved = null;
+            })
+            .catchError((Object error) {
+              if (writing == revision) lastSaved = null;
+              debugPrint('[ChannelsNotifier] highlight save failed: $error');
+            }),
       );
     }
 
@@ -145,11 +151,74 @@ extension _ChannelSnapshots on ChannelsNotifier {
     _observedUnreadRevisions.onTouch = changed;
     _lifecycleRef.onDispose(() {
       pending?.cancel();
+      if (pending != null) flush();
       _observedUnreadRevisions.onTouch = null;
     });
-    for (final id in _cachedHighlights.keys) {
-      rows[id] =
-          '${jsonEncode(id)}:${jsonEncode(_highlightHints(_cachedHighlights[id]!.values))}';
+    // Rebuilds may reuse an in-memory list. Always seed the same registry
+    // and writer before starting history, even on that path.
+    if (snapshot != null) {
+      final generation = _buildGeneration;
+      _loadingHighlights = storage.readHighlights(token).then((saved) {
+        if (generation != _buildGeneration || saved.isEmpty) return;
+        for (final channel in snapshot) {
+          final id = channel.id;
+          if (!channel.isMember ||
+              channel.isArchived ||
+              _hiddenDmIds.contains(id)) {
+            continue;
+          }
+          final hints = saved[id];
+          if (hints is! List || hints.length > 2) continue;
+          final row = '${jsonEncode(id)}:${jsonEncode(hints)}';
+          if (row.length > 500) continue;
+          rows[id] = row;
+          for (final hint in hints) {
+            if (hint case [
+              String key,
+              int at,
+              String? root,
+              bool dot,
+              bool catchUp,
+              bool priority,
+              bool bypass,
+            ]) {
+              if (_unscopedUnreadDeletedIds.contains(key) ||
+                  _unreadDeletedIdsByChannel[id]?.contains(key) == true) {
+                continue;
+              }
+              final events = _observedUnreadEventsByChannel[id] ??= {};
+              events.putIfAbsent(
+                key,
+                () => ObservedUnreadEvent(
+                  id: key,
+                  createdAt: at,
+                  rootId: root,
+                  highPriority: priority,
+                  countsTowardBadge: dot,
+                  channelCatchUp: catchUp,
+                  restoredBypassesMute: bypass,
+                ),
+              );
+              _latestObservedByChannel[id] = max(
+                at,
+                _latestObservedByChannel[id] ?? 0,
+              );
+            }
+          }
+          _observedUnreadRevisions.touch(id);
+        }
+        // Compare compact rows in the same order as the writer. Discard
+        // inactive channels even if no new post arrives.
+        lastSaved = rows.length == saved.length
+            ? '{${rows.values.join(',')}}'
+            : null;
+        if (lastSaved == null) {
+          pending ??= Timer(const Duration(seconds: 1), flush);
+        }
+        _listState = _listState.whenData(
+          (channels) => List<Channel>.of(channels),
+        );
+      });
     }
     return (channels, hidden) {
       final members = {
@@ -158,7 +227,9 @@ extension _ChannelSnapshots on ChannelsNotifier {
       };
       active = members;
       dirty.retainAll(members);
-      _cachedHighlights.removeWhere((id, _) => !members.contains(id));
+      for (final id in rows.keys) {
+        if (!members.contains(id)) _retireRestored(id);
+      }
       final before = rows.length;
       rows.removeWhere((id, _) => !members.contains(id));
       if (before != rows.length) {
@@ -170,15 +241,18 @@ extension _ChannelSnapshots on ChannelsNotifier {
   void Function(List<Channel>, Set<String>)? _captureSnapshotWriter(
     String pubkey,
     String relay,
+    List<Channel>? snapshot,
   ) {
     final storage = _snapshotStorage();
     if (storage == null) return null;
     // Capture removal ownership before network I/O. Community removal retires
     // this token even while the active provider is still being torn down.
     final token = storage.capture(pubkey, relay);
-    final prune = _trackHighlights(storage, token);
+    final prune = storage.files == null
+        ? null
+        : _trackHighlights(storage, token, snapshot, pubkey);
     return (channels, hiddenDmIds) {
-      prune(channels, hiddenDmIds);
+      prune?.call(channels, hiddenDmIds);
       final snapshot = ChannelListSnapshot(
         channels: [
           for (final channel in channels)
@@ -207,15 +281,34 @@ extension _ChannelSnapshots on ChannelsNotifier {
 
 // Keep one ordinary post and one attention event per chat. The existing
 // read marks still decide whether each is unread. No message bodies.
-List<List<Object?>> _highlightHints(Iterable<ObservedUnreadEvent> events) {
+List<List<Object?>> _highlightHints(
+  Iterable<ObservedUnreadEvent> events,
+  String pubkey,
+) {
   final newest = <bool, ObservedUnreadEvent>{};
   for (final event in events) {
     if (event.createdAt > (newest[event.attention]?.createdAt ?? -1)) {
       newest[event.attention] = event;
     }
   }
+  bool bypassesMute(ObservedUnreadEvent marker) {
+    final event = marker.activityEvent ?? marker.recapEvent;
+    return marker.restoredBypassesMute ??
+        (event != null &&
+            (_isBroadcastReply(event) ||
+                isHighPriorityEvent(event.tags, pubkey)));
+  }
+
   return [
     for (final e in newest.values)
-      [e.id, e.createdAt, e.rootId, e.attention, e.channelCatchUp],
+      [
+        e.id,
+        e.createdAt,
+        e.rootId,
+        e.attention,
+        e.channelCatchUp,
+        e.highPriority,
+        bypassesMute(e),
+      ],
   ];
 }

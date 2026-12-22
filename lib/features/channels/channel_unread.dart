@@ -73,15 +73,7 @@ _computeHighlights({
         );
 
   for (final channel in channels) {
-    final saved = channelsNotifier.cachedHighlights(channel.id);
-    var latestObserved = latestObservedByChannel[channel.id];
-    if (saved != null) {
-      for (final event in saved.values) {
-        if (latestObserved == null || event.createdAt > latestObserved) {
-          latestObserved = event.createdAt;
-        }
-      }
-    }
+    final latestObserved = latestObservedByChannel[channel.id];
     final revision = revisionOf?.call(channel.id);
     final cached = memo?[channel.id];
     final int flags;
@@ -97,7 +89,6 @@ _computeHighlights({
         forced: forcedChannelIds.contains(channel.id),
         latestObserved: latestObserved,
         observedEvents: observedEventsByChannel[channel.id],
-        saved: saved,
         separateAttention: separateAttention,
       );
       if (memo != null && revision != null) {
@@ -130,7 +121,6 @@ int _channelHighlights({
   required bool forced,
   required int? latestObserved,
   required Map<String, ObservedUnreadEvent>? observedEvents,
-  required Map<String, ObservedUnreadEvent>? saved,
   required bool separateAttention,
 }) {
   var flags = 0;
@@ -148,14 +138,12 @@ int _channelHighlights({
   if (latestObserved == null) return flags;
   final channelReadAt = readState.effectiveTimestamp(channel.id);
   if (channelReadAt != null && latestObserved <= channelReadAt) return flags;
-  if (observedEvents == null && saved == null) return flags;
+  if (observedEvents == null) return flags;
 
   final seenAt = separateAttention
       ? readState.contexts['seen:${channel.id}']
       : null;
-  final events = observedEvents?.values ?? const <ObservedUnreadEvent>[];
-  for (final event
-      in saved == null ? events : events.followedBy(saved.values)) {
+  for (final event in observedEvents.values) {
     // What this event sets if it is unread.
     var sets = 0;
     if (!separateAttention || channel.isDm || !event.attention) {

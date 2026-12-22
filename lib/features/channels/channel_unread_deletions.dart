@@ -23,13 +23,6 @@ extension _UnreadDeletions on ChannelsNotifier {
     while (deleted.length > _unreadCatchUpLimit) {
       deleted.remove(deleted.first);
     }
-    _cachedHighlights.removeWhere((id, hints) {
-      if (channelId != null && id != channelId) return false;
-      final before = hints.length;
-      hints.removeWhere((key, _) => targets.contains(key));
-      if (before != hints.length) _observedUnreadRevisions.touch(id);
-      return hints.isEmpty;
-    });
     final channels = channelId == null
         ? _observedUnreadEventsByChannel.keys.toList()
         : [channelId];

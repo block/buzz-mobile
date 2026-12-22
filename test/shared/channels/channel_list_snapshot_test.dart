@@ -1,3 +1,6 @@
+import 'dart:io';
+import 'package:file/local.dart';
+import 'package:file/memory.dart';
 import 'package:buzz/features/channels/channel.dart';
 import 'package:buzz/shared/relay/relay_provider.dart' show RelayConfig;
 import 'package:buzz/shared/channels/channel_list_snapshot.dart';
@@ -47,7 +50,10 @@ void main() {
     store = _SnapshotStore();
     SharedPreferencesStorePlatform.instance = store;
     prefs = await SharedPreferences.getInstance();
-    storage = ChannelListSnapshotStorage(prefs);
+    storage = ChannelListSnapshotStorage(
+      prefs,
+      files: UnreadFiles(MemoryFileSystem().directory('/unread')),
+    );
   });
 
   test('round-trips every channel field and hidden DMs', () async {
@@ -134,6 +140,34 @@ void main() {
     },
   );
 
+  test(
+    'a cold file reader sees the last write and removal wins a queued save',
+    () async {
+      final root = await Directory.systemTemp.createTemp('unread-files-');
+      addTearDown(() => root.delete(recursive: true));
+      final directory = const LocalFileSystem().directory(root.path);
+      final files = UnreadFiles(directory);
+      final writer = ChannelListSnapshotStorage(prefs, files: files);
+      final token = writer.capture(_pubkey, _relay);
+      await writer.write(token, _snapshot());
+      final before = store.writes;
+      await Future.wait([
+        writer.writeHighlights(token, '{"first":[]}'),
+        writer.writeHighlights(token, '{"last":[]}'),
+      ]);
+      expect(store.writes, before);
+      final cold = ChannelListSnapshotStorage(
+        prefs,
+        files: UnreadFiles(directory),
+      );
+      expect(await cold.readHighlights(token), {'last': []});
+      final writing = writer.writeHighlights(token, '{"late":[]}');
+      await writer.remove(_pubkey, _relay);
+      await writing;
+      expect(await directory.list().toList(), isEmpty);
+    },
+  );
+
   test('removal retires tokens captured before it, on any instance', () async {
     final stale = storage.capture(_pubkey, _relay);
     await storage.write(stale, _snapshot());
@@ -142,14 +176,26 @@ void main() {
     final writes = store.writes;
     expect(await storage.writeHighlights(stale, raw), isTrue);
     expect(store.writes, writes);
-    expect(storage.readHighlights(_pubkey, _relay), contains('alpha'));
-    expect(storage.readHighlights('other', _relay), isEmpty);
+    expect(
+      await storage.readHighlights(storage.capture(_pubkey, _relay)),
+      contains('alpha'),
+    );
+    expect(
+      await storage.readHighlights(storage.capture('other', _relay)),
+      isEmpty,
+    );
     await storage.removeOrphans({
       ChannelListSnapshotStorage.key(_pubkey, _relay),
     });
-    expect(storage.readHighlights(_pubkey, _relay), contains('alpha'));
+    expect(
+      await storage.readHighlights(storage.capture(_pubkey, _relay)),
+      contains('alpha'),
+    );
 
-    await ChannelListSnapshotStorage(prefs).remove(_pubkey, _relay);
+    await ChannelListSnapshotStorage(
+      prefs,
+      files: storage.files,
+    ).remove(_pubkey, _relay);
 
     expect(storage.read(_pubkey, _relay), isNull);
     expect(await storage.write(stale, _snapshot()), isFalse);
@@ -157,10 +203,16 @@ void main() {
     final fresh = storage.capture(_pubkey, _relay);
     expect(await storage.write(fresh, _snapshot()), isTrue);
     expect(await storage.writeHighlights(stale, raw), isFalse);
-    expect(storage.readHighlights(_pubkey, _relay), isEmpty);
+    expect(
+      await storage.readHighlights(storage.capture(_pubkey, _relay)),
+      isEmpty,
+    );
     expect(await storage.writeHighlights(fresh, raw), isTrue);
     await storage.removeOrphans({});
-    expect(storage.readHighlights(_pubkey, _relay), isEmpty);
+    expect(
+      await storage.readHighlights(storage.capture(_pubkey, _relay)),
+      isEmpty,
+    );
   });
 
   test('corrupt, unsupported and oversized data is discarded', () async {

@@ -455,6 +455,7 @@ extension _UnreadCatchUp on ChannelsNotifier {
           event.createdAt,
         );
       }
+      final currentMutes = _mutedChannelIds();
       var retiredHints = false;
       for (final id in channelById.keys) {
         final baseline = (readAtByChannel[id] ?? -1) + 1;
@@ -494,8 +495,8 @@ extension _UnreadCatchUp on ChannelsNotifier {
         }
         if (complete &&
             sinceByChannel[id]! <= baseline &&
-            _cachedHighlights.remove(id) != null) {
-          _observedUnreadRevisions.touch(id);
+            muted == currentMutes.contains(id) &&
+            _retireRestored(id)) {
           retiredHints = true;
         }
         if (complete) {

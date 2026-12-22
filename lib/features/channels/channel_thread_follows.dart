@@ -215,6 +215,19 @@ extension _ChannelThreadFollows on ChannelsNotifier {
     final muted = rules.muted.contains(channelId);
     bool keeps(ObservedUnreadEvent observed) {
       final event = observed.activityEvent ?? observed.recapEvent;
+      if (observed.restored) {
+        if (observed.restoredBypassesMute!) return true;
+        if ((!isDm || muted) && rules.unfollowed.contains(observed.rootId)) {
+          return false;
+        }
+        return !muted ||
+            isInViewerThread(
+              observed.rootId,
+              participatedRootIds: _participatedRootIds,
+              followedRootIds: rules.followed,
+              authoredRootIds: _authoredRootIds,
+            );
+      }
       return event == null ||
           (!muted &&
               !rules.unfollowed.contains(event.threadReference.rootId)) ||
@@ -272,6 +285,7 @@ extension _ChannelThreadFollows on ChannelsNotifier {
         in _observedUnreadEventsByChannel.entries) {
       if (events.values.any((observed) {
         final event = observed.activityEvent ?? observed.recapEvent;
+        if (observed.restored) return changedRoots.contains(observed.rootId);
         return event != null &&
             changedRoots.contains(event.threadReference.rootId);
       })) {

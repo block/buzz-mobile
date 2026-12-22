@@ -1,3 +1,8 @@
+import 'package:buzz/app.dart';
+import 'package:buzz/features/channels/channels_provider.dart';
+import 'package:buzz/features/channels/channel_mutes/channel_mutes_provider.dart';
+import 'package:hooks_riverpod/hooks_riverpod.dart';
+import 'package:file/memory.dart';
 import 'package:buzz/shared/channels/channel_list_snapshot.dart';
 import 'package:buzz/shared/theme/theme_provider.dart';
 import 'package:buzz/shared/relay/relay.dart';
@@ -9,11 +14,18 @@ const _general = '11111111-1111-4111-8111-111111111111';
 const _launch = '22222222-2222-4222-8222-222222222222';
 
 void main() {
+  late UnreadFiles files;
+  setUp(() => files = UnreadFiles(MemoryFileSystem().directory('/unread')));
+  storageOverride() => channelListSnapshotStorageProvider.overrideWith(
+    (ref) =>
+        ChannelListSnapshotStorage(ref.watch(savedPrefsProvider), files: files),
+  );
   testWidgets('a teammate posts: the channel shows unread, reading and '
       'replying clears it, and it stays read after a restart', (tester) async {
     final app = await AppJourney.start(
       tester,
       channels: {_general: 'general', _launch: 'launch'},
+      overrides: [storageOverride()],
     );
     await app.openTab('Messages');
     expect(app.badges, isEmpty);
@@ -96,6 +108,123 @@ void main() {
     await app.quit();
   });
 
+  testWidgets('Mark Read covers a live post restored offline', (tester) async {
+    final app = await AppJourney.start(
+      tester,
+      channels: {_general: 'general'},
+      overrides: [storageOverride()],
+    );
+    await app.openTab('Messages');
+    app.teammatePosts(_general, 'Latest update');
+    await app.settle();
+    for (var launch = 0; launch < 2; launch++) {
+      await app.quit();
+      app.relay.holdAuth();
+      app.relay.holdQuery();
+      await app.launch();
+      await app.openTab('Messages');
+      app.expectSees(['general']);
+      await app.tapText('Unreads');
+      if (launch == 0) {
+        expect(app.badges, {'general': 'Unread'});
+        await tester.longPress(find.text('general'));
+        await app.settle();
+        await app.tapText('Mark read');
+        await app.settle();
+      }
+      expect(app.badges, isEmpty);
+    }
+    await app.quit();
+    await app.settle(const Duration(seconds: 9));
+  });
+
+  testWidgets(
+    'community picker rebuild retains earlier posts across a later save',
+    (tester) async {
+      final app = await AppJourney.start(
+        tester,
+        channels: {_general: 'general', _launch: 'launch'},
+        overrides: [storageOverride()],
+      );
+      await app.openTab('Messages');
+      app.teammatePosts(_general, 'Before switching');
+      await app.settle();
+      final container = ProviderScope.containerOf(
+        tester.element(find.byType(App)),
+        listen: false,
+      );
+      app.relay.holdQuery();
+      container.invalidate(channelsProvider);
+      await app.settle();
+      expect(app.badges, {'general': 'Unread'});
+      await app.quit();
+      await app.launch();
+      await app.openTab('Messages');
+      expect(app.badges, {'general': 'Unread'});
+      final held = app.relay.holdQuery(
+        matching: (filter) => filter['limit'] == 1000,
+      );
+      final fresh = ProviderScope.containerOf(
+        tester.element(find.byType(App)),
+        listen: false,
+      );
+      fresh.invalidate(channelsProvider);
+      await app.settle();
+      app.teammatePosts(_launch, 'After switching');
+      await app.settle();
+      expect(app.badges, {'general': 'Unread', 'launch': 'Unread'});
+      await app.quit();
+      held.complete();
+      app.relay.holdAuth();
+      app.relay.holdQuery();
+      await app.launch();
+      await app.openTab('Messages');
+      await app.tapText('Unreads');
+      expect(app.badges, {'general': 'Unread', 'launch': 'Unread'});
+      await app.quit();
+      await app.settle(const Duration(seconds: 9));
+    },
+  );
+
+  testWidgets('unmuting while muted history is pending keeps restored unread', (
+    tester,
+  ) async {
+    final app = await AppJourney.start(
+      tester,
+      channels: {_general: 'general'},
+      overrides: [storageOverride()],
+    );
+    await app.openTab('Messages');
+    app.teammatePosts(_general, 'Before mute');
+    await app.settle();
+    ChannelMutesNotifier mutes() => ProviderScope.containerOf(
+      tester.element(find.byType(App)),
+      listen: false,
+    ).read(channelMutesProvider.notifier);
+    mutes().muteChannel(_general);
+    await app.settle();
+    expect(app.badges, isEmpty);
+    await app.quit();
+    var queried = false;
+    final held = app.relay.holdQuery(
+      matching: (filter) {
+        if (filter['limit'] != 1000 || !filter.containsKey('#h')) return false;
+        return queried = true;
+      },
+    );
+    await app.launch();
+    await app.openTab('Messages', firstFrameOnly: true);
+    expect(queried, isTrue);
+    expect(app.badges, isEmpty);
+    mutes().unmuteChannel(_general);
+    await app.settle(const Duration(milliseconds: 500));
+    expect(app.badges, {'general': 'Unread'});
+    held.complete();
+    await app.settle();
+    expect(app.badges, {'general': 'Unread'});
+    await app.quit();
+  });
+
   testWidgets('a live mention keeps cached backlog until history catches up', (
     tester,
   ) async {
@@ -105,7 +234,8 @@ void main() {
       channels: {_general: 'general', _launch: 'launch'},
       overrides: [
         channelListSnapshotStorageProvider.overrideWith(
-          (ref) => storage = _Writes(ref.watch(savedPrefsProvider)),
+          (ref) =>
+              storage = _Writes(ref.watch(savedPrefsProvider), files: files),
         ),
       ],
     );
@@ -132,9 +262,9 @@ void main() {
       mentionsMe: true,
     );
     await app.settle(const Duration(seconds: 1, milliseconds: 500));
-    String saved() => app.prefs.getString(
-      app.prefs.getKeys().singleWhere((k) => k.endsWith(':highlights')),
-    )!;
+    String saved() => files.directory
+        .childFile(files.directory.listSync().single.path)
+        .readAsStringSync();
     expect(saved(), contains(original.id));
     expect(saved(), contains(mention.id));
     expect(saved(), contains(other.id));
@@ -229,7 +359,7 @@ void main() {
 }
 
 class _Writes extends ChannelListSnapshotStorage {
-  _Writes(super.prefs);
+  _Writes(super.prefs, {required super.files});
   int lists = 0;
   int hints = 0;
 
