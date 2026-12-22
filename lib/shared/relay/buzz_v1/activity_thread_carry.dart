@@ -20,9 +20,9 @@ bool hasInboxOverrides(Ref ref) =>
 bool carryInboxReady(Ref ref, void Function()? onReady) {
   if (!ref.exists(activityProvider) && !hasInboxOverrides(ref)) return true;
   final feed = ref.read(activityProvider);
-  // Live traffic can keep the refresh queue busy indefinitely. Only the
-  // initial load for this account needs to publish a result.
-  if (!feed.isLoading || feed.asData != null) return true;
+  // Wait for a reload already replacing a partial feed. A complete feed
+  // is enough during reload, and the live refresh queue never sets loading.
+  if (!feed.isLoading || feed.asData?.value.complete == true) return true;
   if (onReady != null) {
     unawaited(
       ref

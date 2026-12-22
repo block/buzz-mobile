@@ -385,6 +385,42 @@ Future<void> _waitFor(bool Function() predicate) async {
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
+  test(
+    'carryover waits for a reconnect replacing an incomplete Activity feed',
+    () async {
+      final session = _RecordingSessionNotifier()..failHistory = true;
+      final c = ProviderContainer(
+        overrides: [
+          relayConfigProvider.overrideWith(_FixedRelayConfigNotifier.new),
+          myPubkeyProvider.overrideWithValue('me_pk'),
+          relaySessionProvider.overrideWith(() => session),
+          channelsProvider.overrideWith(
+            () => _FixedChannelsNotifier(const <Channel>[]),
+          ),
+        ],
+      );
+      addTearDown(c.dispose);
+      await c.read(channelsProvider.future);
+      c.listen(activityProvider, (_, _) {});
+      expect((await c.read(activityProvider.future)).complete, false);
+      session.failHistory = false;
+      session.batchGate = Completer<void>();
+      session.setStatus(const SessionState(status: SessionStatus.disconnected));
+      session.setStatus(const SessionState(status: SessionStatus.connected));
+      final f = c.read(activityProvider);
+      expect(f.isLoading, true);
+      expect(f.asData?.value.complete, false);
+      final recovered = Completer<void>();
+      final ready = Provider((ref) => carryInboxReady(ref, recovered.complete));
+      expect(c.read(ready), isFalse);
+      session.batchGate!.complete();
+      await recovered.future;
+      c.invalidate(ready);
+      expect(c.read(ready), isTrue);
+      expect((await c.read(activityProvider.future)).complete, true);
+    },
+  );
+
   test('refetches and includes DMs when channels resolve after first '
       'fetch (cold start)', () async {
     final session = _RecordingSessionNotifier();
