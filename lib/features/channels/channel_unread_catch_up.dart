@@ -482,7 +482,7 @@ extension _UnreadCatchUp on ChannelsNotifier {
           channelById,
           readAtByChannel,
           myPk,
-          fence,
+          fence.scope,
           subscriptionGeneration,
         ),
       );
@@ -536,17 +536,22 @@ extension _UnreadCatchUp on ChannelsNotifier {
     Map<String, Channel> channelById,
     Map<String, int?> readAtByChannel,
     String myPk,
-    _ChannelRefreshFence fence,
+    String scope,
     int subscriptionGeneration,
   ) async {
-    if (!_lifecycleRef.mounted ||
-        _isCatchUpRetired(fence, subscriptionGeneration)) {
+    // The lookup belongs to the installed list. A refresh can fail before
+    // replacing it, so starting one must not retire this list's retries.
+    bool retired() =>
+        !_lifecycleRef.mounted ||
+        subscriptionGeneration != _subscriptionVersion ||
+        scope != _refreshCoordinator.currentScope();
+
+    if (retired()) {
       return;
     }
     _homeRoots.retry.cancelPending();
     void retryRoots() {
-      if (!_lifecycleRef.mounted ||
-          _isCatchUpRetired(fence, subscriptionGeneration)) {
+      if (retired()) {
         return;
       }
       if (!_lifecycleRef.read(appForegroundProvider) ||
@@ -565,7 +570,7 @@ extension _UnreadCatchUp on ChannelsNotifier {
               id: reads.effectiveTimestamp(id, now: currentUnixSeconds()),
           },
           myPk,
-          fence,
+          scope,
           subscriptionGeneration,
         ),
       );
@@ -631,8 +636,7 @@ extension _UnreadCatchUp on ChannelsNotifier {
           operation: 'thread root lookup',
           failedChannelIds: failed,
         );
-        if (!_lifecycleRef.mounted ||
-            _isCatchUpRetired(fence, subscriptionGeneration)) {
+        if (retired()) {
           return;
         }
 
@@ -721,8 +725,7 @@ extension _UnreadCatchUp on ChannelsNotifier {
       }
       if (changed.isNotEmpty) _publishUnreadCatchUp(changed);
     } catch (error) {
-      if (_lifecycleRef.mounted &&
-          !_isCatchUpRetired(fence, subscriptionGeneration)) {
+      if (!retired()) {
         _homeRoots.retry.schedule(retryRoots);
       }
       debugPrint('[ChannelsNotifier] Home thread lookup failed: $error');

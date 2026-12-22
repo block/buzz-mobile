@@ -20,18 +20,17 @@ bool hasInboxOverrides(Ref ref) =>
 bool carryInboxReady(Ref ref, void Function()? onReady) {
   if (!ref.exists(activityProvider) && !hasInboxOverrides(ref)) return true;
   final feed = ref.read(activityProvider);
-  final Future<void>? pending = feed.isLoading
-      ? ref.read(activityProvider.future)
-      : ref.read(activityProvider.notifier).refreshInFlight;
-  if (pending == null) return true;
-  // A normal refresh can already be recovering a failed source. Join it
-  // without queuing another refresh. Activity owns the error state.
+  // Live traffic can keep the refresh queue busy indefinitely. Only the
+  // initial load for this account needs to publish a result.
+  if (!feed.isLoading || feed.asData != null) return true;
   if (onReady != null) {
     unawaited(
-      pending.then<void>(
-        (_) => Timer.run(onReady),
-        onError: (Object _) => Timer.run(onReady),
-      ),
+      ref
+          .read(activityProvider.future)
+          .then<void>(
+            (_) => Timer.run(onReady),
+            onError: (Object _) => Timer.run(onReady),
+          ),
     );
   }
   return false;

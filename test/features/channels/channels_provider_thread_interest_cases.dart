@@ -133,6 +133,11 @@ void _threadInterestCases() {
       relay.hold!.complete();
       clock.flushMicrotasks();
       expect(carry.evidenceReady, isFalse);
+      // A failed pull to refresh must leave the installed list's retry alive.
+      relay.membershipFailures = 2;
+      unawaited(container.read(channelsProvider.notifier).refresh());
+      clock.flushMicrotasks();
+      expect(carry.evidenceReady, isFalse);
       relay.fail = false;
       relay.recentMessages = [];
       clock.elapse(const Duration(seconds: 10));

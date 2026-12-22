@@ -3774,6 +3774,10 @@ void main() {
     await Future<void>.delayed(const Duration(milliseconds: 100));
     expect(session.maxActiveMentionFetches, 1);
 
+    // The first result is already published. A live event has queued a
+    // second pass behind this held refresh, and neither blocks carryover.
+    final ready = Provider((ref) => carryInboxReady(ref, null));
+    expect(container.read(ready), isTrue);
     session.mentionFetchGate!.complete();
     await manualRefresh;
     await _waitFor(() => session.mentionFetchCount >= 3);
@@ -3781,22 +3785,6 @@ void main() {
       () =>
           container.read(inboxItemsProvider).single.id == 'live-during-manual',
     );
-
-    // Carryover joins a refresh without asking for a trailing read.
-    final before = session.mentionFetchCount;
-    session.mentionFetchGate = Completer<void>();
-    final refresh = container.read(activityProvider.notifier).refresh();
-    await _waitFor(() => session.activeMentionFetches == 1);
-    final recovered = Completer<void>();
-    final ready = Provider((ref) => carryInboxReady(ref, recovered.complete));
-    expect(container.read(ready), isFalse);
-    session.mentionFetchGate!.complete();
-    await refresh;
-    await recovered.future;
-    container.invalidate(ready);
-    expect(container.read(ready), isTrue);
-    expect(session.mentionFetchCount, before + 1);
-    expect(session.maxActiveMentionFetches, 1);
   });
 
   test('recovers a live refresh through websocket history fallback', () async {
