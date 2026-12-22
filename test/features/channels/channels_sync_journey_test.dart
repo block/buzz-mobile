@@ -5,6 +5,8 @@ import 'package:buzz/shared/relay/buzz_v1/activity_api.dart' show IntentOutcome;
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:buzz/shared/community/community.dart';
+import 'package:buzz/shared/community/community_provider.dart';
 import 'package:buzz/shared/hosted/builderlab_account.dart';
 import 'package:buzz/shared/hosted/hosted_relay_auth.dart';
 
@@ -16,7 +18,11 @@ import 'package:buzz/shared/read_state/read_state_format.dart'
     show msgContextKey, threadContextKey;
 import 'package:buzz/shared/read_state/read_state_provider.dart';
 import 'package:buzz/shared/relay/buzz_v1/activity_provider.dart'
-    show BuzzV1ActivitySwitch, buzzV1CarrySourceProvider;
+    show
+        BuzzV1ActivitySwitch,
+        BuzzV1Support,
+        buzzV1DiscoveryProvider,
+        buzzV1CarrySourceProvider;
 import 'package:buzz/shared/relay/buzz_v1/activity_mute_edits.dart';
 import 'package:buzz/shared/relay/buzz_v1/activity_storage.dart'
     show activityStorageKey;

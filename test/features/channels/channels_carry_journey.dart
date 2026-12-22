@@ -28,9 +28,22 @@ void _carryJourneys() {
     final root = Directory.systemTemp.createTempSync('activity-edits-');
     addTearDown(() => root.deleteSync(recursive: true));
     final relay = FakeRelay();
+    final discovery = Completer<BuzzV1Support>();
     final container = ProviderContainer(
       overrides: [
         ...relay.overrides,
+        communityListProvider.overrideWithBuild(
+          (ref, notifier) async => [
+            Community.create(
+              name: 'Test',
+              relayUrl: 'https://relay.test',
+              nsec: relay.keys.nsec,
+            ),
+          ],
+        ),
+        buzzV1DiscoveryProvider.overrideWithValue(
+          (origin, {canSend}) => discovery.future,
+        ),
         outboxDirectoryLookupProvider.overrideWithValue(() async => root),
         savedPrefsProvider.overrideWithValue(prefs),
       ],
@@ -40,7 +53,7 @@ void _carryJourneys() {
     final edits = container.read(activityMuteEditsProvider(key));
     container.listen(channelMutesProvider, (_, _) {});
     await edits.flush();
-    await Future<void>.delayed(Duration.zero);
+    await container.read(communityListProvider.future);
     final controls = container.read(channelMutesProvider.notifier);
     controls.muteChannel(_channel);
     controls.unmuteChannel(_channel);
