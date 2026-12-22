@@ -46,7 +46,7 @@ A message posted at the top level of a [channel](#channel) or [DM](#direct-messa
 
 ### Subthread
 
-The replies under one reply in a [thread](#thread). A subthread stays part of that thread, nested below the reply it answers.
+A reply to the top-level message of a [thread](#thread), together with the replies under that reply. It exists as soon as the reply does, before anyone has replied to it.
 
 _Avoid_: Sub-thread, nested thread
 
@@ -93,7 +93,7 @@ The text a [mobile push notification](#mobile-push-notification) shows for a mes
 
 ### Notification reply
 
-A reply the user types into a [mobile push notification](#mobile-push-notification) for a message and sends without opening the app. It goes under that message, in its [thread](#thread) or, when the message is itself a reply, in a [subthread](#subthread), and [mentions](#mention) its sender. In a [Solo chat](#solo-chat) it goes at the top level. See [ADR 0004](docs/adr/0004-notification-reply.md).
+A reply the user types into a [mobile push notification](#mobile-push-notification) for a message and sends without opening the app. It goes in a [subthread](#subthread) under that message and [mentions](#mention) its sender. In a [Solo chat](#solo-chat) it goes at the top level. See [ADR 0004](docs/adr/0004-notification-reply.md).
 
 ### Push suppression
 
