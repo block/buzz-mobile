@@ -577,6 +577,57 @@ void main() {
     );
   }
 
+  for (final mode in ['import', 'replacement', 'expired', 'unread']) {
+    test('mute trust checked after credentials ($mode)', () {
+      fakeAsync((clock) {
+        final auth = _DelayedAuth();
+        addTearDown(() {
+          auth.dispose();
+          auth.account.dispose();
+        });
+        carry.mutes = null;
+        carry.carryInputs = const CarryInputs(
+          contexts: {'general': 5},
+          overridden: {},
+          channels: [CarryChannel(id: 'general', dm: false, rowUnread: true)],
+        );
+        start(auth: auth, carryState: true);
+        settled.set(true);
+        clock.elapse(const Duration(milliseconds: 50));
+        expect(relay.requests, isNotEmpty);
+        final held = auth.hold = Completer<void>();
+        carry.mutes = mode == 'unread' ? {} : {'general'};
+        settled.set(false);
+        clock.elapse(const Duration(milliseconds: 50));
+        settled.set(true);
+        clock.elapse(const Duration(milliseconds: 50));
+        expect(auth.waiting, isTrue);
+        carry.mutes = null;
+        if (mode == 'expired') clock.elapse(const Duration(seconds: 16));
+        if (mode == 'replacement') carry.mutes = {};
+        auth.hold = null;
+        held.complete();
+        clock.elapse(const Duration(milliseconds: 50));
+        expect(
+          relay.intents.where((i) => (i as Map)['type'] == 'carry_state'),
+          isEmpty,
+        );
+        if (mode != 'replacement') {
+          clock.elapse(const Duration(seconds: 30));
+          expect(relay.intents, isEmpty);
+        }
+        carry.mutes = {};
+        settled.set(false);
+        clock.elapse(const Duration(milliseconds: 50));
+        settled.set(true);
+        clock.elapse(const Duration(minutes: 1));
+        expect(relay.intents, [
+          const ReadIntent.carryUnread('general').toWire(),
+        ]);
+      });
+    });
+  }
+
   for (final timeout in [false, true]) {
     test('recheck transfer after sign-in (expired: $timeout)', () {
       fakeAsync((async) {

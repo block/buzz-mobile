@@ -18,6 +18,7 @@ void main() {
     'empty',
     'older',
     'queued',
+    'restart',
   ]) {
     test('migration waits for a readable mute head ($path)', () async {
       SharedPreferences.setMockInitialValues({});
@@ -46,7 +47,7 @@ void main() {
           jsonEncode(snapshot),
         );
       }
-      final m = ChannelMutesManager(
+      ChannelMutesManager open() => ChannelMutesManager(
         pubkey: relay.pubkey,
         relayUrl: 'https://relay.example',
         prefs: prefs,
@@ -56,6 +57,7 @@ void main() {
         remoteEnabled: true,
         onChanged: () {},
       );
+      var m = open();
       addTearDown(m.dispose);
       await m.initialize();
       expect(m.relayLoaded, isFalse);
@@ -73,12 +75,20 @@ void main() {
         });
         return;
       }
-      if (path == 'empty' || path == 'older' || path == 'queued') {
+      if (path == 'restart') {
+        m.dispose();
+        relay.stored.clear();
+        m = open();
+        addTearDown(m.dispose);
+        await m.initialize();
+        expect(m.relayLoaded, isFalse);
+      }
+      if (['empty', 'older', 'queued', 'restart'].contains(path)) {
         fakeAsync((clock) {
           relay.stored.clear();
           if (path != 'empty') {
             relay.stored.add(
-              relay.event('channel-mutes', snapshot, path == 'older' ? 9 : 11),
+              relay.event('channel-mutes', snapshot, path == 'queued' ? 11 : 9),
             );
           }
           final hold = path == 'queued' ? Completer<void>() : null;

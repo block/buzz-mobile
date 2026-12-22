@@ -301,7 +301,14 @@ void main() {
     }
   });
 
-  for (final path in ['writer', 'legacy', 'readback']) {
+  for (final path in [
+    'writer',
+    'legacy',
+    'readback',
+    'overlap',
+    'empty restart',
+    'old restart',
+  ]) {
     test(
       'carry waits for a readable replacement after a $path query',
       () async {
@@ -322,8 +329,9 @@ void main() {
           },
         }, time);
         final bad = sidebar.event(slot, {'version': 99, 'channels': {}}, 11);
-        sidebar.stored.add(snapshot(9, true));
-        if (path == 'legacy') {
+        if (path != 'overlap') sidebar.stored.add(snapshot(9, true));
+        final legacy = path == 'legacy' || path == 'overlap';
+        if (legacy) {
           await prefs.setString(
             channelMutesKey(_keys.public, _relayUrl),
             jsonEncode({
@@ -333,17 +341,21 @@ void main() {
               },
             }),
           );
-          sidebar.stored.add(bad);
+          sidebar.stored.add(
+            path == 'overlap'
+                ? sidebar.event(slot, {'version': 99, 'channels': {}}, 8)
+                : bad,
+          );
         }
         final source = _Source(channels: [unreadGeneral]);
-        late final ChannelMutesManager manager;
+        late ChannelMutesManager manager;
         void update() {
           source.mutes = manager.relayLoaded
               ? mutedChannelIdsOf(ChannelMutesState(store: manager.store))
               : null;
         }
 
-        manager = ChannelMutesManager(
+        ChannelMutesManager open() => ChannelMutesManager(
           pubkey: _keys.public,
           relayUrl: _relayUrl,
           prefs: prefs,
@@ -353,11 +365,42 @@ void main() {
           remoteEnabled: true,
           onChanged: update,
         );
+        manager = open();
         addTearDown(manager.dispose);
         await manager.initialize();
         update();
         final time = FakeAsync();
-        if (path != 'legacy') {
+        if (path == 'overlap') {
+          sidebar.stored.add(snapshot(9, true));
+          final first = sidebar.holdWriterResponse = Completer<void>();
+          manager.refreshFromRelay();
+          await pumpEventQueue();
+          final second = sidebar.holdWriterResponse = Completer<void>();
+          sidebar.stored.add(bad);
+          manager.refreshFromRelay();
+          await pumpEventQueue();
+          expect(sidebar.writerQueries, hasLength(3));
+          first.complete();
+          await pumpEventQueue();
+          expect(source.mutes, {'general'});
+          second.complete();
+          sidebar.holdWriterResponse = null;
+          await pumpEventQueue();
+          expect(source.mutes, isNull);
+        } else if (path.endsWith('restart')) {
+          time.run((clock) {
+            sidebar.emit(bad);
+            clock.elapse(const Duration(milliseconds: 50));
+          });
+          expect(source.mutes, isNull);
+          manager.dispose();
+          if (path == 'empty restart') sidebar.stored.clear();
+          manager = open();
+          addTearDown(manager.dispose);
+          await manager.initialize();
+          update();
+          expect(source.mutes, isNull);
+        } else if (!legacy) {
           expect(source.mutes, {'general'});
           sidebar.emit(sidebar.event(slot, {}, 20, id: 'f' * 64));
           await pumpEventQueue();
@@ -714,6 +757,29 @@ void main() {
       expect(run.store.mutesMoved, isTrue);
     });
   });
+
+  test(
+    'only the current import batch is at risk while awaiting a reply',
+    () async {
+      final ids = {for (var i = 0; i <= activityMaxIntents; i++) 'room$i'};
+      for (final id in ids) {
+        relay.put(channelRow(id, at: 1));
+      }
+      final source = _Source(mutes: ids, contexts: {});
+      final run = start(source);
+      await run.store.sync();
+      final held = relay.hold = Completer<void>();
+      final work = run.carryover.run();
+      await pumpEventQueue();
+      final batch = flags.flags!.journal['pending'] as Map;
+      expect(batch, hasLength(activityMaxIntents));
+      source.mutes = batch.keys.cast<String>().toSet();
+      held.complete();
+      await work;
+      expect(posts(), hasLength(1));
+      expect(run.store.carried, isTrue);
+    },
+  );
 
   test('a carried flag that fails to save sends no '
       'carry again; the save is tried again after a backoff', () {

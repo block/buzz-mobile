@@ -75,11 +75,12 @@ class SidebarFlagSync<T extends SidebarFlagEntry> {
   int _writeFailures = 0;
   int _startupAttempts = 0;
   bool _headLoaded = false;
-  // A terminal decode failure ends startup retries, but it cannot authorize
-  // migration of the local cache. Only a newer readable head can do that.
-  NostrEvent? _unreadableHead;
-  bool get relayLoaded =>
-      _headLoaded && !_legacyCache && _unreadableHead == null;
+  // The revision survives replacement of this manager. Only decoding the
+  // matching event in this session supplies a usable snapshot. Empty history
+  // is authoritative only before we have seen any verified event.
+  ({int time, String id})? _latest;
+  bool get _current => _head?.id == _latest?.id;
+  bool get relayLoaded => _headLoaded && !_legacyCache && _current;
   bool _liveSettled = false;
   bool _writing = false;
   bool _disposed = false;
@@ -112,6 +113,9 @@ class SidebarFlagSync<T extends SidebarFlagEntry> {
       final raw = _prefs.getString(_cacheKey);
       if (raw == null) return;
       final cached = jsonDecode(raw) as Map<String, dynamic>;
+      if (cached['revision'] case [int time, String id]) {
+        _latest = (time: time, id: id);
+      }
       _legacyCache =
           _confirmed.isNotEmpty &&
           (!cached.containsKey('pending') || cached['legacyCache'] == true);
@@ -139,6 +143,8 @@ class SidebarFlagSync<T extends SidebarFlagEntry> {
         _cacheKey,
         jsonEncode({
           ..._encode(_confirmed),
+          if (_latest case final revision?)
+            'revision': [revision.time, revision.id],
           'pending': _encode(_pending)['channels'],
           if (_keptClears.isNotEmpty)
             'keptClears': _encode(_keptClears)['channels'],
@@ -228,7 +234,12 @@ class SidebarFlagSync<T extends SidebarFlagEntry> {
 
   Future<bool> _recoverLegacyCache() async {
     final head = await _writerHead();
-    if (!_legacyCache) return true;
+    // A concurrent recovery may already have migrated the edits. Its
+    // completion cannot discard the revision learned by this request.
+    if (!_legacyCache) {
+      if (head != null) return _acceptRead(head, verified: true);
+      return true;
+    }
     final snapshot = _observeHead(head, writer: true)!;
 
     // Old caches combine confirmed entries with offline edits. At the cap,
@@ -314,43 +325,49 @@ class SidebarFlagSync<T extends SidebarFlagEntry> {
   // Live, history and strong queries share one ordering boundary. A bad
   // payload with a verified signature still supersedes every older snapshot.
   Map<String, T>? _observeHead(NostrEvent? event, {required bool writer}) {
-    final latest = _unreadableHead ?? _head;
+    final latest = _latest;
     if (latest != null &&
         (event == null ||
-            (event.id != latest.id && !_isNewer(event, latest)))) {
+            event.createdAt < latest.time ||
+            (event.createdAt == latest.time &&
+                event.id.compareTo(latest.id) > 0))) {
       if (writer) throw StateError('Writer is behind the observed flag head');
       return null;
     }
     if (event == null) return <String, T>{};
     if (!writer && event.id == _head?.id && !_headNeedsWrite) return null;
-    final Map<String, T> confirmed;
+    final notify = relayLoaded;
+    _latest = (time: event.createdAt, id: event.id);
     try {
-      confirmed = _decodeEvent(event);
+      final snapshot = _decodeEvent(event);
+      // A live event can start legacy reconciliation, which itself awaits
+      // a strong query. Record this lower bound before yielding to it.
+      if (_legacyCache && !writer) unawaited(_persist());
+      return snapshot;
     } catch (error) {
       debugPrint('[$_coordinate] unreadable flag snapshot: $error');
-      if (!writer && !_verified(event)) return null;
-      final notify = relayLoaded;
-      _unreadableHead = event;
+      unawaited(_persist());
       if (notify) _onChanged();
       if (writer) throw const FormatException('Unreadable writer flag record');
       return null;
     }
-    if (!writer && _unreadableHead != null && !_verified(event)) return null;
-    if (writer || !_legacyCache) _unreadableHead = null;
-    return confirmed;
   }
 
-  Future<bool> _acceptRead(NostrEvent event) async {
-    if (!_active || !_matches(event)) return false;
+  Future<bool> _acceptRead(NostrEvent event, {bool verified = false}) async {
+    if (!_active || !_matches(event) || (!verified && !_verified(event))) {
+      return false;
+    }
     final confirmed = _observeHead(event, writer: false);
     if (confirmed == null) return true;
     if (_legacyCache) return await _recoverHead();
     _head = event;
     _headNeedsWrite = true;
     _replaceConfirmed(confirmed);
-    if (!await _persist() || !_active) return false;
-    if (identical(_head, event)) _headNeedsWrite = false;
+    // Publish the new view before another task can dispatch the old one.
+    final saved = _persist();
     _onChanged();
+    if (!await saved || !_active) return false;
+    if (identical(_head, event)) _headNeedsWrite = false;
     if (_writeFailures >= _maxWriteFailures) {
       _writeFailures = 0;
     }
@@ -435,8 +452,10 @@ class SidebarFlagSync<T extends SidebarFlagEntry> {
 
   Map<String, T> _acceptWriterHead(NostrEvent? head) {
     final snapshot = _observeHead(head, writer: true)!;
+    final changed = _head?.id != head?.id;
     _head = head;
     _replaceConfirmed(snapshot);
+    if (changed) _onChanged();
     return snapshot;
   }
 
@@ -446,7 +465,6 @@ class SidebarFlagSync<T extends SidebarFlagEntry> {
     final headAtStart = _head;
     try {
       final head = await _writerHead();
-      final observed = _head;
       final snapshot = _acceptWriterHead(head);
       final edits = _nextWriteBatch();
       final settled = <String, T>{};
@@ -480,14 +498,13 @@ class SidebarFlagSync<T extends SidebarFlagEntry> {
         edits.removeWhere((id, _) => settled.containsKey(id));
       } else {
         if (!await _persist()) throw StateError('Flag edit is not journaled');
-        if (_active && observed?.id != head?.id) _onChanged();
       }
       if (!_active) return;
       if (edits.isEmpty) {
         _writeFailures = 0;
         return;
       }
-      if (_head?.id != head?.id) {
+      if (!_current || _head?.id != head?.id) {
         throw StateError('Flag head changed before publish');
       }
       boundSidebarFlags(outgoing, edits.keys.toSet());
@@ -503,8 +520,7 @@ class SidebarFlagSync<T extends SidebarFlagEntry> {
         ],
         createdAt: max(currentUnixSeconds(), (head?.createdAt ?? 0) + 1),
         // The relay can wait for its rate limiter before calling this.
-        mayPublish: () async =>
-            _active && _unreadableHead == null && _head?.id == head?.id,
+        mayPublish: () async => _active && _current && _head?.id == head?.id,
       );
       final retained = await _writerHead();
       if (retained != null && (_head == null || !_isNewer(_head!, retained))) {

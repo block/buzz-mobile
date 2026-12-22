@@ -38,6 +38,8 @@ import 'activity_store.dart';
 
 export 'activity_switch.dart';
 
+part 'activity_transfer.dart';
+
 /// What a relay's NIP-11 document offers: `buzz_v1` version 2,
 /// `buzz-v1-follow-sync`, and who signs the read-state signal (null when none).
 typedef BuzzV1Support = ({
@@ -283,7 +285,7 @@ class BuzzV1ActivityNotifier extends Notifier<ActivityState?> {
             client: ref.read(hostedHttpClientFactoryProvider)(
               canSend: () => store.canSend && retained(),
               canPost: () =>
-                  identical(binding._store, store) && binding.canTransfer,
+                  identical(binding._store, store) && binding.canPost,
             ),
           ),
         );
@@ -725,9 +727,6 @@ class _ActivityBinding {
   bool _fresh = false;
   bool _posting = false;
   bool _retriedMissingRoute = false;
-  bool get canTransfer =>
-      sending && !_absent && _fresh && _store!.canSend && settled();
-
   bool _lostFollows = false;
 
   void _attachFollows(ActivityStore store) {
@@ -789,38 +788,6 @@ class _ActivityBinding {
         unawaited(sync());
       }
     }
-  }
-
-  /// The caller persists the plan and decides when to retry unknown outcomes.
-  Future<List<IntentOutcome>> transfer(
-    List<ReadIntent> intents, {
-    bool refresh = true,
-  }) async {
-    if (!_posting && canTransfer) {
-      _posting = true;
-      final store = _store!;
-      try {
-        final result = await _signals.write(
-          intents,
-          store,
-          _client!.readState,
-          () => !_closed && _signalAuthor != null && identical(store, _store),
-        );
-        if (refresh &&
-            !_closed &&
-            result.outcomes.contains(IntentOutcome.applied)) {
-          unawaited(sync());
-        }
-        return result.outcomes;
-      } on BuzzV1Exception catch (error) {
-        if (!_closed) _store!.requestFailed(error);
-      } on Object catch (error) {
-        debugPrint('Activity transfer failed: ${error.runtimeType}');
-      } finally {
-        _posting = false;
-      }
-    }
-    return List.filled(intents.length, IntentOutcome.unknown);
   }
 
   /// Asks for the signal where the relay lists it. Called on each connection
