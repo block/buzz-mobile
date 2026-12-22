@@ -374,6 +374,8 @@ extension _UnreadCatchUp on ChannelsNotifier {
           event.createdAt,
         );
       }
+      final currentMutes = _mutedChannelIds();
+      var retiredHints = false;
       for (final id in channelById.keys) {
         final baseline = (readAtByChannel[id] ?? -1) + 1;
         final previous = _completeWindows[id];
@@ -415,6 +417,12 @@ extension _UnreadCatchUp on ChannelsNotifier {
           _extendDiscard(id, requestedAt);
         } else if (complete && !muted) {
           _discardedWhileMuted.remove(id);
+        }
+        if (complete &&
+            sinceByChannel[id]! <= baseline &&
+            muted == currentMutes.contains(id) &&
+            _retireRestored(id)) {
+          retiredHints = true;
         }
         if (complete) {
           _completeWindows[id] = (
@@ -461,7 +469,8 @@ extension _UnreadCatchUp on ChannelsNotifier {
         ...batchDeletedIds,
         ...headDeletedIds,
       });
-      if (recordedAtByChannel.isNotEmpty ||
+      if (retiredHints ||
+          recordedAtByChannel.isNotEmpty ||
           appliedDeletion ||
           coverageChanged) {
         _publishUnreadCatchUp(recordedAtByChannel);
