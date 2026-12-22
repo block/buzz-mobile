@@ -7,7 +7,8 @@ void stackJourneyTests() {
     (tester) async {
       const base = 'https://relay.example';
       final urls = [
-        for (final hash in ['e5', 'f6']) '$base/media/${hash * 32}.png',
+        for (final hash in ['e5', 'f6', 'a7', 'b8', 'c9'])
+          '$base/media/${hash * 32}.png',
       ];
       final messenger = tester.binding.defaultBinaryMessenger;
       const dataSaver = MethodChannel('buzz/data_saver');
@@ -31,10 +32,11 @@ void stackJourneyTests() {
       addTearDown(
         () => tester.runAsync(() => directory.delete(recursive: true)),
       );
-      // The second photo's original was saved by an earlier viewing.
+      // The second and fifth originals were saved by an earlier viewing.
       final disk = (await tester.runAsync(() async {
         final disk = MediaDiskCache.open(directory);
         await disk.write(urls[1], png, immutable: true);
+        await disk.write(urls[4], png, immutable: true);
         return disk;
       }))!;
       final requests = <String>[];
@@ -74,19 +76,18 @@ void stackJourneyTests() {
       }
 
       // The second card shows its saved original.
-      await waitFor(() => requests.length == 1, 'the first medium copy');
+      await waitFor(() => requests.length == 3, 'the medium copies');
       await tester.tap(find.byKey(const ValueKey('stack-card:0')));
       await waitFor(() => present != null, 'the native gallery');
       expect(present!['loadImagesOnZoom'], isTrue);
 
-      // The gallery asks for the full image once the photo is zoomed.
-      Future<Object?> zoomInto(int index) {
+      Future<Object?> ask(String method, int index) {
         final reply = Completer<Object?>();
         unawaited(
           messenger.handlePlatformMessage(
             zoom.name,
             zoom.codec.encodeMethodCall(
-              MethodCall('image', {
+              MethodCall(method, {
                 'session': present!['session'],
                 'index': index,
               }),
@@ -99,15 +100,23 @@ void stackJourneyTests() {
         return reply.future;
       }
 
-      unawaited(zoomInto(0));
+      // The gallery asks for the full image once the photo is zoomed.
+      unawaited(ask('image', 0));
       final large = urls.first.replaceFirst('.png', '.large.webp');
       await waitFor(() => requests.contains(large), 'the large copy');
       expect(requests.where(urls.contains), isEmpty);
 
       Object? saved;
-      unawaited(zoomInto(1).then((value) => saved = value));
+      unawaited(ask('image', 1).then((value) => saved = value));
       await waitFor(() => saved != null, 'the saved original');
       expect(requests.where((url) => url.contains('f6')), isEmpty);
+
+      // The fifth card is off the stack, so only the gallery loads it.
+      unawaited(ask('select', 2));
+      Object? preview;
+      unawaited(ask('preview', 4).then((value) => preview = value));
+      await waitFor(() => preview != null, 'the saved preview');
+      expect(requests.where((url) => url.contains('c9')), isEmpty);
       presented.complete('closed');
       await waitFor(() => true, 'the gallery closing');
       // Closing waits on index work started in fake time, so it needs both

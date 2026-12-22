@@ -377,7 +377,7 @@ void main() {
     skip: !NativePhotoZoomPreview.enabled,
   );
 
-  testWidgets('a later zoom retries a photo whose image failed', (
+  testWidgets('a failed image retries only when images load on zoom', (
     tester,
   ) async {
     debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
@@ -393,7 +393,6 @@ void main() {
         ),
       ),
     );
-    final flaky = _FailsOnce(provider.bytes);
     const codec = StandardMethodCodec();
     Future<Object?> zoomInto(int session) async {
       final reply = Completer<Object?>();
@@ -408,28 +407,33 @@ void main() {
       return reply.future;
     }
 
+    late bool onZoom;
     messenger.setMockMethodCallHandler(NativePhotoZoomPreview.channel, (
       call,
     ) async {
       final session = (call.arguments as Map)['session'] as int;
       expect(await zoomInto(session), isNull);
-      expect(await zoomInto(session), isA<Uint8List>());
+      expect(await zoomInto(session), onZoom ? isA<Uint8List>() : isNull);
       return 'closed';
     });
-    await tester.runAsync(
-      () => NativePhotoZoomPreview.open(
-        context: context,
-        sourceKeys: [key],
-        providers: [flaky],
-        previewProvider: provider,
-        urls: ['https://example.org/photo.jpg'],
-        labels: ['Photo'],
-        initialIndex: 0,
-        onSelect: (_) async {},
-      ),
-    );
+    for (onZoom in [true, false]) {
+      final flaky = _FailsOnce(provider.bytes);
+      await tester.runAsync(
+        () => NativePhotoZoomPreview.open(
+          context: context,
+          sourceKeys: [key],
+          providers: [flaky],
+          previewProvider: provider,
+          urls: ['https://example.org/photo.jpg'],
+          labels: ['Photo'],
+          initialIndex: 0,
+          loadImagesOnZoom: onZoom,
+          onSelect: (_) async {},
+        ),
+      );
+      expect(flaky.loads, onZoom ? 2 : 1);
+    }
     debugDefaultTargetPlatformOverride = null;
-    expect(flaky.loads, 2);
   }, skip: !NativePhotoZoomPreview.enabled);
 
   testWidgets('unsupported formats retain all frames in Flutter', (

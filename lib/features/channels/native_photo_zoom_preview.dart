@@ -166,7 +166,12 @@ class NativePhotoZoomPreview {
                 : loads.load(index, provider, preview: true);
           case 'image':
             if (videoIndices.contains(index)) return null;
-            return loads.load(index, providers[index]);
+            // Otherwise native asks on every swipe, not just on a zoom.
+            return loads.load(
+              index,
+              providers[index],
+              retryFailed: loadImagesOnZoom,
+            );
           case 'select':
             loads.select(index);
             await onSelect(index).timeout(const Duration(seconds: 2));
@@ -351,12 +356,13 @@ class _PhotoWindow {
     int value,
     ImageProvider<Object> provider, {
     bool preview = false,
+    bool retryFailed = false,
   }) {
     if (disposed || (value - index).abs() > 2) return Future.value(null);
     final existing = loads[(value, preview)];
-    // Native asks again on the next zoom, so a failed load starts over rather
-    // than answering null until the photo leaves the window.
-    if (existing != null && !existing.failed) return existing.result;
+    if (existing != null && !(retryFailed && existing.failed)) {
+      return existing.result;
+    }
     return (loads[(value, preview)] = _PhotoLoad(
       provider,
       configuration,

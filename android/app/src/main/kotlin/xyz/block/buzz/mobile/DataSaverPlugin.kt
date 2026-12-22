@@ -7,9 +7,10 @@ import io.flutter.plugin.common.BinaryMessenger
 import io.flutter.plugin.common.MethodChannel
 
 /**
- * Answers whether the user asked Android to use less data: Data Saver, unless
- * they exempted Buzz, or a Wi-Fi network they marked metered. Android counts
- * all cellular as metered, so cellular alone doesn't count.
+ * Answers whether the user asked Android to use less data: Data Saver on a
+ * metered network, unless they exempted Buzz, or a Wi-Fi network they marked
+ * metered. Android counts all cellular as metered, so cellular alone doesn't
+ * count.
  */
 internal class DataSaverPlugin(context: Context, messenger: BinaryMessenger) {
     private val connectivity = context.getSystemService(ConnectivityManager::class.java)
@@ -26,7 +27,7 @@ internal class DataSaverPlugin(context: Context, messenger: BinaryMessenger) {
         if (manager.restrictBackgroundStatus ==
             ConnectivityManager.RESTRICT_BACKGROUND_STATUS_ENABLED
         ) {
-            return true
+            return manager.isActiveNetworkMetered
         }
         val capabilities = manager.getNetworkCapabilities(manager.activeNetwork) ?: return false
         return !capabilities.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) &&
