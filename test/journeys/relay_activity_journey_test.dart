@@ -1,6 +1,5 @@
 import 'dart:convert';
 
-import 'package:buzz/app.dart';
 import 'package:buzz/shared/community/community.dart';
 import 'package:buzz/shared/community/community_provider.dart';
 import 'package:buzz/shared/hosted/hosted_relay_auth.dart';
@@ -9,7 +8,6 @@ import 'package:buzz/shared/relay/buzz_v1/activity_provider.dart';
 import 'package:buzz/shared/relay/relay.dart';
 import 'package:flutter/foundation.dart' show SynchronousFuture;
 import 'package:flutter_test/flutter_test.dart';
-import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:nostr/nostr.dart' as nostr;
@@ -23,9 +21,9 @@ bool _signal(Map<String, dynamic> filter) =>
     (filter['kinds'] as List?)?.contains(EventKind.readStateSignal) ?? false;
 
 void main() {
-  testWidgets('relay unreads stay idle at sign-in until a consumer listens, '
-      'then ask again for a refused read-state signal when it reconnects, and '
-      'read again only for a signal matching the relay author and recipient', (
+  testWidgets('Home starts relay unreads at sign-in with the build flag, '
+      'then asks again for a refused read-state signal when it reconnects, and '
+      'reads again only for a signal matching the relay author and recipient', (
     tester,
   ) async {
     BuzzV1ActivitySwitch.debugEnabledOverride = true;
@@ -65,14 +63,6 @@ void main() {
     Iterable<Object?> asked() => app.relay.reqs.where(
       (req) => req.skip(2).cast<Map<String, dynamic>>().any(_signal),
     );
-    expect(activity.requests, isEmpty);
-    expect(asked(), isEmpty);
-
-    final sub = ProviderScope.containerOf(
-      tester.element(find.byType(App)),
-    ).listen(buzzV1ActivityProvider, (_, _) {});
-    addTearDown(sub.close);
-    await app.settle();
     expect(activity.requests, hasLength(1));
     expect(asked(), hasLength(1));
 
