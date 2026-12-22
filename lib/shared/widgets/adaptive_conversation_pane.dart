@@ -88,8 +88,8 @@ double splitListContentWidth(
   double width, {
   double? preferred,
 }) {
-  final split = preferred == null ? null : DuoWorkspaceSplit.of(context);
-  if (split != null) return split.divider - (split.book?.width ?? 0) / 2;
+  final shared = DuoWorkspaceSplit.of(context);
+  if (shared != null) return shared.divider - (shared.book?.width ?? 0) / 2;
   final book = bookDivisionOf(context);
   return _splitListWidth(width, book, 0, preferred, null) -
       (book?.width ?? 0) / 2;
@@ -313,6 +313,12 @@ class ConversationPaneScope
          child: _ConversationPaneActive(active: active, child: child),
        );
 
+  /// Whether a compact detail is covering its list. A selection alone doesn't
+  /// imply a cover: another workspace can be using the same controller.
+  static bool listCoveredOf(BuildContext context) =>
+      context.dependOnInheritedWidgetOfExactType<_ListCovered>()?.covered ??
+      false;
+
   /// Only the selected page owns the pane's implicit root navigation.
   /// Imperatively pushed pages retain ordinary Back navigation.
   static bool isBaseRouteOf(BuildContext context) {
@@ -522,7 +528,10 @@ class AdaptiveConversationPane extends HookConsumerWidget {
             final wide =
                 (!requireFoldForSplit || strip != null) &&
                 usesConversationPanes(context, strip: strip);
-            final workspace = wide && preferredListWidth != null
+            final workspace =
+                wide &&
+                    listWidthFraction == null &&
+                    (strip == null || preferredListWidth != null)
                 ? DuoWorkspaceSplit.of(context)
                 : null;
             final book =
@@ -561,7 +570,11 @@ class AdaptiveConversationPane extends HookConsumerWidget {
               color: context.colors.surface,
               child: Center(
                 child:
-                    (strip != null || workspace != null) && emptyLabel == null
+                    (strip != null ||
+                            workspace != null ||
+                            (wide &&
+                                defaultTargetPlatform == TargetPlatform.iOS)) &&
+                        emptyLabel == null
                     ? Padding(
                         padding: detailInsets,
                         child: const _DuoConversationPrompt(),
@@ -859,10 +872,7 @@ class PauseWhenCovered extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => TickerMode(
-    enabled:
-        !enabled ||
-        context.dependOnInheritedWidgetOfExactType<_ListCovered>()?.covered !=
-            true,
+    enabled: !enabled || !ConversationPaneScope.listCoveredOf(context),
     child: child,
   );
 }
