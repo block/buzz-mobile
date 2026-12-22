@@ -1856,10 +1856,14 @@ class RunnerTests: XCTestCase {
     // A disconnected player raises an AVFAudio exception even while the engine runs.
     engine.disconnectNodeOutput(player)
     try enqueueFrames(0..<packetCount, into: healthyPlayback, peerIndex: 2)
-    var healthyAudio = false
     for attempt in 0..<packetCount {
       now = Double(attempt) * 0.25
       try HuddleAudioEngine.drainPlaybackTick(playbacks: [playback, healthyPlayback])
+    }
+    // The first decoded Opus buffer can be shorter than a render quantum.
+    // Schedule the whole retry streak before pulling audio from the offline mixer.
+    var healthyAudio = false
+    for _ in 0..<packetCount {
       let audible = try rendersAudio()
       healthyAudio = healthyAudio || audible
     }
