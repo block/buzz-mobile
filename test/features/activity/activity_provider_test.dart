@@ -27,6 +27,8 @@ import 'package:buzz_extension_api/buzz_extension_api.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 
+part 'activity_provider_fallback.dart';
+
 /// Records subscriptions and DM history queries for Activity projection tests.
 class _RecordingSessionNotifier extends RelaySessionNotifier {
   final List<List<String>> dmQueries = [];
@@ -476,29 +478,7 @@ void main() {
     },
   );
 
-  test('falls back to websocket history when the HTTP batch fails', () async {
-    final session = _RecordingSessionNotifier()
-      ..seed(_mentionEvent('fallback-mention', 1_700_000_001))
-      ..failNextQueryRelay = true;
-    final container = ProviderContainer(
-      overrides: [
-        relayConfigProvider.overrideWith(_FixedRelayConfigNotifier.new),
-        myPubkeyProvider.overrideWithValue('me_pk'),
-        relaySessionProvider.overrideWith(() => session),
-        channelsProvider.overrideWith(
-          () => _FixedChannelsNotifier(const <Channel>[]),
-        ),
-      ],
-    );
-    addTearDown(container.dispose);
-
-    await container.read(channelsProvider.future);
-    final feed = await container.read(activityProvider.future);
-
-    expect(session.queryFilterCounts, [3]);
-    expect(session.mentionFetchCount, 1);
-    expect(feed.mentions.map((item) => item.id), ['fallback-mention']);
-  });
+  _fallbackTests();
 
   test('a feed whose history reads fail is marked incomplete', () async {
     final session = _RecordingSessionNotifier()

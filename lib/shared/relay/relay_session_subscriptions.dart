@@ -1,5 +1,37 @@
 part of 'relay_session.dart';
 
+extension RelayHistoryReads on RelaySessionNotifier {
+  /// Retry a transient CLOSED once within the original history budget.
+  /// A sibling read may have activated the gate while we backed off.
+  Future<List<NostrEvent>> fetchHistoryWithRetry(
+    NostrFilter filter, {
+    required bool Function() isCurrent,
+    Duration timeout = const Duration(seconds: 8),
+  }) async {
+    final context = _contextGeneration;
+    final elapsed = Stopwatch()..start();
+    try {
+      return await fetchHistory(filter, timeout: timeout);
+    } on RelayClosedException catch (error) {
+      if (classifyRelayClosed(error.message) != RelayClosedClass.retryable) {
+        rethrow;
+      }
+      final delay = relayProviderRetry(0, error);
+      if (delay == null || elapsed.elapsed + delay >= timeout) rethrow;
+      await Future<void>.delayed(delay);
+      final remaining = timeout - elapsed.elapsed;
+      if (_disposed ||
+          context != _contextGeneration ||
+          _rateLimitGate.isActive ||
+          remaining <= Duration.zero ||
+          !isCurrent()) {
+        rethrow;
+      }
+      return fetchHistory(filter, timeout: remaining);
+    }
+  }
+}
+
 extension _RelaySessionLiveSubscriptions on RelaySessionNotifier {
   /// Records when each subscription that was live on the closing connection
   /// stopped being live, so the next replay can resume from there.

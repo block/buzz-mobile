@@ -1138,7 +1138,11 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
         for (var index = start; index < end; index++)
           () async {
             try {
-              return await session.fetchHistory(filters[index]);
+              return await session.fetchHistoryWithRetry(
+                filters[index],
+                isCurrent: () =>
+                    ref.mounted && generation == _subscriptionGeneration,
+              );
             } catch (_) {
               failed.add(index);
               return const <NostrEvent>[];
@@ -1172,14 +1176,6 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
     await _queueRefresh(_subscriptionGeneration);
   }
 }
-
-/// A history read's events, the filters it failed for, and each filter's own
-/// events over the websocket fallback (null over HTTP's one batch).
-typedef _Fetched = ({
-  List<NostrEvent> events,
-  Set<int> failed,
-  List<List<NostrEvent>>? reads,
-});
 
 /// A generation-owned, in-flight hidden-DM resurface attempt. `generation` ties
 /// the entry to the subscription that started it so a follower on a rebuilt

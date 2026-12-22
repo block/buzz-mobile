@@ -22,3 +22,11 @@ extension on _Cursor {
   bool precedes(int at, String eventId) =>
       at < createdAt || (at == createdAt && eventId.compareTo(id) > 0);
 }
+
+/// A history read's events, the filters it failed for, and each filter's own
+/// events over the websocket fallback (null over HTTP's one batch).
+typedef _Fetched = ({
+  List<NostrEvent> events,
+  Set<int> failed,
+  List<List<NostrEvent>>? reads,
+});
