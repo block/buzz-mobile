@@ -29,6 +29,8 @@ import 'package:nostr/nostr.dart' as nostr;
 
 import 'fake_buzz_v1_relay.dart';
 
+part 'activity_provider_fixtures.dart';
+
 // A BIP-340 test vector key, not anyone's account.
 final _keys = nostr.Keys(
   'b7e151628aed2a6abf7158809cf4f3c762e7160f38b4da56a784d9045190cfef',
@@ -485,22 +487,7 @@ void main() {
       await pumpEventQueue();
       final reader = container.read(buzzV1ActivityProvider.notifier);
       Future<void> delta(int after, int next, {bool changed = false}) async {
-        relay.queued.add(
-          http.Response(
-            jsonEncode({
-              'rows': [],
-              'removed': [],
-              'marker': '$next.0',
-              'reset': false,
-              'follow_changes': {
-                'after': after,
-                'next': next,
-                'changed': changed,
-              },
-            }),
-            200,
-          ),
-        );
+        relay.queued.add(_delta(after, next, changed: changed));
         await reader.syncActivity();
         await pumpEventQueue();
       }
@@ -520,6 +507,55 @@ void main() {
       expect(cursors(), ['0', '4', '0', '0']);
     },
   );
+
+  for (final scenario in [
+    'overlap',
+    'retry',
+    'resume during read',
+    'resume after failure',
+  ]) {
+    test('a reconnect keeps its follow read through $scenario', () {
+      fakeAsync((async) {
+        followSync = true;
+        final container = start();
+        final reader = container.read(buzzV1ActivityProvider.notifier);
+        async.flushMicrotasks();
+        relay.requests.clear();
+        final first = Completer<http.Response>();
+        relay.queued.add(first.future);
+        reader.syncActivity();
+        async.flushMicrotasks();
+        expect(relay.requests.single.url.path, endsWith('/activity'));
+
+        if (scenario == 'resume after failure') {
+          first.complete(http.Response('', 503));
+          async.flushMicrotasks();
+        }
+        const channel = 'a5f83450-f4a9-41a6-8190-73d99d534a8e';
+        relay.follow(channel, hex('1'), 'followed', 60);
+        if (scenario == 'retry') relay.queued.add(http.Response('', 503));
+        relay.queued.add(_delta(0, 1, changed: true));
+        if (scenario.startsWith('resume')) {
+          lifecycle.set(AppLifecycleState.paused);
+          async.elapse(Duration(seconds: first.isCompleted ? 30 : 2));
+          lifecycle.set(AppLifecycleState.resumed);
+        } else {
+          reader.syncActivity();
+        }
+        async.flushMicrotasks();
+        if (!first.isCompleted) first.complete(_delta(0, 0, changed: false));
+        async.elapse(const Duration(seconds: 15));
+        expect(
+          container.read(relayThreadFollowsProvider),
+          contains(threadFollowKey(channel, hex('1'))),
+        );
+        expect(
+          relay.requests.where((r) => r.url.path.endsWith('/follows')),
+          hasLength(1),
+        );
+      });
+    });
+  }
 
   test('follows are read on every reconnect and join, but not again on a quick '
       'return to the app', () async {
@@ -1139,159 +1175,4 @@ void main() {
       expect(queries(), ['limit=500']);
     });
   });
-}
-
-/// One saved list per key that outlives each store, as the file does.
-class _SharedStorage implements ActivityStorage {
-  _SharedStorage(this._saved, this._key);
-
-  final Map<String, SavedActivity> _saved;
-  final String _key;
-  bool _closed = false;
-
-  @override
-  Future<SavedActivity?> load() async => _closed ? null : _saved[_key];
-
-  @override
-  void save(SavedActivity saved, {ActivityChanges? changes}) {
-    if (!_closed) _saved[_key] = saved;
-  }
-
-  @override
-  void clear() {
-    if (!_closed) _saved.remove(_key);
-  }
-
-  @override
-  void close() => _closed = true;
-}
-
-class _Lifecycle extends AppLifecycleNotifier {
-  AppLifecycleState initial = AppLifecycleState.resumed;
-
-  @override
-  AppLifecycleState build() => initial;
-
-  void set(AppLifecycleState next) => state = next;
-}
-
-final memberOf = StateProvider<Map<String, bool>?>(
-  (ref) => const {'a5f83450-f4a9-41a6-8190-73d99d534a8e': false},
-);
-
-class _MemberChannels extends MemberChannels {
-  @override
-  Map<String, bool>? build() => ref.watch(memberOf);
-}
-
-class _Channels extends ChannelsNotifier {
-  @override
-  bool get hasConfirmedMembership => true;
-
-  @override
-  Future<List<Channel>> build() async => const [];
-
-  void set(List<Channel> channels) => state = AsyncData(channels);
-}
-
-/// Read state holding only synced follow choices.
-class _Follows extends ReadStateNotifier {
-  Map<String, ThreadFollowChoice>? _synced = const {};
-
-  @override
-  ReadStateState build() => const ReadStateState.inert();
-
-  @override
-  SyncedFollows? followsToSend(String pubkey, String relayUrl) =>
-      switch (_synced) {
-        final synced? => (all: synced, own: synced),
-        null => null,
-      };
-
-  void choose(Map<String, ThreadFollowChoice> synced, {bool saving = false}) {
-    if (saving) return;
-    _synced = synced;
-    ref.read(savedThreadFollowsSignalProvider.notifier).notify();
-  }
-}
-
-class _Session extends RelaySessionNotifier {
-  SessionStatus status = SessionStatus.connected;
-
-  @override
-  SessionState build() => SessionState(status: status);
-
-  void set(SessionStatus next) => state = SessionState(status: next);
-}
-
-class _Config extends RelayConfigNotifier {
-  _Config(this.nsec);
-
-  final String nsec;
-
-  @override
-  RelayConfig build() =>
-      RelayConfig(baseUrl: 'https://relay.example.org', nsec: nsec);
-
-  void switchTo(String baseUrl, {String? nsec}) =>
-      state = RelayConfig(baseUrl: baseUrl, nsec: nsec ?? this.nsec);
-}
-
-/// Jitter at its top: the longest reconnect wait.
-class _TopRandom implements math.Random {
-  @override
-  double nextDouble() => 1 - 1e-9;
-
-  @override
-  bool nextBool() => true;
-
-  @override
-  int nextInt(int max) => max - 1;
-}
-
-class _Members extends CommunityListNotifier {
-  _Members(this.other);
-  final String other;
-  @override
-  Future<List<Community>> build() => SynchronousFuture([
-    for (final host in ['relay', 'other'])
-      for (final key in [_keys.nsec, other])
-        Community.create(
-          name: host,
-          relayUrl: 'https://$host.example.org',
-          nsec: key,
-        ),
-  ]);
-  void leave() => state = const AsyncData([]);
-}
-
-final _settledProvider = NotifierProvider<TestSettled, bool>(TestSettled.new);
-
-/// NIP-RS as settled or not, set by the test.
-class TestSettled extends Notifier<bool> {
-  @override
-  bool build() => false;
-
-  void set(bool next) => state = next;
-}
-
-class _DelayedAuth extends HostedRelayAuth {
-  _DelayedAuth() : super(BuilderlabAccountClient());
-  Completer<void>? hold;
-  bool waiting = false;
-
-  @override
-  bool protects(RelayConfig config) => true;
-
-  @override
-  Future<Map<String, String>> headers(
-    RelayConfig config, {
-    bool Function()? isCurrentSocket,
-    bool background = false,
-    bool fresh = false,
-  }) async {
-    waiting = hold != null;
-    await hold?.future;
-    return {};
-  }
 }

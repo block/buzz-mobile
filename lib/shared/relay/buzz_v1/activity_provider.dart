@@ -236,6 +236,7 @@ class BuzzV1ActivityNotifier extends Notifier<ActivityState?> {
         store = ActivityStore(
           read: client.activity,
           onRead: binding.listRead,
+          onReadIdle: binding._readFollows,
           onRefused: binding.refused,
           storage: ref.read(buzzV1ActivityStorageProvider)(key),
           random: random,
@@ -540,7 +541,6 @@ class _ActivityBinding {
         _follows?.unpause();
       }
     }
-    unawaited(_readFollows());
   }
 
   void refused(int status) {
@@ -592,9 +592,10 @@ class _ActivityBinding {
   Future<void> sync({bool resumed = false, bool follows = true}) async {
     if (_closed || _absent || _background) return;
     final store = await _open();
-    if (_closed || _background) return;
-    if (store == null) return;
-    if (follows) _followsDue = (force: !resumed);
+    if (_closed) return;
+    // A quick resume cannot cancel a reconnect that still needs a read.
+    if (follows) _followsDue = (force: !resumed || _followsDue?.force == true);
+    if (_background || store == null) return;
     await store.sync();
   }
 
@@ -607,7 +608,7 @@ class _ActivityBinding {
         _follows == null ||
         !hasMembership() ||
         _hidden ||
-        _store?.state.status != ActivityStatus.ready) {
+        _store?.readyForFollows != true) {
       return;
     }
     _followsDue = null;

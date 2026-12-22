@@ -260,6 +260,7 @@ class ActivityStore extends ChangeNotifier {
   ActivityStore({
     required ActivityRead read,
     this.onRead,
+    this.onReadIdle,
     this.onRefused,
     required ActivityStorage storage,
     math.Random? random,
@@ -270,6 +271,19 @@ class ActivityStore extends ChangeNotifier {
   }
 
   final VoidCallback? onRead;
+
+  /// Once after the last successful pass, including an automatic retry.
+  final VoidCallback? onReadIdle;
+
+  // A ready list may still be from a previous pass or from disk.
+  bool _readSucceeded = false;
+  bool get readyForFollows =>
+      _reading == null &&
+      _readSucceeded &&
+      !paused &&
+      _retryAt == null &&
+      _status == ActivityStatus.ready;
+
   final void Function(int)? onRefused;
   DateTime? _blockedUntil;
   DateTime? get blockedUntil => _blockedUntil;
@@ -618,6 +632,7 @@ class ActivityStore extends ChangeNotifier {
       _status = ActivityStatus.ready;
       if (changed || _markerDue) _persist(changes);
       if (changed || before != _status) _state = null;
+      _readSucceeded = !paused;
       onRead?.call();
       return changed || before != _status;
     } on Object catch (error) {
@@ -652,6 +667,7 @@ class ActivityStore extends ChangeNotifier {
         _status = ActivityStatus.loading;
         _emit();
       }
+      _readSucceeded = false;
       if (await _readAndApply()) _emit();
     } while (_again && !_closed && !_paused);
   }
@@ -684,6 +700,7 @@ class ActivityStore extends ChangeNotifier {
       _run().whenComplete(() {
         _reading = null;
         done.complete();
+        if (readyForFollows) onReadIdle?.call();
       }),
     );
     return done.future;
@@ -694,6 +711,7 @@ class ActivityStore extends ChangeNotifier {
   /// its rows and cursor for the next read after [unpause].
   void pause() {
     _paused = true;
+    _readSucceeded = false;
     _retryTimer?.cancel();
   }
 
