@@ -1739,8 +1739,12 @@ void main() {
       overrides: [
         communityListProvider.overrideWith(() => _ActivityMembership(nsec)),
         buzzV1DiscoveryProvider.overrideWithValue(
-          (origin, {canSend}) async =>
-              (activity: true, followSync: false, signalAuthor: null),
+          (origin, {canSend}) async => (
+            activity: true,
+            carryState: false,
+            followSync: false,
+            signalAuthor: null,
+          ),
         ),
         outboxDirectoryLookupProvider.overrideWithValue(() async => root),
         buzzV1ActivityStorageProvider.overrideWithValue(

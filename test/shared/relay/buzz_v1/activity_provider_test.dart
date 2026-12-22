@@ -100,6 +100,7 @@ void main() {
   ProviderContainer start({
     Future<Directory?> Function()? lookup,
     bool enabled = true,
+    bool carryState = false,
     HostedRelayAuth? auth,
     _Follows? readState,
   }) {
@@ -141,6 +142,7 @@ void main() {
           if (answer is bool) {
             return (
               activity: answer,
+              carryState: carryState,
               followSync: followSync,
               signalAuthor: signalListed ? signalAuthor : null,
             );
@@ -248,6 +250,26 @@ void main() {
     expect((await edits.savedBatch()).single.channelId, 'pending');
     expect(relay.intents, isEmpty);
   });
+
+  test(
+    'discovery protects only the import, not an early explicit mute',
+    () async {
+      carry.mutes = {'general'};
+      final container = start(carryState: true);
+      container.read(buzzV1ActivityProvider);
+      final key = activityStorageKey(_keys.public, 'https://relay.example.org');
+      final edits = container.read(activityMuteEditsProvider(key));
+      edits.record('general', true);
+      await edits.flush();
+      expect(relay.intents, isEmpty);
+      settled.set(true);
+      await pumpEventQueue();
+      expect(relay.intents, [
+        const ReadIntent.carryState('general', muted: true).toWire(),
+        const ReadIntent.setState('general', muted: true).toWire(),
+      ]);
+    },
+  );
 
   test('the carryover follows NIP-RS live: while it reloads, nothing is '
       'carried from what it shows', () async {
@@ -1596,6 +1618,7 @@ void main() {
               jsonEncode({
                 'buzz_v1': {'version': 2, 'base_path': '/buzz/v1'},
                 'supported_extensions': [
+                  'buzz-v1-carry-state',
                   'buzz-v1-follow-sync',
                   'buzz-v1-read-state-signal',
                 ],
@@ -1613,7 +1636,12 @@ void main() {
     bool sending() => true;
     expect(
       await discover(Uri.parse('https://relay.example.org'), canSend: sending),
-      (activity: true, followSync: true, signalAuthor: hex('2')),
+      (
+        activity: true,
+        carryState: true,
+        followSync: true,
+        signalAuthor: hex('2'),
+      ),
     );
     expect(given, same(sending));
     expect(seen.single.url, Uri.parse('https://relay.example.org/'));

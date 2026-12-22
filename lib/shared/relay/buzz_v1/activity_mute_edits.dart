@@ -10,7 +10,6 @@ import '../../outbox/text_outbox_store.dart' show outboxDirectoryLookupProvider;
 import '../../theme/theme_provider.dart' show savedPrefsProvider;
 import 'activity_api.dart';
 import 'activity_edit_records.dart';
-import 'activity_flags.dart';
 
 /// One ordered writer per account and relay, surviving community switches.
 final activityMuteEditsProvider = Provider.family<ActivityMuteEdits, String>((
@@ -18,17 +17,13 @@ final activityMuteEditsProvider = Provider.family<ActivityMuteEdits, String>((
   key,
 ) {
   final prefs = ref.read(savedPrefsProvider);
-  final flags = PrefsActivityFlagStorage(prefs, key).load();
-  return ActivityMuteEdits(prefs, key, ref.read(outboxDirectoryLookupProvider))
-    ..active =
-        flags != null && (flags.carried || flags.journal.containsKey('plan'));
+  return ActivityMuteEdits(prefs, key, ref.read(outboxDirectoryLookupProvider));
 });
 
 typedef _Change = ({
   List<ReadIntent> append,
   List<int> remove,
   bool automatic,
-  bool needsPlan,
   List<String>? cutoff,
 });
 
@@ -52,7 +47,6 @@ class ActivityMuteEdits extends ChangeNotifier {
     );
   }
 
-  bool active = false;
   List<String>? cutoff;
   List<EditRecord>? _head;
   final _pending = Queue<_Change>();
@@ -60,13 +54,9 @@ class ActivityMuteEdits extends ChangeNotifier {
   bool get hasWork => _pending.isNotEmpty || _head?.isNotEmpty != false;
 
   void record(String id, bool muted) {
-    if (!active && _head != null) return;
-    // A previous edit may have reached disk before the first plan save.
-    // Resolve that cutoff before deciding whether to keep this tap.
-    _enqueue(
-      append: [ReadIntent.setState(id, muted: muted)],
-      needsPlan: !active,
-    );
+    // A tap is an explicit choice even while history is loading.
+    // The carryover still gates dispatch of every queued edit.
+    _enqueue(append: [ReadIntent.setState(id, muted: muted)]);
   }
 
   void recordAutomaticMarks(List<ReadIntent> marks) => _marks(marks, true);
@@ -75,7 +65,8 @@ class ActivityMuteEdits extends ChangeNotifier {
   void _marks(List<ReadIntent> marks, bool automatic) {
     if (marks.isEmpty) return;
     for (final mark in marks) {
-      if (mark.type == ReadIntentType.setState ||
+      if (mark.type == ReadIntentType.carryState ||
+          mark.type == ReadIntentType.setState ||
           mark.type == ReadIntentType.carryUnread) {
         throw ArgumentError('Expected only read marks');
       }
@@ -92,17 +83,12 @@ class ActivityMuteEdits extends ChangeNotifier {
     _enqueue(append: List.of(marks), automatic: automatic);
   }
 
-  void _enqueue({
-    required List<ReadIntent> append,
-    bool automatic = false,
-    bool needsPlan = false,
-  }) {
+  void _enqueue({required List<ReadIntent> append, bool automatic = false}) {
     _unsaved += append.length;
     _pending.add((
       append: append,
       remove: const <int>[],
       automatic: automatic,
-      needsPlan: needsPlan,
       cutoff: cutoff,
     ));
     unawaited(flush());
@@ -142,31 +128,25 @@ class ActivityMuteEdits extends ChangeNotifier {
         );
         _head = restored.head;
         cutoff = restored.cutoff;
-        active =
-            active ||
-            cutoff != null ||
-            restored.head.any((e) => e.action.type == ReadIntentType.setState);
         for (final key in keys) {
           await _prefs.remove(key);
         }
       }
       while (_pending.isNotEmpty) {
         final change = _pending.first;
-        if (!change.needsPlan || active) {
-          final result = await updateEditRecords(
-            root: directory,
-            scope: _scope,
-            legacy: const [],
-            append: change.append,
-            remove: change.remove,
-            cutoff: change.cutoff ?? cutoff,
-            automaticLimit: change.automatic ? automaticLimit : null,
-            restoring: false,
-          );
-          _head = result.head;
-          if (result.full) _reportFull();
-          if (change.remove.isNotEmpty) _reportedFull = false;
-        }
+        final result = await updateEditRecords(
+          root: directory,
+          scope: _scope,
+          legacy: const [],
+          append: change.append,
+          remove: change.remove,
+          cutoff: change.cutoff ?? cutoff,
+          automaticLimit: change.automatic ? automaticLimit : null,
+          restoring: false,
+        );
+        _head = result.head;
+        if (result.full) _reportFull();
+        if (change.remove.isNotEmpty) _reportedFull = false;
         _unsaved -= change.append.length;
         _pending.removeFirst();
       }
@@ -224,7 +204,6 @@ class ActivityMuteEdits extends ChangeNotifier {
         append: const <ReadIntent>[],
         remove: ids,
         automatic: false,
-        needsPlan: false,
         cutoff: null,
       ));
     }

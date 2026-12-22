@@ -42,6 +42,7 @@ export 'activity_switch.dart';
 /// `buzz-v1-follow-sync`, and who signs the read-state signal (null when none).
 typedef BuzzV1Support = ({
   bool activity,
+  bool carryState,
   bool followSync,
   String? signalAuthor,
 });
@@ -67,6 +68,7 @@ final buzzV1DiscoveryProvider = Provider<BuzzV1Discovery>(
       )).document;
       return (
         activity: buzzV1Advertised(info),
+        carryState: carryStateAdvertised(info),
         followSync: followSyncAdvertised(info),
         signalAuthor: buzzV1SignalAuthor(info),
       );
@@ -635,6 +637,7 @@ class _ActivityBinding {
       return null;
     }
     if (_store != null) {
+      _carry?.carryStateAdvertised = support.carryState;
       if (!support.followSync) {
         _retireFollows();
       } else if (_follows == null) {
@@ -667,6 +670,7 @@ class _ActivityBinding {
     _store = store;
     _client = client;
     _closeClient = client.close;
+    _carry?.carryStateAdvertised = support.carryState;
     if (support.followSync) _attachFollows(store);
     void publish() {
       if (!_hidden) onState(store.state);
@@ -1009,7 +1013,7 @@ class _ActivityBinding {
   /// that lacked it is asked again.
   void reconnected() {
     _oweFollows(force: true);
-    if (_absent || _lostFollows) {
+    if (_absent || _lostFollows || _carry?.waitingForCarryState == true) {
       _absent = false;
       _opening = null;
     }

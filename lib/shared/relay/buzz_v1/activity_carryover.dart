@@ -163,11 +163,25 @@ class ActivityCarryover {
 
   void _editAdded() => unawaited(run());
 
+  bool carryStateAdvertised = false;
+  bool get waitingForCarryState =>
+      !carryStateAdvertised && _useCarryState == true && _pending.isNotEmpty;
+
   final ActivityStore _store;
   final Future<List<IntentOutcome>> Function(List<ReadIntent>) _send;
   final bool Function()? canTransfer;
   Future<List<IntentOutcome>> send(List<ReadIntent> batch) async {
-    final outcomes = await _send(batch);
+    final result = await _send(batch);
+    // During rollout an older replica can reject a protected import.
+    // Retry the same operands with normal backoff, never as set_state.
+    final outcomes = batch.first.type == ReadIntentType.carryState
+        ? [
+            for (final outcome in result)
+              outcome == IntentOutcome.invalid
+                  ? IntentOutcome.unknown
+                  : outcome,
+          ]
+        : result;
     if (outcomes.isNotEmpty && !outcomes.contains(IntentOutcome.unknown)) {
       _failures = 0;
     }
@@ -189,6 +203,16 @@ class ActivityCarryover {
   bool _drainRequested = false;
 
   late final _journal = _store.migrationJournal;
+  // A journal predating the extension could only have sent set_state.
+  late bool? _useCarryState =
+      _journal['carryState'] as bool? ??
+      ((_journal['pending'] as Map?)?.isNotEmpty == true ||
+              _known.isNotEmpty ||
+              _owned.isNotEmpty
+          ? false
+          : null);
+  // For carry_state, applied can mean a newer choice won. These channels
+  // may only be reversed with another protected import, never a live edit.
   late final _owned = Set<String>.from(_journal['owned'] ?? []);
   late final _pending = Map<String, bool>.from(_journal['pending'] ?? {});
   late final _known = Map<String, bool>.from(_journal['known'] ?? {});
@@ -200,6 +224,7 @@ class ActivityCarryover {
     _dirty = true;
     final saved = await _store.checkpoint(
       jsonEncode({
+        if (_useCarryState != null) 'carryState': _useCarryState,
         'owned': _owned.toList(),
         'pending': _pending,
         'known': _known,
@@ -311,11 +336,15 @@ class ActivityCarryover {
         }
       }
       if (_pending.isNotEmpty) {
+        _useCarryState ??= carryStateAdvertised;
         if (!await _checkpoint()) return _Stop.unknown;
-        if (_readyMutes == null) return _Stop.waiting;
+        if (_readyMutes == null || waitingForCarryState) return _Stop.waiting;
         final writes = [
           for (final e in _pending.entries.take(activityMaxIntents))
-            ReadIntent.setState(e.key, muted: e.value),
+            if (_useCarryState!)
+              ReadIntent.carryState(e.key, muted: e.value)
+            else
+              ReadIntent.setState(e.key, muted: e.value),
         ];
         final access = _store.access;
         final outcomes = await send(writes);
@@ -358,9 +387,7 @@ class ActivityCarryover {
         ))
           intent.channelId,
       };
-      _store.muteEdits
-        ?..cutoff = _plan!.toList()
-        ..active = true;
+      _store.muteEdits?.cutoff = _plan!.toList();
       return _finishPlan();
     }
   }

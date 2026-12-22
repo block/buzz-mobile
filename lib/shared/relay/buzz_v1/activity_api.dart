@@ -35,6 +35,12 @@ bool followSyncAdvertised(Object? info) {
   return extensions is List && extensions.contains('buzz-v1-follow-sync');
 }
 
+/// A migration may seed mute state without overwriting an explicit choice.
+bool carryStateAdvertised(Object? info) {
+  final extensions = info is Map ? info['supported_extensions'] : null;
+  return extensions is List && extensions.contains('buzz-v1-carry-state');
+}
+
 /// Who signs the read-state signal, by which the relay tells a person's
 /// connections that another of their devices changed read state: the relay's
 /// own key, or null when its NIP-11 document lists no signal or no key.
@@ -452,6 +458,7 @@ enum ReadIntentType {
   markRead,
   markUnread,
   carryUnread,
+  carryState,
   setState,
   setFollow,
 }
@@ -510,6 +517,9 @@ class ReadIntent {
   const ReadIntent.carryUnread(String channelId, {String? rootId})
     : this._(ReadIntentType.carryUnread, channelId, rootId: rootId);
 
+  const ReadIntent.carryState(String channelId, {required bool muted})
+    : this._(ReadIntentType.carryState, channelId, muted: muted);
+
   const ReadIntent.setState(
     String channelId, {
     required bool muted,
@@ -544,6 +554,7 @@ class ReadIntent {
     ReadIntentType.markRead: 'mark_read',
     ReadIntentType.markUnread: 'mark_unread',
     ReadIntentType.carryUnread: 'carry_unread',
+    ReadIntentType.carryState: 'carry_state',
     ReadIntentType.setState: 'set_state',
     ReadIntentType.setFollow: 'set_follow',
   };

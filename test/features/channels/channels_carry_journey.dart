@@ -20,7 +20,7 @@ void _carryJourneys() {
     ),
   ];
 
-  test('mute controls save opposite edits in order after the cutoff', () async {
+  test('mute controls save opposite edits before the cutoff', () async {
     SharedPreferences.setMockInitialValues({});
     final prefs = await SharedPreferences.getInstance();
     BuzzV1ActivitySwitch.debugEnabledOverride = true;
@@ -42,9 +42,6 @@ void _carryJourneys() {
     await edits.flush();
     await Future<void>.delayed(Duration.zero);
     final controls = container.read(channelMutesProvider.notifier);
-    controls.muteChannel(_added);
-    expect(edits.hasWork, isFalse);
-    edits.active = true;
     controls.muteChannel(_channel);
     controls.unmuteChannel(_channel);
     expect(edits.hasWork, isTrue);

@@ -275,9 +275,6 @@ class ActivityStore extends ChangeNotifier {
     final saved = flags?.load();
     _flagsKnown = saved != null;
     _flags = saved ?? const ActivityFlags();
-    if (_flags.carried || _flags.journal.containsKey('plan')) {
-      muteEdits?.active = true;
-    }
     loaded = _load();
   }
 

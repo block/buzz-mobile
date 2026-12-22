@@ -418,7 +418,6 @@ void main() {
     flags.flags = const ActivityFlags(mutesMoved: true, carried: true);
     final run = start(_Source());
     run.store.muteEdits!
-      ..active = true
       ..record('third', true);
     await trigger(run);
     expect(sent(), [
@@ -465,7 +464,6 @@ void main() {
         final writer = run.store.muteEdits!;
         if (edit) {
           writer
-            ..active = true
             ..record('general', true);
         }
         final hold = relay.hold = Completer<void>();
@@ -852,6 +850,90 @@ void main() {
         [carry('general')],
       ]);
       expect(next.store.carried, isTrue);
+    },
+  );
+
+  test(
+    'early explicit unmute of an already muted row survives restart',
+    () async {
+      relay.put(channelRow('general', at: 1)..['state'] = 'muted');
+      final source = _Source(mutes: {'general'})..historyComplete = false;
+      final first = start(source);
+      await trigger(first);
+      expect(first.store.carried, isFalse);
+      source.mutes = {};
+      first.store.muteEdits!.record('general', false);
+      expect(await first.store.muteEdits!.flush(), isTrue);
+      expect(sent(), isEmpty);
+      first.carryover.dispose();
+      first.store.dispose();
+      final next = start(_Source());
+      await trigger(next);
+      expect(next.store.carried, isTrue);
+      expect(sent(), [mute('general', muted: false)]);
+    },
+  );
+
+  test('invalid protected import waits for support across restart', () async {
+    relay.put(channelRow('general', at: 1));
+    final source = _Source(mutes: {'general'});
+    final first = start(source);
+    first.carryover.carryStateAdvertised = true;
+    await first.store.sync();
+    relay.queued.add(answer(['invalid']));
+    await first.carryover.run();
+    final protected = {...mute('general'), 'type': 'carry_state'};
+    expect(sent(), [protected]);
+    expect(first.store.carried, isFalse);
+    expect(flags.flags!.journal['carryState'], true);
+    first.carryover.dispose();
+    first.store.dispose();
+
+    final next = start(source);
+    await trigger(next);
+    expect(sent(), [protected]);
+    expect(next.store.carried, isFalse);
+    next.carryover.carryStateAdvertised = true;
+    await next.carryover.run();
+    expect(sent(), [protected, protected]);
+    expect(next.store.carried, isTrue);
+  });
+
+  test('an import begun on a legacy relay keeps its intent on retry', () async {
+    relay.put(channelRow('general', at: 1));
+    final source = _Source(mutes: {'general'});
+    final first = start(source);
+    await first.store.sync();
+    relay.queued.add(answer(['unknown']));
+    await first.carryover.run();
+    first.carryover.dispose();
+    first.store.dispose();
+    final next = start(source);
+    next.carryover.carryStateAdvertised = true;
+    await trigger(next);
+    expect(sent(), [mute('general'), mute('general')]);
+  });
+
+  test(
+    'passive reversals stay protected but explicit taps use set_state',
+    () async {
+      relay.put(channelRow('general', at: 1));
+      final source = _Source(mutes: {'general'})..confirmed = false;
+      final run = start(source);
+      run.carryover.carryStateAdvertised = true;
+      await trigger(run);
+      source.mutes = {};
+      await run.carryover.run();
+      expect(sent(), [
+        {...mute('general'), 'type': 'carry_state'},
+        {...mute('general', muted: false), 'type': 'carry_state'},
+      ]);
+      run.store.muteEdits!.record('general', false);
+      source.confirmed = true;
+      await run.carryover.run();
+      await pumpEventQueue();
+      await run.carryover.run();
+      expect(sent().last, mute('general', muted: false));
     },
   );
 
