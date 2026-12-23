@@ -979,7 +979,8 @@ class _ActivityBinding {
   }
 
   // An Activity retry can cover a list read, never discovery. If it
-  // already ran, just finish checking support and wake the writer.
+  // already ran, finish checking support and wake the writer. Once
+  // support is confirmed, run any pending follow read.
   Future<void> _catchUp(int? started) async {
     if (_closed || _background || _absent) return;
     if (_store?.readsStarted == started) return sync();
