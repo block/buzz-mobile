@@ -572,17 +572,11 @@ class _FeedCard extends HookConsumerWidget {
                   avatar: senderAvatar,
                 )
               : senderAvatar(item.author),
-          senderTitle: directMessage
-              ? item.source
-              : mentionAuthor != null
-              ? openOnStack
-                    ? '$mentionAuthor mentioned you'
-                    : '$mentionAuthor mentioned you in'
-              : null,
+          mentionAuthor: mentionAuthor,
           source: switch ((threadCard, openOnStack)) {
             (true, true) => 'Thread reply',
             (true, false) => 'Thread in ${item.source}',
-            _ => openOnStack || directMessage ? null : item.source,
+            _ => openOnStack && !directMessage ? null : item.source,
           },
           item: item,
           avatar: senderAvatar,

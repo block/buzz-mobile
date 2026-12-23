@@ -161,6 +161,11 @@ void _wesRegressionTests() {
     int count,
     double scale,
   ) async {
+    await tester.runAsync(
+      () => (FontLoader(
+        'Inter',
+      )..addFont(rootBundle.load('assets/fonts/InterVariable.ttf'))).load(),
+    );
     tester.view.devicePixelRatio = 1;
     tester.view.physicalSize = const Size(320, 960);
     addTearDown(tester.view.reset);
@@ -175,7 +180,7 @@ void _wesRegressionTests() {
       reactions: reactions,
       viewer: root,
       inbox: buildInboxItems([
-        if (scale > 1)
+        if (scale > 1 || count == 3)
           FeedItem(
             id: 'long-mention',
             kind: 9,
@@ -203,6 +208,27 @@ void _wesRegressionTests() {
           ),
       ]),
     );
+    if (count == 3) {
+      final mention = find.byKey(const ValueKey('long-mention'));
+      await tester.scrollUntilVisible(
+        mention,
+        200,
+        scrollable: find.byType(Scrollable).first,
+      );
+      final cue = find.descendant(
+        of: mention,
+        matching: find.text(' mentioned you in'),
+      );
+      expect(cue, findsOneWidget);
+      expect(
+        tester.renderObject<RenderParagraph>(cue).didExceedMaxLines,
+        isFalse,
+      );
+      expect(
+        find.bySemanticsLabel(RegExp('Alexandra Rivera mentioned you in')),
+        findsWidgets,
+      );
+    }
     if (scale > 1) {
       final cue = find.text('Alexandra Rivera mentioned you in');
       await tester.scrollUntilVisible(
@@ -228,14 +254,42 @@ void _wesRegressionTests() {
       ),
       findsOneWidget,
     );
-    if (scale > 1) {
+    final container = ProviderScope.containerOf(
+      tester.element(card),
+      listen: false,
+    );
+    final profiles = container.read(userCacheProvider.notifier) as _Profiles;
+    void namePeers() {
+      profiles.rename('other', 'Juniper');
+      for (var i = 2; i < count; i++) {
+        profiles.rename('guest-$i', 'Visitor $i');
+      }
+    }
+
+    if (count == 8 && scale > 1) {
+      namePeers();
+      await tester.pumpAndSettle();
+      final label = find.descendant(
+        of: card,
+        matching: find.textContaining(' +'),
+      );
+      expect(label, findsOneWidget);
+      final parts = tester.widget<Text>(label).data!.split(' +');
+      final shown = parts.first.split(', ').length;
+      expect(shown, inInclusiveRange(1, 5));
+      expect(parts.last, '${count - shown} more');
+      expect(
+        find.bySemanticsLabel(RegExp('DM with Honey, .*Visitor 7')),
+        findsWidgets,
+      );
+    } else if (scale > 1) {
       final title = find.descendant(of: card, matching: find.text('Willow'));
       expect(
         tester.renderObject<RenderParagraph>(title).didExceedMaxLines,
         isFalse,
       );
     }
-    if (count >= 5) {
+    if (count >= 5 && scale == 1) {
       final overflow = find.descendant(
         of: card,
         matching: find.textContaining(RegExp(r'\+\d+ more')),
@@ -253,12 +307,8 @@ void _wesRegressionTests() {
         isFalse,
       );
     }
+    List<CatchUpEntry>? saved;
     if (count == 5) {
-      final container = ProviderScope.containerOf(
-        tester.element(card),
-        listen: false,
-      );
-      final profiles = container.read(userCacheProvider.notifier) as _Profiles;
       final before = container.read(catchUpFeedProvider);
       final labels = inboxDmLabelsProvider(
         before.firstWhere((entry) => entry.id == 'source:DM').channel,
@@ -268,12 +318,18 @@ void _wesRegressionTests() {
       await tester.pumpAndSettle();
       expect(container.read(labels), same(originalLabels));
       expect(container.read(catchUpFeedProvider), same(before));
-      profiles.rename(author, 'Hazel');
+      profiles.rename(author, 'Hazel, Alexandria Montgomery');
+      namePeers();
       await tester.pumpAndSettle();
       expect(
         find.descendant(of: card, matching: find.textContaining('Hazel')),
         findsWidgets,
       );
+      saved = [
+        container
+            .read(catchUpFeedProvider)
+            .firstWhere((entry) => entry.id == 'source:DM'),
+      ];
     }
     final cluster = find.byKey(const ValueKey('inbox-dm-avatars'));
     final peers = find.descendant(
@@ -334,6 +390,29 @@ void _wesRegressionTests() {
     await tester.pumpAndSettle();
     expect(state.read(readStateProvider).contexts['msg:older-0'], 80);
     expect(card, findsNothing);
+    // Reopen the saved card before the same profile names are available.
+    if (saved != null) {
+      await tester.pumpWidget(const SizedBox.shrink());
+      await _openHome(
+        tester,
+        includeDm: true,
+        dmPeers: count,
+        viewer: root,
+        liveFeed: ValueNotifier(saved),
+        liveCount: ValueNotifier(1),
+      );
+      expect(saved.single.source, endsWith(', +2 more'));
+      expect(find.bySemanticsLabel(saved.single.source), findsOneWidget);
+      final suffix = find.descendant(
+        of: card,
+        matching: find.text(', +2 more'),
+      );
+      expect(suffix, findsOneWidget);
+      expect(
+        tester.renderObject<RenderParagraph>(suffix).didExceedMaxLines,
+        isFalse,
+      );
+    }
   }
 
   for (final (count, scale) in [
@@ -342,6 +421,7 @@ void _wesRegressionTests() {
     (4, 2.0),
     (5, 1.0),
     (8, 1.0),
+    (8, 2.0),
   ]) {
     testWidgets(
       'group DM with $count participants shows portraits and each sender byline at ${scale}x',

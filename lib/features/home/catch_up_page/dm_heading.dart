@@ -23,7 +23,7 @@ class _DmHeading extends StatelessWidget {
       return _heading([fallback]);
     }
     return _VisibleHomeValue<List<String>>(
-      initial: [fallback],
+      initial: const [],
       equals: listEquals,
       read: (ref) {
         final peers = ref.watch(inboxDmLabelsProvider(channel));
@@ -32,25 +32,39 @@ class _DmHeading extends StatelessWidget {
                 formatDmParticipantDisplayName(peers.toSet().toList()) ==
                     fallback
             ? peers
-            : [fallback];
+            : const [];
       },
-      builder: _heading,
+      builder: (labels) {
+        if (labels.isNotEmpty) return _heading(labels);
+        // Only the formatter's trailing count is separable. Names may contain commas.
+        final suffix = RegExp(r', \+[0-9]+ more$').firstMatch(fallback);
+        return suffix == null
+            ? _heading([fallback])
+            : _heading([
+                fallback.substring(0, suffix.start),
+              ], savedSuffix: suffix[0]!);
+      },
     );
   }
 
-  Widget _heading(List<String> labels) {
+  Widget _heading(List<String> labels, {String savedSuffix = ''}) {
     final names = labels.join(', ');
     final nameStyle = style.copyWith(fontWeight: FontWeight.w600);
     return Semantics(
-      label: '$prefix $names',
+      label: '$prefix $names$savedSuffix',
       excludeSemantics: true,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text(prefix, style: style),
           LayoutBuilder(
-            builder: (context, constraints) =>
-                _fitNames(context, constraints.maxWidth, labels, nameStyle),
+            builder: (context, constraints) => _fitNames(
+              context,
+              constraints.maxWidth,
+              labels,
+              nameStyle,
+              savedSuffix,
+            ),
           ),
         ],
       ),
@@ -64,6 +78,7 @@ class _DmHeading extends StatelessWidget {
     double width,
     List<String> labels,
     TextStyle base,
+    String savedSuffix,
   ) {
     final painter = TextPainter(
       textDirection: Directionality.of(context),
@@ -78,7 +93,7 @@ class _DmHeading extends StatelessWidget {
       for (var count = math.min(5, labels.length); count > 0; count--) {
         final names = labels.take(count).join(', ');
         final suffix = count == labels.length
-            ? ''
+            ? savedSuffix
             : ' +${labels.length - count} more';
         bool fits(int size) {
           painter.text = TextSpan(
@@ -101,7 +116,7 @@ class _DmHeading extends StatelessWidget {
           }
         }
         final textStyle = base.copyWith(fontSize: low.toDouble());
-        if (enlarged) return Text(labels.join(', '), style: textStyle);
+        if (enlarged) return Text('$names$suffix', style: textStyle);
         return Row(
           children: [
             Flexible(
