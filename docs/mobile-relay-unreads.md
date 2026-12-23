@@ -134,13 +134,11 @@ unread plan, losing access to the mute list cannot hold up that plan.
 
 Phone sync requires both Activity v2 and protected imports. A relay that
 offers Activity alone gets no phone unread sync. Even a phone that already
-synced pauses on each connection without protection. Reads and manual
-marks made after the negative answer stay local and are never replayed.
-Mute and Unmute still update signed preferences without queuing an Activity
-edit. The phone keeps earlier queued edits. If another device gets the
-first read or unread mark applied during the wait, even in another chat, the relay closes
-transfer for the account. A phone-only unread can then miss automatic
-transfer permanently.
+synced pauses on each connection without protection. The
+[known rollback limit](#reading-and-recovery) applies during that pause.
+If another device gets the first read or unread mark applied during the
+wait, even in another chat, the relay closes transfer for the account.
+A phone-only unread can then miss automatic transfer permanently.
 
 Recheck support immediately on reconnect for unfinished transfers. After
 a negative Activity answer, offline reads stay local. On reconnect the
@@ -294,14 +292,17 @@ This also protects mentions the phone had never loaded.
   existing local read path everywhere. Never start a transfer for a new
   account while disabled.
 - **Known rollback limit.** Even after the phone saves a transfer plan,
-  a build with `BUZZ_V1_ACTIVITY` off or a relay that confirms it no longer
-  supports Activity can leave new reads, unreads and mute changes local to
-  the existing phone experience. They do not enter the Activity queue.
+  a build with `BUZZ_V1_ACTIVITY` off or a relay missing Activity v2 or
+  protected imports leaves reads, Mark Unread, Mark Read, Mute and Unmute
+  on the phone. After a negative answer these actions never enter the
+  Activity queue. The existing signed preferences still work.
   Dated follows keep their separate storage and reconciliation rules.
   When sync returns, finish any interrupted plan before replaying saved
-  actions. A queued read can clear a later local unread on desktop, or an
-  earlier mute can override a local unmute. The phone and desktop can
-  disagree until the person repeats the action with sync available.
+  actions. An older queued read can clear a later Mark Unread on the relay.
+  An older queued Mute can override a later Unmute there. Replay alone
+  leaves the phone showing the chat unread or unmuted while it uses local
+  display. Devices can disagree until the person repeats the action with
+  sync available.
   While the phone still uses local read markers, reopening a regular
   channel you read during rollback may send nothing. The phone already
   shows it as read. Once sync returns and Activity shows the latest
