@@ -52,7 +52,7 @@ needs the row as well as your saved choice. It can miss the row if:
 
 If the mention shows as read after carryover, mark it unread again.
 
-Wait for a known outcome for each transfer
+Wait for a known outcome for each unread transfer
 and save completion before releasing queued marks.
 The first ordinary mark on any device closes carryover for the entire account.
 Only unread flags transfer. A chat read on this phone before it began
@@ -120,6 +120,71 @@ and rollback choices outside the disposable snapshot cache, keyed by origin
 and signer. Never repeat carryover to rebuild a cache.
 
 In the first enabled release, import mutes once under the [compatibility rules](https://github.com/block/buzz/blob/main/docs/buzz-v1-activity.md#compatibility).
+On mobile, wait for `buzz-v1-carry-state` before importing a mute. Never
+send an import as an explicit edit. Recheck support on every connection.
+Rebuild unsent batches from current preferences. Resolve a possibly sent
+batch with the same protected operands, then reconcile any later changes.
+An explicit choice on another device wins if the relay saved its timestamp.
+
+When the relay advertises protected imports, settle mutes before taking
+the unread snapshot. If a request hangs or repeatedly fails, unreads wait.
+An unmute during that import can therefore reveal an old unread in time
+for the snapshot. Once mutes have settled and the phone has saved its
+unread plan, losing access to the mute list cannot hold up that plan.
+
+Phone sync requires both Activity v2 and protected imports. A relay that
+offers Activity alone gets no phone unread sync. Even a phone that already
+synced pauses on each connection without protection. The
+[known rollback limit](#reading-and-recovery) applies during that pause.
+If another device gets the first read or unread mark applied during the
+wait, even in another chat, the relay closes transfer for the account.
+A phone-only unread can then miss automatic transfer permanently.
+
+Recheck support immediately on reconnect for unfinished transfers. After
+a negative Activity answer, offline reads stay local. On reconnect the
+phone queues marks while discovery is in progress.
+
+**Known delay on any relay with sync.** If you tap Mute or Unmute while
+the phone rechecks support after a disconnect, the writer can mistake a
+saved tap waiting for that answer for a failed save. Queued mutes, reads
+and Mark Unread actions for that account on that relay can reach other
+devices late, even in other chats. The first retry waits 1 to 2 seconds.
+Repeated failures can raise the wait to 5 minutes per attempt. The phone
+retries automatically when ready. The delay itself loses no edits.
+
+**Fix these limits before public builds enable sync.**
+
+- **An unreadable signed mute record can leave an old list in use.**
+  After a restart or relay rollback, an older or empty answer can look
+  current. A later tap can republish the old list as new. A channel can
+  go quiet again after an unmute, dots can come back after a mute, or
+  an unread hidden by the stale mute may never carry over. The phone must
+  remember the newest verified revision for each identity and relay across
+  restarts. Pause publication and first transfer until that revision or a
+  newer one is readable, even if a relay rollback leaves them paused
+  indefinitely.
+- **Offline Mute or Unmute.** Suppose the relay reports no Activity sync
+  or sync without protected imports. The phone then disconnects and you
+  tap Mute or Unmute offline. When a later connection supports both, the
+  phone can send that tap and override a newer choice on another device
+  until you repeat it. Muting hides unreads without erasing them. Sending
+  the saved tap leaves the phone’s local display unchanged.
+- **Early unread list request.** After reconnecting, the phone can request
+  the unread list or retry a request before it finishes checking support.
+  On a relay with sync but no protected imports, if this is the account’s
+  first Activity request, it permanently starts unread tracking there even
+  though phone sync then pauses. Chats you read on the phone during the
+  pause can appear unread on other devices and on the phone once it shows
+  relay state again. They can stay unread until you read them or mark them
+  read again. The request sends no transfer batch, mark or queued edit and
+  loses no unreads.
+
+Keep previously queued edits. For every account, even with a saved plan,
+discard mute taps pending a support check when it conclusively reports no
+compatible sync support. If the app stops after that answer but before the
+deletion is saved, and the next conclusive answer is positive, all mute taps
+still pending in that window will be sent. This is an accepted limit.
+
 As soon as import completes, stop writing mutes to synced preferences.
 Use relay `state` plus pending `set_state` edits for mute settings then,
 including when filtering local unreads. A mute changed on desktop can
@@ -221,14 +286,15 @@ This also protects mentions the phone had never loaded.
   resurrect a remotely cleared unread from a legacy local flag.
 - Cold launch shows the last complete scoped snapshot and pending actions
   before waiting for discovery, once local access and identity are established.
-  Gate requests on discovery. Use the shared sync loop for signals and
+  Gate requests on discovery, subject to the early unread list request
+  described above. Use the shared sync loop for signals and
   catch-up. Drop dependent threads and mentions on removal. Ignore late
   responses after account or community changes.
 - Offline or on transient failure, keep the last good view with stale status
   and retry. Without a usable snapshot after cutover, keep conversations
   accessible and show loading or an error with retry, never an all-read screen.
 - A relay that never offered version 2 keeps the existing local experience.
-  After cutover, successful discovery without compatible v2 support stops
+  After cutover, successful discovery without both capabilities stops
   activity requests. Keep the last view stale across rows, filters and bell,
   withhold counts and retain queued actions. Recheck on reconnect and resume.
   A 401 or 403 is an access error. Hide restricted data, show the error and
@@ -242,9 +308,11 @@ This also protects mentions the phone had never loaded.
   existing local read path everywhere. Never start a transfer for a new
   account while disabled.
 - **Known rollback limit.** Even after the phone saves a transfer plan,
-  a build with `BUZZ_V1_ACTIVITY` off or a relay that confirms it no longer
-  supports Activity can leave new reads, unreads and mute changes local to
-  the existing phone experience. They do not enter the Activity queue.
+  a build with `BUZZ_V1_ACTIVITY` off or a relay missing Activity v2 or
+  protected imports leaves reads, Mark Unread, Mark Read, Mute and Unmute
+  on the phone. After a negative answer these actions stay out of the
+  Activity queue except for the offline mute taps described above.
+  The existing signed preferences still work.
   If the relay confirms it lacks Activity support, a read or Mark Unread
   made while the phone was checking stays local, so when sync returns an
   older unsent Mark Unread can make a chat you read offline look unread
@@ -252,9 +320,11 @@ This also protects mentions the phone had never loaded.
   unread offline.
   Dated follows keep their separate storage and reconciliation rules.
   When sync returns, finish any interrupted plan before replaying saved
-  actions. A queued read can clear a later local unread on desktop, or an
-  earlier mute can override a local unmute. The phone and desktop can
-  disagree until the person repeats the action with sync available.
+  actions. An older queued read can clear a later Mark Unread on the relay.
+  An older queued Mute can override a later Unmute there. Replay alone
+  leaves the phone showing the chat unread or unmuted while it uses local
+  display. Devices can disagree until the person repeats the action with
+  sync available.
   While the phone still uses local read markers, reopening a regular
   channel you read during rollback may send nothing. The phone already
   shows it as read. Once sync returns and Activity shows the latest

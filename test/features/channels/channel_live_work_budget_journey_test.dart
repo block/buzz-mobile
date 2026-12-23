@@ -1822,7 +1822,7 @@ void main() {
         buzzV1DiscoveryProvider.overrideWithValue(
           (origin, {canSend}) async => (
             activity: true,
-            carryState: false,
+            carryState: true,
             followSync: false,
             signalAuthor: null,
           ),
