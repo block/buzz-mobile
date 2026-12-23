@@ -863,7 +863,7 @@ bool _continuesPreview(List<NostrEvent> events, int index) {
 class _ChannelRecap extends StatelessWidget {
   const _ChannelRecap({
     this.sender,
-    this.senderTitle,
+    this.mentionAuthor,
     required this.messages,
     required this.expansion,
     required this.showSenderAvatars,
@@ -876,7 +876,7 @@ class _ChannelRecap extends StatelessWidget {
     required this.openEarlier,
   });
   final Widget? sender, exchange;
-  final String? senderTitle;
+  final String? mentionAuthor;
   final List<NostrEvent> messages;
   final Map<String, String> expansion;
   final bool showSenderAvatars;
@@ -898,8 +898,14 @@ class _ChannelRecap extends StatelessWidget {
       color: ink,
     );
 
-    final title = senderTitle ?? source;
-    final twoLineMention = senderTitle != null && source != null;
+    final author = mentionAuthor;
+    const cue = ' mentioned you in';
+    final title = author == null
+        ? source
+        : source == null
+        ? '$author mentioned you'
+        : '$author$cue';
+    final twoLineMention = author != null && source != null;
     final titleStyle = typography.copyWith(fontWeight: FontWeight.w500);
     // At larger text sizes the prefix alone can fill the available lines,
     // hiding the DM name or the fact that this was a mention.
@@ -997,7 +1003,26 @@ class _ChannelRecap extends StatelessWidget {
                         : Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
-                              heading(title, twoLineMention ? 1 : 2),
+                              if (twoLineMention && !enlarged)
+                                Semantics(
+                                  label: title,
+                                  excludeSemantics: true,
+                                  child: LayoutBuilder(
+                                    builder: (context, constraints) => Row(
+                                      children: [
+                                        Flexible(child: heading(author, 1)),
+                                        ConstrainedBox(
+                                          constraints: BoxConstraints(
+                                            maxWidth: constraints.maxWidth,
+                                          ),
+                                          child: heading(cue, 1),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                )
+                              else
+                                heading(title, 2),
                               if (twoLineMention) heading(source!, 1),
                             ],
                           ),

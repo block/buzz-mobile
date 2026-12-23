@@ -2232,7 +2232,7 @@ void main() {
     );
     final title = find.descendant(
       of: card,
-      matching: find.text('Honey mentioned you in'),
+      matching: find.text(' mentioned you in'),
     );
     final channel = find.descendant(of: card, matching: find.text('#mobile'));
     expect(tester.widget<Text>(title).maxLines, 1);
