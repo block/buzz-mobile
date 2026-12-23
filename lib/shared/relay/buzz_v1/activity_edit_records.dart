@@ -22,6 +22,7 @@ Future<EditWindow> updateEditRecords({
   required List<String>? cutoff,
   required int? automaticLimit,
   required bool restoring,
+  int submittedThrough = 0,
   bool pendingMute = false,
   bool? support,
 }) => runBuzzV1OffIsolate(() {
@@ -97,8 +98,24 @@ Future<EditWindow> updateEditRecords({
       for (final id in remove) {
         db.execute('DELETE FROM edits WHERE id=?', [id]);
       }
+      int? last;
       var room = append.length;
       if (automaticLimit != null) {
+        // Admission already collapsed repeats inside this batch. Only its
+        // first read can duplicate the last automatic edit saved on disk.
+        final tail = db
+            .select(
+              'SELECT id, action FROM edits WHERE id = (SELECT max(id) FROM edits) '
+              "AND id = (SELECT value FROM metadata WHERE key='automaticTail')",
+            )
+            .firstOrNull;
+        if (tail != null &&
+            (tail['id'] as int) > submittedThrough &&
+            append.isNotEmpty &&
+            append.first.type != ReadIntentType.markUnread &&
+            tail['action'] == jsonEncode(append.first.toWire())) {
+          append = append.sublist(1);
+        }
         // Bound the index scan even with a much larger manual backlog.
         final count =
             db
@@ -119,6 +136,18 @@ Future<EditWindow> updateEditRecords({
           db.execute('INSERT INTO pending_mutes VALUES (?)', [
             db.lastInsertRowId,
           ]);
+        }
+        last = db.lastInsertRowId;
+      }
+      if (last != null) {
+        if (automaticLimit != null) {
+          db.execute(
+            "INSERT OR REPLACE INTO metadata VALUES ('automaticTail', ?)",
+            [last.toString()],
+          );
+        } else {
+          // Removing a manual edit later must not expose an older read.
+          db.execute("DELETE FROM metadata WHERE key='automaticTail'");
         }
       }
       if (cutoff != null) {
