@@ -250,7 +250,7 @@ void main() {
   testWidgets('a failed directory offers a retry instead of no results', (
     tester,
   ) async {
-    final session = _HeldSession();
+    final session = _MembershipHeldSession();
     final actions = _HeldUserSearch();
     final channels = _DirectoryChannels();
 
@@ -503,6 +503,11 @@ void main() {
     expect(store.tracks('general-id'), isFalse);
     await tester.pump();
     expect(find.bySemanticsLabel('Opening conversation'), findsOneWidget);
+    // The targeted HTTP read can finish while the new list is still loading.
+    session.memberships.single.complete(const []);
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.text('Conversation not found here'), findsOneWidget);
+    expect(store.tracks('general-id'), isFalse);
     await tester.pumpWidget(const SizedBox.shrink());
     pending.complete();
     await tester.pump(const Duration(seconds: 1));
