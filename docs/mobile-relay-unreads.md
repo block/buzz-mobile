@@ -24,8 +24,36 @@ page may hide an older unread post.
 Both can carry the channel even when its timeline is read. This needs no
 queued read. It preserves the channel flag when a reply page hides an
 older mention without downloading more pages to distinguish the two cases.
-Wait for a known outcome for each transfer and save completion before
-releasing queued marks.
+
+Wait for the first Activity result. If a replacement is loading and the
+held result is incomplete or omitted current DMs, give it up to eight
+seconds from the first such check. Further reloads share that deadline.
+If a replacement source fails, carryover keeps its eligible held rows
+for the same account and community. Exclude ordinary messages from DMs
+the person left. This does not change the rows shown in Inbox.
+Carryover uses the rows Activity holds when the reload finishes or the
+time limit expires. A late reply can miss that cutoff.
+
+Carrying over a mention you marked unread is best effort. The phone
+needs the row as well as your saved choice. It can miss the row if:
+
+- A reload finishes before carryover first checks Activity and the
+  request for mentions failed.
+- One reload finds the mention but the next fails to load it before
+  carryover checks again.
+- The app spends the rest of the eight-second wait in the background
+  and carryover resumes before the mention loads.
+- Newer mentions push it off the loaded page.
+- The app restarts before saving the carryover plan and loses the
+  in-memory row without loading it again in time.
+- Reconnecting and loading the mention takes longer than the wait.
+- The phone saw the mention only in a channel and no longer has that
+  observation when carryover checks Activity.
+
+If the mention shows as read after carryover, mark it unread again.
+
+Wait for a known outcome for each transfer
+and save completion before releasing queued marks.
 The first ordinary mark on any device closes carryover for the entire account.
 Only unread flags transfer. A chat read on this phone before it began
 sending marks can appear unread at cutover if the relay still has it unread.
@@ -51,6 +79,27 @@ a valid timeline message can send one. Simply reopening an ordinary
 channel on the phone or reading a nonbroadcast thread reply alone does
 not clear the parent channel. These limits also apply when a thread dot or
 backlog hint causes the phone to discard an earlier queued channel read.
+
+Carryover starts one eight-second timer the first time it needs a thread
+author while the app is in the foreground and unread history is complete
+for the current follows. All pending lookups share it. Retries and
+returning to the app do not restart it. Time in the background counts
+while the device’s timer advances. On Android, deep sleep pauses the timer.
+
+Once the timer expires, carryover uses what the phone knows when the
+other checks pass. If the phone still needs the author to establish
+interest, it skips that thread’s unread flag. If history becomes incomplete
+again after the timer starts, a thread found after expiry gets no wait and
+is skipped if it still needs the author lookup. Replies also sent to the
+channel already count there and do not trigger this wait, so their
+threads can still be missed.
+
+After a channel is unmuted, the timer can expire while a thread’s author
+is still unknown, and carryover then starts reading the channel’s missing
+history. If learning who started the thread makes that read unnecessary,
+the phone can still send it. Recovery can request up to two batches per
+pass and retry later. Queued read and unread marks wait until carryover
+finishes.
 
 Legacy per-message flags live only in memory. There is no durable message
 history to import from those flags. The first writer release must capture
@@ -153,8 +202,7 @@ This also protects mentions the phone had never loaded.
 - Apply a queued mark immediately and retain it outside the disposable cache.
   Update highlights, groups and counts together, including known mentions
   through the anchor in that scope. Withhold uncertain numbers offline.
-  Send it after carryover unless the first-sync exception above applies.
-  Retry an uncertain write with the original operands
+  Send it after carryover. Retry an uncertain write with the original operands
   before later marks in that scope. A message unread rewinds from that message
   in its timeline or thread. Respect the account floor and any earlier unread.
   Capture the divider on entry before marking read. Use `unread_from` or
@@ -184,21 +232,25 @@ This also protects mentions the phone had never loaded.
   withhold counts and retain queued actions. Recheck on reconnect and resume.
   A 401 or 403 is an access error. Hide restricted data, show the error and
   pause network retries until access is restored. Never infer a local switch
-  or an empty inbox. Continue recording authorized local actions during
-  outages under the writer's automatic limit. Preserve explicit edits and
-  retries. Surface storage failures without claiming the edit synced.
+  or an empty inbox. Continue recording authorized local actions while
+  offline or retrying transient failures under the writer's automatic limit.
+  Preserve explicit edits and retries. Surface storage failures without
+  claiming the edit synced.
 - For a display regression revert to the local-display release with sync
   still enabled. For a full stop ship with the switch off and use the
-  existing local read path everywhere. Keep saving local actions throughout
-  rollout. Remote-only changes may differ on rollback because the two stores
-  do not synchronize. From the moment a transfer plan is saved, even before
-  the first batch finishes, keep appending reads, unreads, mute and follow
-  changes to the durable queue while transport is off. On re-enable finish
-  any interrupted plan before replaying those actions in order. An offline
-  unread followed by a read during rollback ends read.
+  existing local read path everywhere. Never start a transfer for a new
+  account while disabled.
+- **Known rollback limit.** Even after the phone saves a transfer plan,
+  a build with `BUZZ_V1_ACTIVITY` off or a relay that confirms it no longer
+  supports Activity can leave new reads, unreads and mute changes local to
+  the existing phone experience. They do not enter the Activity queue.
+  Dated follows keep their separate storage and reconciliation rules.
+  When sync returns, finish any interrupted plan before replaying saved
+  actions. A queued read can clear a later local unread on desktop, or an
+  earlier mute can override a local unmute. The phone and desktop can
+  disagree until the person repeats the action with sync available.
   Undated marks apply in relay arrival order. Replay can supersede an edit
   made on another device while this phone was offline.
-  Never start a transfer for a new account while disabled.
 
 ## Experimental notification replies
 
@@ -222,10 +274,13 @@ Use deterministic fake-relay journeys. Start a delta, receive a mention,
 acknowledge and dequeue a read, then deliver the old delta. Both the mention
 and the read must survive before refresh finishes. Exercise interrupted fills,
 the page cap, cache deletion, identity changes, refusal and support restoration.
-Queue a read before rollback and mark unread while disabled. Verify the newer
-unread survives re-enable, then repeat in reverse order.
-Repeat with mute then unmute. Pause transfer with an unread channel in
-the saved plan. Read it during rollback and verify it stays read after replay.
+Queue a read, disable the build switch and mark the same chat unread.
+Check the phone shows unread locally. Restore sync and verify the older
+read can clear the relay flag. Repeat the unread with sync available and
+verify it reaches the relay. Repeat with confirmed loss of support and
+with mute then unmute. Contrast a transient network failure, where the
+phone keeps queuing authorized actions. Check that an interrupted saved
+plan finishes before replay.
 Return an old first page after a desktop read cleared a mention via a delta.
 Verify the mention stays read. Post to a manually reopened thread and check
 its unread flag and position survive.
