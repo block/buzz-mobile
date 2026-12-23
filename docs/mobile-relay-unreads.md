@@ -165,8 +165,9 @@ This also protects mentions the phone had never loaded.
   A 401 or 403 is an access error. Hide restricted data, show the error and
   pause network retries until access is restored. Never infer a local switch
   or an empty inbox. Continue recording authorized local actions while
-  offline or retrying transient failures under the writer's automatic limit. Preserve explicit edits and
-  retries. Surface storage failures without claiming the edit synced.
+  offline or retrying transient failures under the writer's automatic limit.
+  Preserve explicit edits and retries. Surface storage failures without
+  claiming the edit synced.
 - For a display regression revert to the local-display release with sync
   still enabled. For a full stop ship with the switch off and use the
   existing local read path everywhere. Never start a transfer for a new
