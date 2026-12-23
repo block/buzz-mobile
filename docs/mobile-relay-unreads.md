@@ -126,13 +126,19 @@ Rebuild unsent batches from current preferences. Resolve a possibly sent
 batch with the same protected operands, then reconcile any later changes.
 An explicit choice on another device wins if the relay saved its timestamp.
 
-When planning a new import and again before sending it, check whether
-every muted conversation is on the saved Activity list. If any is missing,
-wait for one successful list read started on this connection. Then proceed
-even if a conversation is still absent, as when someone left a channel.
-This uses the usual reconnect schedule. While the phone waits, unread
-transfer and queued actions also wait. That gives another device more
-time to close the transfer with its first mark, as described below.
+Only accounts with a muted conversation missing from the saved Activity
+list wait for a fresh list on reconnect. Check when planning a new mute
+import and again before sending it. After one successful list read started
+on this connection, proceed even if the conversation is still missing,
+as when someone left a channel.
+
+The phone spreads reconnect reads over 0 to 10 seconds. In a test with
+the longest delay, the phone sent unreads after about 10 seconds instead
+of 0.35 seconds. Queued actions also waited. If another of your devices
+marks any chat read or unread first during that wait, a chat unread only
+on this phone can stay read on devices using relay state. The phone keeps
+showing its local unread. The old flag will not transfer automatically,
+but you can mark the chat unread again. Nothing else is lost.
 
 When the relay advertises protected imports, settle mutes before taking
 the unread snapshot. If a request hangs or repeatedly fails, unreads wait.
