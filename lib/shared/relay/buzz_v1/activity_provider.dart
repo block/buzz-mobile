@@ -267,7 +267,7 @@ class BuzzV1ActivityNotifier extends Notifier<ActivityState?> {
           http: RelayHttpQueryClient(
             // A request waiting on sign-in when the app leaves isn't sent.
             client: ref.read(hostedHttpClientFactoryProvider)(
-              canSend: () => store.canSend && retained(),
+              canSend: () => store.canReadList && retained(),
               canPost: () =>
                   identical(binding._store, store) && binding.canPost,
             ),
@@ -277,6 +277,7 @@ class BuzzV1ActivityNotifier extends Notifier<ActivityState?> {
           flags: ref.read(buzzV1ActivityFlagsProvider)(key),
           muteEdits: edits,
           read: client.activity,
+          listSupported: () => !binding._checkingSupport && !binding._absent,
           onRead: binding.listRead,
           onReadIdle: binding._readFollows,
           onRefused: binding.refused,
@@ -570,7 +571,7 @@ class _ActivityBinding {
 
   /// Activity v2 or protected imports are unavailable until rediscovery.
   bool _absent = false;
-  // While offline, keep the last negative answer for reads.
+  // While offline, keep the last negative answer for reads and mute taps.
   bool _readsAbsent = false;
 
   /// The app came back to the foreground and hasn't read since: the next

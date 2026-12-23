@@ -53,6 +53,10 @@ class ActivityMuteTarget {
   void recordMute(String key, String channelId, bool muted) {
     final binding = _binding;
     if (key != _key || binding?._absent == true) return;
+    if (binding?._readsAbsent == true &&
+        _ref.read(relaySessionProvider).status != SessionStatus.connected) {
+      return;
+    }
     // A tap before Home starts discovery is pending too.
     final known =
         binding?._store?.flagsKnown ??

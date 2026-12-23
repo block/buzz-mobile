@@ -848,6 +848,62 @@ void main() {
     session.set(SessionStatus.connected);
   }
 
+  test('follow taps and retries reach the relay during rediscovery', () {
+    fakeAsync((clock) {
+      const channel = 'a5f83450-f4a9-41a6-8190-73d99d534a8e';
+      final auth = _DelayedAuth();
+      addTearDown(() {
+        auth.dispose();
+        auth.account.dispose();
+      });
+      followSync = true;
+      final follows = _Follows();
+      start(auth: auth, readState: follows);
+      clock.flushMicrotasks();
+      holdDiscovery = Completer<void>();
+      reconnect();
+      clock.elapse(const Duration(seconds: 10));
+      final key = threadFollowKey(channel, hex('1'));
+      follows.choose({key: (follow: true, at: 65)});
+      clock.flushMicrotasks();
+      expect(relay.followOf(hex('1'))?['follow'], 'followed');
+
+      relay.queued.add(http.Response('', 503));
+      follows.choose({key: (follow: false, at: 66)});
+      clock.flushMicrotasks();
+      expect(relay.followOf(hex('1'))?['follow'], 'followed');
+      clock.elapse(const Duration(seconds: 2));
+      expect(relay.followOf(hex('1'))?['follow'], 'unfollowed');
+      holdDiscovery!.complete();
+      clock.elapse(const Duration(seconds: 10));
+    });
+  });
+
+  test('reconnect sends edits before a stalled list times out', () {
+    fakeAsync((clock) {
+      final container = start();
+      settled.set(true);
+      clock.elapse(const Duration(seconds: 1));
+      final stalled = holdActivity = Completer<void>();
+      reconnect();
+      clock.elapse(const Duration(seconds: 2));
+      final mark = ReadIntent.markUnread('general');
+      container.read(buzzV1ActivityProvider.notifier).recordMarks([mark]);
+      container.read(channelMutesProvider.notifier).muteChannel('random');
+      clock.flushMicrotasks();
+      expect(relay.intents, isEmpty);
+      clock.elapse(const Duration(seconds: 8));
+      expect(holdActivity, isNull);
+      expect(relay.intents, [
+        mark.toWire(),
+        const ReadIntent.setState('random', muted: true).toWire(),
+      ]);
+      clock.elapse(const Duration(seconds: 16));
+      stalled.complete();
+      clock.flushMicrotasks();
+    });
+  });
+
   test('connected Mark unread survives rediscovery after no Activity', () {
     fakeAsync((clock) {
       final container = start();
@@ -885,7 +941,7 @@ void main() {
   });
 
   test(
-    'a stale positive answer cannot admit offline reads after no Activity',
+    'a stale positive answer cannot admit offline reads or mutes after no Activity',
     () {
       fakeAsync((clock) {
         advertised = false;
@@ -899,6 +955,7 @@ void main() {
         final notifier = container.read(buzzV1ActivityProvider.notifier);
         final mark = ReadIntent.markThrough('general', 'a' * 64);
         notifier.recordMarks([mark]);
+        container.read(channelMutesProvider.notifier).muteChannel('general');
         advertised = true;
         holdDiscovery!.complete();
         holdDiscovery = null;
@@ -911,9 +968,12 @@ void main() {
         expect(container.read(activityMuteEditsProvider(key)).hasWork, isFalse);
         settled.set(true);
         session.set(SessionStatus.connected);
+        container.read(channelMutesProvider.notifier).unmuteChannel('general');
         clock.elapse(const Duration(seconds: 15));
         expect(container.read(buzzV1ActivityProvider), isNotNull);
-        expect(relay.intents, isEmpty);
+        expect(relay.intents, [
+          const ReadIntent.setState('general', muted: false).toWire(),
+        ]);
       });
     },
   );
@@ -1495,18 +1555,42 @@ void main() {
     expect(discovered, hasLength(1));
   });
 
-  test('a request retried during reconnect covers the jittered read', () {
-    fakeAsync((async) {
-      relay.queued.add(http.Response('', 503));
-      start();
-      async.flushMicrotasks();
-      session.set(SessionStatus.reconnecting);
-      session.set(SessionStatus.connected);
-      async.elapse(const Duration(seconds: 11));
-      expect(queries(), ['limit=500', 'limit=500']);
-      expect(discovered, hasLength(2));
+  for (final retry in [false, true]) {
+    test('list waits for reconnect discovery (retry: $retry)', () {
+      fakeAsync((clock) {
+        final auth = _DelayedAuth();
+        addTearDown(() {
+          auth.dispose();
+          auth.account.dispose();
+        });
+        if (retry) {
+          relay.queued.add(http.Response('', 503));
+        } else {
+          auth.hold = Completer<void>();
+        }
+        start(auth: auth);
+        clock.flushMicrotasks();
+        if (!retry) expect(auth.waiting, isTrue);
+        final initial = retry ? ['limit=500'] : <String>[];
+        expect(queries(), initial);
+        holdDiscovery = Completer<void>();
+        reconnect();
+        clock.flushMicrotasks();
+        if (!retry) {
+          lifecycle.set(AppLifecycleState.paused);
+          lifecycle.set(AppLifecycleState.resumed);
+          clock.flushMicrotasks();
+        }
+        auth.hold?.complete();
+        clock.elapse(const Duration(seconds: 11));
+        expect(discovered, hasLength(2));
+        expect(queries(), initial);
+        holdDiscovery!.complete();
+        clock.flushMicrotasks();
+        expect(queries(), [...initial, 'limit=500']);
+      });
     });
-  });
+  }
 
   test('a reconnect reads since after a random wait of up to 10 s', () {
     fakeAsync((async) {

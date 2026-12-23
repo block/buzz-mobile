@@ -261,6 +261,7 @@ class _Paused implements Exception {
 class ActivityStore extends ChangeNotifier {
   ActivityStore({
     required ActivityRead read,
+    this.listSupported,
     this.onRead,
     this.onReadIdle,
     this.muteEdits,
@@ -345,6 +346,12 @@ class ActivityStore extends ChangeNotifier {
   }
 
   DateTime? get blockedUntil => _blockedUntil;
+
+  // Reconnect catch-up reads after discovery. Keep follows and queued edits
+  // independent of the list, even when its retry falls due during discovery.
+  final bool Function()? listSupported;
+  bool get _listHeld => listSupported?.call() == false;
+  bool get canReadList => canSend && !_listHeld;
 
   bool get canSend =>
       !paused &&
@@ -554,7 +561,7 @@ class ActivityStore extends ChangeNotifier {
   /// paused is dropped unsent ([HostedRequestExpired]), and counts as paused
   /// too.
   Future<ActivityPage> _request({String? since, String? before}) async {
-    if (!canSend) throw const _Paused();
+    if (!canReadList) throw const _Paused();
     try {
       if (before == null) _readsStarted++;
       return await _readPage(since, before);
@@ -789,7 +796,7 @@ class ActivityStore extends ChangeNotifier {
   Future<void> sync() {
     final retryAt = _retryAt;
     final waiting = retryAt != null && clock.now().isBefore(retryAt);
-    if (paused || waiting) return Future.value();
+    if (paused || waiting || _listHeld) return Future.value();
     if (!canSend) {
       _deferRead();
       return Future.value();
