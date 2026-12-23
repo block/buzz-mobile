@@ -784,21 +784,20 @@ void main() {
         ),
       );
     final container = _quietContainer(session, agent, const ['channel-1']);
-    // The first reads are held while the channel is named.
-    final old = session.batchGate = Completer<void>();
-    final inbox = container.listen(inboxItemsProvider, (_, _) {});
-    addTearDown(inbox.close);
+    // A read that starts with the channel named is held.
     final scopes =
         container.read(quietAgentScopesProvider.notifier) as _QuietScopes;
     scopes.set(
       QuietAgentScopes.of(const [QuietAgentConversation.channel('channel-1')]),
     );
     await container.read(channelsProvider.future);
+    final old = session.batchGate = Completer<void>();
+    final inbox = container.listen(inboxItemsProvider, (_, _) {});
+    addTearDown(inbox.close);
     await _waitFor(() => session.queries.isNotEmpty);
-    await pumpEventQueue();
 
     // The extension stops naming the channel, then a newer read replaces the
-    // held ones and is held too.
+    // held one and is held too.
     scopes.set(QuietAgentScopes.none);
     final before = session.queries.length;
     final current = session.batchGate = Completer<void>();
@@ -806,7 +805,7 @@ void main() {
     final read = container.read(activityProvider.future);
     await _waitFor(() => session.queries.length > before);
 
-    // The replaced reads finish first.
+    // The replaced read finishes first.
     old.complete();
     await pumpEventQueue();
     current.complete();
