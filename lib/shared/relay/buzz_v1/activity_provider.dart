@@ -984,6 +984,7 @@ class _ActivityBinding {
     if (_closed || _background || _absent) return;
     if (_store?.readsStarted == started) return sync();
     if (_checkingSupport) await _resumeQueue();
+    await _readFollows();
   }
 
   /// Back after a drop. Every client reconnects at once after a relay

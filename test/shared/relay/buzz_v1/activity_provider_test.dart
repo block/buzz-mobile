@@ -919,42 +919,83 @@ void main() {
   );
 
   for (final missing in [404, 410]) {
-    test(
-      'follows alone lose support ($missing) and return with the same list',
-      () {
-        fakeAsync((async) {
-          followSync = true;
-          relay.follow(room, hex('1'), 'unfollowed', 60);
-          final container = start();
-          async.flushMicrotasks();
-          expect(container.read(relayThreadFollowsProvider), isNotEmpty);
-          followSync = false;
-          relay.failAfter(1, http.Response('', missing));
-          container.read(buzzV1ActivityProvider.notifier).syncActivity();
-          async.flushMicrotasks();
-          expect(discovered, hasLength(2));
-          expect(container.read(relayThreadFollowsProvider), isEmpty);
-          expect(container.read(buzzV1ActivityProvider), isNotNull);
-          followSync = true;
-          reconnect();
-          async.elapse(const Duration(seconds: 11));
-          expect(
-            container
-                .read(relayThreadFollowsProvider)[threadFollowKey(
-                  room,
-                  hex('1'),
-                )]
-                ?.follow,
-            RelayFollowState.unfollowed,
-          );
-          (container.read(readStateProvider.notifier) as _Follows).choose({
-            threadFollowKey(room, hex('2')): (follow: true, at: 80),
+    for (final path in [
+      'ordinary',
+      'retry before discovery',
+      'retry during discovery',
+      'resume fallback',
+    ]) {
+      test(
+        'follows alone lose support ($missing, $path) and return with the same list',
+        () {
+          fakeAsync((async) {
+            final fallback = path == 'resume fallback';
+            final held = path == 'retry during discovery';
+            signalListed = fallback;
+            followSync = true;
+            relay.follow(room, hex('1'), 'unfollowed', 60);
+            final container = start();
+            final reader = container.read(buzzV1ActivityProvider.notifier);
+            if (path != 'ordinary' && !held) settled.set(true);
+            async.flushMicrotasks();
+            expect(container.read(relayThreadFollowsProvider), isNotEmpty);
+            followSync = false;
+            relay.failAfter(1, http.Response('', missing));
+            reader.syncActivity();
+            async.flushMicrotasks();
+            expect(discovered, hasLength(2));
+            expect(container.read(relayThreadFollowsProvider), isEmpty);
+            expect(container.read(buzzV1ActivityProvider), isNotNull);
+            if (fallback) {
+              // Arm the ready fallback, then finish a list before another reconnect.
+              lifecycle.set(AppLifecycleState.paused);
+              session.set(SessionStatus.disconnected);
+              session.set(SessionStatus.connected);
+              async.flushMicrotasks();
+              lifecycle.set(AppLifecycleState.resumed);
+              async.flushMicrotasks();
+              reader.syncActivity();
+              async.flushMicrotasks();
+            } else if (path != 'ordinary') {
+              relay.queued.add(http.Response('', 503));
+              reader.syncActivity();
+              async.flushMicrotasks();
+            }
+            final before = relay.requests.length;
+            followSync = true;
+            if (held) holdDiscovery = Completer<void>();
+            reconnect();
+            if (held) {
+              // The unfinished transfer starts discovery before the list retry.
+              async.elapse(const Duration(seconds: 5));
+              expect(discovered, hasLength(3));
+              holdDiscovery!.complete();
+            }
+            async.elapse(const Duration(seconds: 11));
+            expect(
+              container
+                  .read(relayThreadFollowsProvider)[threadFollowKey(
+                    room,
+                    hex('1'),
+                  )]
+                  ?.follow,
+              RelayFollowState.unfollowed,
+            );
+            final requests = relay.requests.skip(before);
+            expect(requests.map((r) => r.url.pathSegments.last), [
+              if (!fallback) 'activity',
+              'follows',
+            ]);
+            expect(requests.last.url.queryParameters['after'], '0');
+            (container.read(readStateProvider.notifier) as _Follows).choose({
+              threadFollowKey(room, hex('2')): (follow: true, at: 80),
+            });
+            async.flushMicrotasks();
+            expect(relay.followOf(hex('2'))?['follow'], 'followed');
           });
-          async.flushMicrotasks();
-          expect(relay.followOf(hex('2'))?['follow'], 'followed');
-        });
-      },
-    );
+        },
+      );
+    }
   }
 
   for (final path in ['startup', 'second reconnect', 'background']) {
