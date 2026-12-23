@@ -1226,6 +1226,27 @@ void main() {
     },
   );
 
+  test(
+    'after restart and drain a later edit cannot restore the cutoff',
+    () async {
+      final writer = reopen();
+      writer.record('general', true);
+      expect(await writer.freeze(['general']), isTrue);
+      final restored = reopen();
+      final batch = await restored.savedBatch();
+      expect(restored.cutoff, ['general']);
+      expect(
+        await restored.checkpointBatch(batch, [IntentOutcome.applied]),
+        isTrue,
+      );
+      restored.record('later', false);
+      expect(await restored.flush(), isTrue);
+      final next = reopen();
+      expect((await next.savedBatch()).single.channelId, 'later');
+      expect(next.cutoff, isNull);
+    },
+  );
+
   test('a frozen cutoff survives a corrupt edit and an early tap', () async {
     const key = 'buzz-v1-mute-edits.v1:scope';
     await prefs.setStringList(key, ['cutoff:["general"]', '{broken']);

@@ -28,7 +28,7 @@ class CarryChannel {
   /// hand-made unread bolds it too.
   final bool rowUnread;
 
-  /// An unread mention, DM message or followed thread reply (the dot).
+  /// Timeline attention only. A thread-only reply carries its own unread.
   final bool attention;
 
   /// Marked unread by hand: the channel, or a message in it.

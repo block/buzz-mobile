@@ -121,6 +121,7 @@ int _channelHighlights({
   required int? latestObserved,
   required Map<String, ObservedUnreadEvent>? observedEvents,
   required bool separateAttention,
+  bool timelineOnly = false,
 }) {
   var flags = 0;
   if (forced) {
@@ -143,6 +144,8 @@ int _channelHighlights({
       ? readState.contexts['seen:${channel.id}']
       : null;
   for (final event in observedEvents.values) {
+    // Broadcast replies are stored without a root and belong on the timeline.
+    if (timelineOnly && event.rootId != null) continue;
     // What this event sets if it is unread.
     var sets = 0;
     if (!separateAttention || channel.isDm || !event.attention) {
@@ -203,7 +206,7 @@ class _HighlightMemo {
   }
 }
 
-/// Evaluate a private recovery window without changing Home's highlight memo.
+/// Evaluate timeline evidence for carryover without changing Home’s dot.
 ({bool rowUnread, bool attention}) recoveredHighlights(
   Channel channel,
   ReadStateState readState,
@@ -221,6 +224,7 @@ class _HighlightMemo {
         .reduce((a, b) => a > b ? a : b),
     observedEvents: events,
     separateAttention: true,
+    timelineOnly: true,
   );
   return (
     rowUnread: flags & _rowUnread != 0,

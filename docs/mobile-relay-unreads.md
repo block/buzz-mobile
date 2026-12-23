@@ -17,12 +17,25 @@ NIP-RS or confirm it is absent. Carry every conversation and listed thread
 shown unread, including persisted Activity overrides that still reopen a
 listed row. Marks saved before per-account Activity state are not transferred
 because their account is unknown. A missing marker alone is insufficient.
-Carry the thread itself even when its parent is highlighted. Wait for a known
+A followed thread reply can put a dot on the channel without making its
+timeline unread. Carry the thread separately. A top-level mention still
+counts for the channel, even when muted. Wait for a known
 outcome for each transfer and save completion before releasing queued marks.
 The first ordinary mark on any device closes carryover for the entire account.
 Only unread flags transfer. A chat read on this phone before it began
 sending marks can appear unread at cutover if the relay still has it unread.
 Old mention counts and divider positions do not transfer.
+
+On first sync, if the phone saves a channel or thread as unread in its
+transfer plan, it drops earlier queued reads through a message in that
+same channel timeline or thread. This includes reads after upgrade but
+before the plan is saved. It protects newer unread messages, even though
+the relay may already have finished the transfer on another device.
+A mention you read in that window can count in Mentions again, even in a
+muted channel. If you marked a chat unread and then read it in that window,
+the earlier Mark Unread can replay alone and reopen the chat even after
+desktop read it. This flag does not rewind to an older message. Reading
+the chat again clears it.
 Legacy per-message flags live only in memory. There is no durable message
 history to import from those flags. The first writer release must capture
 new Mark unread actions, including Activity overrides. For a message, queue
@@ -124,7 +137,8 @@ This also protects mentions the phone had never loaded.
 - Apply a queued mark immediately and retain it outside the disposable cache.
   Update highlights, groups and counts together, including known mentions
   through the anchor in that scope. Withhold uncertain numbers offline.
-  Send it after carryover. Retry an uncertain write with the original operands
+  Send it after carryover unless the first-sync exception above applies.
+  Retry an uncertain write with the original operands
   before later marks in that scope. A message unread rewinds from that message
   in its timeline or thread. Respect the account floor and any earlier unread.
   Capture the divider on entry before marking read. Use `unread_from` or
