@@ -193,49 +193,58 @@ void main() {
 
   List<String> queries() => [for (final r in relay.requests) r.url.query];
 
-  test(
-    'a temporary directory lookup failure retries in place before dispatch',
-    () {
-      fakeAsync((clock) {
-        carry.carryInputs = const CarryInputs(
-          contexts: {'general': 5},
-          overridden: {},
-          channels: [CarryChannel(id: 'general', dm: false, rowUnread: true)],
-        );
-        var attempts = 0;
-        final container = start(
-          lookup: () async {
-            if (++attempts == 1) {
-              throw StateError('Temporary directory failure');
-            }
-            return root;
-          },
-        );
+  for (final carried in [false, true]) {
+    test(
+      'a temporary directory lookup failure retries (carried: $carried)',
+      () async {
         final key = activityStorageKey(
           _keys.public,
           'https://relay.example.org',
         );
-        final writer = container.read(activityMuteEditsProvider(key));
-        // A thread read survives a carry on its parent channel.
-        final action = ReadIntent.markThrough(
-          'general',
-          'a' * 64,
-          rootId: 'c' * 64,
-        );
-        container.read(buzzV1ActivityProvider.notifier).recordMarks([action]);
-        clock.flushMicrotasks();
-        expect(relay.intents, isEmpty);
-        settled.set(true);
-        clock.elapse(const Duration(seconds: 30));
-        expect(attempts, 2);
-        expect(relay.intents, [
-          const ReadIntent.carryUnread('general').toWire(),
-          action.toWire(),
-        ]);
-        expect(writer.hasWork, isFalse);
-      });
-    },
-  );
+        if (carried) {
+          await prefs.setStringList('buzz-v1-activity-steps.v1:$key', [
+            'mutesMoved',
+            'carried',
+          ]);
+        }
+        fakeAsync((clock) {
+          final failures = carried ? 3 : 1;
+          carry.carryInputs = const CarryInputs(
+            contexts: {'general': 5},
+            overridden: {},
+            channels: [CarryChannel(id: 'general', dm: false, rowUnread: true)],
+          );
+          var attempts = 0;
+          final container = start(
+            lookup: () async {
+              if (++attempts <= failures) {
+                throw StateError('Temporary directory failure');
+              }
+              return root;
+            },
+          );
+          final writer = container.read(activityMuteEditsProvider(key));
+          // A thread read survives a carry on its parent channel.
+          final action = ReadIntent.markThrough(
+            'general',
+            'a' * 64,
+            rootId: 'c' * 64,
+          );
+          container.read(buzzV1ActivityProvider.notifier).recordMarks([action]);
+          clock.flushMicrotasks();
+          expect(relay.intents, isEmpty);
+          settled.set(true);
+          clock.elapse(const Duration(seconds: 30));
+          expect(relay.intents, [
+            if (!carried) const ReadIntent.carryUnread('general').toWire(),
+            action.toWire(),
+          ]);
+          expect(attempts, failures + 1);
+          expect(writer.hasWork, isFalse);
+        });
+      },
+    );
+  }
 
   test(
     'early tap with unreadable saved flags leaves only earlier work',
@@ -1509,28 +1518,37 @@ void main() {
     expect(discovered, hasLength(1));
   });
 
-  test('a list retry before reconnect discovery releases Mark Unread', () {
-    fakeAsync((async) {
-      final container = start();
-      settled.set(true);
-      async.flushMicrotasks();
-      final notifier = container.read(buzzV1ActivityProvider.notifier);
-      relay.queued.add(http.Response('', 503));
-      notifier.syncActivity();
-      async.flushMicrotasks();
-      final requests = relay.requests.length;
-      reconnect();
-      async.flushMicrotasks();
-      final mark = ReadIntent.markUnread('general');
-      notifier.recordMarks([mark]);
-      async.elapse(const Duration(seconds: 2));
-      expect(relay.requests, hasLength(requests + 1));
-      expect(discovered, hasLength(1));
-      expect(relay.intents, isEmpty);
-      async.elapse(const Duration(seconds: 9));
-      expect(relay.intents, [mark.toWire()]);
+  for (final automatic in [false, true]) {
+    final label = automatic ? 'an automatic read' : 'Mark Unread';
+    test('after a list retry, reconnect discovery releases $label', () {
+      fakeAsync((async) {
+        final container = start();
+        settled.set(true);
+        async.flushMicrotasks();
+        final notifier = container.read(buzzV1ActivityProvider.notifier);
+        relay.queued.add(http.Response('', 503));
+        notifier.syncActivity();
+        async.flushMicrotasks();
+        final requests = relay.requests.length;
+        reconnect();
+        async.flushMicrotasks();
+        final mark = automatic
+            ? ReadIntent.markThrough('general', 'a' * 64)
+            : ReadIntent.markUnread('general');
+        if (automatic) {
+          notifier.recordAutomaticMarks([mark]);
+        } else {
+          notifier.recordMarks([mark]);
+        }
+        async.elapse(const Duration(seconds: 2));
+        expect(relay.requests, hasLength(requests + 1));
+        expect(discovered, hasLength(1));
+        expect(relay.intents, isEmpty);
+        async.elapse(const Duration(seconds: 9));
+        expect(relay.intents, [mark.toWire()]);
+      });
     });
-  });
+  }
 
   test('a request retried during reconnect covers the jittered read', () {
     fakeAsync((async) {
