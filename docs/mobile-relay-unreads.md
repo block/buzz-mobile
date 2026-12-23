@@ -34,6 +34,8 @@ has merged. The list above is the complete set of prerequisites for `v1`.
 If you revert any change it covers, remove `BUZZ_V1_ACTIVITY_READY` in
 the same change.
 
+Both fixes on the checklist merged before the marker and are part of the
+list above.
 [#442 Queue cleanup](https://github.com/block/buzz-mobile/pull/442) clears
 the queue when the last membership using it is removed, even with sync
 off. [#443 Discovery marks](https://github.com/block/buzz-mobile/pull/443)
