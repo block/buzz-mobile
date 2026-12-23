@@ -34,14 +34,23 @@ Only unread flags transfer. A chat read on this phone before it began
 sending marks can appear unread at cutover if the relay still has it unread.
 Old mention counts and divider positions do not transfer.
 
-Carryover waits up to eight seconds total to learn who started threads.
-The clock starts at the first blocked lookup and keeps running through
-retries and time in the background so repeated interruptions cannot hold
-queued marks indefinitely. When the app can proceed, it uses what it knows.
-If only the author lookup could establish interest and it is still missing,
-the thread is not carried as unread. Replies also sent to the channel
-already count there and do not trigger this wait, so their threads can
-still be missed.
+Carryover starts one eight-second timer the first time it has to wait to
+learn who started a thread. All pending lookups share it. Retries and
+returning to the app do not restart it. Time in the background counts
+while the device’s timer advances. On Android, deep sleep pauses the timer.
+
+Once the timer expires, carryover uses what the phone knows when the
+other checks pass. If the phone still needs the author to establish
+interest, it skips that thread’s unread flag. Replies also sent to the
+channel already count there and do not trigger this wait, so their
+threads can still be missed.
+
+After a channel is unmuted, the timer can expire while a thread’s author
+is still unknown, and carryover then starts reading the channel’s missing
+history. If learning who started the thread makes that read unnecessary,
+the phone can still send it. Recovery can request up to two batches per
+pass and retry later. Queued read and unread marks wait until carryover
+finishes.
 
 Legacy per-message flags live only in memory. There is no durable message
 history to import from those flags. The first writer release must capture
