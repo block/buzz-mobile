@@ -220,7 +220,8 @@ class ActivityCarryover {
   bool get _matchesImport {
     final current = _readyMutes;
     return current != null &&
-        (_newImport == null || setEquals(_newImport, current));
+        (_newImport == null ||
+            (_store.importListReady && setEquals(_newImport, current)));
   }
 
   bool allowDispatch() {
@@ -368,6 +369,7 @@ class ActivityCarryover {
       // relay row alone never gives this installation ownership.
       final fresh = _pending.isEmpty;
       if (fresh) {
+        if (!_store.importListReady) return _Stop.waiting;
         for (final intent in muteIntents(muted, _store.state.rows)) {
           final id = intent.channelId;
           if (!_owned.contains(id) && _known[id] != true) _pending[id] = true;
