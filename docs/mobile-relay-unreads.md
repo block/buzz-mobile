@@ -199,6 +199,11 @@ This also protects mentions the phone had never loaded.
   actions. A queued read can clear a later local unread on desktop, or an
   earlier mute can override a local unmute. The phone and desktop can
   disagree until the person repeats the action with sync available.
+  While the phone still uses local read markers, reopening a chat you
+  read during rollback may send nothing. The phone already shows it as
+  read. Once sync returns and Activity shows the latest message, choose
+  **Mark Unread** in the chat menu, then reopen the menu and choose
+  **Mark Read**. You can also catch up by reading a newer message.
   Undated marks apply in relay arrival order. Replay can supersede an edit
   made on another device while this phone was offline.
 
@@ -231,6 +236,13 @@ verify it reaches the relay. Repeat with confirmed loss of support and
 with mute then unmute. Contrast a transient network failure, where the
 phone keeps queuing authorized actions. Check that an interrupted saved
 plan finishes before replay.
+
+After carryover, turn the switch off and read an unread chat on the phone.
+Restore sync with local display still active and no new messages. Check
+that reopening the chat leaves it unread on the relay. With the latest
+message in the Activity preview, choose **Mark Unread**, then **Mark Read**.
+Verify the relay clears the unread flag and advances through that message.
+
 Return an old first page after a desktop read cleared a mention via a delta.
 Verify the mention stays read. Post to a manually reopened thread and check
 its unread flag and position survive.
