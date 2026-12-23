@@ -1,5 +1,7 @@
 import 'dart:async';
 
+import 'package:fake_async/fake_async.dart';
+
 import 'package:buzz/shared/relay/relay.dart' show myPubkeyProvider;
 import 'package:buzz/shared/theme/theme_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -195,6 +197,63 @@ FeedItem _reply(String id, String root, {bool broadcast = false}) => FeedItem(
 );
 
 void main() {
+  test('replacement reads share a deadline and reset retires its wake', () {
+    fakeAsync((clock) {
+      final gate = Completer<HomeFeedResponse>();
+      var attempts = 0;
+      final c = ProviderContainer(
+        overrides: [
+          activityProvider.overrideWithBuild((ref, notifier) {
+            if (attempts++ > 0) return gate.future;
+            return HomeFeedResponse(
+              mentions: [],
+              needsAction: [],
+              activity: [],
+              agentActivity: [],
+              complete: false,
+            );
+          }),
+        ],
+      );
+      final wait = CarryInboxWait();
+      var wakes = 0;
+      final ready = Provider((ref) => wait.ready(ref, () => wakes++));
+      bool check() {
+        c.invalidate(ready);
+        return c.read(ready);
+      }
+
+      c.listen(activityProvider, (_, _) {});
+      clock.flushMicrotasks();
+      expect(check(), isTrue);
+      c.invalidate(activityProvider);
+      expect(check(), isFalse);
+      clock.elapse(const Duration(seconds: 7));
+      c.invalidate(activityProvider);
+      expect(check(), isFalse);
+      expect(wakes, 0);
+      clock.elapse(const Duration(seconds: 1));
+      expect(wakes, 1);
+      expect(check(), isTrue);
+      expect(c.read(activityProvider).isLoading, isTrue);
+      wait.reset();
+      expect(check(), isFalse);
+      wait.reset();
+      clock.elapse(const Duration(seconds: 9));
+      gate.complete(
+        HomeFeedResponse(
+          mentions: [],
+          needsAction: [],
+          activity: [],
+          agentActivity: [],
+        ),
+      );
+      clock.elapse(Duration.zero);
+      expect(wakes, 1);
+      c.dispose();
+    });
+  });
+
   TestWidgetsFlutterBinding.ensureInitialized();
 
   test(
@@ -295,7 +354,9 @@ void main() {
       );
       final source = await _source(container);
       final recovered = Completer<void>();
-      final ready = Provider((ref) => carryInboxReady(ref, recovered.complete));
+      final wait = CarryInboxWait();
+      addTearDown(wait.reset);
+      final ready = Provider((ref) => wait.ready(ref, recovered.complete));
       container.read(activityProvider);
       expect(container.read(ready), isFalse);
       await recovered.future;
@@ -395,7 +456,9 @@ void main() {
       feed: [_reply('mention', 'a' * 64)],
     );
     final source = await _source(container);
-    final ready = Provider((ref) => carryInboxReady(ref, null));
+    final wait = CarryInboxWait();
+    addTearDown(wait.reset);
+    final ready = Provider((ref) => wait.ready(ref, null));
     await container.read(activityProvider.future);
     expect(container.read(ready), isTrue);
     container
