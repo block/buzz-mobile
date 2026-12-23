@@ -168,7 +168,7 @@ enum _Stop {
 }
 
 /// One-time move from NIP-RS per docs/buzz-v1-activity.md. Apply the
-/// current mutes first when supported. Once the roster and history are ready, freeze the
+/// current mutes first. Once the roster and history are ready, freeze the
 /// unread conversations and threads. Checkpoint each response before retrying only
 /// unknown outcomes or sending another batch. A failed save retries first.
 class ActivityCarryover {
@@ -190,7 +190,6 @@ class ActivityCarryover {
 
   void _editAdded() => unawaited(run());
 
-  bool carryStateAdvertised = false;
   final ActivityStore _store;
   final Future<List<IntentOutcome>> Function(List<ReadIntent>) _send;
   final bool Function()? canTransfer;
@@ -226,10 +225,7 @@ class ActivityCarryover {
 
   bool allowDispatch() {
     if (_store.carried) return true;
-    if (!_importing && (!_deferred || _unreadsSaved)) return _ready;
-    // A pending import can coexist with unread and explicit writes.
-    // Only the import needs the extension on this connection.
-    if (_importing && !carryStateAdvertised) return false;
+    if (!_importing) return _ready;
     if (!_matchesImport) return false;
     _newImport = null;
     return true;
@@ -264,26 +260,18 @@ class ActivityCarryover {
   late Set<String>? _plan = _journal['plan'] == null
       ? _store.muteEdits?.cutoff?.toSet()
       : Set<String>.from(_journal['plan']);
-  late bool _deferred = _journal['deferred'] == true;
-  // A cutoff restored from SQLite is not a completed journal checkpoint.
-  late bool _unreadsSaved = switch (_journal['plan']) {
-    [] => true,
-    _ => false,
-  };
   bool _dirty = false;
   Future<bool> _checkpoint() async {
     _dirty = true;
     final saved = await _store.checkpoint(
       jsonEncode({
         if (_pending.isNotEmpty || _known.isNotEmpty) 'carryState': true,
-        if (_deferred) 'deferred': true,
         'owned': _owned.toList(),
         'pending': _pending,
         'known': _known,
         if (_plan != null) 'plan': _plan!.toList(),
       }),
     );
-    if (saved) _unreadsSaved = _plan?.isEmpty == true;
     _dirty = !saved;
     return saved;
   }
@@ -369,17 +357,12 @@ class ActivityCarryover {
     if (_store.carried) return _drainEdits();
     final edits = _store.muteEdits;
     if (edits != null && !await edits.flush()) return _Stop.unknown;
-    if (_plan != null && (!_deferred || !_unreadsSaved)) {
+    if (_plan != null) {
       return _ready ? _finishPlan() : _Stop.waiting;
     }
     while (true) {
       final current = _readyMutes;
-      if (current == null) {
-        // A possibly sent import still has priority while advertised.
-        if (carryStateAdvertised && _pending.isNotEmpty) return _Stop.waiting;
-        if (_ready && _deferred && _unreadsSaved) return _drainEdits();
-        return _Stop.waiting;
-      }
+      if (current == null) return _Stop.waiting;
       final muted = Set.of(current);
       // Replay unresolved writes before reversing them. An already-muted
       // relay row alone never gives this installation ownership.
@@ -401,19 +384,6 @@ class ActivityCarryover {
         _pending.removeWhere((_, _) => ++count > activityMaxIntents);
       }
       if (_pending.isNotEmpty) {
-        // Never upgrade a passive preference to an explicit choice.
-        // Leave nothing unsent in the journal during a support gap.
-        if (!carryStateAdvertised) {
-          if (fresh) _pending.clear();
-          if (_plan != null) return _drainEdits();
-          if (!_deferred) {
-            // Save the order before a tap can persist a fallback cutoff.
-            _deferred = true;
-            if (!await _checkpoint()) return _Stop.unknown;
-            continue;
-          }
-          return _snapshot(muted);
-        }
         if (!await _checkpoint()) {
           if (fresh) _pending.clear();
           return _Stop.unknown;
@@ -425,7 +395,7 @@ class ActivityCarryover {
         ];
         final access = _store.access;
         _newImport = fresh ? muted : null;
-        _withheld = !carryStateAdvertised || !_matchesImport;
+        _withheld = !_matchesImport;
         final List<IntentOutcome> outcomes;
         try {
           _importing = true;
@@ -471,8 +441,7 @@ class ActivityCarryover {
         if (!await _store.settleMutes()) return _Stop.unknown;
         continue;
       }
-      _deferred = false;
-      return _plan == null ? _snapshot(muted) : _finishPlan();
+      return _snapshot(muted);
     }
   }
 
@@ -502,7 +471,7 @@ class ActivityCarryover {
     _store.muteEdits?.cutoff = null;
     final remaining = _plan!;
     while (remaining.isNotEmpty) {
-      if (_deferred ? _readyMutes == null : !_ready) return _Stop.waiting;
+      if (!_ready) return _Stop.waiting;
       final writes = [
         for (final id in remaining.take(activityMaxIntents)) _restoreCarry(id),
       ];
@@ -519,12 +488,6 @@ class ActivityCarryover {
       }
     }
     if (!_ready) return _Stop.waiting;
-    if (_deferred) {
-      // An empty saved plan completes unread transfer across restarts.
-      // A later protected import cannot override an explicit edit.
-      if (carryStateAdvertised) _drainRequested = true;
-      return _drainEdits();
-    }
     if (!await _store.settleCarryover()) return _Stop.unknown;
     onCompleted?.call();
     return _drainEdits();
@@ -542,8 +505,6 @@ class ActivityCarryover {
       }
       if (!_ready) return _Stop.waiting;
       final access = _store.access;
-      // A mark closes unread carryover for the entire account.
-      if (!_store.carried && !_unreadsSaved) return _Stop.waiting;
       final answer = await send(batch);
       if (_closed || access != _store.access) return _Stop.waiting;
       if (!await edits.checkpointBatch(batch, answer) ||

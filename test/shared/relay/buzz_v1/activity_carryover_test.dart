@@ -164,7 +164,6 @@ void main() {
       settled: gate,
       random: _Fixed(0.5),
     );
-    carryover.carryStateAdvertised = true;
     addTearDown(() {
       carryover.dispose();
       store.dispose();
@@ -915,12 +914,11 @@ void main() {
     },
   );
 
-  test('invalid protected import waits for support across restart', () async {
+  test('invalid import retries before unreads on restart', () async {
     relay.put(channelRow('general', at: 1));
     relay.put(channelRow('quiet', at: 1));
     final source = _Source(mutes: {'quiet'}, channels: [unreadGeneral]);
     final first = start(source);
-    first.carryover.carryStateAdvertised = true;
     await first.store.sync();
     relay.queued.add(answer(['invalid']));
     await first.carryover.run();
@@ -932,145 +930,43 @@ void main() {
     first.store.dispose();
 
     final next = start(source);
-    next.carryover.carryStateAdvertised = false;
-    await trigger(next);
-    expect(sent(), [protected, carry('general')]);
-    expect(next.store.carried, isFalse);
-    next.carryover.carryStateAdvertised = true;
     source.mutes = null;
     final mark = ReadIntent.markUnread('general');
     next.store.muteEdits!.recordMarks([mark]);
-    await next.carryover.run();
-    expect(sent(), [protected, carry('general')]);
+    await trigger(next);
+    expect(sent(), [protected]);
     source.mutes = {'quiet'};
     await next.carryover.run();
-    expect(sent(), [protected, carry('general'), protected, mark.toWire()]);
+    expect(sent(), [protected, protected, carry('general'), mark.toWire()]);
     expect(next.store.carried, isTrue);
   });
 
-  test(
-    'visible unreads and marks proceed once before delayed mute import',
-    () async {
-      relay
-        ..put(channelRow('general', at: 1))
-        ..put(channelRow('news', at: 1))
-        ..put(channelRow('quiet', at: 1));
-      final source = _Source(
-        mutes: {'news', 'quiet'},
-        channels: [
-          unreadGeneral,
-          const CarryChannel(id: 'news', dm: false, rowUnread: true),
-        ],
-        contexts: {'general': 5, 'news': 5},
-      );
-      final first = start(source);
-      first.carryover.carryStateAdvertised = false;
-      await trigger(first);
-      expect(sent(), [carry('general')]);
-      expect(flags.flags!.journal['plan'], isEmpty);
-      expect(first.store.carried, isFalse);
-      first.carryover.dispose();
-      first.store.dispose();
-
-      source.mutes = {'quiet'};
-      final next = start(source);
-      next.carryover.carryStateAdvertised = false;
-      final mark = ReadIntent.markUnread('general');
-      next.store.muteEdits!.recordMarks([mark]);
-      await trigger(next);
-      await next.carryover.run();
-      expect(sent(), [carry('general'), mark.toWire()]);
-      next.carryover.carryStateAdvertised = true;
-      await next.carryover.run();
-      expect(source.inputsReads, 1);
-      expect(sent(), [carry('general'), mark.toWire(), mute('quiet')]);
-      expect(next.store.carried, isTrue);
-    },
-  );
-
-  for (final protected in [false, true]) {
-    test(
-      'list lost during last unread and restart (protected: $protected)',
-      () async {
-        relay
-          ..put(channelRow('general', at: 1))
-          ..put(channelRow('quiet', at: 1));
-        final source = _Source(mutes: {'quiet'}, channels: [unreadGeneral]);
-        final first = start(
-          source,
-          afterApply: () async {
-            if ((sent().last as Map)['type'] == 'carry_unread') {
-              source.mutes = null;
-            }
-          },
-        );
-        first.carryover.carryStateAdvertised = protected;
-        final mark = ReadIntent.markUnread('general');
-        first.store.muteEdits!.recordMarks([mark]);
-        await trigger(first);
-        final expected = [
-          if (protected) mute('quiet'),
-          carry('general'),
-          mark.toWire(),
-        ];
-        expect(sent(), expected);
-        first.carryover.dispose();
-        first.store.dispose();
-
-        final next = start(source);
-        next.carryover.carryStateAdvertised = protected;
-        final read = ReadIntent.markThrough('general', 'a' * 64);
-        next.store.muteEdits!.recordMarks([read]);
-        await trigger(next);
-        expect(sent(), [...expected, read.toWire()]);
-
-        next.carryover.carryStateAdvertised = true;
-        await next.carryover.run();
-        expect(sent(), [...expected, read.toWire()]);
-        source.mutes = {'quiet'};
-        await next.carryover.run();
-        expect(sent(), [
-          ...expected,
-          read.toWire(),
-          if (!protected) mute('quiet'),
-        ]);
+  test('list lost during last unread and restart', () async {
+    relay
+      ..put(channelRow('general', at: 1))
+      ..put(channelRow('quiet', at: 1));
+    final source = _Source(mutes: {'quiet'}, channels: [unreadGeneral]);
+    final first = start(
+      source,
+      afterApply: () async {
+        if ((sent().last as Map)['type'] == 'carry_unread') {
+          source.mutes = null;
+        }
       },
     );
-  }
-
-  test('an unsaved empty plan cannot release queued marks', () async {
-    relay.put(channelRow('quiet', at: 1));
-    final source = _Source(mutes: {'quiet'});
-    flags.failSaves = (value) => value.journal.containsKey('plan');
-    final first = start(source);
-    first.carryover.carryStateAdvertised = false;
     final mark = ReadIntent.markUnread('general');
     first.store.muteEdits!.recordMarks([mark]);
     await trigger(first);
-    expect(sent(), isEmpty);
+    final expected = [mute('quiet'), carry('general'), mark.toWire()];
+    expect(sent(), expected);
     first.carryover.dispose();
     first.store.dispose();
-    flags.failSaves = null;
-    source.mutes = null;
-    final next = start(source);
-    next.carryover.carryStateAdvertised = false;
-    await trigger(next);
-    expect(sent(), [mark.toWire()]);
-  });
 
-  test('a support gap rebuilds unsent imports from current mutes', () async {
-    relay.put(channelRow('general', at: 1));
-    relay.put(channelRow('other', at: 1));
-    final source = _Source(mutes: {'general'});
-    final first = start(source);
-    first.carryover.carryStateAdvertised = false;
-    await trigger(first);
-    expect(sent(), isEmpty);
-    expect(first.store.carried, isFalse);
-    source.mutes = {'other'};
-    first.carryover.carryStateAdvertised = true;
-    await first.carryover.run();
-    expect(sent(), [mute('other')]);
+    final next = start(source);
+    final read = ReadIntent.markThrough('general', 'a' * 64);
+    next.store.muteEdits!.recordMarks([read]);
+    await trigger(next);
+    expect(sent(), [...expected, read.toWire()]);
   });
 
   test(
@@ -1079,7 +975,6 @@ void main() {
       relay.put(channelRow('general', at: 1));
       final source = _Source(mutes: {'general'})..confirmed = false;
       final run = start(source);
-      run.carryover.carryStateAdvertised = true;
       await trigger(run);
       source.mutes = {};
       await run.carryover.run();

@@ -568,9 +568,7 @@ class _ActivityBinding {
   void Function()? _closeClient;
   Future<ActivityStore?>? _opening;
 
-  /// The relay doesn't advertise `buzz_v1` version 2, or refused its NIP-11
-  /// document for good: nothing to read until it reconnects or the provider
-  /// rebuilds.
+  /// Activity v2 or protected imports are unavailable until rediscovery.
   bool _absent = false;
   // While offline, keep the last negative answer for reads.
   bool _readsAbsent = false;
@@ -622,6 +620,7 @@ class _ActivityBinding {
         case Nip11StatusException(statusCode: 404 || 410):
           _waitForTrigger();
           _readsAbsent = _absent = true;
+          _store?.pause();
           resolveDiscovery(false);
           _retireFollows();
           _signalAuthor = null;
@@ -642,16 +641,17 @@ class _ActivityBinding {
     if (_closed || generation != _discoveryGeneration) return null;
     _waitForTrigger();
     _checkingSupport = false;
-    _readsAbsent = _absent = !support.activity;
-    resolveDiscovery(support.activity);
-    if (!support.activity) {
+    _readsAbsent = _absent = !support.activity || !support.carryState;
+    resolveDiscovery(!_absent);
+    if (_absent) {
+      _store?.pause();
       _retireFollows();
       _signalAuthor = null;
       _unfollowSignal();
       return null;
     }
     if (_store != null) {
-      _carry?.carryStateAdvertised = support.carryState;
+      if (!_background) _store!.unpause();
       if (!support.followSync) {
         _retireFollows();
       } else if (_follows == null) {
@@ -684,7 +684,6 @@ class _ActivityBinding {
     _store = store;
     _client = client;
     _closeClient = client.close;
-    _carry?.carryStateAdvertised = support.carryState;
     if (support.followSync) _attachFollows(store);
     void publish() {
       if (!_hidden) onState(store.state);
@@ -977,7 +976,6 @@ class _ActivityBinding {
     _absent = false;
     _opening = null;
     _rediscover?.cancel();
-    _carry?.carryStateAdvertised = false;
   }
 
   // An Activity retry can cover a list read, never discovery. If it
@@ -1030,7 +1028,7 @@ class _ActivityBinding {
   void resuming() {
     _background = false;
     _resuming = true;
-    _store?.unpause();
+    if (!_readsAbsent) _store?.unpause();
     if (!_hidden) _follows?.unpause();
   }
 

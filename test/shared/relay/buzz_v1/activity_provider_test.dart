@@ -102,7 +102,6 @@ void main() {
   ProviderContainer start({
     Future<Directory?> Function()? lookup,
     bool enabled = true,
-    bool carryState = false,
     HostedRelayAuth? auth,
     _Follows? readState,
   }) {
@@ -144,7 +143,7 @@ void main() {
           if (answer is bool) {
             return (
               activity: answer,
-              carryState: carryState,
+              carryState: answer,
               followSync: followSync,
               signalAuthor: signalListed ? signalAuthor : null,
             );
@@ -246,7 +245,7 @@ void main() {
         'migration.v1:{',
       ]);
       holdDiscovery = Completer<void>();
-      final container = start(carryState: true);
+      final container = start();
       await pumpEventQueue();
       final edits = container.read(activityMuteEditsProvider(key));
       edits.record('previous', false);
@@ -297,7 +296,7 @@ void main() {
                 )
               : false;
           if (pending) holdDiscovery = Completer<void>();
-          final container = start(carryState: true);
+          final container = start();
           await pumpEventQueue();
           expect(discovered, isNotEmpty);
           container.read(channelMutesProvider.notifier).muteChannel('general');
@@ -329,7 +328,7 @@ void main() {
         Uri.parse('https://relay.example.org'),
       );
       holdDiscovery = Completer<void>();
-      final container = start(carryState: true);
+      final container = start();
       await pumpEventQueue();
       container.read(channelMutesProvider.notifier).muteChannel('general');
       final key = activityStorageKey(_keys.public, 'https://relay.example.org');
@@ -372,7 +371,7 @@ void main() {
     'discovery protects only the import, not an early explicit mute',
     () async {
       carry.mutes = {'general'};
-      final container = start(carryState: true);
+      final container = start();
       container.read(buzzV1ActivityProvider);
       final key = activityStorageKey(_keys.public, 'https://relay.example.org');
       final edits = container.read(activityMuteEditsProvider(key));
@@ -589,8 +588,6 @@ void main() {
         auth.dispose();
         auth.account.dispose();
       });
-      relay.put(channelRow('quiet', at: 1));
-      carry.mutes = {'quiet'};
       final container = start(auth: auth);
       settled.set(true);
       clock.elapse(const Duration(seconds: 1));
@@ -608,13 +605,7 @@ void main() {
     });
   });
 
-  for (final mode in [
-    'import',
-    'replacement',
-    'expired',
-    'unread',
-    'deferred',
-  ]) {
+  for (final mode in ['import', 'replacement', 'expired', 'unread']) {
     test('mute trust checked after credentials ($mode)', () {
       fakeAsync((clock) {
         final auth = _DelayedAuth();
@@ -629,14 +620,13 @@ void main() {
           channels: [CarryChannel(id: 'general', dm: false, rowUnread: true)],
         );
         relay.put(channelRow('quiet', at: 1));
-        start(auth: auth, carryState: mode != 'deferred');
+        start(auth: auth);
         settled.set(true);
         clock.elapse(const Duration(milliseconds: 50));
         expect(relay.requests, isNotEmpty);
         final held = auth.hold = Completer<void>();
         carry.mutes = switch (mode) {
           'unread' => <String>{},
-          'deferred' => {'quiet'},
           _ => {'general'},
         };
         settled.set(false);

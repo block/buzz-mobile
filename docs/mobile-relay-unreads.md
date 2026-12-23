@@ -132,13 +132,15 @@ An unmute during that import can therefore reveal an old unread in time
 for the snapshot. Once mutes have settled and the phone has saved its
 unread plan, losing access to the mute list cannot hold up that plan.
 
-If Activity is available without protected imports, send visible unreads
-once as soon as the evidence is ready. Save unread completion separately
-and release queued edits. After a restart, resume from the saved plan.
-When a later connection advertises protected imports, reconcile current
-mutes without scanning unread history again. Until then another device
-can show the channel as unmuted. If you unmute during
-that gap, an old unread hidden at the snapshot can be missing on desktop.
+Phone sync requires both Activity v2 and protected imports. A relay that
+offers Activity alone gets no phone unread sync. Even a phone that already
+synced pauses on each connection without protection. Reads and manual
+marks made after the negative answer stay local and are never replayed.
+Mute and Unmute still update signed preferences without queuing an Activity
+edit. The phone keeps earlier queued edits. If another device gets the
+first read or unread mark applied during the wait, even in another chat, the relay closes
+transfer for the account. A phone-only unread can then miss automatic
+transfer permanently.
 
 Recheck support immediately on reconnect for unfinished transfers. After
 a negative Activity answer, offline reads stay local. On reconnect the
@@ -152,22 +154,8 @@ devices late, even in other chats. The first retry waits 1 to 2 seconds.
 Repeated failures can raise the wait to 5 minutes per attempt. The phone
 retries automatically when ready. The delay itself loses no edits.
 
-**Before public builds enable sync**, fix these limits:
+**Before public builds enable sync**, fix this limit:
 
-- **Marks can stop reaching other devices.** If the phone first syncs
-  with a relay that offers sync without protected imports, a later
-  connection can advertise protection while the delayed mute import
-  keeps failing. Mark Read and Mark Unread stay saved on the phone but
-  wait for a definite import result while protection remains advertised.
-  This can last indefinitely. Restarting the app retries the same work.
-- **A channel can go quiet again.** If the phone first syncs with a relay
-  that offers sync without protected imports, you might unmute a channel
-  on another device before the delayed import. If the relay saved that
-  Unmute without a timestamp and the signed mute list still says muted,
-  the delayed import can mute the channel again. On a relay that offers
-  sync without protected imports, once the phone saves unread completion,
-  taps made while the mute list is unreadable go out before the delayed
-  import. The same risk applies to those Unmute taps.
 - **An unreadable signed mute record can leave an old list in use.**
   After a restart or relay rollback, an older or empty answer can look
   current. A later tap can republish the old list as new. A channel can
@@ -180,7 +168,7 @@ retries automatically when ready. The delay itself loses no edits.
 
 Keep previously queued edits. For every account, even with a saved plan,
 discard mute taps pending a support check when it conclusively reports no
-Activity support. If the app stops after that answer but before the
+compatible sync support. If the app stops after that answer but before the
 deletion is saved, and the next conclusive answer is positive, all mute taps
 still pending in that window will be sent. This is an accepted limit.
 
@@ -292,7 +280,7 @@ This also protects mentions the phone had never loaded.
   and retry. Without a usable snapshot after cutover, keep conversations
   accessible and show loading or an error with retry, never an all-read screen.
 - A relay that never offered version 2 keeps the existing local experience.
-  After cutover, successful discovery without compatible v2 support stops
+  After cutover, successful discovery without both capabilities stops
   activity requests. Keep the last view stale across rows, filters and bell,
   withhold counts and retain queued actions. Recheck on reconnect and resume.
   A 401 or 403 is an access error. Hide restricted data, show the error and
