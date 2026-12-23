@@ -7,6 +7,7 @@ import '../../../features/activity/inbox_item.dart';
 import '../../../features/activity/inbox_local_state_provider.dart';
 import '../../../features/activity/inbox_read_state.dart';
 import '../../../features/channels/unread_badge/observed_unread_event.dart';
+import '../../activity/feed_item.dart';
 import '../../read_state/read_state_format.dart';
 import '../../read_state/read_state_provider.dart';
 import 'activity_carryover.dart';
@@ -14,36 +15,80 @@ import 'activity_carryover.dart';
 bool hasInboxOverrides(Ref ref) =>
     ref.read(inboxLocalStateProvider.notifier).carryBaselines.isNotEmpty;
 
-// Wait for Activity to publish its rows for this account. A partial feed
-// still lists its successful sources and observed events. Carry what is
-// shown at cutoff without starting another read of unrelated sources.
-bool carryInboxReady(Ref ref, void Function()? onReady) {
-  if (!ref.exists(activityProvider) && !hasInboxOverrides(ref)) return true;
-  final feed = ref.read(activityProvider);
-  // Live traffic can keep the refresh queue busy indefinitely. Only the
-  // initial load for this account needs to publish a result.
-  if (!feed.isLoading || feed.asData != null) return true;
-  if (onReady != null) {
-    unawaited(
-      ref
-          .read(activityProvider.future)
-          .then<void>(
-            (_) => Timer.run(onReady),
-            onError: (Object _) => Timer.run(onReady),
-          ),
-    );
+/// One budget per account binding. Membership changes can replace the
+/// pending read even without a reconnect. Never restart the clock for them.
+class CarryInboxWait {
+  Timer? _deadline;
+  Future<void>? _pending;
+
+  // A replacement can succeed for DMs and fail for mentions, or vice versa.
+  // Keep the original snapshot only until the one-time plan consumes it.
+  (String?, HomeFeedResponse)? _held;
+
+  void reset() {
+    _held = null;
+    _cancelWake();
   }
-  return false;
+
+  List<InboxItem> takeRows(Ref ref) {
+    final snapshot = _held;
+    reset();
+    if (snapshot != null &&
+        snapshot.$1 != null &&
+        snapshot.$1 == ref.read(activityProvider.notifier).carryScope) {
+      return ref.read(carryInboxItemsProvider(snapshot.$2));
+    }
+    return ref.read(inboxItemsProvider);
+  }
+
+  void _cancelWake() {
+    _deadline?.cancel();
+    _deadline = null;
+    _pending = null;
+  }
+
+  bool ready(Ref ref, void Function()? onReady) {
+    if (!ref.exists(activityProvider) && !hasInboxOverrides(ref)) return true;
+    final feed = ref.read(activityProvider);
+    final held = feed.asData?.value;
+    if (!feed.isLoading ||
+        (held != null &&
+            held.complete &&
+            ref.read(activityProvider.notifier).coversCurrentDms(held))) {
+      _cancelWake();
+      return true;
+    }
+    // Never substitute an empty feed for a first result. Only bound the
+    // extra wait when there is already a result we can carry.
+    if (held != null) {
+      _held ??= (ref.read(activityProvider.notifier).carryScope, held);
+      _deadline ??= Timer(const Duration(seconds: 8), () => onReady?.call());
+      if (!_deadline!.isActive) return true;
+    }
+    if (onReady != null) {
+      final future = ref.read(activityProvider.future);
+      if (_pending != future) {
+        _pending = future;
+        void wake() => Timer.run(() {
+          if (_pending == future && _deadline?.isActive != false) onReady();
+        });
+        unawaited(
+          future.then<void>((_) => wake(), onError: (Object _) => wake()),
+        );
+      }
+    }
+    return false;
+  }
 }
 
 /// One pass over the listed Activity rows, then each channel's admitted
 /// replies. Both sources can show the same thread.
 class ThreadCarry {
-  ThreadCarry(Ref ref, this.read) {
+  ThreadCarry(Ref ref, this.read, CarryInboxWait wait) {
     if (!ref.exists(activityProvider) && !hasInboxOverrides(ref)) return;
     final local = ref.read(inboxLocalStateProvider);
     final baselines = ref.read(inboxLocalStateProvider.notifier).carryBaselines;
-    for (final item in ref.read(inboxItemsProvider)) {
+    for (final item in wait.takeRows(ref)) {
       final channel = item.item.channelId;
       if (channel == null) continue;
       late final raw = inboxItemReadAt(

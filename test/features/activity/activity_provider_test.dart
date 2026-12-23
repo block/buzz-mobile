@@ -10,6 +10,7 @@ import 'dart:async';
 import 'package:clock/clock.dart';
 
 import 'package:buzz/features/activity/activity_provider.dart';
+import 'package:buzz/features/activity/inbox_local_state_provider.dart';
 import 'package:buzz/shared/activity/feed_item.dart';
 import 'package:buzz/shared/agents/quiet_agent_messages.dart';
 import 'package:buzz/features/channels/channel.dart';
@@ -28,6 +29,7 @@ import 'package:buzz_extension_api/buzz_extension_api.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 
+part 'activity_carry_cases.dart';
 part 'activity_provider_fallback.dart';
 
 /// Records subscriptions and DM history queries for Activity projection tests.
@@ -385,7 +387,46 @@ Future<void> _waitFor(bool Function() predicate) async {
 }
 
 void main() {
+  _activityCarryCases();
   TestWidgetsFlutterBinding.ensureInitialized();
+
+  test(
+    'carryover waits for a reconnect replacing an incomplete Activity feed',
+    () async {
+      final session = _RecordingSessionNotifier()..failHistory = true;
+      final c = ProviderContainer(
+        overrides: [
+          relayConfigProvider.overrideWith(_FixedRelayConfigNotifier.new),
+          myPubkeyProvider.overrideWithValue('me_pk'),
+          relaySessionProvider.overrideWith(() => session),
+          channelsProvider.overrideWith(
+            () => _FixedChannelsNotifier(const <Channel>[]),
+          ),
+        ],
+      );
+      addTearDown(c.dispose);
+      await c.read(channelsProvider.future);
+      c.listen(activityProvider, (_, _) {});
+      expect((await c.read(activityProvider.future)).complete, false);
+      session.failHistory = false;
+      session.batchGate = Completer<void>();
+      session.setStatus(const SessionState(status: SessionStatus.disconnected));
+      session.setStatus(const SessionState(status: SessionStatus.connected));
+      final f = c.read(activityProvider);
+      expect(f.isLoading, true);
+      expect(f.asData?.value.complete, false);
+      final recovered = Completer<void>();
+      final wait = CarryInboxWait();
+      addTearDown(wait.reset);
+      final ready = Provider((ref) => wait.ready(ref, recovered.complete));
+      expect(c.read(ready), isFalse);
+      session.batchGate!.complete();
+      await recovered.future;
+      c.invalidate(ready);
+      expect(c.read(ready), isTrue);
+      expect((await c.read(activityProvider.future)).complete, true);
+    },
+  );
 
   test('refetches and includes DMs when channels resolve after first '
       'fetch (cold start)', () async {
@@ -407,9 +448,18 @@ void main() {
     expect(session.queryFilterCounts, [3]);
 
     // Channel list resolves with a DM → Activity must rebuild and query it.
+    session.batchGate = Completer<void>();
     channels.resolve([_dmChannel('dm1')]);
     await container.read(channelsProvider.future);
+    final wait = CarryInboxWait();
+    addTearDown(wait.reset);
+    final ready = Provider((ref) => wait.ready(ref, null));
+    expect(container.read(activityProvider).asData?.value.complete, isTrue);
+    expect(container.read(ready), isFalse);
+    session.batchGate!.complete();
     await container.read(activityProvider.future);
+    container.invalidate(ready);
+    expect(container.read(ready), isTrue);
 
     expect(session.dmQueries, hasLength(1));
     expect(session.dmQueries.single, ['dm1']);
@@ -3756,7 +3806,9 @@ void main() {
 
     // The first result is already published. A live event has queued a
     // second pass behind this held refresh, and neither blocks carryover.
-    final ready = Provider((ref) => carryInboxReady(ref, null));
+    final wait = CarryInboxWait();
+    addTearDown(wait.reset);
+    final ready = Provider((ref) => wait.ready(ref, null));
     expect(container.read(ready), isTrue);
     session.mentionFetchGate!.complete();
     await manualRefresh;
@@ -4399,6 +4451,8 @@ class _FixedChannelsNotifier extends ChannelsNotifier {
 
   @override
   Future<List<Channel>> build() async => channels;
+
+  void publish(List<Channel> next) => state = AsyncData(next);
 
   /// Publishes the same list again, as a follow change does.
   void republish() => state = state.whenData(List<Channel>.of);
