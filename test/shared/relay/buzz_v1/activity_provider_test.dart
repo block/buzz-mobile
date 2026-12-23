@@ -848,6 +848,62 @@ void main() {
     session.set(SessionStatus.connected);
   }
 
+  test('follow taps and retries reach the relay during rediscovery', () {
+    fakeAsync((clock) {
+      const channel = 'a5f83450-f4a9-41a6-8190-73d99d534a8e';
+      final auth = _DelayedAuth();
+      addTearDown(() {
+        auth.dispose();
+        auth.account.dispose();
+      });
+      followSync = true;
+      final follows = _Follows();
+      start(auth: auth, readState: follows);
+      clock.flushMicrotasks();
+      holdDiscovery = Completer<void>();
+      reconnect();
+      clock.elapse(const Duration(seconds: 10));
+      final key = threadFollowKey(channel, hex('1'));
+      follows.choose({key: (follow: true, at: 65)});
+      clock.flushMicrotasks();
+      expect(relay.followOf(hex('1'))?['follow'], 'followed');
+
+      relay.queued.add(http.Response('', 503));
+      follows.choose({key: (follow: false, at: 66)});
+      clock.flushMicrotasks();
+      expect(relay.followOf(hex('1'))?['follow'], 'followed');
+      clock.elapse(const Duration(seconds: 2));
+      expect(relay.followOf(hex('1'))?['follow'], 'unfollowed');
+      holdDiscovery!.complete();
+      clock.elapse(const Duration(seconds: 10));
+    });
+  });
+
+  test('reconnect sends edits before a stalled list times out', () {
+    fakeAsync((clock) {
+      final container = start();
+      settled.set(true);
+      clock.elapse(const Duration(seconds: 1));
+      final stalled = holdActivity = Completer<void>();
+      reconnect();
+      clock.elapse(const Duration(seconds: 2));
+      final mark = ReadIntent.markUnread('general');
+      container.read(buzzV1ActivityProvider.notifier).recordMarks([mark]);
+      container.read(channelMutesProvider.notifier).muteChannel('random');
+      clock.flushMicrotasks();
+      expect(relay.intents, isEmpty);
+      clock.elapse(const Duration(seconds: 8));
+      expect(holdActivity, isNull);
+      expect(relay.intents, [
+        mark.toWire(),
+        const ReadIntent.setState('random', muted: true).toWire(),
+      ]);
+      clock.elapse(const Duration(seconds: 16));
+      stalled.complete();
+      clock.flushMicrotasks();
+    });
+  });
+
   test('connected Mark unread survives rediscovery after no Activity', () {
     fakeAsync((clock) {
       final container = start();

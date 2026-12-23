@@ -267,7 +267,7 @@ class BuzzV1ActivityNotifier extends Notifier<ActivityState?> {
           http: RelayHttpQueryClient(
             // A request waiting on sign-in when the app leaves isn't sent.
             client: ref.read(hostedHttpClientFactoryProvider)(
-              canSend: () => store.canSend && retained(),
+              canSend: () => store.canReadList && retained(),
               canPost: () =>
                   identical(binding._store, store) && binding.canPost,
             ),
@@ -277,6 +277,7 @@ class BuzzV1ActivityNotifier extends Notifier<ActivityState?> {
           flags: ref.read(buzzV1ActivityFlagsProvider)(key),
           muteEdits: edits,
           read: client.activity,
+          listSupported: () => !binding._checkingSupport && !binding._absent,
           onRead: binding.listRead,
           onReadIdle: binding._readFollows,
           onRefused: binding.refused,
@@ -971,9 +972,6 @@ class _ActivityBinding {
   // Retire both answers and requests before a tap or queued write can
   // observe another connection's capabilities.
   void invalidateSupport() {
-    // Stop retries and requests awaiting credentials. A positive discovery
-    // unpauses the store for the reconnect read.
-    _store?.pause();
     _discoveryGeneration++;
     _checkingSupport = true;
     _absent = false;
@@ -1031,7 +1029,7 @@ class _ActivityBinding {
   void resuming() {
     _background = false;
     _resuming = true;
-    if (!_checkingSupport && !_readsAbsent) _store?.unpause();
+    if (!_readsAbsent) _store?.unpause();
     if (!_hidden) _follows?.unpause();
   }
 

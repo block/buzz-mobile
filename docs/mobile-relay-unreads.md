@@ -154,7 +154,7 @@ devices late, even in other chats. The first retry waits 1 to 2 seconds.
 Repeated failures can raise the wait to 5 minutes per attempt. The phone
 retries automatically when ready. The delay itself loses no edits.
 
-**Before public builds enable sync**, fix this limit:
+**Fix these limits before public builds enable sync.**
 
 - **An unreadable signed mute record can leave an old list in use.**
   After a restart or relay rollback, an older or empty answer can look
@@ -165,6 +165,12 @@ retries automatically when ready. The delay itself loses no edits.
   restarts. Pause publication and first transfer until that revision or a
   newer one is readable, even if a relay rollback leaves them paused
   indefinitely.
+- **A newly joined channel can lose its mute.** If you join and mute a
+  channel on another device while the phone is disconnected, the phone
+  can plan its one-time import from the channel list it saved before the
+  drop. The new channel can miss the import entirely, so unread dots can
+  return for a channel you muted. Refresh the channel list on the new
+  connection before planning the import.
 
 Keep previously queued edits. For every account, even with a saved plan,
 discard mute taps pending a support check when it conclusively reports no
@@ -296,8 +302,13 @@ This also protects mentions the phone had never loaded.
 - **Known rollback limit.** Even after the phone saves a transfer plan,
   a build with `BUZZ_V1_ACTIVITY` off or a relay missing Activity v2 or
   protected imports leaves reads, Mark Unread, Mark Read, Mute and Unmute
-  on the phone. After a negative answer these actions never enter the
-  Activity queue. The existing signed preferences still work.
+  on the phone. A negative answer keeps new actions out of the Activity
+  queue on that connection and while offline, but the phone forgets the
+  answer on restart. Once reconnected, reads and unread marks made during
+  the recheck enter the queue and stay there even after another negative
+  answer. A negative check discards pending Mute and Unmute taps, including
+  offline taps made after a positive answer.
+  The existing signed preferences still work.
   Dated follows keep their separate storage and reconciliation rules.
   When sync returns, finish any interrupted plan before replaying saved
   actions. An older queued read can clear a later Mark Unread on the relay.
