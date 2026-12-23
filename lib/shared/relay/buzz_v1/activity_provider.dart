@@ -220,9 +220,12 @@ class BuzzV1ActivityNotifier extends Notifier<ActivityState?> {
     _binding = null;
     _edits = null;
     if (!BuzzV1ActivitySwitch.enabled) return null;
+    // Close the old binding immediately, even when Home stops listening.
+    if (ref.watch(ageSignalProvider) == AgeSignalState.restricted) return null;
+    final config = ref.watch(relayConfigProvider);
     final target = ref.watch(activityMuteTargetProvider);
     if (target == null) return null;
-    final config = target._config;
+    if (!ref.watch(communityListProvider.select(target._member))) return null;
     final nsec = config.nsec!;
     final pubkey = target._pubkey;
     final origin = target._origin;
