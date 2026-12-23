@@ -451,7 +451,8 @@ class _CommunityTests {
         expect(deletingDuringSave, isFalse);
         expect(file.existsSync(), isFalse);
 
-        await communityStorage.save(member('Rejoined'));
+        final back = member('Rejoined');
+        await communityStorage.save(back);
         await container.refresh(communityListProvider.future);
         final rejoined = container.read(provider);
         rejoined.record('new', true);
@@ -460,6 +461,13 @@ class _CommunityTests {
         expect((await reopened.savedBatch()).map((edit) => edit.channelId), [
           'new',
         ]);
+
+        // A membership with an unknown signer may still share the queue.
+        await communityStorage.save(
+          Community.create(name: 'No key', relayUrl: one.relayUrl),
+        );
+        await list.removeCommunity(back.id);
+        expect(file.existsSync(), isTrue);
       },
     );
 
