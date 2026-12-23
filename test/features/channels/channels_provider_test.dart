@@ -39,7 +39,12 @@ import 'package:buzz/features/channels/unread_badge/observed_unread_event.dart';
 import 'package:buzz/shared/read_state/read_state_format.dart';
 import 'package:buzz/shared/relay/relay.dart';
 import 'package:buzz/shared/relay/buzz_v1/activity_provider.dart'
-    show buzzV1CarrySourceProvider;
+    show
+        BuzzV1ActivitySwitch,
+        buzzV1ActivityProvider,
+        buzzV1CarrySourceProvider,
+        buzzV1DiscoveryProvider;
+import 'package:buzz/features/age_gate/age_signal_provider.dart';
 import 'package:buzz/shared/extensions/quiet_agent_scopes.dart';
 import 'package:buzz/shared/agents/quiet_agent_messages.dart';
 import 'package:buzz/shared/mentions/agent_identity_provider.dart';

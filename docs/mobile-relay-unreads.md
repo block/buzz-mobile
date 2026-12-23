@@ -34,14 +34,17 @@ Only unread flags transfer. A chat read on this phone before it began
 sending marks can appear unread at cutover if the relay still has it unread.
 Old mention counts and divider positions do not transfer.
 
-Carryover starts one eight-second timer the first time it has to wait to
-learn who started a thread. All pending lookups share it. Retries and
+Carryover starts one eight-second timer the first time it needs a thread
+author while the app is in the foreground and unread history is complete
+for the current follows. All pending lookups share it. Retries and
 returning to the app do not restart it. Time in the background counts
 while the device’s timer advances. On Android, deep sleep pauses the timer.
 
 Once the timer expires, carryover uses what the phone knows when the
 other checks pass. If the phone still needs the author to establish
-interest, it skips that thread’s unread flag. Replies also sent to the
+interest, it skips that thread’s unread flag. If history becomes incomplete
+again after the timer starts, a thread found after expiry gets no wait and
+is skipped if it still needs the author lookup. Replies also sent to the
 channel already count there and do not trigger this wait, so their
 threads can still be missed.
 

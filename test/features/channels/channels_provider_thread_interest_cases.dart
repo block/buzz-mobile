@@ -74,7 +74,15 @@ class _QuietScopes extends QuietAgentScopesNotifier {
 }
 
 void _threadInterestCases() {
-  for (final mode in ['retry', 'read', 'deleted', 'answered', 'background']) {
+  for (final mode in [
+    'retry',
+    'read',
+    'deleted',
+    'answered',
+    'background',
+    'incomplete',
+    'rebind',
+  ]) {
     _testWithClock('carryover root budget: $mode', (clock) {
       final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
       final root = 'a' * 64;
@@ -102,9 +110,37 @@ void _threadInterestCases() {
         }),
       );
       clock.flushMicrotasks();
+      final rebinding = mode == 'rebind';
+      final key = rebinding ? nostr.Keys.generate().nsec : null;
+      if (rebinding) {
+        BuzzV1ActivitySwitch.debugEnabledOverride = true;
+        addTearDown(() => BuzzV1ActivitySwitch.debugEnabledOverride = null);
+      }
       final c = _buildContainer(
         session: relay,
         overrides: [
+          if (key != null) ...[
+            ageSignalProvider.overrideWithBuild(
+              (_, _) => AgeSignalState.allowed,
+            ),
+            relayConfigProvider.overrideWithBuild(
+              (_, _) =>
+                  RelayConfig(baseUrl: 'https://relay.example.org', nsec: key),
+            ),
+            communityListProvider.overrideWithBuild(
+              (_, _) => [
+                Community.create(
+                  name: 'Test',
+                  relayUrl: 'https://relay.example.org',
+                  nsec: key,
+                ),
+              ],
+            ),
+            buzzV1DiscoveryProvider.overrideWithValue(
+              (_, {canSend}) async =>
+                  (activity: false, followSync: false, signalAuthor: null),
+            ),
+          ],
           savedPrefsProvider.overrideWithValue(prefs),
           readStateProvider.overrideWith(
             () => _FixedReadState(
@@ -122,6 +158,7 @@ void _threadInterestCases() {
         ],
       );
       addTearDown(c.dispose);
+      if (rebinding) c.read(buzzV1ActivityProvider);
       c.read(channelsProvider);
       clock.flushMicrotasks();
       final home = c.read(channelsProvider.notifier);
@@ -129,6 +166,25 @@ void _threadInterestCases() {
       var wakes = 0;
       final reader = CarryHistoryReader()..onRecovered = () => wakes++;
       expect(relay.attempts, 1);
+      if (mode == 'incomplete') {
+        relay.pauseNextUnreadCatchUpQuery();
+        unawaited(home.refresh());
+        clock.flushMicrotasks();
+        relay.failClaimedUnreadCatchUpQuery = true;
+        relay.messageHistoryError = Exception('history unavailable');
+        relay.resumePausedUnreadCatchUpQuery();
+        clock.flushMicrotasks();
+        expect(home.unreadCatchUpSettled, isTrue);
+        expect(c.read(unreadHistoryIncompleteProvider), isTrue);
+        expect(carry.evidenceReady, isFalse);
+        relay.failClaimedUnreadCatchUpQuery = false;
+        relay.messageHistoryError = null;
+        relay.pauseNextUnreadCatchUpQuery();
+        clock.elapse(const Duration(seconds: 9));
+        relay.resumePausedUnreadCatchUpQuery();
+        clock.flushMicrotasks();
+        expect(c.read(unreadHistoryIncompleteProvider), isFalse);
+      }
       expect(reader.ready(home), isFalse);
       expect(carry.evidenceReady, isFalse);
       if (mode == 'deleted') {
@@ -151,7 +207,7 @@ void _threadInterestCases() {
       }
       clock.elapse(const Duration(seconds: 4));
       expect(carry.evidenceReady, isFalse);
-      if (mode == 'answered') {
+      if (mode == 'answered' || mode == 'incomplete') {
         relay.hold!.complete();
         clock.flushMicrotasks();
         expect(carry.evidenceReady, isTrue);
@@ -176,6 +232,15 @@ void _threadInterestCases() {
       expect(wakes, 1);
       if (mode == 'retry') expect(relay.attempts, greaterThan(1));
       expect(carry.inputs().channels.single.unreadThreads, isEmpty);
+      if (rebinding) {
+        c.invalidate(buzzV1ActivityProvider);
+        c.read(buzzV1ActivityProvider);
+        clock.flushMicrotasks();
+        expect(c.read(buzzV1CarrySourceProvider), same(carry));
+        expect(carry.evidenceReady, isFalse);
+        clock.elapse(const Duration(seconds: 8));
+        expect(carry.evidenceReady, isTrue);
+      }
       relay.hold?.complete();
       clock.flushMicrotasks();
     });

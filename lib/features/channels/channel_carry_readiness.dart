@@ -76,10 +76,10 @@ class CarryHistoryReader {
     final ref = home._lifecycleRef;
     if (_reading ||
         !home.unreadCatchUpSettled ||
-        _waitingForRoots(home) ||
         home._historyFollowRevision != home._followRevision ||
         ref.read(unreadHistoryIncompleteProvider) ||
-        !ref.read(appForegroundProvider)) {
+        !ref.read(appForegroundProvider) ||
+        _waitingForRoots(home)) {
       return false;
     }
     final muted = home._mutedChannelIds();
