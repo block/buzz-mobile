@@ -1,5 +1,5 @@
 import '../../shared/relay/buzz_v1/recorded_marks.dart';
-import 'package:buzz/features/channels/unread_badge/observed_unread_event.dart'
+import 'package:buzz/shared/read_state/observed_unread_event.dart'
     show ObservedUnreadEvent;
 import 'package:buzz/shared/relay/buzz_v1/activity_provider.dart';
 import 'package:buzz/features/activity/inbox_local_state_provider.dart';
