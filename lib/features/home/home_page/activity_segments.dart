@@ -2,10 +2,16 @@ part of '../home_page.dart';
 
 class _ActivitySegments extends HookConsumerWidget {
   const _ActivitySegments({
+    required this.filtersOpen,
+    required this.type,
+    required this.sender,
     required this.progress,
     required this.selectedTab,
     required this.onChanged,
   });
+  final ValueListenable<bool> filtersOpen;
+  final ValueNotifier<InboxFilter> type;
+  final ValueNotifier<String> sender;
   final Animation<double> progress;
   final ValueChanged<MobileTab> onChanged;
   final ValueNotifier<MobileTab> selectedTab;
@@ -21,8 +27,76 @@ class _ActivitySegments extends HookConsumerWidget {
           );
     final selected = useValueListenable(selectedTab);
     final count = ref.watch(catchUpCountProvider);
-    const labels = ['Updates', 'All Activity'];
-    final suffix = count != null && count > 0 ? '· $count' : null;
+    final choice = activityFilterTitle(
+      useValueListenable(type),
+      useValueListenable(sender),
+    );
+    final reduced = reduceMotionOf(context);
+    final activityStrip =
+        context.dependOnInheritedWidgetOfExactType<InboxPageOffset>()?.index ==
+        1;
+    final roll = useAnimationController(
+      duration: const Duration(milliseconds: 320),
+      initialValue: 1,
+    );
+    // The shared sheet can change several choices while it covers the tabs.
+    // Roll once from the last visible label when the sheet closes.
+    final visible = useRef(choice);
+    final from = useRef(choice);
+    final covered = useValueListenable(filtersOpen);
+    useEffect(() {
+      if (covered) return null;
+      final before = visible.value;
+      visible.value = choice;
+      if (activityStrip &&
+          !reduced &&
+          selected == MobileTab.activity &&
+          before != choice) {
+        from.value = before;
+        // Paint the changed feed before starting the roll. Its first layout
+        // can otherwise consume the most visible frames of the transition.
+        roll.value = 0;
+        var active = true;
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (active) roll.forward();
+        });
+        return () => active = false;
+      } else {
+        roll.value = 1;
+      }
+      return null;
+    }, [choice, covered, reduced, selected, activityStrip]);
+    final title = visible.value;
+    final labels = ['Updates', title.text];
+    // Retire the last visible count with the row. Accessibility and live
+    // counts reflect the read immediately, even while its digits fade.
+    final lastCount = useRef<int?>(null);
+    final countExit = useAnimationController(
+      duration: UnreadExit.collapseDuration,
+      initialValue: 1,
+    );
+    final animateCount =
+        selected == MobileTab.home &&
+        !activityStrip &&
+        TickerMode.valuesOf(context).enabled &&
+        !reduced;
+    useEffect(() {
+      if (animateCount && count == 0 && (lastCount.value ?? 0) > 0) {
+        // Start with the card after the read has laid out the new feed.
+        countExit.value = 0;
+        var active = true;
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (active) countExit.forward();
+        });
+        return () => active = false;
+      } else {
+        countExit.value = 1;
+        lastCount.value = animateCount ? count : null;
+      }
+      return null;
+    }, [count, animateCount]);
+    final displayed = countExit.isCompleted ? count : lastCount.value;
+    final suffix = displayed != null && displayed > 0 ? '· $displayed' : null;
     final direction = Directionality.of(context);
     double measure(String label) => (TextPainter(
       text: TextSpan(text: label, style: style),
@@ -30,8 +104,11 @@ class _ActivitySegments extends HookConsumerWidget {
       textScaler: MediaQuery.textScalerOf(context),
     )..layout()).width;
     final labelWidth = measure(labels.first);
-    final suffixWidth = suffix == null ? 0.0 : Grid.half + measure(suffix);
-    final activity = measure(labels.last) + Grid.twelve + Grid.half;
+    final fullSuffixWidth = suffix == null ? 0.0 : Grid.half + measure(suffix);
+    final targetWidth = measure(labels.last);
+    final startWidth = roll.isCompleted
+        ? targetWidth
+        : measure(from.value.text);
     final height = FilterChipBar.slidingFilterHeight(context);
     final scroll = useScrollController(keepScrollOffset: false);
     // Both feeds host a copy of the strip. Keep the selected label visible
@@ -54,17 +131,50 @@ class _ActivitySegments extends HookConsumerWidget {
 
       settled(progress.status);
       progress.addStatusListener(settled);
-      return () => progress.removeStatusListener(settled);
-    }, [progress, height, count]);
+      void trackTitle() => settled(progress.status);
+      roll.addListener(trackTitle);
+      return () {
+        roll.removeListener(trackTitle);
+        progress.removeStatusListener(settled);
+      };
+    }, [progress, height, count, title]);
     return LayoutBuilder(
       key: const ValueKey('inbox-tabs'),
       builder: (context, bounds) => AnimatedBuilder(
-        animation: progress,
+        animation: Listenable.merge([progress, roll, countExit]),
         builder: (context, _) {
           final t = progress.value;
+          final phase = Curves.easeInOutCubic.transform(roll.value);
+          final activity =
+              startWidth +
+              (targetWidth - startWidth) * phase +
+              Grid.twelve +
+              Grid.half;
           const gap = Grid.sm;
+          final factor = count == 0
+              ? 1 - UnreadExit.collapseCurve.transform(countExit.value)
+              : 1.0;
+          final suffixWidth = fullSuffixWidth * factor;
           final summary = labelWidth + suffixWidth * (1 - t);
           final width = (labelWidth + suffixWidth) * (1 - t) + activity * t;
+          Widget countLabel(String text, TextStyle style, double amount) {
+            if (count == 0) {
+              return ExcludeSemantics(
+                child: Opacity(
+                  opacity: 1 - UnreadExit.fadeCurve.transform(countExit.value),
+                  child: Text(text, style: style),
+                ),
+              );
+            }
+            return RollingCount(
+              count: count!,
+              prefix: '· ',
+              hasUpdates: amount == 1 && selected == MobileTab.home,
+              style: style,
+              semanticsLabel: '$count unread',
+            );
+          }
+
           Widget tab(int index, MobileTab target) {
             final amount = index == 0 ? 1 - t : t;
             final color = Color.lerp(
@@ -74,6 +184,10 @@ class _ActivitySegments extends HookConsumerWidget {
               context.colors.onSurface,
               amount,
             )!;
+            // Fade the glyph itself so each frame avoids an opacity layer.
+            final accessory = defaultTargetPlatform == TargetPlatform.android
+                ? color.withValues(alpha: color.a * amount)
+                : color;
             return SizedBox(
               width: (index == 0 ? summary : activity) + gap / 2,
               child: Semantics(
@@ -92,31 +206,35 @@ class _ActivitySegments extends HookConsumerWidget {
                         mainAxisSize: MainAxisSize.max,
                         children: [
                           Flexible(
-                            child: Text(
-                              labels[index],
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: style.copyWith(color: color),
-                            ),
+                            child: index == 1 && !roll.isCompleted
+                                ? _RollingActivityTitle(
+                                    before: from.value.text,
+                                    after: title.text,
+                                    forward: title.order > from.value.order,
+                                    phase: phase,
+                                    style: style.copyWith(color: color),
+                                  )
+                                : Text(
+                                    labels[index],
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: style.copyWith(color: color),
+                                  ),
                           ),
                           // Collapse the count and its gap with the same swipe progress.
-                          if (index == 0 && suffix != null) ...[
-                            SizedBox(width: Grid.half * amount),
+                          if (index == 0 && suffix != null && factor > 0) ...[
+                            SizedBox(width: Grid.half * amount * factor),
                             Align(
-                              widthFactor: amount,
+                              widthFactor: amount * factor,
                               heightFactor: 1,
                               child: Offstage(
                                 offstage: amount == 0,
                                 child: Transform.scale(
-                                  scale: amount,
-                                  child: RollingCount(
-                                    count: count!,
-                                    prefix: '· ',
-                                    hasUpdates:
-                                        amount == 1 &&
-                                        selected == MobileTab.home,
-                                    style: style.copyWith(color: color),
-                                    semanticsLabel: '$count unread',
+                                  scale: amount * factor,
+                                  child: countLabel(
+                                    suffix,
+                                    style.copyWith(color: accessory),
+                                    amount,
                                   ),
                                 ),
                               ),
@@ -130,7 +248,7 @@ class _ActivitySegments extends HookConsumerWidget {
                                 BuzzIcons.chevronDown,
                                 key: const ValueKey('activity-filter-chevron'),
                                 size: Grid.twelve,
-                                color: color,
+                                color: accessory,
                               ),
                             ),
                           ],
@@ -257,6 +375,17 @@ class _InboxPager extends HookWidget {
   }
 }
 
+class _InboxViewport extends CustomClipper<Rect> {
+  const _InboxViewport(this.insets);
+  final EdgeInsets insets;
+
+  @override
+  Rect getClip(Size size) => insets.deflateRect(Offset.zero & size);
+
+  @override
+  bool shouldReclip(_InboxViewport oldClipper) => insets != oldClipper.insets;
+}
+
 class _InboxSlide extends StatelessWidget {
   const _InboxSlide({
     required this.index,
@@ -281,10 +410,25 @@ class _InboxSlide extends StatelessWidget {
       // Let row and card read actions win
       // horizontal drags before the pager handles unclaimed space.
       final gestures = MediaQuery.gestureSettingsOf(context);
+      // Both halves of the stationary tabs need the same canvas while the
+      // lists move. Use the same progress for drags, reversals and taps.
+      final theme = Theme.of(context);
+      final hasRail = DuoToolbarScope.maybeStripOf(context) != null;
+      // Keep the rail outside the moving viewport. Each list already pads
+      // its content, so moving by the entire screen would leave a gap.
+      final insets = hasRail && isCompactDuoWindow(context)
+          ? duoContentInsetsOf(context)
+          : EdgeInsets.zero;
+      final viewport = insets.horizontal > 0 ? _InboxViewport(insets) : null;
+      final distance = math.max(1.0, bounds.maxWidth - insets.horizontal);
+      final blendCanvas = hasRail && theme.brightness == Brightness.light;
+      final updatesColor = blendCanvas
+          ? utilitySurfaceThemeData(theme).scaffoldBackgroundColor
+          : null;
       return inboxGestureSlop(
         context,
         GestureDetector(
-          behavior: HitTestBehavior.translucent,
+          behavior: HitTestBehavior.deferToChild,
           dragStartBehavior: DragStartBehavior.down,
           excludeFromSemantics: true,
           onHorizontalDragStart: enabled
@@ -295,7 +439,7 @@ class _InboxSlide extends StatelessWidget {
               : null,
           onHorizontalDragUpdate: enabled
               ? (details) {
-                  progress.value -= sign * details.delta.dx / bounds.maxWidth;
+                  progress.value -= sign * details.delta.dx / distance;
                 }
               : null,
           onHorizontalDragCancel: enabled
@@ -309,7 +453,7 @@ class _InboxSlide extends StatelessWidget {
           onHorizontalDragEnd: enabled
               ? (details) {
                   final velocity = sign * details.velocity.pixelsPerSecond.dx;
-                  final threshold = math.min(.25, 64 / bounds.maxWidth);
+                  final threshold = math.min(.25, 64 / distance);
                   final crossed = activity
                       ? progress.value <= 1 - threshold
                       : progress.value >= threshold;
@@ -320,20 +464,50 @@ class _InboxSlide extends StatelessWidget {
               : null,
           child: MediaQueryOverride(
             transform: (media) => media.copyWith(gestureSettings: gestures),
-            child: ClipRect(
-              child: AnimatedBuilder(
-                animation: progress,
-                child: InboxPageOffset(
-                  progress: progress,
-                  index: index,
-                  distance: bounds.maxWidth,
-                  child: child,
-                ),
-                builder: (context, child) => FractionalTranslation(
-                  translation: Offset(sign * (index - progress.value), 0),
-                  child: ClipRect(child: child),
-                ),
+            child: AnimatedBuilder(
+              animation: progress,
+              child: InboxPageOffset(
+                progress: progress,
+                index: index,
+                distance: distance,
+                paintsCanvas: blendCanvas,
+                child: child,
               ),
+              builder: (context, child) {
+                // Activity is the back page during the slide. Updates takes
+                // over the full background when Activity goes offstage.
+                final paintsBackground =
+                    blendCanvas && (index == 1 || progress.value == 0);
+                return Stack(
+                  fit: StackFit.expand,
+                  children: [
+                    // Keep the stationary canvas out of the hit test so the
+                    // exposed rows on the other page can receive pointer down.
+                    IgnorePointer(
+                      child: ColoredBox(
+                        key: ValueKey('inbox-canvas-$index'),
+                        color: paintsBackground
+                            ? Color.lerp(
+                                updatesColor,
+                                theme.colorScheme.surface,
+                                progress.value,
+                              )!
+                            : Colors.transparent,
+                      ),
+                    ),
+                    ClipRect(
+                      clipper: viewport,
+                      child: Transform.translate(
+                        offset: Offset(
+                          sign * (index - progress.value) * distance,
+                          0,
+                        ),
+                        child: ClipRect(clipper: viewport, child: child),
+                      ),
+                    ),
+                  ],
+                );
+              },
             ),
           ),
         ),
@@ -351,14 +525,19 @@ void _settleInbox(
   if (!animate) {
     page.value = target;
   } else {
-    // A full slide takes 220 ms. Shorten the finish after a drag.
+    // Ease into a full Android tab switch. Preserve the immediate response
+    // when finishing a drag or reversing an in-flight transition.
     final remaining = (target - page.value).abs();
+    final androidTap =
+        defaultTargetPlatform == TargetPlatform.android && remaining == 1;
     page.animateTo(
       target,
       duration: Duration(
-        milliseconds: math.max(150, (220 * remaining).round()),
+        milliseconds: androidTap
+            ? 300
+            : math.max(150, (220 * remaining).round()),
       ),
-      curve: Curves.easeOut,
+      curve: androidTap ? Curves.easeInOut : Curves.easeOut,
     );
   }
 }
@@ -447,3 +626,57 @@ void _pushInbox(
     ),
   );
 }
+
+class _RollingActivityTitle extends StatelessWidget {
+  const _RollingActivityTitle({
+    required this.before,
+    required this.after,
+    required this.forward,
+    required this.phase,
+    required this.style,
+  });
+  final String before, after;
+  final bool forward;
+  final double phase;
+  final TextStyle style;
+
+  @override
+  Widget build(BuildContext context) {
+    final sign = forward ? 1.0 : -1.0;
+    Widget line(String text, double offset, double opacity) =>
+        FractionalTranslation(
+          translation: Offset(0, sign * offset),
+          child: Opacity(
+            opacity: opacity,
+            child: Text(
+              text,
+              style: style,
+              maxLines: 1,
+              softWrap: false,
+              overflow: TextOverflow.visible,
+            ),
+          ),
+        );
+    return Semantics(
+      label: after,
+      excludeSemantics: true,
+      child: ClipRect(
+        child: Stack(
+          alignment: AlignmentDirectional.centerStart,
+          children: [
+            line(before, -phase, 1 - phase),
+            line(after, 1 - phase, phase),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+MediaQueryData _withListFooter(MediaQueryData media, double footer) =>
+    media.copyWith(
+      padding: media.padding.copyWith(bottom: media.padding.bottom + footer),
+      viewPadding: media.viewPadding.copyWith(
+        bottom: media.viewPadding.bottom + footer,
+      ),
+    );

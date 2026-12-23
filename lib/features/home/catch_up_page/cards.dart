@@ -58,6 +58,19 @@ class _ExpandableHomeCard extends HookWidget {
     // or off and the AnimatedSize around it comes or goes.
     final layoutKey = useMemoized(GlobalKey.new);
     final reduced = _usePreviewReducedMotion(context);
+    final spring = useSpringController();
+    final magnetic = expressiveAndroid;
+    useEffect(() {
+      if (magnetic && (!spring.isAnimating || reduced)) {
+        spring.value = expanded.value ? 1 : 0;
+      }
+      return null;
+    }, [spring, reduced, magnetic]);
+    final progress = useAnimation(spring);
+    final label = Text(
+      _PreviewButton.label(expanded.value),
+      textAlign: TextAlign.center,
+    );
     final limit =
         4 *
         MediaQuery.textScalerOf(context).scale(chatBodyTextStyle.fontSize!) *
@@ -82,6 +95,11 @@ class _ExpandableHomeCard extends HookWidget {
       child: _PreviewLayout(
         limit: limit,
         expanded: expanded.value,
+        progress: magnetic && !reduced
+            ? progress
+            : expanded.value
+            ? 1
+            : 0,
         fadeColor: color,
         labelStyle: labelStyle,
         textScaler: MediaQuery.textScalerOf(context),
@@ -105,6 +123,13 @@ class _ExpandableHomeCard extends HookWidget {
               : TextButton(
                   onPressed: () {
                     expanded.value = !expanded.value;
+                    if (magnetic) {
+                      animateExpansion(
+                        spring,
+                        expanded: expanded.value,
+                        reducedMotion: reduced,
+                      );
+                    }
                     onExpansionChanged?.call(expanded.value);
                     if (!expanded.value) {
                       WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -126,17 +151,30 @@ class _ExpandableHomeCard extends HookWidget {
                     visualDensity: VisualDensity.standard,
                     padding: _PreviewButton.padding,
                   ),
-                  child: Text(
-                    _PreviewButton.label(expanded.value),
-                    textAlign: TextAlign.center,
-                  ),
+                  child: _PreviewButton.arrowWidth(constraints.maxWidth) == 0
+                      ? label
+                      : Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Flexible(child: label),
+                            const SizedBox(width: 4),
+                            Transform.rotate(
+                              key: const ValueKey('home-expand-arrow'),
+                              angle: math.pi * progress,
+                              child: const Icon(
+                                BuzzIcons.chevronDown,
+                                size: 16,
+                              ),
+                            ),
+                          ],
+                        ),
                 ),
         ),
       ),
     );
     // A zero-duration AnimatedSize still resizes from inside its own layout,
     // which asserts in debug, so reduced motion skips it entirely.
-    if (reduced) return layout;
+    if (reduced || magnetic) return layout;
     return AnimatedSize(
       duration: const Duration(milliseconds: 240),
       curve: Curves.easeOutCubic,
@@ -153,6 +191,8 @@ enum _PreviewSlot { body, button }
 abstract final class _PreviewButton {
   static const padding = EdgeInsets.symmetric(horizontal: 16, vertical: 8);
   static String label(bool expanded) => expanded ? 'Show less' : 'See more';
+  static double arrowWidth(double width) =>
+      expressiveAndroid && width >= 100 ? 20 : 0;
   static const minimum = Size(48, 48);
 }
 
@@ -165,6 +205,7 @@ class _PreviewLayout
     extends SlottedMultiChildRenderObjectWidget<_PreviewSlot, RenderBox> {
   const _PreviewLayout({
     required this.limit,
+    required this.progress,
     required this.expanded,
     required this.fadeColor,
     required this.labelStyle,
@@ -173,7 +214,7 @@ class _PreviewLayout
     required this.body,
     required this.button,
   });
-  final double limit;
+  final double limit, progress;
   final bool expanded;
   final Color fadeColor;
   final TextStyle labelStyle;
@@ -193,6 +234,7 @@ class _PreviewLayout
   @override
   _RenderPreview createRenderObject(BuildContext context) => _RenderPreview(
     limit,
+    progress,
     expanded,
     fadeColor,
     labelStyle,
@@ -205,6 +247,7 @@ class _PreviewLayout
   void updateRenderObject(BuildContext context, _RenderPreview renderObject) {
     renderObject
       ..limit = limit
+      ..progress = progress
       ..expanded = expanded
       ..fadeColor = fadeColor
       ..labelStyle = labelStyle
@@ -218,6 +261,7 @@ class _RenderPreview extends RenderBox
     with SlottedContainerRenderObjectMixin<_PreviewSlot, RenderBox> {
   _RenderPreview(
     this._limit,
+    this._progress,
     this._expanded,
     this._fadeColor,
     this._labelStyle,
@@ -232,6 +276,17 @@ class _RenderPreview extends RenderBox
   // Null until the first layout, which always reports: the card's state
   // can outlive a render object.
   bool? _reportedOverflow;
+
+  double _progress;
+  set progress(double value) {
+    if (_progress == value) return;
+    _progress = value;
+    markNeedsLayout();
+  }
+
+  double _visibleHeight(double height) =>
+      limit + (height - limit) * math.max(0.0, _progress);
+  double get _clipHeight => _visibleHeight(_body.size.height);
 
   double get limit => _limit;
   double _limit;
@@ -285,6 +340,7 @@ class _RenderPreview extends RenderBox
   /// building it: its label, wrapped to the width left inside its padding,
   /// plus that padding and its minimum size.
   Size _buttonSize(double maxWidth) {
+    final arrow = _PreviewButton.arrowWidth(maxWidth);
     final label =
         TextPainter(
           text: TextSpan(
@@ -295,7 +351,10 @@ class _RenderPreview extends RenderBox
           textDirection: textDirection,
           textScaler: textScaler,
         )..layout(
-          maxWidth: math.max(0, maxWidth - _PreviewButton.padding.horizontal),
+          maxWidth: math.max(
+            0,
+            maxWidth - arrow - _PreviewButton.padding.horizontal,
+          ),
         );
     const minimum = _PreviewButton.minimum;
     final size = Size(
@@ -303,7 +362,7 @@ class _RenderPreview extends RenderBox
         maxWidth,
         math.max(
           minimum.width,
-          label.width + _PreviewButton.padding.horizontal,
+          label.width + arrow + _PreviewButton.padding.horizontal,
         ),
       ),
       math.max(minimum.height, label.height + _PreviewButton.padding.vertical),
@@ -314,14 +373,14 @@ class _RenderPreview extends RenderBox
 
   Size _overflowingSize(Size body, Size button) => Size(
     math.max(body.width, button.width),
-    (_expanded ? body.height : limit) + button.height,
+    _visibleHeight(body.height) + button.height,
   );
 
   RenderBox get _body => childForSlot(_PreviewSlot.body)!;
   RenderBox get _button => childForSlot(_PreviewSlot.button)!;
 
   bool _overflows = false;
-  bool get _clipped => _overflows && !_expanded;
+  bool get _clipped => _overflows && _progress < 1;
   final _clip = LayerHandle<ClipRectLayer>();
 
   BoxConstraints _bodyConstraints(BoxConstraints constraints) => BoxConstraints(
@@ -371,7 +430,7 @@ class _RenderPreview extends RenderBox
       }
       return true;
     }());
-    final top = _expanded ? body.size.height : limit;
+    final top = _clipHeight;
     size = constraints.constrain(_overflowingSize(body.size, _button.size));
     (_button.parentData! as BoxParentData).offset = Offset(
       (size.width - _button.size.width) / 2,
@@ -416,7 +475,7 @@ class _RenderPreview extends RenderBox
       _clip.layer = context.pushClipRect(
         needsCompositing,
         offset,
-        Offset.zero & Size(size.width, limit),
+        Offset.zero & Size(size.width, _clipHeight),
         (context, offset) => context.paintChild(_body, offset),
         oldLayer: _clip.layer,
       );
@@ -424,7 +483,7 @@ class _RenderPreview extends RenderBox
       final line = limit / 4;
       final fade = Rect.fromLTWH(
         offset.dx,
-        offset.dy + limit - line,
+        offset.dy + _clipHeight - line,
         size.width,
         line,
       );
@@ -459,7 +518,7 @@ class _RenderPreview extends RenderBox
             _button.hitTest(result, position: position),
       );
       if (hit) return true;
-      if (_clipped && position.dy >= limit) return false;
+      if (_clipped && position.dy >= _clipHeight) return false;
     }
     return _body.hitTest(result, position: position);
   }
@@ -468,7 +527,9 @@ class _RenderPreview extends RenderBox
   // out of the semantics tree until the preview expands.
   @override
   Rect? describeApproximatePaintClip(RenderObject child) =>
-      child == _body && _clipped ? Offset.zero & Size(size.width, limit) : null;
+      child == _body && _clipped
+      ? Offset.zero & Size(size.width, _clipHeight)
+      : null;
 
   @override
   void visitChildrenForSemantics(RenderObjectVisitor visitor) {

@@ -427,6 +427,31 @@ void main() {
     },
   );
 
+  test('a late rate limit still protects the next read after refusal', () {
+    fakeAsync((a) {
+      final pending = Completer<ActivityPage>();
+      var calls = 0;
+      final store = open(
+        read: ({since, before}) {
+          if (++calls == 1) return pending.future;
+          return client().activity();
+        },
+      );
+      store.sync();
+      a.flushMicrotasks();
+      store.requestFailed(const BuzzV1Exception(403));
+      pending.completeError(
+        const BuzzV1Exception(429, retryAfter: Duration(seconds: 30)),
+      );
+      a.flushMicrotasks();
+      store.sync();
+      a.elapse(const Duration(seconds: 29));
+      expect(calls, 1);
+      a.elapse(const Duration(seconds: 1));
+      expect(calls, 2);
+    });
+  });
+
   test('429 waits out Retry-After when it is longer than the backoff', () {
     fakeAsync((async) {
       relay
@@ -716,18 +741,22 @@ void main() {
         'limit=500&before=1',
       ]);
 
+      relay.failAfter(2, http.Response('', 503));
       async.elapse(store.retryAt!.difference(clock.now()));
       expect(relay.requests.map((r) => r.url.query).skip(2), [
         'limit=500&before=1',
         'limit=500&before=2',
         'since=4.0',
       ]);
+      expect(store.state.status, ActivityStatus.failed);
+      expect(storage.saved, isNull);
+
+      relay.remove('channel', 'random');
+      async.elapse(store.retryAt!.difference(clock.now()));
+      expect(relay.requests.skip(5).map((r) => r.url.query), ['since=4.0']);
+      expect(storage.saved!.marker, relay.marker);
       expect(store.state.status, ActivityStatus.ready);
-      expect(store.state.rows.keys, {
-        'channel:general',
-        'channel:random',
-        'dm:dm1',
-      });
+      expect(store.state.rows.keys, {'channel:general', 'dm:dm1'});
     });
   });
 
