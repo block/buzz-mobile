@@ -164,21 +164,24 @@ This also protects mentions the phone had never loaded.
   withhold counts and retain queued actions. Recheck on reconnect and resume.
   A 401 or 403 is an access error. Hide restricted data, show the error and
   pause network retries until access is restored. Never infer a local switch
-  or an empty inbox. Continue recording authorized local actions during
-  outages under the writer's automatic limit. Preserve explicit edits and
+  or an empty inbox. Continue recording authorized local actions while
+  offline or retrying transient failures under the writer's automatic limit. Preserve explicit edits and
   retries. Surface storage failures without claiming the edit synced.
 - For a display regression revert to the local-display release with sync
   still enabled. For a full stop ship with the switch off and use the
-  existing local read path everywhere. Keep saving local actions throughout
-  rollout. Remote-only changes may differ on rollback because the two stores
-  do not synchronize. From the moment a transfer plan is saved, even before
-  the first batch finishes, keep appending reads, unreads, mute and follow
-  changes to the durable queue while transport is off. On re-enable finish
-  any interrupted plan before replaying those actions in order. An offline
-  unread followed by a read during rollback ends read.
+  existing local read path everywhere. Never start a transfer for a new
+  account while disabled.
+- **Known rollback limit.** Even after the phone saves a transfer plan,
+  a build with `BUZZ_V1_ACTIVITY` off or a relay that confirms it no longer
+  supports Activity can leave new reads, unreads and mute changes local to
+  the existing phone experience. They do not enter the Activity queue.
+  Dated follows keep their separate storage and reconciliation rules.
+  When sync returns, finish any interrupted plan before replaying saved
+  actions. A queued read can clear a later local unread on desktop, or an
+  earlier mute can override a local unmute. The phone and desktop can
+  disagree until the person repeats the action with sync available.
   Undated marks apply in relay arrival order. Replay can supersede an edit
   made on another device while this phone was offline.
-  Never start a transfer for a new account while disabled.
 
 ## Experimental notification replies
 
@@ -202,10 +205,13 @@ Use deterministic fake-relay journeys. Start a delta, receive a mention,
 acknowledge and dequeue a read, then deliver the old delta. Both the mention
 and the read must survive before refresh finishes. Exercise interrupted fills,
 the page cap, cache deletion, identity changes, refusal and support restoration.
-Queue a read before rollback and mark unread while disabled. Verify the newer
-unread survives re-enable, then repeat in reverse order.
-Repeat with mute then unmute. Pause transfer with an unread channel in
-the saved plan. Read it during rollback and verify it stays read after replay.
+Queue a read, disable the build switch and mark the same chat unread.
+Check the phone shows unread locally. Restore sync and verify the older
+read can clear the relay flag. Repeat the unread with sync available and
+verify it reaches the relay. Repeat with confirmed loss of support and
+with mute then unmute. Contrast a transient network failure, where the
+phone keeps queuing authorized actions. Check that an interrupted saved
+plan finishes before replay.
 Return an old first page after a desktop read cleared a mention via a delta.
 Verify the mention stays read. Post to a manually reopened thread and check
 its unread flag and position survive.
