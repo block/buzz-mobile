@@ -54,8 +54,6 @@ class CarryHistoryReader {
 
   Map<String, ObservedUnreadEvent>? events(String id) => _work[id]?.events;
 
-  Map<String, ObservedUnreadEvent>? replies(String id) => _work[id]?.replies;
-
   bool ready(ChannelsNotifier home) {
     final ref = home._lifecycleRef;
     if (_reading ||
@@ -203,35 +201,21 @@ class _CarryWindow {
   final deleted = <String>{};
   final events = <String, ObservedUnreadEvent>{};
 
-  // A page of thread replies no longer ends the timeline search. Keep up
-  // to one page of unread replies across that continuation for ThreadCarry.
-  final replies = <String, ObservedUnreadEvent>{};
-
   bool needsPage(ChannelsNotifier home, ReadStateState state) {
     if (deleting) return true;
-    bool removed(String id, ObservedUnreadEvent _) =>
-        deleted.contains(id) || home.isUnreadDeleted(id, channelId: channel.id);
-    events.removeWhere(removed);
-    replies.removeWhere(removed);
+    events.removeWhere(
+      (id, _) =>
+          deleted.contains(id) ||
+          home.isUnreadDeleted(id, channelId: channel.id),
+    );
     if (exhausted) {
       deleted.clear();
       return false;
     }
     // A positive can disappear before cutoff (read mention, unfollow, delete).
-    // Keep the cursor until then.
+    // Keep its continuation until then, without retaining earlier pages.
     final seen = recoveredHighlights(channel, state, events);
-    if (seen.rowUnread || seen.attention) return false;
-    for (final event in events.values) {
-      if (replies.length >= _unreadCatchUpLimit) break;
-      if (event.rootId == null) continue;
-      final at = observedUnreadEventReadAt(
-        event,
-        channel.id,
-        state.effectiveTimestamp,
-      );
-      if (at == null || at < event.createdAt) replies[event.id] = event;
-    }
-    return true;
+    return !seen.rowUnread && !seen.attention;
   }
 
   NostrFilter _filter(List<int> kinds, ChannelPageCursor? cursor) =>

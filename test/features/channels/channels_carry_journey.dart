@@ -501,8 +501,7 @@ void _carryJourneys() {
           final next = carry.inputs().channels.firstWhere(
             (c) => c.id == _channel,
           );
-          expect(next.attention || next.rowUnread, isFalse);
-          expect(next.unreadThreads, contains(root));
+          expect(next.attention || next.rowUnread, isTrue);
           return;
         }
         if (mode == 'late deletion') {
@@ -540,10 +539,10 @@ void _carryJourneys() {
         if (mode == 'after') traffic();
         expect(carry.evidenceReady, isTrue);
         final row = carry.inputs().channels.firstWhere((c) => c.id == _channel);
-        expect(row.rowUnread, hasPost && mode != 'mention');
-        if (thread) {
-          expect(row.attention, isFalse);
-          expect(row.unreadThreads.contains(root), mode == 'unread thread');
+        if (mode == 'unread thread') {
+          expect(row.attention || row.rowUnread, isTrue);
+        } else {
+          expect(row.rowUnread, hasPost && mode != 'mention');
         }
         if (withMention) expect(row.attention, mode == 'mention');
         expect(list.observedUnreadEventsByChannel[_channel], isNull);
@@ -588,7 +587,6 @@ void _carryJourneys() {
               'deletions',
               'marked',
               'read thread',
-              'unread thread',
               'retry page',
             ].contains(mode))
               _channel,

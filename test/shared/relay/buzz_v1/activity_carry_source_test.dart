@@ -198,28 +198,6 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
   test(
-    'only timeline attention carries the parent alongside a thread',
-    () async {
-      for (final top in [false, true]) {
-        final c = _container(
-          channels: [_channel('general')],
-          contexts: {'general': 5},
-          events: {
-            'general': [
-              _event('reply', 20, root: 'root', mention: true),
-              if (top) _event('top', 15, mention: true),
-            ],
-          },
-        );
-        final channel = (await _source(c)).inputs().channels.single;
-        expect(channel.unreadThreads, {'root'});
-        expect(channel.rowUnread, isFalse);
-        expect(channel.attention, top);
-      }
-    },
-  );
-
-  test(
     'broadcast replies carry their thread independently of the channel',
     () async {
       final root = 'a' * 64;

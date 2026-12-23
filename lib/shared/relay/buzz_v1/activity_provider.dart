@@ -1115,7 +1115,7 @@ class _DeviceCarrySource implements CarryoverSource {
       _ref.read(readStateProvider.notifier).activeChannelOverrides.isEmpty &&
       !hasInboxOverrides(_ref);
 
-  /// Carry timeline and thread evidence separately even when Home shares a dot.
+  /// Member channels the list shows, as the channel list highlights them.
   @override
   CarryInputs inputs() {
     final notifier = _channels;
@@ -1129,36 +1129,41 @@ class _DeviceCarrySource implements CarryoverSource {
             !hidden.contains(channel.id))
           channel,
     ];
+    final highlights = computeChannelListHighlights(
+      channels: channels,
+      readState: readState,
+      channelsNotifier: notifier,
+    );
     final threads = ThreadCarry(_ref, readState);
     final observed = notifier.unreadForDisplayAndMarkRead;
-    final forced = readState.locallyForcedChannelIds;
-    final carried = <CarryChannel>[];
     for (final channel in channels) {
-      final id = channel.id;
-      final live = observed[id];
-      final recovered = _history.events(id);
-      threads.observe(id, live);
-      threads.observe(id, recovered);
-      threads.observe(id, _history.replies(id));
-      final current = recoveredHighlights(channel, readState, live);
-      final extra = recoveredHighlights(channel, readState, recovered);
-      carried.add(
-        CarryChannel(
-          id: id,
-          dm: channel.isDm,
-          rowUnread:
-              forced.contains(id) || current.rowUnread || extra.rowUnread,
-          attention: current.attention || extra.attention,
-          forced: forced.contains(id),
-          reopened: threads.reopened.contains(id),
-          unreadThreads: threads.roots[id] ?? const {},
-        ),
+      threads.observe(channel.id, observed[channel.id]);
+      threads.observe(channel.id, _history.events(channel.id));
+      final extra = recoveredHighlights(
+        channel,
+        readState,
+        _history.events(channel.id),
       );
+      if (extra.rowUnread) highlights.rowUnread.add(channel.id);
+      if (extra.attention) highlights.attention.add(channel.id);
     }
+    final forced = readState.locallyForcedChannelIds;
     return CarryInputs(
       contexts: readState.contexts,
       overridden: _ref.read(readStateProvider.notifier).activeChannelOverrides,
-      channels: [...carried, ...threads.hiddenMentions(hidden)],
+      channels: [
+        for (final channel in channels)
+          CarryChannel(
+            id: channel.id,
+            dm: channel.isDm,
+            rowUnread: highlights.rowUnread.contains(channel.id),
+            attention: highlights.attention.contains(channel.id),
+            forced: forced.contains(channel.id),
+            reopened: threads.reopened.contains(channel.id),
+            unreadThreads: threads.roots[channel.id] ?? const {},
+          ),
+        ...threads.hiddenMentions(hidden),
+      ],
     );
   }
 }
