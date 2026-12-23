@@ -10,6 +10,7 @@ import 'package:buzz/shared/deeplink/deep_link.dart';
 import 'package:buzz/shared/deeplink/pending_deep_link_provider.dart';
 import 'package:buzz/shared/relay/relay.dart';
 import 'package:buzz/shared/share/pending_share.dart';
+import 'package:buzz/shared/widgets/adaptive_conversation_pane.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -55,6 +56,7 @@ void main() {
   Future<ProviderContainer> pumpDispatcher(
     WidgetTester tester, {
     void Function(NavigatorState navigator)? openPages,
+    bool openedAhead = false,
   }) async {
     final storage = CommunityStorage(secure: FakeSecureStorage());
     await tester.runAsync(() async {
@@ -69,12 +71,21 @@ void main() {
           () => _FakePendingDeepLinkNotifier(const ShareDeepLink(_shareId)),
         ),
         channelsProvider.overrideWith(
-          () => _FakeChannelsNotifier(Future.value([_channel])),
+          () => _FakeChannelsNotifier(
+            Future.value(openedAhead ? [] : [_channel]),
+          ),
         ),
         relaySessionProvider.overrideWith(_ConnectedSession.new),
       ],
     );
     addTearDown(container.dispose);
+    if (openedAhead) {
+      await tester.runAsync(
+        () => container.read(activeCommunityProvider.future),
+      );
+      await container.read(channelsProvider.future);
+      container.read(channelsProvider.notifier).rememberOpened(_channel);
+    }
     final navigatorKey = GlobalKey<NavigatorState>();
     await tester.pumpWidget(
       UncontrolledProviderScope(
@@ -88,6 +99,7 @@ void main() {
         ),
       ),
     );
+
     if (openPages != null) {
       openPages(navigatorKey.currentState!);
       await tester.pump();
@@ -132,7 +144,7 @@ void main() {
     expect(share.files, ['${shares.path}/$_shareId/shot.png']);
   });
 
-  testWidgets('a share to a conversation already open stays with its page', (
+  testWidgets('a share stays with the open page before the list catches up', (
     tester,
   ) async {
     writeShare({
@@ -147,6 +159,7 @@ void main() {
 
     final container = await pumpDispatcher(
       tester,
+      openedAhead: true,
       openPages: (navigator) => navigator
         ..push(MaterialPageRoute<void>(builder: (_) => const _OpenChannel()))
         ..push(
@@ -173,7 +186,61 @@ void main() {
     );
   });
 
+  testWidgets(
+    'a recording keeps the page while an unlisted share reaches its composer',
+    (tester) async {
+      writeShare(
+        {
+          'version': 1,
+          'target': shareConversationIdentifier(
+            communityId: _community.id,
+            channelId: 'new',
+          ),
+          'text': <String>[],
+          'files': ['shot.png'],
+        },
+        files: ['shot.png'],
+      );
+      final container = await pumpDispatcher(
+        tester,
+        openPages: (navigator) {
+          navigator.push(
+            MaterialPageRoute<void>(
+              builder: (_) => HookConsumer(
+                builder: (context, ref, _) {
+                  usePinPopGuard(
+                    context,
+                    () => true,
+                    lostWhenCovered: () => true,
+                  );
+                  return const Scaffold(body: Text('Recording'));
+                },
+              ),
+            ),
+          );
+        },
+      );
+      expect(find.text('Recording'), findsOneWidget);
+      expect(find.text(voiceNoteHeldNotice), findsOneWidget);
+      expect(container.read(channelByIdProvider('new'))?.id, 'new');
+      final share = container.read(composerShareInboxProvider)['new']!.single;
+      expect(File(share.files.single).existsSync(), isTrue);
+    },
+  );
+
   for (final (name, manifest) in [
+    (
+      'a community that fails to switch',
+      {
+        'version': 1,
+        'target': shareConversationIdentifier(
+          communityId: 'switch-fails',
+          channelId: 'channel-1',
+        ),
+        'text': ['hello'],
+        'files': ['shot.png'],
+      },
+    ),
     (
       'a conversation in a community this device no longer has',
       {
@@ -211,7 +278,12 @@ void main() {
     ('a missing manifest', null),
   ]) {
     testWidgets('a share to $name is reported and dropped', (tester) async {
-      if (manifest != null) writeShare(manifest);
+      if (manifest != null) {
+        writeShare(
+          manifest,
+          files: (manifest['files'] as List?)?.cast<String>() ?? const [],
+        );
+      }
 
       final container = await pumpDispatcher(tester);
 
@@ -264,11 +336,42 @@ class _FakePendingDeepLinkNotifier extends PendingDeepLinkNotifier {
 
   @override
   BuzzDeepLink? build() => link;
+
+  @override
+  Future<DeepLinkCommunityPreparation> prepareCommunity(
+    String? communityId,
+  ) async {
+    if (communityId == 'switch-fails') {
+      return DeepLinkCommunityPreparation.failed;
+    }
+    return super.prepareCommunity(communityId);
+  }
 }
 
 class _ConnectedSession extends RelaySessionNotifier {
   @override
   SessionState build() => const SessionState(status: SessionStatus.connected);
+  @override
+  Future<List<NostrEvent>> queryRelay(
+    List<NostrFilter> request, {
+    Duration timeout = const Duration(seconds: 8),
+  }) async => [
+    if (request.first.tags['#d']?.contains('new') == true)
+      NostrEvent(
+        id: 'meta',
+        pubkey: 'relay',
+        createdAt: 1,
+        kind: 39000,
+        tags: const [
+          ['d', 'new'],
+          ['name', 'New'],
+          ['t', 'stream'],
+          ['public'],
+        ],
+        content: '',
+        sig: 'sig',
+      ),
+  ];
 }
 
 class _FakeChannelsNotifier extends ChannelsNotifier {

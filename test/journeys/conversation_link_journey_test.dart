@@ -1,5 +1,6 @@
 import 'package:buzz/shared/deeplink/deep_link.dart';
 import 'package:buzz/shared/push/push_bridge.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import '../helpers/message_link_finders.dart';
@@ -18,6 +19,8 @@ void main() {
       const hidden = '77777777-7777-4777-8777-777777777777';
       const room = '88888888-8888-4888-8888-888888888888';
       const base = 'https://relay.test/open';
+      // Dispatch waits for the active community to finish loading.
+      FlutterSecureStorage.setMockInitialValues({});
       final app = await AppJourney.start(
         tester,
         channels: {source: 'general', listed: 'design'},
@@ -105,10 +108,12 @@ void main() {
       expect(find.text('Conversation not found here'), findsOneWidget);
       await app.settle(const Duration(seconds: 5));
 
-      final interrupted = relay.holdQuery(
-        matching: (filter) => (filter['#d'] as List?)?.contains(garden) == true,
+      // A notification waits for the earlier lookup, even when it fails.
+      final pending = relay.holdQuery(
+        matching: (filter) =>
+            (filter['#d'] as List?)?.contains(missing) == true,
       );
-      await tap('Garden');
+      await tap('Missing');
       expect(loading, findsOneWidget);
       addTearDown(() => pendingPushNotificationLink.value = null);
       pendingPushNotificationLink.value = MessageDeepLink(
@@ -116,8 +121,8 @@ void main() {
         messageId: message.id,
       );
       await app.settle();
-      app.expectSees(['design']);
-      interrupted.complete();
+      expect(loading, findsOneWidget);
+      pending.complete();
       await app.settle();
       app.expectSees(['Review these icons']);
       await app.back();

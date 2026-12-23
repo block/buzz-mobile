@@ -161,6 +161,7 @@ bool mayCoverConversation(
   BuildContext context, {
   NavigatorState? navigator,
   bool includeNested = true,
+  bool notify = true,
 }) {
   final stack = navigator ?? Navigator.of(context);
   // A root presentation also covers recordings in nested detail panes.
@@ -173,6 +174,7 @@ bool mayCoverConversation(
         entry.value.any((guard) => guard());
   });
   if (!covered) return true;
+  if (!notify) return false;
   ScaffoldMessenger.maybeOf(context)?.showFeedbackSnackBar(
     const SnackBar(content: Text(voiceNoteHeldNotice)),
     kind: ToastKind.error,
