@@ -25,8 +25,26 @@ If a replacement source fails, carryover keeps its eligible held rows
 for the same account and community. Exclude ordinary messages from DMs
 the person left. This does not change the rows shown in Inbox.
 Carryover uses the rows Activity holds when the reload finishes or the
-time limit expires. It can miss a late reply or a reopened mention that
-a newer mention pushes off the newest page during that wait.
+time limit expires. A late reply can miss that cutoff.
+
+Carrying over a mention you marked unread is best effort. The phone
+needs the row as well as your saved choice. It can miss the row if:
+
+- A reload finishes before carryover first checks Activity and the
+  request for mentions failed.
+- One reload finds the mention but the next fails to load it before
+  carryover checks again.
+- The app spends the rest of the eight-second wait in the background
+  and carryover resumes before the mention loads.
+- Newer mentions push it off the loaded page.
+- The app restarts before saving the carryover plan and loses the
+  in-memory row without loading it again in time.
+- Reconnecting and loading the mention takes longer than the wait.
+- The phone saw the mention only in a channel and no longer has that
+  observation when carryover checks Activity.
+
+If the mention shows as read after the switch, mark it unread again.
+
 Wait for a known outcome for each transfer
 and save completion before releasing queued marks.
 The first ordinary mark on any device closes carryover for the entire account.
