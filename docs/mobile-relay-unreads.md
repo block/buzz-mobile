@@ -400,12 +400,14 @@ Open one of two unread threads in the same DM. The other must remain
 reachable in Activity and Summary and count once on the icon.
 
 For a live smoke test when internal builds first enable sync, carry over
-an unread DM, a thread with an unread nonbroadcast reply and a manually
-reopened thread. Verify on the relay that reading an unrelated DM leaves
-both threads unread. Take the phone offline and read the original DM on
-desktop. On the phone, mark a separate, previously read conversation
-unread from the conversation menu. A mark on a single reply would be lost
-on restart. Let the phone save the mark, restart the app offline, then
-reconnect. Verify on the relay that the original DM is read, the separate
-conversation is unread and both threads are still unread. Read one thread
-on desktop and verify that only its unread flag clears.
+an unread DM and two listed unread threads, one with an unread
+nonbroadcast reply and one manually reopened. Read an unrelated DM on
+desktop. Verify on the relay that all three remain unread. Have a
+teammate post a top-level message in a separate, unmuted channel. Wait
+until the phone receives it and both the phone and relay show the channel
+as unread. Keep the channel quiet. Take the phone offline and read the
+original DM on desktop. On the phone, long-press the channel in Messages
+and choose Mark read. Let the app save the read, restart it offline, then
+reconnect. Verify on the relay that the channel and original DM are read
+and both threads are still unread. Read one thread to the bottom on
+desktop and verify on the relay that only that thread clears.
