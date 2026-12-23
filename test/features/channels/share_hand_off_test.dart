@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -22,8 +23,13 @@ const _shareId = '0F8B5C2E-1D4A-4B7E-9C3F-2A6D8E1B4C70';
 
 void main() {
   late Directory shares;
+  late ValueNotifier<bool> dispatch;
+  late String signer;
 
   setUp(() {
+    signer = 'first';
+    dispatch = ValueNotifier(true);
+    addTearDown(dispatch.dispose);
     shares = Directory.systemTemp.createTempSync('pending-shares-');
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(const MethodChannel('buzz/app_group'), (
@@ -53,10 +59,22 @@ void main() {
     ).writeAsStringSync(jsonEncodeManifest(manifest));
   }
 
+  Future<void> expectDeleted(WidgetTester tester) async {
+    final directory = Directory('${shares.path}/$_shareId');
+    for (var i = 0; i < 100 && directory.existsSync(); i++) {
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 20)),
+      );
+      await tester.pump();
+    }
+    expect(directory.existsSync(), isFalse);
+  }
+
   Future<ProviderContainer> pumpDispatcher(
     WidgetTester tester, {
     void Function(NavigatorState navigator)? openPages,
     bool openedAhead = false,
+    Completer<void>? lookup,
   }) async {
     final storage = CommunityStorage(secure: FakeSecureStorage());
     await tester.runAsync(() async {
@@ -75,7 +93,8 @@ void main() {
             Future.value(openedAhead ? [] : [_channel]),
           ),
         ),
-        relaySessionProvider.overrideWith(_ConnectedSession.new),
+        relaySessionProvider.overrideWith(() => _ConnectedSession(lookup)),
+        if (lookup != null) myPubkeyProvider.overrideWith((_) => signer),
       ],
     );
     addTearDown(container.dispose);
@@ -92,9 +111,14 @@ void main() {
         container: container,
         child: MaterialApp(
           navigatorKey: navigatorKey,
-          home: DeepLinkDispatcher(
-            destinationBuilder: (channel, link) => Text('opened ${channel.id}'),
-            child: const Scaffold(body: SizedBox()),
+          home: ValueListenableBuilder(
+            valueListenable: dispatch,
+            builder: (_, enabled, _) => DeepLinkDispatcher(
+              dispatchMessageLinks: enabled,
+              destinationBuilder: (channel, link) =>
+                  Text('opened ${channel.id}'),
+              child: const Scaffold(body: SizedBox()),
+            ),
           ),
         ),
       ),
@@ -111,8 +135,13 @@ void main() {
       await tester.runAsync(
         () => Future<void>.delayed(const Duration(milliseconds: 20)),
       );
-      await tester.pumpAndSettle();
+      await tester.pump();
       if (container.read(pendingDeepLinkProvider) == null) break;
+    }
+    if (lookup == null) {
+      await tester.pumpAndSettle();
+    } else {
+      await tester.pump();
     }
     return container;
   }
@@ -143,6 +172,45 @@ void main() {
     expect(share.composerText, 'https://example.org/a\nLook');
     expect(share.files, ['${shares.path}/$_shareId/shot.png']);
   });
+
+  for (final changeIdentity in [true, false]) {
+    testWidgets(
+      'sharing interrupted by ${changeIdentity ? "identity change" : "setup"}',
+      (tester) async {
+        writeShare(
+          {
+            'version': 1,
+            'target': shareConversationIdentifier(
+              communityId: _community.id,
+              channelId: 'new',
+            ),
+            'text': ['Private draft'],
+            'files': ['shot.png'],
+          },
+          files: ['shot.png'],
+        );
+        final lookup = Completer<void>();
+        final container = await pumpDispatcher(tester, lookup: lookup);
+        expect(find.bySemanticsLabel('Opening conversation'), findsOneWidget);
+        expect(container.read(pendingDeepLinkProvider), isNull);
+        if (changeIdentity) {
+          signer = 'second';
+          container.invalidate(myPubkeyProvider);
+        } else {
+          dispatch.value = false;
+        }
+        await tester.pump();
+        lookup.complete();
+        await tester.pumpAndSettle();
+        expect(find.text('Sharing interrupted. Share again.'), findsOneWidget);
+        dispatch.value = true;
+        await tester.pumpAndSettle();
+        expect(find.text('opened new'), findsNothing);
+        expect(container.read(composerShareInboxProvider), isEmpty);
+        await expectDeleted(tester);
+      },
+    );
+  }
 
   testWidgets('a share stays with the open page before the list catches up', (
     tester,
@@ -290,14 +358,7 @@ void main() {
       expect(find.text('That conversation isn’t available'), findsOneWidget);
       expect(container.read(pendingDeepLinkProvider), isNull);
       expect(container.read(composerShareInboxProvider), isEmpty);
-      final directory = Directory('${shares.path}/$_shareId');
-      for (var i = 0; i < 100 && directory.existsSync(); i++) {
-        await tester.runAsync(
-          () => Future<void>.delayed(const Duration(milliseconds: 20)),
-        );
-        await tester.pump();
-      }
-      expect(directory.existsSync(), isFalse);
+      await expectDeleted(tester);
     });
   }
 
@@ -349,29 +410,34 @@ class _FakePendingDeepLinkNotifier extends PendingDeepLinkNotifier {
 }
 
 class _ConnectedSession extends RelaySessionNotifier {
+  _ConnectedSession(this.lookup);
+  final Completer<void>? lookup;
   @override
   SessionState build() => const SessionState(status: SessionStatus.connected);
   @override
   Future<List<NostrEvent>> queryRelay(
     List<NostrFilter> request, {
     Duration timeout = const Duration(seconds: 8),
-  }) async => [
-    if (request.first.tags['#d']?.contains('new') == true)
-      NostrEvent(
-        id: 'meta',
-        pubkey: 'relay',
-        createdAt: 1,
-        kind: 39000,
-        tags: const [
-          ['d', 'new'],
-          ['name', 'New'],
-          ['t', 'stream'],
-          ['public'],
-        ],
-        content: '',
-        sig: 'sig',
-      ),
-  ];
+  }) async {
+    await lookup?.future;
+    return [
+      if (request.first.tags['#d']?.contains('new') == true)
+        NostrEvent(
+          id: 'meta',
+          pubkey: 'relay',
+          createdAt: 1,
+          kind: 39000,
+          tags: const [
+            ['d', 'new'],
+            ['name', 'New'],
+            ['t', 'stream'],
+            ['public'],
+          ],
+          content: '',
+          sig: 'sig',
+        ),
+    ];
+  }
 }
 
 class _FakeChannelsNotifier extends ChannelsNotifier {

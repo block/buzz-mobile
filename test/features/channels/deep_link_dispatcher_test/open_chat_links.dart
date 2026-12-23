@@ -47,3 +47,70 @@ Future<void> _openChatLinks(WidgetTester tester) async {
   await tester.pumpAndSettle();
   expect(find.text('Start'), findsOneWidget);
 }
+
+void _incomingDuringConnection() {
+  for (final outcome in ['covered', 'HTTP', 'list']) {
+    testWidgets('incoming link during socket connection: $outcome', (
+      tester,
+    ) async {
+      final gate = Completer<void>();
+      final session = _MetadataRelaySession(
+        [_channelMeta('first', 'one', 'open')],
+        gate: gate,
+        initialStatus: SessionStatus.connecting,
+      );
+      final list = Completer<List<Channel>>();
+      final pending = _RecordingPendingDeepLinkNotifier(
+        ChannelDeepLink(channelId: outcome == 'list' ? _channel.id : 'first'),
+      );
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            pendingDeepLinkProvider.overrideWith(() => pending),
+            relaySessionProvider.overrideWith(() => session),
+            channelsProvider.overrideWith(
+              () => _FakeChannelsNotifier(list.future),
+            ),
+          ],
+          child: MaterialApp(
+            home: DeepLinkDispatcher(
+              destinationBuilder: (channel, _) =>
+                  Scaffold(body: Text(channel.name)),
+              child: const Scaffold(body: Text('Home')),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      final nav = tester.state<NavigatorState>(find.byType(Navigator));
+      if (outcome == 'covered') {
+        nav.push(
+          MaterialPageRoute<void>(
+            builder: (_) => const Scaffold(body: Text('Other page')),
+          ),
+        );
+      }
+      await tester.pump();
+      if (outcome == 'list') {
+        list.complete([_channel]);
+      } else {
+        gate.complete();
+      }
+      await tester.pump(const Duration(milliseconds: 500));
+      await tester.pumpAndSettle();
+      if (outcome == 'covered') {
+        expect(find.text('Other page'), findsOneWidget);
+        expect(find.text('Could not open the conversation'), findsOneWidget);
+      } else {
+        expect(
+          find.text(outcome == 'list' ? _channel.name : 'one'),
+          findsOneWidget,
+        );
+      }
+      expect(session.filters, hasLength(1));
+      if (!list.isCompleted) list.complete([]);
+      if (!gate.isCompleted) gate.complete();
+      await tester.pumpAndSettle();
+    });
+  }
+}

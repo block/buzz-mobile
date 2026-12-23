@@ -153,6 +153,11 @@ void main() {
       final auth = relay.holdAuth();
       relay.drop();
       await app.settle();
+      await tap('Garden');
+      await app.settle();
+      app.expectSees(['garden']);
+      await app.back();
+      final slow = relay.holdQuery();
       await tap('Missing');
       await tester.pump(const Duration(milliseconds: 4999));
       expect(loading, findsOneWidget);
@@ -165,6 +170,7 @@ void main() {
       expect(loading, findsNothing);
       await app.settle();
       app.expectSees(['design']);
+      slow.complete();
       auth.complete();
       await app.settle();
       app.expectSees(['Review these icons']);

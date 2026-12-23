@@ -13,6 +13,7 @@ import 'package:buzz/features/channels/thread_replies_provider.dart';
 import 'package:buzz/features/invites/invite_join_provider.dart';
 import 'package:buzz/shared/auth/auth.dart';
 import 'package:buzz/shared/channels/channel_list_snapshot.dart';
+import 'package:buzz/shared/community/paired_community_landing.dart';
 import 'package:buzz/shared/deeplink/deep_link.dart';
 import 'package:buzz/shared/deeplink/pending_deep_link_provider.dart';
 import 'package:buzz/shared/relay/relay.dart';
@@ -406,6 +407,8 @@ void main() {
       expect(destination.link, same(link));
     });
   }
+
+  _incomingDuringConnection();
 
   testWidgets('opens a listed channel link while the session reconnects', (
     tester,
@@ -1256,7 +1259,26 @@ void main() {
       await tester.pump();
       await tester.pump();
       expect(pending.consumeCalls, 0);
+      final home = tester.element(find.byType(HostedAppGate));
+      final landing = ProviderScope.containerOf(
+        home,
+        listen: false,
+      ).read(pairedCommunityLandingProvider.notifier);
+      landing.request(_firstCommunity);
       active.complete(_firstCommunity);
+      await tester.pumpAndSettle();
+      expect(pending.consumeCalls, 0);
+      final navigator = Navigator.of(home);
+      showDialog<void>(
+        context: home,
+        builder: (_) => const AlertDialog(title: Text('Finish setup')),
+      );
+      await tester.pumpAndSettle();
+      landing.clear();
+      await tester.pumpAndSettle();
+      expect(find.text('Finish setup'), findsOneWidget);
+      expect(pending.consumeCalls, 0);
+      navigator.pop();
       await tester.pumpAndSettle();
       expect(pending.consumeCalls, 1);
       expect(session.filters, hasLength(1));
