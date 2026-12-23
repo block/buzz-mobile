@@ -12,6 +12,27 @@ existing unreads and sends marks while retaining local display. Only ship
 the display change in a later release, after desktop has switched. The first
 release still derives unread indicators from local messages and read markers.
 
+The build that turns sync on checks `BUZZ_V1_ACTIVITY_READY` at the
+repository root. It compares the whole file byte for byte. A missing file
+or any edit, even to the comment or final newline, leaves sync off.
+Remove the file in the same change that reverts any prerequisite.
+
+The `v1` marker means the phone has these changes for the first release:
+
+- Carry over unread conversations and threads. Bound the waits for Activity
+  reloads and thread authors. Drop earlier queued reads that would clear
+  an unread in the transfer plan.
+- Send phone reads and conversation marks to the relay. Retry offline reads
+  without duplicating automatic reads. Discard marks queued during discovery
+  if the relay confirms it lacks Activity support.
+- Recheck support on reconnect, protect the first mute import and let
+  Mute and Unmute run without a circular dependency.
+- Skip unreadable queue entries and clear the account's queue on sign-out
+  or community removal.
+
+The marker alone does not qualify public builds for sync. First fix the
+limits listed below under **Fix these limits before public builds enable sync.**
+
 Before enabling ordinary marks, including automatic reads, load and decrypt
 NIP-RS or confirm it is absent. Carry every conversation and listed thread
 shown unread, including persisted Activity overrides that still reopen a
@@ -102,8 +123,15 @@ pass and retry later. Queued read and unread marks wait until carryover
 finishes.
 
 Legacy per-message flags live only in memory. There is no durable message
-history to import from those flags. The first writer release must capture
-new Mark unread actions, including Activity overrides. For a message, queue
+history to import from those flags. Saved Activity overrides can contribute
+to the one-time transfer described above.
+
+In the first enabled release, Mark unread on a conversation queues
+`mark_unread` for that conversation. After the transfer, marking a single
+message or an Activity row unread changes only the phone's local state.
+
+In a later release, capture new Mark unread actions on messages and
+Activity rows as well. For a message, queue
 `mark_unread` with its ID and its timeline or thread target.
 
 Choose one source for all surfaces per community origin and signed-in key.
@@ -192,6 +220,10 @@ therefore affect phone highlights before read positions switch. Keep a
 device-only copy for offline and rollback display. Follow the contract's dated follow rules, including the DM exception.
 
 ## What people see
+
+In the first enabled release, marking a conversation unread syncs across
+devices. After the first transfer, if you mark a single message or an
+Activity row unread, only that phone shows your change.
 
 Use shared selectors over the [activity store](../lib/shared/relay/buzz_v1/activity_store.dart)
 with pending actions applied in order. Keep verified local messages for text,
