@@ -1433,16 +1433,32 @@ void main() {
       expect(cardElement.size!.height, collapsedHeight);
       await tester.tap(more);
     }
+    var overshot = false;
     var peakHeight = collapsedHeight;
-    for (var frame = 0; frame < 30; frame++) {
+    for (var frame = 0; frame < 60; frame++) {
       await tester.pump(const Duration(milliseconds: 16));
       final height = cardElement.size!.height;
       if (height > peakHeight) peakHeight = height;
+      if (defaultTargetPlatform == TargetPlatform.android) {
+        final arrow = tester.widget<Transform>(
+          find.byKey(const ValueKey('home-expand-arrow')),
+        );
+        // The chevron passes half a turn when the spring overshoots.
+        overshot |= arrow.transform.entry(1, 0) < 0;
+        if (overshot) {
+          expect(
+            previewBox,
+            isNot(paints..rect()),
+            reason: 'The last line must stay clear as the spring settles',
+          );
+        }
+      }
     }
     await tester.pumpAndSettle();
     expect(more, findsNothing);
     expect(cardElement.size!.height, greaterThan(collapsedHeight));
     if (defaultTargetPlatform == TargetPlatform.android) {
+      expect(overshot, isTrue);
       expect(peakHeight, greaterThan(cardElement.size!.height));
       // A split pane or rotation can rewrap an already open card.
       final originalHeight = cardElement.size!.height;

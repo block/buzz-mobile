@@ -479,23 +479,27 @@ class _RenderPreview extends RenderBox
         (context, offset) => context.paintChild(_body, offset),
         oldLayer: _clip.layer,
       );
-      // The limit is four lines; the last one fades into the card.
-      final line = limit / 4;
-      final fade = Rect.fromLTWH(
-        offset.dx,
-        offset.dy + _clipHeight - line,
-        size.width,
-        line,
-      );
-      context.canvas.drawRect(
-        fade,
-        Paint()
-          ..shader = LinearGradient(
-            begin: Alignment.topCenter,
-            end: Alignment.bottomCenter,
-            colors: [fadeColor.withValues(alpha: 0), fadeColor],
-          ).createShader(fade),
-      );
+      // Shrink the fade with the hidden text. The Android spring can dip
+      // a fraction of a pixel below full height after its first overshoot.
+      final hidden = _body.size.height - _clipHeight;
+      if (hidden >= 1) {
+        final height = math.min(limit / 4, hidden);
+        final fade = Rect.fromLTWH(
+          offset.dx,
+          offset.dy + _clipHeight - height,
+          size.width,
+          height,
+        );
+        context.canvas.drawRect(
+          fade,
+          Paint()
+            ..shader = LinearGradient(
+              begin: Alignment.topCenter,
+              end: Alignment.bottomCenter,
+              colors: [fadeColor.withValues(alpha: 0), fadeColor],
+            ).createShader(fade),
+        );
+      }
     } else {
       _clip.layer = null;
       context.paintChild(_body, offset);
