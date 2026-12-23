@@ -15,6 +15,10 @@ import 'package:buzz/shared/channels/saved_message_store.dart';
 import 'package:buzz/shared/crypto/event_signing.dart';
 import 'package:buzz/shared/outbox/text_outbox_store.dart';
 import 'package:buzz/shared/relay/buzz_v1/activity_api.dart';
+import 'package:buzz/shared/relay/buzz_v1/activity_client.dart'
+    show debugRunBuzzV1Decode;
+import 'package:buzz/shared/relay/buzz_v1/activity_edit_records.dart'
+    show editFile;
 import 'package:buzz/shared/relay/buzz_v1/activity_mute_edits.dart';
 import 'package:buzz/shared/relay/buzz_v1/activity_store.dart';
 import 'package:buzz/shared/relay/nostr_models.dart';
@@ -383,6 +387,141 @@ class _CommunityTests {
         expect(await _readSaved(saved, otherSavedScope), hasLength(1));
       },
     );
+
+    test(
+      'last membership waits for a queue save and rejoin can save again',
+      () async {
+        final root = await Directory.systemTemp.createTemp('shared_queue');
+        addTearDown(() => root.delete(recursive: true));
+        SharedPreferences.setMockInitialValues({});
+        final prefs = await SharedPreferences.getInstance();
+        final keys = nostr.Keys.generate();
+        Community member(String name) => Community.create(
+          name: name,
+          relayUrl: 'wss://shared.example.org',
+          nsec: keys.nsec,
+        );
+        final one = member('One');
+        final two = member('Two');
+        await communityStorage.saveAll([one, two]);
+        final scope = activityStorageKey(keys.public, one.relayUrl);
+        final provider = activityMuteEditsProvider(scope);
+        final file = editFile(root, scope);
+        final release = Completer<void>();
+        var deletingDuringSave = false;
+        var saving = false;
+        container = createContainer(
+          overrides: [
+            savedPrefsProvider.overrideWithValue(prefs),
+            outboxDirectoryLookupProvider.overrideWithValue(() async {
+              if (saving && !release.isCompleted) deletingDuringSave = true;
+              return root;
+            }),
+          ],
+        );
+        await container.read(communityListProvider.future);
+        final list = container.read(communityListProvider.notifier);
+        final writer = container.read(provider);
+        writer.record('old', true);
+        expect(await writer.flush(), isTrue);
+        final page = 'buzz-v1-mute-edits.v1:$scope/1';
+        await prefs.setStringList(page, ['{"other":true}']);
+        await list.removeCommunity(one.id);
+        expect(file.existsSync(), isTrue);
+        expect(prefs.containsKey(page), isTrue);
+
+        final run = debugRunBuzzV1Decode;
+        addTearDown(() => debugRunBuzzV1Decode = run);
+        debugRunBuzzV1Decode = <T>(T Function() work) async {
+          saving = true;
+          await release.future;
+          return run(work);
+        };
+        writer.record('held', true);
+        expect(saving, isTrue);
+        final removed = Completer<void>();
+        final subscription = container.listen(communityListProvider, (_, next) {
+          if (next.requireValue.isEmpty) removed.complete();
+        });
+        final removal = list.removeCommunity(two.id);
+        await removed.future;
+        subscription.close();
+        // Let the in-memory membership lookup finish with the save held.
+        await Future<void>.delayed(Duration.zero);
+        release.complete();
+        await removal;
+        await writer.flush();
+        expect(deletingDuringSave, isFalse);
+        expect(file.existsSync(), isFalse);
+        expect(prefs.containsKey(page), isFalse);
+
+        await communityStorage.save(member('Rejoined'));
+        await container.refresh(communityListProvider.future);
+        final rejoined = container.read(provider);
+        rejoined.record('new', true);
+        expect(await rejoined.flush(), isTrue);
+        final reopened = ActivityMuteEdits(prefs, scope, () async => root);
+        expect((await reopened.savedBatch()).map((edit) => edit.channelId), [
+          'new',
+        ]);
+      },
+    );
+
+    for (final scenario in [
+      'never imported',
+      'false',
+      'throw',
+      'still failing',
+    ]) {
+      test('removal of legacy queue pages: $scenario', () async {
+        final root = await Directory.systemTemp.createTemp('legacy_queue');
+        addTearDown(() => root.delete(recursive: true));
+        SharedPreferences.setMockInitialValues({});
+        final store = _SnapshotStore();
+        SharedPreferencesStorePlatform.instance = store;
+        final prefs = await SharedPreferences.getInstance();
+        final keys = nostr.Keys.generate();
+        final member = Community.create(
+          name: 'Saved',
+          relayUrl: 'wss://saved.example.org',
+          nsec: keys.nsec,
+        );
+        await communityStorage.save(member);
+        final scope = activityStorageKey(keys.public, member.relayUrl);
+        final key = 'buzz-v1-mute-edits.v1:$scope';
+        await prefs.setStringList(key, ['{"old":true}']);
+        await prefs.setStringList('$key/1', ['{"later":false}']);
+        await prefs.setStringList('${key}2', ['{"keep":true}']);
+        container = createContainer(
+          overrides: [
+            savedPrefsProvider.overrideWithValue(prefs),
+            outboxDirectoryLookupProvider.overrideWithValue(() async => root),
+          ],
+        );
+        await container.read(communityListProvider.future);
+        if (scenario != 'never imported') {
+          store.failure = scenario == 'still failing' ? 'throw' : scenario;
+          await container.read(activityMuteEditsProvider(scope)).flush();
+          store.failure = null;
+          if (scenario == 'still failing') store.failedKey = 'flutter.$key';
+          expect(editFile(root, scope).existsSync(), isTrue);
+          expect(prefs.containsKey(key), isFalse);
+          expect(await store.getAll(), contains('flutter.$key'));
+        }
+        await container
+            .read(communityListProvider.notifier)
+            .removeCommunity(member.id);
+        await prefs.reload();
+        final failed = scenario == 'still failing';
+        expect(prefs.getKeys(), {'${key}2', if (failed) key});
+        expect(editFile(root, scope).existsSync(), isFalse);
+        store.failedKey = null;
+        final reopened = ActivityMuteEdits(prefs, scope, () async => root);
+        expect((await reopened.savedBatch()).map((edit) => edit.channelId), [
+          if (failed) 'old',
+        ]);
+      });
+    }
 
     test('startup does not wait for orphan disk deletes', () async {
       SharedPreferences.setMockInitialValues({});
@@ -983,13 +1122,16 @@ class _CommunityTests {
 class _SnapshotStore extends InMemorySharedPreferencesStore {
   _SnapshotStore() : super.empty();
   String? failure;
+  String? failedKey;
   int removeAttempts = 0;
   Completer<void>? removeGate;
   @override
   Future<bool> remove(String key) async {
     removeAttempts++;
     if (failure == 'false') return false;
-    if (failure == 'throw') throw StateError('disk failure');
+    if (failure == 'throw' || key == failedKey) {
+      throw StateError('disk failure');
+    }
     final removed = super.remove(key);
     await removeGate?.future;
     return removed;
