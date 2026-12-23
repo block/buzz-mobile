@@ -141,8 +141,10 @@ wait, even in another chat, the relay closes transfer for the account.
 A phone-only unread can then miss automatic transfer permanently.
 
 Recheck support immediately on reconnect for unfinished transfers. After
-a negative Activity answer, offline reads stay local. On reconnect the
-phone queues marks while discovery is in progress.
+a negative answer, offline reads and mute changes stay local. Once
+connected, the phone queues marks and holds mute changes pending discovery.
+List requests, including retries and requests waiting for credentials, wait
+for confirmation of both Activity and protected imports.
 
 **Known delay on any relay with sync.** If you tap Mute or Unmute while
 the phone rechecks support after a disconnect, the writer can mistake a
@@ -152,7 +154,7 @@ devices late, even in other chats. The first retry waits 1 to 2 seconds.
 Repeated failures can raise the wait to 5 minutes per attempt. The phone
 retries automatically when ready. The delay itself loses no edits.
 
-**Fix these limits before public builds enable sync.**
+**Before public builds enable sync**, fix this limit:
 
 - **An unreadable signed mute record can leave an old list in use.**
   After a restart or relay rollback, an older or empty answer can look
@@ -163,21 +165,6 @@ retries automatically when ready. The delay itself loses no edits.
   restarts. Pause publication and first transfer until that revision or a
   newer one is readable, even if a relay rollback leaves them paused
   indefinitely.
-- **Offline Mute or Unmute.** Suppose the relay reports no Activity sync
-  or sync without protected imports. The phone then disconnects and you
-  tap Mute or Unmute offline. When a later connection supports both, the
-  phone can send that tap and override a newer choice on another device
-  until you repeat it. Muting hides unreads without erasing them. Sending
-  the saved tap leaves the phone’s local display unchanged.
-- **Early unread list request.** After reconnecting, the phone can request
-  the unread list or retry a request before it finishes checking support.
-  On a relay with sync but no protected imports, if this is the account’s
-  first Activity request, it permanently starts unread tracking there even
-  though phone sync then pauses. Chats you read on the phone during the
-  pause can appear unread on other devices and on the phone once it shows
-  relay state again. They can stay unread until you read them or mark them
-  read again. The request sends no transfer batch, mark or queued edit and
-  loses no unreads.
 
 Keep previously queued edits. For every account, even with a saved plan,
 discard mute taps pending a support check when it conclusively reports no
@@ -286,8 +273,7 @@ This also protects mentions the phone had never loaded.
   resurrect a remotely cleared unread from a legacy local flag.
 - Cold launch shows the last complete scoped snapshot and pending actions
   before waiting for discovery, once local access and identity are established.
-  Gate requests on discovery, subject to the early unread list request
-  described above. Use the shared sync loop for signals and
+  Gate requests on discovery. Use the shared sync loop for signals and
   catch-up. Drop dependent threads and mentions on removal. Ignore late
   responses after account or community changes.
 - Offline or on transient failure, keep the last good view with stale status
@@ -310,9 +296,8 @@ This also protects mentions the phone had never loaded.
 - **Known rollback limit.** Even after the phone saves a transfer plan,
   a build with `BUZZ_V1_ACTIVITY` off or a relay missing Activity v2 or
   protected imports leaves reads, Mark Unread, Mark Read, Mute and Unmute
-  on the phone. After a negative answer these actions stay out of the
-  Activity queue except for the offline mute taps described above.
-  The existing signed preferences still work.
+  on the phone. After a negative answer these actions never enter the
+  Activity queue. The existing signed preferences still work.
   Dated follows keep their separate storage and reconciliation rules.
   When sync returns, finish any interrupted plan before replaying saved
   actions. An older queued read can clear a later Mark Unread on the relay.

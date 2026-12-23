@@ -570,7 +570,7 @@ class _ActivityBinding {
 
   /// Activity v2 or protected imports are unavailable until rediscovery.
   bool _absent = false;
-  // While offline, keep the last negative answer for reads.
+  // While offline, keep the last negative answer for reads and mute taps.
   bool _readsAbsent = false;
 
   /// The app came back to the foreground and hasn't read since: the next
@@ -971,6 +971,9 @@ class _ActivityBinding {
   // Retire both answers and requests before a tap or queued write can
   // observe another connection's capabilities.
   void invalidateSupport() {
+    // Stop retries and requests awaiting credentials. A positive discovery
+    // unpauses the store for the reconnect read.
+    _store?.pause();
     _discoveryGeneration++;
     _checkingSupport = true;
     _absent = false;
@@ -1028,7 +1031,7 @@ class _ActivityBinding {
   void resuming() {
     _background = false;
     _resuming = true;
-    if (!_readsAbsent) _store?.unpause();
+    if (!_checkingSupport && !_readsAbsent) _store?.unpause();
     if (!_hidden) _follows?.unpause();
   }
 
