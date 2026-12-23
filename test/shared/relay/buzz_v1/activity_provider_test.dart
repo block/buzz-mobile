@@ -874,6 +874,35 @@ void main() {
     });
   });
 
+  for (final listedMute in [false, true]) {
+    test('reconnect transfers unreads before refresh when every mute is '
+        'listed (listed mute $listedMute)', () {
+      fakeAsync((clock) {
+        relay.put(channelRow(room, at: 2));
+        carry.mutes = listedMute ? {room} : {};
+        carry.carryInputs = const CarryInputs(
+          contexts: {'general': 5},
+          overridden: {},
+          channels: [CarryChannel(id: 'general', dm: false, rowUnread: true)],
+        );
+        start();
+        clock.elapse(const Duration(milliseconds: 100));
+        final refresh = holdActivity = Completer<void>();
+        reconnect();
+        clock.elapse(const Duration(milliseconds: 100));
+        settled.set(true);
+        clock.elapse(const Duration(milliseconds: 100));
+        expect(relay.intents, [
+          if (listedMute)
+            const ReadIntent.carryState(room, muted: true).toWire(),
+          const ReadIntent.carryUnread('general').toWire(),
+        ]);
+        refresh.complete();
+        clock.elapse(const Duration(seconds: 11));
+      });
+    });
+  }
+
   for (final lateReply in [false, true]) {
     test('reconnect imports a channel joined and muted during the gap '
         '(late reply $lateReply)', () {

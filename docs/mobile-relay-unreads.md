@@ -126,6 +126,14 @@ Rebuild unsent batches from current preferences. Resolve a possibly sent
 batch with the same protected operands, then reconcile any later changes.
 An explicit choice on another device wins if the relay saved its timestamp.
 
+When planning a new import and again before sending it, check whether
+every muted conversation is on the saved Activity list. If any is missing,
+wait for one successful list read started on this connection. Then proceed
+even if a conversation is still absent, as when someone left a channel.
+This uses the usual reconnect schedule. While the phone waits, unread
+transfer and queued actions also wait. That gives another device more
+time to close the transfer with its first mark, as described below.
+
 When the relay advertises protected imports, settle mutes before taking
 the unread snapshot. If a request hangs or repeatedly fails, unreads wait.
 An unmute during that import can therefore reveal an old unread in time

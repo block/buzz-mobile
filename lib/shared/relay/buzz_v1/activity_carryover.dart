@@ -221,8 +221,13 @@ class ActivityCarryover {
     final current = _readyMutes;
     return current != null &&
         (_newImport == null ||
-            (_store.importListReady && setEquals(_newImport, current)));
+            (_canPlan(current) && setEquals(_newImport, current)));
   }
+
+  /// Only a mute with no row can be missed by a list read before the drop.
+  bool _canPlan(Set<String> muted) =>
+      _store.importListReady ||
+      muted.every((id) => _listed(_store.state.rows, id));
 
   bool allowDispatch() {
     if (_store.carried) return true;
@@ -369,7 +374,7 @@ class ActivityCarryover {
       // relay row alone never gives this installation ownership.
       final fresh = _pending.isEmpty;
       if (fresh) {
-        if (!_store.importListReady) return _Stop.waiting;
+        if (!_canPlan(muted)) return _Stop.waiting;
         for (final intent in muteIntents(muted, _store.state.rows)) {
           final id = intent.channelId;
           if (!_owned.contains(id) && _known[id] != true) _pending[id] = true;
