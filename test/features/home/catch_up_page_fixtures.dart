@@ -400,6 +400,7 @@ class _Reads extends ReadStateNotifier {
     bool clearForcedMessages = false,
     bool explicit = false,
     bool fromReadingDwell = false,
+    bool fromOpen = false,
   }) {
     state = state.copyWithContext(contextId, unixTimestamp);
   }
