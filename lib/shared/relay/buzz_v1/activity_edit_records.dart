@@ -161,18 +161,29 @@ Future<EditWindow> updateEditRecords({
     } finally {
       insert.close();
     }
-    final head = [
-      for (final row in db.select(
+    final head = <EditRecord>[];
+    var after = 0;
+    while (head.length < activityMaxIntents) {
+      final room = activityMaxIntents - head.length;
+      final page = db.select(
         'SELECT edits.id,action,pending_mutes.id AS pending FROM edits '
-        'LEFT JOIN pending_mutes USING(id) ORDER BY edits.id LIMIT ?',
-        [activityMaxIntents],
-      ))
-        (
-          pending: row['pending'] != null,
-          id: row['id'] as int,
-          action: _decode(row['action'] as String),
-        ),
-    ];
+        'LEFT JOIN pending_mutes USING(id) WHERE edits.id > ? ORDER BY edits.id LIMIT ?',
+        [after, room],
+      );
+
+      for (final row in page) {
+        after = row['id'] as int;
+        final action = _readEdit(db, after, row['action']);
+        if (action != null) {
+          head.add((
+            pending: row['pending'] != null,
+            id: after,
+            action: action,
+          ));
+        }
+      }
+      if (page.length < room) break;
+    }
     // A valid frozen plan can be the only readable legacy record.
     // Keep it through restore until the writer drains its edits.
     if (head.isEmpty && remove.isNotEmpty) {
@@ -194,6 +205,27 @@ Future<EditWindow> updateEditRecords({
   }
 });
 
+// Retain unreadable bytes outside the active queue. Leaving an unknown
+// action active would let an upgrade replay it after newer choices.
+ReadIntent? _readEdit(Database db, int id, Object? raw) {
+  try {
+    return _decode(raw as String);
+  } on Object catch (error) {
+    if (error is! FormatException && error is! TypeError) rethrow;
+    db.execute(
+      'CREATE TABLE IF NOT EXISTS quarantined_edits (id INTEGER PRIMARY KEY, action BLOB NOT NULL, pending INTEGER NOT NULL)',
+    );
+    db.execute(
+      'INSERT INTO quarantined_edits SELECT id,action,id IN (SELECT id FROM pending_mutes) FROM edits WHERE id=?',
+      [id],
+    );
+    db.execute('DELETE FROM pending_mutes WHERE id=?', [id]);
+    db.execute('DELETE FROM edits WHERE id=?', [id]);
+    debugPrint('Quarantined unreadable Activity edit: ${error.runtimeType}');
+    return null;
+  }
+}
+
 void _retireEarlierReads(Database db, Set<String> scopes) {
   if (scopes.isEmpty) return;
   var after = 0;
@@ -204,16 +236,8 @@ void _retireEarlierReads(Database db, Set<String> scopes) {
     );
     for (final row in page) {
       after = row['id'] as int;
-      final ReadIntent edit;
-      try {
-        edit = _decode(row['action'] as String);
-      } on Object catch (error) {
-        // Only retire identifiable through reads. Leave other records for
-        // the ordinary queue reader, including unknown future formats.
-        if (error is! FormatException && error is! TypeError) rethrow;
-        debugPrint('Unrecognized edit at carryover: ${error.runtimeType}');
-        continue;
-      }
+      final edit = _readEdit(db, after, row['action']);
+      if (edit == null) continue;
       if (edit.type != ReadIntentType.markThrough) continue;
       final key = edit.rootId == null
           ? edit.channelId

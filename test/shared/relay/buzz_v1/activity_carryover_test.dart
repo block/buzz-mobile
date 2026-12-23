@@ -1279,10 +1279,26 @@ void main() {
       writer.record('third', true);
       expect(await writer.flush(), isTrue);
       expect(prefs.containsKey(key), isFalse);
+      final db = sqlite3.open(root.listSync().single.path);
+      addTearDown(db.close);
+      db.execute('BEGIN');
+      for (var i = 0; i <= activityMaxIntents; i++) {
+        db.execute('INSERT INTO edits(action) VALUES (?)', [
+          i == 0 ? '{' : '{"type":"future","target":{"channel_id":"first"}}',
+        ]);
+      }
+      db.execute('COMMIT');
+      writer.record('fourth', false);
+      expect(await writer.flush(), isTrue);
+      expect(
+        db.select('SELECT id FROM quarantined_edits'),
+        hasLength(activityMaxIntents + 1),
+      );
       expect((await reopen().savedBatch()).map((e) => e.toWire()), [
         const ReadIntent.setState('first', muted: true).toWire(),
         const ReadIntent.setState('second', muted: false).toWire(),
         const ReadIntent.setState('third', muted: true).toWire(),
+        const ReadIntent.setState('fourth', muted: false).toWire(),
       ]);
     },
   );
