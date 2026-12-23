@@ -177,3 +177,9 @@ A named [conversation](#conversation) that members of a [community](#community) 
 The open, listed [channels](#channel) of a [community](#community) that a person can find and preview without being a member. Private channels, [DMs](#direct-message) and unlisted channels are never in it. A client's saved copy is the set it last saw, so a channel that has since turned private, unlisted or deleted can linger in it until the next full read.
 
 _Avoid_: Channel list, public channels, discovery
+
+### Conversation link
+
+A link to a channel, message or thread in a particular Buzz community. The person following it needs access to the destination.
+
+_Avoid_: Invite, join link
