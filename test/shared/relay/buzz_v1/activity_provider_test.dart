@@ -923,6 +923,7 @@ void main() {
       'ordinary',
       'retry before discovery',
       'retry during discovery',
+      'second disconnect',
       'resume fallback',
     ]) {
       test(
@@ -930,7 +931,8 @@ void main() {
         () {
           fakeAsync((async) {
             final fallback = path == 'resume fallback';
-            final held = path == 'retry during discovery';
+            final dropped = path == 'second disconnect';
+            final held = dropped || path == 'retry during discovery';
             signalListed = fallback;
             followSync = true;
             relay.follow(room, hex('1'), 'unfollowed', 60);
@@ -971,6 +973,21 @@ void main() {
               expect(discovered, hasLength(3));
               holdDiscovery!.complete();
             }
+            if (dropped) {
+              // Support returns, then the socket drops before catch-up.
+              async.flushMicrotasks();
+              holdDiscovery = null;
+              session.set(SessionStatus.disconnected);
+              advertised = Nip11StatusException(
+                503,
+                Uri.parse('https://relay.example.org'),
+              );
+              async.elapse(const Duration(seconds: 5));
+              expect(discovered, hasLength(4));
+              expect(relay.requests, hasLength(before + 1));
+              advertised = true;
+              session.set(SessionStatus.connected);
+            }
             async.elapse(const Duration(seconds: 11));
             expect(
               container
@@ -984,6 +1001,7 @@ void main() {
             final requests = relay.requests.skip(before);
             expect(requests.map((r) => r.url.pathSegments.last), [
               if (!fallback) 'activity',
+              if (dropped) 'activity',
               'follows',
             ]);
             expect(requests.last.url.queryParameters['after'], '0');
