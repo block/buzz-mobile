@@ -399,9 +399,13 @@ and the mention appears once. Repeat with a remote read before discovery.
 Open one of two unread threads in the same DM. The other must remain
 reachable in Activity and Summary and count once on the icon.
 
-For a live smoke test, carry a DM, a thread with a nonbroadcast reply and a
-manually reopened thread. Verify both thread flags survive an unrelated DM
-read. Read the original DM on desktop while the phone is offline. Mark a
-reply unread on the phone and restart offline. Reconnect, verify the DM
-clears and the thread remains reachable, then read it on desktop and check
-the phone clears the matching indicators.
+For a live smoke test when internal builds first enable sync, carry over
+an unread DM, a thread with an unread nonbroadcast reply and a manually
+reopened thread. Verify on the relay that reading an unrelated DM leaves
+both threads unread. Take the phone offline and read the original DM on
+desktop. On the phone, mark a separate, previously read conversation
+unread from the conversation menu. A mark on a single reply would be lost
+on restart. Let the phone save the mark, restart the app offline, then
+reconnect. Verify on the relay that the original DM is read, the separate
+conversation is unread and both threads are still unread. Read one thread
+on desktop and verify that only its unread flag clears.
