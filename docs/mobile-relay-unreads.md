@@ -202,7 +202,8 @@ This also protects mentions the phone had never loaded.
 - Apply a queued mark immediately and retain it outside the disposable cache.
   Update highlights, groups and counts together, including known mentions
   through the anchor in that scope. Withhold uncertain numbers offline.
-  Send it after carryover. Retry an uncertain write with the original operands
+  Send it after carryover unless the first-sync exception above applies.
+  Retry an uncertain write with the original operands
   before later marks in that scope. A message unread rewinds from that message
   in its timeline or thread. Respect the account floor and any earlier unread.
   Capture the divider on entry before marking read. Use `unread_from` or
