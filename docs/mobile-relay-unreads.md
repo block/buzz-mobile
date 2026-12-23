@@ -43,7 +43,7 @@ needs the row as well as your saved choice. It can miss the row if:
 - The phone saw the mention only in a channel and no longer has that
   observation when carryover checks Activity.
 
-If the mention shows as read after the switch, mark it unread again.
+If the mention shows as read after carryover, mark it unread again.
 
 Wait for a known outcome for each transfer
 and save completion before releasing queued marks.
