@@ -1529,6 +1529,32 @@ void main() {
     },
   );
 
+  for (final removal in ['before', 'after']) {
+    test(
+      'discarding a pending mute $removal a repeat keeps both reads',
+      () async {
+        const read = ReadIntent.markThrough('channel', 'message');
+        final writer = reopen();
+        writer.recordAutomaticMarks([read]);
+        writer.record('channel', true, pending: true);
+        expect(await writer.flush(), isTrue);
+
+        // Discovery drops the mute while the first read is still unsent.
+        final next = reopen();
+        if (removal == 'before') next.resolveDiscovery(false);
+        next.recordAutomaticMarks([read]);
+        if (removal == 'after') next.resolveDiscovery(false);
+        expect(await next.flush(), isTrue);
+
+        final batch = await reopen().savedBatch();
+        expect(batch.map((edit) => edit.toWire()), [
+          read.toWire(),
+          read.toWire(),
+        ]);
+      },
+    );
+  }
+
   test('restart during backoff skips an acknowledged carry', () async {
     relay
       ..put(channelRow('general', at: 1, unread: true))
