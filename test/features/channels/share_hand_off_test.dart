@@ -415,11 +415,13 @@ class _ConnectedSession extends RelaySessionNotifier {
   @override
   SessionState build() => const SessionState(status: SessionStatus.connected);
   @override
-  Future<List<NostrEvent>> queryRelay(
-    List<NostrFilter> request, {
+  Future<List<NostrEvent>> queryWhileEligible(
+    List<NostrFilter> request,
+    bool Function() eligible, {
     Duration timeout = const Duration(seconds: 8),
   }) async {
     await lookup?.future;
+    if (!eligible()) throw StateError('expired');
     return [
       if (request.first.tags['#d']?.contains('new') == true)
         NostrEvent(

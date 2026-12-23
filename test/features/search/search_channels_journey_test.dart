@@ -12,10 +12,12 @@ import 'package:buzz/shared/channels/open_channel_directory_storage.dart';
 import 'package:buzz/shared/identity_archives/identity_archives.dart';
 import 'package:buzz/shared/profile/user_profile.dart';
 import 'package:buzz/shared/relay/relay.dart';
+import 'package:buzz/shared/theme/theme_provider.dart';
 import 'package:buzz/shared/widgets/buzz_loading_indicator.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../helpers/widget_helpers.dart';
 
@@ -250,6 +252,8 @@ void main() {
   testWidgets('a failed directory offers a retry instead of no results', (
     tester,
   ) async {
+    SharedPreferences.setMockInitialValues({});
+    final prefs = await SharedPreferences.getInstance();
     final session = _MembershipHeldSession();
     final actions = _HeldUserSearch();
     final channels = _DirectoryChannels();
@@ -257,6 +261,7 @@ void main() {
     await tester.pumpWidget(
       WidgetHelpers.testable(
         overrides: [
+          savedPrefsProvider.overrideWithValue(prefs),
           relayConfigProvider.overrideWith(_Community.new),
           relaySessionProvider.overrideWith(() => session),
           channelActionsProvider.overrideWith((ref) => actions),
@@ -508,6 +513,37 @@ void main() {
     await tester.pump(const Duration(milliseconds: 300));
     expect(find.text('Conversation not found here'), findsOneWidget);
     expect(store.tracks('general-id'), isFalse);
+
+    // The same id now resolves to a public preview, not the old membership.
+    await tester.pump(const Duration(seconds: 5));
+    await tester.tap(find.byKey(ValueKey('search-message-row-${'a' * 64}')));
+    await tester.pump();
+    session.memberships.last.complete([
+      const NostrEvent(
+        id: 'fresh',
+        pubkey: 'relay',
+        createdAt: 400,
+        kind: 39000,
+        tags: [
+          ['d', 'general-id'],
+          ['name', 'New community'],
+          ['t', 'stream'],
+          ['public'],
+        ],
+        content: '',
+        sig: '',
+      ),
+    ]);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
+    await tester.pump();
+    expect(find.text('New community'), findsOneWidget);
+    expect(find.text('Join conversation to send messages'), findsOneWidget);
+    expect(
+      container.read(channelByIdProvider('general-id'))?.isMember,
+      isFalse,
+    );
+    expect(channels.channelById('general-id')?.name, 'New community');
     await tester.pumpWidget(const SizedBox.shrink());
     pending.complete();
     await tester.pump(const Duration(seconds: 1));
@@ -896,6 +932,13 @@ class _NoMemberChannels extends ChannelsNotifier {
 /// Holds the membership query that starts a real directory refresh.
 class _MembershipHeldSession extends _HeldSession {
   final memberships = <Completer<List<NostrEvent>>>[];
+
+  @override
+  Future<List<NostrEvent>> queryWhileEligible(
+    List<NostrFilter> filters,
+    bool Function() eligible, {
+    Duration timeout = const Duration(seconds: 8),
+  }) => queryRelay(filters, timeout: timeout);
 
   @override
   Future<List<NostrEvent>> queryRelay(

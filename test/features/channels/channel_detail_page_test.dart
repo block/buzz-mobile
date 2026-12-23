@@ -30058,8 +30058,9 @@ class _ChannelMetadataRelaySession extends _IdentityUpdateRelaySession {
   static const unlistedId = '8c1d2e3f-0000-4000-8000-00000000000a';
 
   @override
-  Future<List<NostrEvent>> queryRelay(
-    List<NostrFilter> filters, {
+  Future<List<NostrEvent>> queryWhileEligible(
+    List<NostrFilter> filters,
+    bool Function() eligible, {
     Duration timeout = const Duration(seconds: 8),
   }) => fetchHistory(filters.first, timeout: timeout);
 
@@ -30647,8 +30648,9 @@ class _SoloMetadataRelaySession extends RelaySessionNotifier {
           as Map<String, dynamic>;
   String get creator => fixture['creator'] as String;
   @override
-  Future<List<NostrEvent>> queryRelay(
-    List<NostrFilter> filters, {
+  Future<List<NostrEvent>> queryWhileEligible(
+    List<NostrFilter> filters,
+    bool Function() eligible, {
     Duration timeout = const Duration(seconds: 8),
   }) async => [
     for (final filter in filters)

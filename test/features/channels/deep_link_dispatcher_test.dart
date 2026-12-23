@@ -253,106 +253,7 @@ void main() {
     });
   }
 
-  testWidgets('opens DMs started since the channel list was saved', (
-    tester,
-  ) async {
-    // A friend starts a DM while the app is closed, and its notification
-    // launches the app. The saved channel list predates the DM.
-    const general = '11111111-1111-4111-8111-111111111111';
-    const firstDm = '44444444-4444-4444-8444-444444444444';
-    const secondDm = '55555555-5555-4555-8555-555555555555';
-    SharedPreferences.setMockInitialValues({});
-    final prefs = await SharedPreferences.getInstance();
-    final relay = FakeRelay();
-    var version = 0;
-    List<NostrEvent> joined(String id, String name, String type) => [
-      relay.sign(
-        kind: 39002,
-        createdAt: 1700000000 + ++version,
-        tags: [
-          ['d', id],
-          ['p', relay.pubkey],
-        ],
-      ),
-      relay.sign(
-        kind: 39000,
-        createdAt: 1700000000 + ++version,
-        tags: [
-          ['d', id],
-          ['name', name],
-          ['t', type],
-          if (type == 'dm') ['private'] else ['public'],
-        ],
-      ),
-    ];
-    final storage = ChannelListSnapshotStorage(prefs);
-    await storage.write(
-      storage.capture(relay.pubkey, 'https://relay.test'),
-      ChannelListSnapshot(
-        channels: [
-          Channel(
-            id: general,
-            name: 'general',
-            channelType: 'stream',
-            visibility: 'open',
-            description: '',
-            createdBy: relay.pubkey,
-            createdAt: DateTime(2026),
-            memberCount: 1,
-            isMember: true,
-          ).toJson(),
-        ],
-        hiddenDmIds: const {},
-      ),
-    );
-    relay.seed([
-      ...joined(general, 'general', 'stream'),
-      ...joined(firstDm, 'friend', 'dm'),
-    ]);
-    final links = StreamController<Uri>();
-    PendingDeepLinkNotifier.debugUriStreamOverride = links.stream;
-    addTearDown(() async {
-      PendingDeepLinkNotifier.debugUriStreamOverride = null;
-      await links.close();
-    });
-    final auth = relay.holdAuth();
-
-    await tester.pumpWidget(
-      ProviderScope(
-        overrides: [
-          ...relay.overrides,
-          savedPrefsProvider.overrideWithValue(prefs),
-        ],
-        child: MaterialApp(
-          home: DeepLinkDispatcher(
-            destinationBuilder: (channel, link) =>
-                _CapturedDestination(channel: channel, link: link),
-            child: const Scaffold(body: SizedBox()),
-          ),
-        ),
-      ),
-    );
-    links.add(Uri.parse('buzz://channel/$firstDm'));
-    await tester.pump();
-    auth.complete();
-    await tester.pumpAndSettle();
-
-    String opened() => tester
-        .widget<_CapturedDestination>(find.byType(_CapturedDestination).last)
-        .channel
-        .id;
-    expect(opened(), firstDm);
-    expect(find.text('Could not open the conversation'), findsNothing);
-
-    // While the app is open, another friend starts a DM. Its notification
-    // arrives before any list change notice does.
-    relay.seed(joined(secondDm, 'other friend', 'dm'));
-    links.add(Uri.parse('buzz://message?channel=$secondDm&id=${'c' * 64}'));
-    await tester.pumpAndSettle();
-
-    expect(opened(), secondDm);
-    expect(find.text('Conversation not found here'), findsNothing);
-  });
+  _openingNewDms();
 
   for (final visibility in ['open', 'private']) {
     testWidgets('resolves an unlisted $visibility channel from the relay', (
@@ -1692,14 +1593,19 @@ class _MetadataRelaySession extends RelaySessionNotifier {
   @override
   SessionState build() => SessionState(status: initialStatus);
 
+  bool sent = false;
+
   @override
-  Future<List<NostrEvent>> queryRelay(
-    List<NostrFilter> request, {
+  Future<List<NostrEvent>> queryWhileEligible(
+    List<NostrFilter> request,
+    bool Function() eligible, {
     Duration timeout = const Duration(seconds: 8),
   }) async {
     final filter = request.first;
     filters.add(filter);
     await gate?.future;
+    if (!eligible()) throw StateError('expired');
+    sent = true;
     final ids = filter.tags['#d'] ?? const <String>[];
     return [
       for (final event in metas)

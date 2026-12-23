@@ -169,6 +169,7 @@ Future<Channel?> resolveChannelToOpen(
       container.read(myPubkeyProvider) == signer;
   bool active() =>
       !finished.isCompleted &&
+      (canDispatch?.call() ?? true) &&
       (progress.isCurrent || onShareWithoutNavigation != null) &&
       sameScope();
 
@@ -189,8 +190,26 @@ Future<Channel?> resolveChannelToOpen(
     if (!active()) return null;
     final remaining = deadline - relay.elapsed;
     if (remaining <= Duration.zero) throw TimeoutException('Lookup expired');
-    return notifier.channelForLink(channelId) ??
-        await notifier.fetchLinkedChannel(channelId, remaining);
+    final saved = notifier.channelForLink(channelId);
+    if (saved != null) return saved;
+    try {
+      return await notifier.fetchLinkedChannel(
+        channelId,
+        remaining,
+        eligible: () => !listedTarget.isCompleted && active(),
+      );
+    } catch (_) {
+      // A failed POST need not beat an initial list already on its way.
+      // The outer timeout and scope listeners still bound this wait.
+      if (!active()) rethrow;
+      final loading = notifier.pendingChannelList;
+      if (loading == null) rethrow;
+      final rows = await loading;
+      if (!active()) return null;
+      final listed = rows.where((row) => row.id == channelId).firstOrNull;
+      if (listed == null) rethrow;
+      return listed;
+    }
   }
 
   Channel? channel;

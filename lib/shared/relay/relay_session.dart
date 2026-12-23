@@ -206,14 +206,15 @@ class RelaySessionNotifier extends Notifier<SessionState> {
     timeout: timeout,
   );
 
-  /// Optional migration reads may lose eligibility during hosted sign-in.
+  /// A read can lose eligibility while hosted sign-in is in progress.
   Future<List<NostrEvent>> queryWhileEligible(
     List<NostrFilter> filters,
-    bool Function() eligible,
-  ) => _postForEvents(
+    bool Function() eligible, {
+    Duration timeout = const Duration(seconds: 8),
+  }) => _postForEvents(
     '/query',
     filters.map((f) => f.toJson()).toList(),
-    timeout: const Duration(seconds: 8),
+    timeout: timeout,
     eligible: eligible,
   );
 
