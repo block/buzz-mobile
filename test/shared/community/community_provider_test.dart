@@ -424,11 +424,8 @@ class _CommunityTests {
         final writer = container.read(provider);
         writer.record('old', true);
         expect(await writer.flush(), isTrue);
-        final page = 'buzz-v1-mute-edits.v1:$scope/1';
-        await prefs.setStringList(page, ['{"other":true}']);
         await list.removeCommunity(one.id);
         expect(file.existsSync(), isTrue);
-        expect(prefs.containsKey(page), isTrue);
 
         final run = debugRunBuzzV1Decode;
         addTearDown(() => debugRunBuzzV1Decode = run);
@@ -453,7 +450,6 @@ class _CommunityTests {
         await writer.flush();
         expect(deletingDuringSave, isFalse);
         expect(file.existsSync(), isFalse);
-        expect(prefs.containsKey(page), isFalse);
 
         await communityStorage.save(member('Rejoined'));
         await container.refresh(communityListProvider.future);
@@ -466,62 +462,6 @@ class _CommunityTests {
         ]);
       },
     );
-
-    for (final scenario in [
-      'never imported',
-      'false',
-      'throw',
-      'still failing',
-    ]) {
-      test('removal of legacy queue pages: $scenario', () async {
-        final root = await Directory.systemTemp.createTemp('legacy_queue');
-        addTearDown(() => root.delete(recursive: true));
-        SharedPreferences.setMockInitialValues({});
-        final store = _SnapshotStore();
-        SharedPreferencesStorePlatform.instance = store;
-        final prefs = await SharedPreferences.getInstance();
-        final keys = nostr.Keys.generate();
-        final member = Community.create(
-          name: 'Saved',
-          relayUrl: 'wss://saved.example.org',
-          nsec: keys.nsec,
-        );
-        await communityStorage.save(member);
-        final scope = activityStorageKey(keys.public, member.relayUrl);
-        final key = 'buzz-v1-mute-edits.v1:$scope';
-        await prefs.setStringList(key, ['{"old":true}']);
-        await prefs.setStringList('$key/1', ['{"later":false}']);
-        await prefs.setStringList('${key}2', ['{"keep":true}']);
-        container = createContainer(
-          overrides: [
-            savedPrefsProvider.overrideWithValue(prefs),
-            outboxDirectoryLookupProvider.overrideWithValue(() async => root),
-          ],
-        );
-        await container.read(communityListProvider.future);
-        if (scenario != 'never imported') {
-          store.failure = scenario == 'still failing' ? 'throw' : scenario;
-          await container.read(activityMuteEditsProvider(scope)).flush();
-          store.failure = null;
-          if (scenario == 'still failing') store.failedKey = 'flutter.$key';
-          expect(editFile(root, scope).existsSync(), isTrue);
-          expect(prefs.containsKey(key), isFalse);
-          expect(await store.getAll(), contains('flutter.$key'));
-        }
-        await container
-            .read(communityListProvider.notifier)
-            .removeCommunity(member.id);
-        await prefs.reload();
-        final failed = scenario == 'still failing';
-        expect(prefs.getKeys(), {'${key}2', if (failed) key});
-        expect(editFile(root, scope).existsSync(), isFalse);
-        store.failedKey = null;
-        final reopened = ActivityMuteEdits(prefs, scope, () async => root);
-        expect((await reopened.savedBatch()).map((edit) => edit.channelId), [
-          if (failed) 'old',
-        ]);
-      });
-    }
 
     test('startup does not wait for orphan disk deletes', () async {
       SharedPreferences.setMockInitialValues({});
@@ -1122,16 +1062,13 @@ class _CommunityTests {
 class _SnapshotStore extends InMemorySharedPreferencesStore {
   _SnapshotStore() : super.empty();
   String? failure;
-  String? failedKey;
   int removeAttempts = 0;
   Completer<void>? removeGate;
   @override
   Future<bool> remove(String key) async {
     removeAttempts++;
     if (failure == 'false') return false;
-    if (failure == 'throw' || key == failedKey) {
-      throw StateError('disk failure');
-    }
+    if (failure == 'throw') throw StateError('disk failure');
     final removed = super.remove(key);
     await removeGate?.future;
     return removed;

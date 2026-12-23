@@ -11,42 +11,18 @@ import '../../theme/theme_provider.dart' show savedPrefsProvider;
 import 'activity_api.dart';
 import 'activity_edit_records.dart';
 
-String _legacyPrefix(String scope) => 'buzz-v1-mute-edits.v1:$scope';
-
-Iterable<String> _legacyKeys(SharedPreferences prefs, String prefix) =>
-    prefs.getKeys().where((k) => k == prefix || k.startsWith('$prefix/'));
-
 /// Called inside the community transition, before the identity can rejoin.
 Future<void> removeReadQueue(Ref ref, String key) async {
   final directory = ref.read(outboxDirectoryLookupProvider);
   final provider = activityMuteEditsProvider(key);
-  final writer = ref.exists(provider) ? ref.read(provider) : null;
-  if (writer != null) {
+  if (ref.exists(provider)) {
+    final writer = ref.read(provider);
     writer._retired = true;
     ref.invalidate(provider);
     await writer._writing;
   }
-  // Try every old page before deleting the imported marker. A failed
-  // preference delete must not leave the current queue behind too.
-  try {
-    final prefs = ref.read(savedPrefsProvider);
-    final keys = {
-      ..._legacyKeys(prefs, _legacyPrefix(key)),
-      ...?writer?._unconfirmedDeletes,
-    };
-    for (final page in keys) {
-      try {
-        if (!await prefs.remove(page)) {
-          debugPrint('Activity page removal failed.');
-        }
-      } on Object catch (error) {
-        debugPrint('Activity page removal failed: ${error.runtimeType}');
-      }
-    }
-  } finally {
-    final root = await directory();
-    if (root != null) await removeEditFiles(root, key);
-  }
+  final root = await directory();
+  if (root != null) await removeEditFiles(root, key);
 }
 
 /// One ordered writer per account and relay, surviving community switches.
@@ -78,9 +54,6 @@ class ActivityMuteEdits extends ChangeNotifier {
   // A conservative starting point, not a measured disk or usage budget.
   // Manual actions and retries always keep their place.
   static const automaticLimit = 512;
-  // SharedPreferences evicts keys before the platform confirms removal.
-  // Keep their names for a retry if this membership leaves in this session.
-  List<String> _unconfirmedDeletes = const [];
   bool _retired = false;
   bool _reportedFull = false;
   int _unsaved = 0;
@@ -215,8 +188,11 @@ class ActivityMuteEdits extends ChangeNotifier {
       final directory = _resolvedDirectory ??= await _directory();
       if (_retired || directory == null) return false;
       if (_head == null) {
-        final prefix = _legacyPrefix(_scope);
-        final keys = _legacyKeys(_prefs, prefix).toList();
+        final prefix = 'buzz-v1-mute-edits.v1:$_scope';
+        final keys = _prefs
+            .getKeys()
+            .where((k) => k == prefix || k.startsWith('$prefix/'))
+            .toList();
         int page(String k) =>
             k == prefix ? 0 : int.parse(k.substring(prefix.length + 1));
         keys.sort((a, b) => page(a).compareTo(page(b)));
@@ -243,12 +219,9 @@ class ActivityMuteEdits extends ChangeNotifier {
         );
         _head = restored.head;
         cutoff = restored.cutoff;
-        _unconfirmedDeletes = keys;
-        var removed = true;
         for (final key in keys) {
-          if (!await _prefs.remove(key)) removed = false;
+          await _prefs.remove(key);
         }
-        if (removed) _unconfirmedDeletes = const [];
       }
       while (!_retired && _pending.isNotEmpty) {
         final change = _pending.first;
