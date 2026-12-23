@@ -105,6 +105,18 @@ Legacy per-message flags live only in memory. There is no durable message
 history to import from those flags. The first writer release must capture
 new Mark unread actions, including Activity overrides. For a message, queue
 `mark_unread` with its ID and its timeline or thread target.
+While showing local unreads, the phone remembers a rewind until it queues a
+read to the bottom in memory or the app terminates. After restart, returning
+to the bottom can leave the timeline or thread unread elsewhere. Mark read
+on the channel clears only its timeline. A thread clears when a newer reply
+is read in that thread or the thread is read on another device. Once the
+phone shows relay unreads, the relay row supplies that evidence.
+
+If 512 unsent actions are already saved offline, the queue drops the bottom
+read like other automatic reads and the conversation stays unread elsewhere.
+If a new message arrives in the same second as the previous last message,
+returning to the bottom of a conversation marked unread can leave the new
+message unread on other devices until a newer one is read there.
 
 Choose one source for all surfaces per community origin and signed-in key.
 Keep local display through carryover and until a complete post-carryover
@@ -271,6 +283,9 @@ This also protects mentions the phone had never loaded.
   Retry an uncertain write with the original operands
   before later marks in that scope. A message unread rewinds from that message
   in its timeline or thread. Respect the account floor and any earlier unread.
+  Mark read on one message or a filtered Activity row reads only those
+  messages. After Mark unread, the conversation can stay unread on other
+  devices until the reader reaches the bottom.
   Capture the divider on entry before marking read. Use `unread_from` or
   `read_through` per the contract, including its missing-anchor rule.
 - Reuse returned rows only for an uncontested write. A missing row response

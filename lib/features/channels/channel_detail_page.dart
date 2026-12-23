@@ -1,4 +1,4 @@
-import '../../shared/relay/thread_reference.dart' show isBroadcastReply;
+import '../../shared/relay/thread_reference.dart' show isDirectBroadcastReply;
 import 'package:buzz/shared/relay/buzz_v1/activity_api.dart' show ReadIntent;
 import 'package:buzz/shared/relay/buzz_v1/activity_provider.dart'
     show BuzzV1ActivitySwitch, buzzV1ActivityProvider;
@@ -666,14 +666,27 @@ class _ResolvedChannelDetailPage extends HookConsumerWidget {
         time: (e) => e.createdAt,
         eligible: (e) =>
             EventKind.channelMessageEventKinds.contains(e.kind) &&
-            (e.threadReference.parentId == null || isBroadcastReply(e.tags)),
+            (e.threadReference.parentId == null ||
+                isDirectBroadcastReply(e.tags)),
       )?.id;
     }
 
     final anchor = openAnchor();
+    // A message sheet covers this visit without starting a new one. Still
+    // defer newly loaded anchors until the conversation is visible again.
+    final sentOnOpen = useRef<(String, String)?>(null);
+    if (!openReadActive && !isMessageActionsSheetOpen(ModalRoute.of(context))) {
+      sentOnOpen.value = null;
+    }
     useEffect(() {
-      if (!readStateReady || !openReadActive || anchor == null) return null;
+      if (!readStateReady ||
+          !openReadActive ||
+          anchor == null ||
+          sentOnOpen.value == (channel.id, anchor)) {
+        return null;
+      }
       return deferReadStateUpdate(context, () {
+        sentOnOpen.value = (channel.id, anchor);
         ref.read(buzzV1ActivityProvider.notifier).recordAutomaticMarks([
           ReadIntent.markThrough(channel.id, anchor),
         ]);

@@ -41,6 +41,10 @@ class ActivityMuteEdits extends ChangeNotifier {
   // Manual actions and retries always keep their place.
   static const automaticLimit = 512;
   bool _reportedFull = false;
+  // Remember a rewind until its bottom read joins the in-memory queue.
+  final _rewinds = <(String, String?)>{};
+  bool hasRewind(String channelId, String? rootId) =>
+      _rewinds.contains((channelId, rootId));
   int _unsaved = 0;
   void _reportFull() {
     if (_reportedFull) return;
@@ -131,6 +135,14 @@ class ActivityMuteEdits extends ChangeNotifier {
         return;
       }
       marks = kept;
+    }
+    for (final mark in marks) {
+      final key = (mark.channelId, mark.rootId);
+      if (mark.type == ReadIntentType.markUnread && mark.messageId != null) {
+        _rewinds.add(key);
+      } else if (automatic && mark.type == ReadIntentType.markThrough) {
+        _rewinds.remove(key);
+      }
     }
     _enqueue(append: List.of(marks), automatic: automatic);
   }
@@ -246,22 +258,22 @@ class ActivityMuteEdits extends ChangeNotifier {
   Future<List<ReadIntent>> savedBatch() async {
     if (!await flush()) return const [];
     final batch = <ReadIntent>[];
-    final channels = <String>{};
-    final exclusive = <String>{};
+    final first = <String, ReadIntentType>{};
     for (final row in _head!) {
       if (row.pending) break;
       final edit = row.action;
-      // Forward reads commute. An unread or mute must wait for earlier
-      // outcomes in this channel and must itself settle before later reads.
-      final barrier =
-          edit.type == ReadIntentType.markUnread ||
-          edit.type == ReadIntentType.setState;
-      if (exclusive.contains(edit.channelId) ||
-          (barrier && channels.contains(edit.channelId))) {
+      final prior = first[edit.channelId];
+      // Reads move only forward and rewinds move only backward. Each
+      // direction commutes with itself, even on a partial retry. Never
+      // cross a direction change or a mute in the same channel.
+      if (prior != null &&
+          (prior == ReadIntentType.setState ||
+              edit.type == ReadIntentType.setState ||
+              (prior == ReadIntentType.markUnread) !=
+                  (edit.type == ReadIntentType.markUnread))) {
         break;
       }
-      channels.add(edit.channelId);
-      if (barrier) exclusive.add(edit.channelId);
+      first[edit.channelId] = edit.type;
       batch.add(edit);
     }
     _submitted = batch;

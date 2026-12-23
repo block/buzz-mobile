@@ -204,6 +204,9 @@ class BuzzV1ActivityNotifier extends Notifier<ActivityState?> {
       (!_binding!._readsAbsent ||
           ref.read(relaySessionProvider).status == SessionStatus.connected);
 
+  bool hasRewind(String channelId, String? rootId) =>
+      _accepting && (_edits?.hasRewind(channelId, rootId) ?? false);
+
   void recordMarks(List<ReadIntent> marks) {
     if (_acceptingReads) _edits?.recordMarks(marks);
   }

@@ -1,3 +1,4 @@
+import 'package:buzz/shared/relay/buzz_v1/activity_api.dart' show ReadIntent;
 import '../../shared/relay/buzz_v1/recorded_marks.dart';
 import 'package:buzz/shared/read_state/observed_unread_event.dart'
     show ObservedUnreadEvent;
@@ -1227,8 +1228,12 @@ void main() {
     const rootB =
         'bbbb000000000000000000000000000000000000000000000000000000000002';
 
+    final sink = RecordedMarks();
+    BuzzV1ActivitySwitch.debugEnabledOverride = true;
+    addTearDown(() => BuzzV1ActivitySwitch.debugEnabledOverride = null);
     await tester.pumpWidget(
       await buildTestable(
+        overrides: [buzzV1ActivityProvider.overrideWith(() => sink)],
         feed: HomeFeedResponse(
           mentions: const [],
           needsAction: const [],
@@ -1248,6 +1253,27 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(_unreadRow('dm-r2'), findsNothing);
+    sink.marks.clear();
+    await tester.longPress(find.byKey(const ValueKey('inbox-row-dm-r2')));
+    await tester.pumpAndSettle();
+    await tester.tap(
+      find.descendant(
+        of: find.byType(BottomSheet),
+        matching: find.text('Mark unread'),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(
+      sink.marks.map((mark) => mark.toWire()),
+      unorderedEquals([
+        for (final (id, root) in [('dm-r1', rootA), ('dm-r2', rootB)])
+          {
+            'type': 'mark_unread',
+            'target': {'channel_id': 'dm1', 'root_id': root},
+            'message_id': id,
+          },
+      ]),
+    );
   });
 
   testWidgets(
@@ -2590,8 +2616,12 @@ void main() {
     );
     final filter = ValueNotifier(InboxFilter.mention);
     addTearDown(filter.dispose);
+    final sink = RecordedMarks();
+    BuzzV1ActivitySwitch.debugEnabledOverride = true;
+    addTearDown(() => BuzzV1ActivitySwitch.debugEnabledOverride = null);
     await tester.pumpWidget(
       await buildTestable(
+        overrides: [buzzV1ActivityProvider.overrideWith(() => sink)],
         typeFilter: filter,
         groups: Provider<List<AttentionGroup>?>((_) => []),
         feed: HomeFeedResponse(
@@ -2624,12 +2654,21 @@ void main() {
       'older': testThreadReply.createdAt,
     });
     expect(_unreadRow('older'), findsOneWidget);
+    expect(sink.marks.single.toWire(), {
+      'type': 'mark_unread',
+      'target': {'channel_id': 'ch2', 'root_id': threadIdRoot1},
+      'message_id': 'older',
+    });
     subscription.close();
   });
 
   testWidgets('long-press mark unread reopens a read row', (tester) async {
+    final sink = RecordedMarks();
+    BuzzV1ActivitySwitch.debugEnabledOverride = true;
+    addTearDown(() => BuzzV1ActivitySwitch.debugEnabledOverride = null);
     await tester.pumpWidget(
       await buildTestable(
+        overrides: [buzzV1ActivityProvider.overrideWith(() => sink)],
         readContexts: {'ch1': now, 'ch2': now, 'thread:$threadIdRoot1': now},
       ),
     );
@@ -2648,6 +2687,11 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(_unreadRow('m1'), findsOneWidget);
+    expect(sink.marks.single.toWire(), {
+      'type': 'mark_unread',
+      'target': {'channel_id': 'ch1'},
+      'message_id': 'm1',
+    });
   });
 
   testWidgets('reading one row keeps another row\'s mark unread in the same '
@@ -3131,23 +3175,28 @@ void main() {
       tags: const [],
       category: 'mention',
     );
-    FeedItem reply(String id, int age, {bool sentToChannel = false}) =>
-        FeedItem(
-          id: id,
-          kind: 9,
-          pubkey: 'bob_pk',
-          content: 'reply $id',
-          createdAt: now - age,
-          channelId: 'ch1',
-          channelName: 'general',
-          tags: [
-            const ['e', threadIdRoot1, '', 'root'],
-            const ['e', threadIdRoot1, '', 'reply'],
-            if (sentToChannel) const ['broadcast', '1'],
-          ],
-          category: 'activity',
-        );
+    FeedItem reply(
+      String id,
+      int age, {
+      bool sentToChannel = false,
+      String parent = threadIdRoot1,
+    }) => FeedItem(
+      id: id,
+      kind: 9,
+      pubkey: 'bob_pk',
+      content: 'reply $id',
+      createdAt: now - age,
+      channelId: 'ch1',
+      channelName: 'general',
+      tags: [
+        const ['e', threadIdRoot1, '', 'root'],
+        ['e', parent, '', 'reply'],
+        if (sentToChannel) const ['broadcast', '1'],
+      ],
+      category: 'activity',
+    );
     final broadcast = reply('bc', 200, sentToChannel: true);
+    final nested = reply('nested', 300, sentToChannel: true, parent: 'b' * 64);
     final ordinary = reply('r2', 100);
     HomeFeedResponse feedOf(List<FeedItem> activity) => HomeFeedResponse(
       mentions: [olderMention],
@@ -3160,8 +3209,8 @@ void main() {
     // own mark, never the channel marker, so the older mention stays unread.
     for (final scenario in [
       (
-        name: 'a row of only that reply',
-        activity: [broadcast],
+        name: 'a channel row with direct and nested broadcasts',
+        activity: [broadcast, nested],
         row: 'bc',
         people: false,
         thread: false,
@@ -3184,8 +3233,14 @@ void main() {
       testWidgets('Mark read on ${scenario.name} keeps other unread', (
         tester,
       ) async {
+        final sink = RecordedMarks();
+        BuzzV1ActivitySwitch.debugEnabledOverride = true;
+        addTearDown(() => BuzzV1ActivitySwitch.debugEnabledOverride = null);
         await tester.pumpWidget(
-          await buildTestable(feed: feedOf(scenario.activity)),
+          await buildTestable(
+            feed: feedOf(scenario.activity),
+            overrides: [buzzV1ActivityProvider.overrideWith(() => sink)],
+          ),
         );
         await tester.pumpAndSettle();
         if (scenario.people) {
@@ -3209,6 +3264,29 @@ void main() {
           scenario.thread ? ordinary.createdAt : isNull,
         );
         expect(_unreadRow('m-old'), findsOneWidget);
+        sink.marks.clear();
+        await tester.longPress(row);
+        await tester.pumpAndSettle();
+        await tester.tap(
+          find.descendant(
+            of: find.byType(BottomSheet),
+            matching: find.text('Mark unread'),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(
+          sink.marks.map((mark) => mark.toWire()),
+          unorderedEquals([
+            for (final event in scenario.activity)
+              ReadIntent.markUnread(
+                'ch1',
+                messageId: event.id,
+                rootId: scenario.thread || event == nested
+                    ? threadIdRoot1
+                    : null,
+              ).toWire(),
+          ]),
+        );
       });
     }
 

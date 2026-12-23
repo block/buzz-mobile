@@ -1426,6 +1426,112 @@ void main() {
     },
   );
 
+  test(
+    'uncertain message unread retains its anchor before a later read',
+    () async {
+      const unread = ReadIntent.markUnread(
+        'room',
+        rootId: 'root',
+        messageId: 'first',
+      );
+      const later = ReadIntent.markThrough('room', 'last', rootId: 'root');
+      final writer = reopen();
+      const other = ReadIntent.markUnread('room', messageId: 'second');
+      writer.recordMarks([unread, other, later]);
+      writer.record('room', true);
+      final batch = await writer.savedBatch();
+      expect(batch.map((m) => m.toWire()), [unread.toWire(), other.toWire()]);
+      await writer.checkpointBatch(batch, [
+        IntentOutcome.unknown,
+        IntentOutcome.applied,
+      ]);
+
+      final retry = reopen();
+      final pending = await retry.savedBatch();
+      expect(pending.single.toWire(), unread.toWire());
+      await retry.checkpointBatch(pending, [IntentOutcome.applied]);
+      final read = await retry.savedBatch();
+      expect(read.single.toWire(), later.toWire());
+      await retry.checkpointBatch(read, [IntentOutcome.applied]);
+      expect(
+        (await retry.savedBatch()).single.toWire(),
+        const ReadIntent.setState('room', muted: true).toWire(),
+      );
+    },
+  );
+
+  test('only a queued bottom read covers a session rewind', () async {
+    final writer = reopen();
+    const unread = ReadIntent.markUnread('room', messageId: 'second');
+    const bottom = ReadIntent.markThrough('room', 'last');
+    writer.recordMarks([unread]);
+    writer.recordAutomaticMarks([bottom]);
+    writer.recordMarks([
+      unread,
+      const ReadIntent.markRead('room', 'second'),
+      const ReadIntent.markThrough('room', 'earlier'),
+    ]);
+    expect(writer.hasRewind('room', null), isTrue);
+    expect(writer.hasRewind('room', 'root'), isFalse);
+    await writer.flush();
+    expect(writer.hasRewind('room', null), isTrue);
+    writer.recordAutomaticMarks([bottom]);
+    await writer.flush();
+    expect(writer.hasRewind('room', null), isFalse);
+  });
+
+  test('a bottom read cut off in memory keeps the rewind', () async {
+    final writer = reopen();
+    writer.recordMarks([
+      const ReadIntent.markUnread('room', messageId: 'anchor'),
+      ...List.filled(
+        ActivityMuteEdits.automaticLimit - 1,
+        const ReadIntent.markRead('other', 'mention'),
+      ),
+    ]);
+    const bottom = ReadIntent.markThrough('room', 'last');
+    writer.recordAutomaticMarks([bottom]);
+    await writer.flush();
+    expect(writer.hasRewind('room', null), isTrue);
+  });
+
+  test('two visits before saving leave room for a mention read', () async {
+    final writer = reopen();
+    writer.recordMarks([
+      const ReadIntent.markUnread('room', rootId: 'thread', messageId: 'first'),
+    ]);
+    final unread = await writer.savedBatch();
+    await writer.checkpointBatch(unread, [IntentOutcome.applied]);
+    writer.recordMarks([
+      for (var i = 0; i < 510; i++) ReadIntent.markRead('seed', 'msg$i'),
+    ]);
+    expect(await writer.flush(), isTrue);
+
+    const bottom = ReadIntent.markThrough('room', 'last', rootId: 'thread');
+    const mention = ReadIntent.markRead('other', 'mention');
+    // Both visits happen synchronously, before the first save can finish.
+    for (var visit = 0; visit < 2; visit++) {
+      if (writer.hasRewind('room', 'thread')) {
+        writer.recordAutomaticMarks([bottom]);
+      }
+    }
+    writer.recordAutomaticMarks([mention]);
+    expect(await writer.flush(), isTrue);
+
+    final saved = reopen();
+    final tail = <ReadIntent>[];
+    while (saved.hasWork) {
+      final batch = await saved.savedBatch();
+      expect(batch, isNotEmpty);
+      tail.addAll(batch.where((m) => m.channelId != 'seed'));
+      await saved.checkpointBatch(
+        batch,
+        List.filled(batch.length, IntentOutcome.applied),
+      );
+    }
+    expect(tail.map((m) => m.toWire()), [bottom.toWire(), mention.toWire()]);
+  });
+
   test('a failed channel holds its next mark across restart', () async {
     final previous = debugRunBuzzV1Decode;
     debugRunBuzzV1Decode = Isolate.run;
