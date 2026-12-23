@@ -30648,9 +30648,8 @@ class _SoloMetadataRelaySession extends RelaySessionNotifier {
           as Map<String, dynamic>;
   String get creator => fixture['creator'] as String;
   @override
-  Future<List<NostrEvent>> queryWhileEligible(
-    List<NostrFilter> filters,
-    bool Function() eligible, {
+  Future<List<NostrEvent>> queryRelay(
+    List<NostrFilter> filters, {
     Duration timeout = const Duration(seconds: 8),
   }) async => [
     for (final filter in filters)

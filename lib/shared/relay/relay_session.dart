@@ -336,7 +336,10 @@ class RelaySessionNotifier extends Notifier<SessionState> {
         response.bodyBytes,
         response.headers['content-type'],
       );
-      _activateRateLimitGateFromHttpError(body);
+      // A superseded lookup must not pause unrelated WebSocket work.
+      if (eligible == null || eligible()) {
+        _activateRateLimitGateFromHttpError(body);
+      }
       throw RelayQueryException(response.statusCode, body);
     }
     // Decoding runs off the UI isolate, so the session can retire meanwhile.
