@@ -15,7 +15,6 @@ release still derives unread indicators from local messages and read markers.
 The build that turns sync on checks `BUZZ_V1_ACTIVITY_READY` at the
 repository root. It compares the whole file byte for byte. A missing file
 or any edit, even to the comment or final newline, leaves sync off.
-Remove the file in the same change that reverts any prerequisite.
 
 The `v1` marker covers these prerequisites for turning on sync in internal builds.
 
@@ -29,6 +28,25 @@ The `v1` marker covers these prerequisites for turning on sync in internal build
   Mute and Unmute run without a circular dependency.
 - Skip unreadable queue entries and clear the account's queue on sign-out
   or community removal.
+
+As of December 23, 2026, the **Before merge** checklist on
+[#455 readiness marker](https://github.com/block/buzz-mobile/pull/455)
+also required three fixes that had yet to reach `main`.
+
+- [#439 Channel bottom read](https://github.com/block/buzz-mobile/pull/439)
+  lets a reader clear an unread shown only by the relay by reaching the
+  bottom of a channel when the last post matches the current relay preview.
+- [#440 Offline read timestamp](https://github.com/block/buzz-mobile/pull/440)
+  reuses the saved timestamp when retrying a read that clears a conversation's
+  unread flag so a newer Mark unread on another device wins.
+- [#441 Cutoff recovery](https://github.com/block/buzz-mobile/pull/441)
+  keeps queued edits if the carryover cutoff is unreadable and uses the
+  saved transfer plan or takes a fresh snapshot if no plan exists.
+
+The checklist at the time the marker merges is the complete list of
+additional fixes required to add the file. A fix removed from it before
+merge is outside `v1`. If you revert any change covered by `v1`, including
+any of these fixes retained on the checklist, remove the file in the same change.
 
 The marker alone does not qualify public builds for sync. First fix the
 limits listed below under **Fix these limits before public builds enable sync.**
