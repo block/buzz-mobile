@@ -591,8 +591,8 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
     // Agents' messages an extension made quiet are dropped too, with no
     // paging past them; [inboxItemsProvider] applies the rule again as
     // agents become known.
+    final quiet = _quietTest();
     final generation = _subscriptionGeneration;
-    final quietedBefore = _namedAgentsTest(ref);
     // What the feed showed, or let fall off ([_fellOff]), before this
     // read began, from earlier reads only.
     final feed = state.asData?.value;
@@ -612,14 +612,13 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
       known,
       generation,
     );
-    // Judged as the reads finish: a conversation an extension stopped naming
-    // meanwhile drops nothing; a read a newer one retired judges nothing.
-    final quiet = generation == _subscriptionGeneration
-        ? _quietTest()
-        : (NostrEvent _) => false;
+    // A read a newer one retired is never shown, so it remembers nothing as
+    // quiet.
+    final current = generation == _subscriptionGeneration;
     final events = [
       for (final event in [...fetched.events, ...refill.events])
-        if (!isQuietAgentMessage(event.tags) && !quiet(event)) event,
+        if (!isQuietAgentMessage(event.tags) && !(current && quiet(event)))
+          event,
     ];
 
     bool isFromOther(NostrEvent e) =>
@@ -641,7 +640,7 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
             categoryPriority(existing.category) <= categoryPriority(category)) {
           continue;
         }
-        byId[event.id] = _feedItem(event, category, quietedBefore(event));
+        byId[event.id] = _feedItem(event, category: category);
       }
     }
 
@@ -1159,7 +1158,7 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
     );
   }
 
-  FeedItem _feedItem(NostrEvent event, String category, bool unquieted) {
+  FeedItem _feedItem(NostrEvent event, {required String category}) {
     return FeedItem(
       id: event.id,
       kind: event.kind,
@@ -1170,7 +1169,6 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
       channelName: '',
       tags: event.tags,
       category: category,
-      unquieted: unquieted,
     );
   }
 

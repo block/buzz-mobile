@@ -36,7 +36,6 @@ import 'package:buzz/shared/read_state/read_state_format.dart';
 import 'package:buzz/shared/read_state/read_state_provider.dart';
 import 'package:buzz/shared/relay/relay.dart';
 import 'package:buzz/shared/reminders/reminder_service.dart' as reminder;
-import 'package:buzz/shared/profile/profile_snapshot.dart';
 import 'package:buzz/shared/profile/user_cache_provider.dart';
 import 'package:buzz/shared/profile/user_profile.dart';
 import 'package:buzz/shared/theme/theme.dart';
@@ -172,7 +171,6 @@ void main() {
     List<Reminder> reminders = const [],
     RemindersNotifier Function()? remindersNotifier,
     Set<String> knownAgentPubkeys = const {},
-    Override? knownAgents,
     List<Override> overrides = const [],
     UserCacheNotifier Function()? userCache,
     TextDirection textDirection = TextDirection.ltr,
@@ -197,8 +195,7 @@ void main() {
         userCacheProvider.overrideWith(
           userCache ?? () => _FakeUserCacheNotifier(users ?? testUsers),
         ),
-        knownAgents ??
-            knownAgentPubkeysProvider.overrideWithValue(knownAgentPubkeys),
+        knownAgentPubkeysProvider.overrideWithValue(knownAgentPubkeys),
         readStateProvider.overrideWith(
           () => _FakeReadStateNotifier(readContexts, forced),
         ),
@@ -2415,181 +2412,6 @@ void main() {
     }
   });
 
-  for (final (cached, nextRead) in [
-    (false, false),
-    (false, true),
-    (true, false),
-  ]) {
-    final known = cached ? 'only a saved owner names' : 'the directory names';
-    final until = nextRead ? 'the next read' : 'Agents shows it';
-    testWidgets('People looks up nothing for an agent $known whose '
-        'conversation stopped being quiet during the read, until $until', (
-      tester,
-    ) async {
-      final sender = ValueNotifier('People');
-      addTearDown(sender.dispose);
-      final person = _feedMention('p1', 'a' * 64, 'ch1');
-      final agent = _feedMention('g1', 'b' * 64, 'ch2', unquieted: true);
-      // A person relayed this one for an agent, so it was quiet too.
-      final relayer = _feedMention('r1', 'd' * 64, 'ch1', unquieted: true);
-      final session = _ProfileSession({
-        person.pubkey: _profileEvent(person.pubkey),
-        relayer.pubkey: _profileEvent(relayer.pubkey),
-        agent.pubkey: _profileEvent(agent.pubkey, owner: 'c' * 64),
-      });
-      final directory = ValueNotifier({if (!cached) agent.pubkey});
-      addTearDown(directory.dispose);
-      final rosters = <String>[];
-      final activity = _FakeActivityNotifier(
-        _mentionFeed([person, agent, relayer]),
-      );
-      final page = await buildTestable(
-        activityNotifier: () => activity,
-        senderFilter: sender,
-        userCache: UserCacheNotifier.new,
-        knownAgents: _directoryOf(directory),
-        overrides: [
-          ..._profileOverrides(session, onRoster: rosters.add),
-          agentOwnersProvider.overrideWith((ref) async => const {}),
-        ],
-      );
-      if (cached) {
-        final storage = ProfileSnapshotStorage(
-          await SharedPreferences.getInstance(),
-        );
-        final me = nostr.Keys(_SignedInConfig.secret).public;
-        await storage.write(storage.capture(me, _SignedInConfig.relay), [
-          (
-            profile: UserProfile(
-              pubkey: agent.pubkey,
-              displayName: 'Saved',
-              ownerPubkey: me,
-            ),
-            createdAt: 1,
-            eventId: 'v1',
-          ),
-        ]);
-      }
-      await tester.pumpWidget(page);
-      await _settleLookups(tester);
-      expect(find.textContaining('body p1'), findsOneWidget);
-      expect(find.textContaining('body r1'), findsOneWidget);
-      expect(find.textContaining('body g1'), findsNothing);
-      expect(session.asked, [
-        unorderedEquals([person.pubkey, relayer.pubkey]),
-      ]);
-      expect(rosters, ['ch1']);
-
-      // The next read clears the mark, or Agents shows it: either looks it up.
-      if (nextRead) {
-        activity.replace(
-          _mentionFeed([person, _feedMention('g1', agent.pubkey, 'ch2')]),
-        );
-      } else {
-        sender.value = 'Agents';
-      }
-      await _settleLookups(tester);
-      expect(
-        find.textContaining('body g1'),
-        nextRead ? findsNothing : findsOneWidget,
-      );
-      expect(session.asked.skip(1), [
-        [agent.pubkey],
-      ]);
-      expect(rosters, ['ch1', 'ch2']);
-    });
-  }
-
-  for (final (name, switches) in [
-    ('switching to Agents', true),
-    ('the directory dropping the agent', false),
-  ]) {
-    testWidgets(
-      '$name while a hidden agent\'s profile loads asks for it once',
-      (tester) async {
-        final sender = ValueNotifier('People');
-        addTearDown(sender.dispose);
-        final person = _feedMention('p1', 'a' * 64, 'ch1');
-        final agent = _feedMention('g1', 'b' * 64, 'ch2');
-        final directory = ValueNotifier({agent.pubkey});
-        addTearDown(directory.dispose);
-        final reply = Completer<void>();
-        final session = _ProfileSession({
-          person.pubkey: _profileEvent(person.pubkey),
-          agent.pubkey: _profileEvent(agent.pubkey, owner: 'c' * 64),
-        })..hold = reply;
-        await tester.pumpWidget(
-          await buildTestable(
-            feed: _mentionFeed([person, agent]),
-            senderFilter: sender,
-            userCache: UserCacheNotifier.new,
-            knownAgents: _directoryOf(directory),
-            overrides: [
-              ..._profileOverrides(session),
-              agentOwnersProvider.overrideWith(
-                (ref) async => {agent.pubkey: 'c' * 64},
-              ),
-            ],
-          ),
-        );
-        int asks() =>
-            session.asked.where((keys) => keys.contains(agent.pubkey)).length;
-        await _settleLookups(tester);
-        expect(asks(), 1);
-
-        if (switches) {
-          sender.value = 'Agents';
-        } else {
-          directory.value = const {};
-        }
-        await _settleLookups(tester);
-        reply.complete();
-        await _settleLookups(tester);
-        expect(asks(), 1);
-        expect(
-          find.textContaining('body g1'),
-          switches ? findsOneWidget : findsNothing,
-        );
-      },
-    );
-  }
-
-  testWidgets('returning from Threads to All asks once for a profile the relay '
-      'doesn\'t have', (tester) async {
-    final sender = ValueNotifier('People');
-    addTearDown(sender.dispose);
-    final type = ValueNotifier(InboxFilter.all);
-    addTearDown(type.dispose);
-    final missing = _feedMention('p1', 'a' * 64, 'ch1');
-    final session = _ProfileSession({});
-    await tester.pumpWidget(
-      await buildTestable(
-        feed: _mentionFeed([missing]),
-        senderFilter: sender,
-        typeFilter: type,
-        userCache: UserCacheNotifier.new,
-        overrides: [
-          ..._profileOverrides(session),
-          agentOwnersProvider.overrideWith((ref) async => const {}),
-        ],
-      ),
-    );
-    await _settleLookups(tester);
-    for (final next in [
-      InboxFilter.thread,
-      InboxFilter.all,
-      InboxFilter.thread,
-      InboxFilter.all,
-    ]) {
-      type.value = next;
-      await _settleLookups(tester);
-    }
-    expect(find.textContaining('body p1'), findsOneWidget);
-    expect(session.asked, [
-      [missing.pubkey],
-    ]);
-  });
-
   testWidgets('Unread section keeps read history visible without a chip', (
     tester,
   ) async {
@@ -3383,125 +3205,6 @@ class _RecordingUserCacheNotifier extends _FakeUserCacheNotifier {
     return true;
   }
 }
-
-class _SignedInConfig extends RelayConfigNotifier {
-  static const relay = 'https://relay.test';
-  static final secret = '1' * 64;
-
-  @override
-  RelayConfig build() => RelayConfig(
-    baseUrl: relay,
-    nsec: nostr.Nip19.encode(prefix: nostr.Nip19Prefix.nsec, data: secret),
-  );
-}
-
-/// Answers profile queries from [profiles], noting the authors of each.
-class _ProfileSession extends RelaySessionNotifier {
-  _ProfileSession(this.profiles);
-  final Map<String, NostrEvent> profiles;
-  final asked = <List<String>>[];
-
-  /// Holds each answer while set and not complete.
-  Completer<void>? hold;
-
-  @override
-  SessionState build() =>
-      const SessionState(status: SessionStatus.disconnected);
-
-  @override
-  Future<List<NostrEvent>> fetchHistory(
-    NostrFilter filter, {
-    Duration timeout = const Duration(seconds: 8),
-  }) async {
-    if (!filter.kinds.contains(0)) return const [];
-    asked.add(filter.authors ?? const []);
-    final authors = asked.last;
-    await hold?.future;
-    return [for (final author in authors) ?profiles[author]];
-  }
-}
-
-/// A profile newer than any saved one. [owner] stands in for a signed
-/// attestation; [_profileOverrides] reads it.
-NostrEvent _profileEvent(String pubkey, {String? owner}) => NostrEvent(
-  id: 'v2',
-  pubkey: pubkey,
-  createdAt: 2,
-  kind: 0,
-  tags: [
-    if (owner != null) ['owner', owner],
-  ],
-  content: jsonEncode({'name': 'Fresh'}),
-  sig: 'sig',
-);
-
-/// A signed-in account whose profile lookups [session] answers. Fake async
-/// can't run the parser's isolate. [onRoster] is told of each roster read.
-List<Override> _profileOverrides(
-  _ProfileSession session, {
-  void Function(String channelId)? onRoster,
-}) => [
-  relayConfigProvider.overrideWith(_SignedInConfig.new),
-  relaySessionProvider.overrideWith(() => session),
-  profileEventBatchParserProvider.overrideWithValue(
-    (events) async => [
-      for (final event in events)
-        (
-          profile: UserProfile(
-            pubkey: event.pubkey,
-            displayName: 'Fresh',
-            ownerPubkey: event.getTagValue('owner'),
-          ),
-          createdAt: event.createdAt,
-          eventId: event.id,
-        ),
-    ],
-  ),
-  for (final id in ['ch1', 'ch2'])
-    channelMembersProvider(id).overrideWith((ref) async {
-      onRoster?.call(id);
-      return const <ChannelMember>[];
-    }),
-];
-
-/// Settles, and gives a lookup still batching the time to be sent.
-Future<void> _settleLookups(WidgetTester tester) async {
-  await tester.pumpAndSettle();
-  await tester.pump(const Duration(seconds: 1));
-  await tester.pumpAndSettle();
-}
-
-Override _directoryOf(ValueNotifier<Set<String>> source) =>
-    knownAgentPubkeysProvider.overrideWith((ref) {
-      source.addListener(ref.invalidateSelf);
-      ref.onDispose(() => source.removeListener(ref.invalidateSelf));
-      return source.value;
-    });
-
-FeedItem _feedMention(
-  String id,
-  String pubkey,
-  String channelId, {
-  bool unquieted = false,
-}) => FeedItem(
-  id: id,
-  kind: 9,
-  pubkey: pubkey,
-  content: 'body $id',
-  createdAt: DateTime.now().millisecondsSinceEpoch ~/ 1000 - 100,
-  channelId: channelId,
-  channelName: 'general',
-  tags: const [],
-  category: 'mention',
-  unquieted: unquieted,
-);
-
-HomeFeedResponse _mentionFeed(List<FeedItem> mentions) => HomeFeedResponse(
-  mentions: mentions,
-  needsAction: const [],
-  activity: const [],
-  agentActivity: const [],
-);
 
 class _FakeReadStateNotifier extends ReadStateNotifier {
   final Map<String, int> _contexts;

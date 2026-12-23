@@ -348,11 +348,6 @@ class _FixedRelayConfigNotifier extends RelayConfigNotifier {
       const RelayConfig(baseUrl: 'https://relay.example', nsec: null);
 }
 
-/// Starts on the fixed relay; [use] switches to another community.
-class _SwitchableRelayConfig extends _FixedRelayConfigNotifier {
-  void use(String baseUrl) => state = RelayConfig(baseUrl: baseUrl, nsec: null);
-}
-
 /// The signed-in account; [use] switches to another on the same relay.
 class _Account extends Notifier<String?> {
   @override
@@ -770,103 +765,8 @@ void main() {
     });
   }
 
-  test(
-    'a conversation no longer named when the read finishes is judged by '
-    'the scopes then, marked until the next read, and not remembered as quiet',
-    () async {
-      final agent = 'a' * 64;
-      final session = _RecordingSessionNotifier()
-        ..seed(
-          NostrEvent(
-            id: 'agent-mention',
-            pubkey: agent,
-            createdAt: 1_700_000_100,
-            kind: 9,
-            tags: const [
-              ['p', 'me_pk'],
-              ['h', 'channel-1'],
-            ],
-            content: 'progress',
-            sig: '',
-          ),
-        );
-      final container = _quietContainer(session, agent, const ['channel-1']);
-      // Every read is held from the start, so whichever read is current is
-      // still on the relay when the scopes change.
-      final gate = session.batchGate = Completer<void>();
-      final inbox = container.listen(inboxItemsProvider, (_, _) {});
-      addTearDown(inbox.close);
-      final scopes =
-          container.read(quietAgentScopesProvider.notifier) as _QuietScopes;
-      scopes.set(
-        QuietAgentScopes.of(const [
-          QuietAgentConversation.channel('channel-1'),
-        ]),
-      );
-      await container.read(channelsProvider.future);
-      final read = container.read(activityProvider.future);
-      await _waitFor(() => session.queries.isNotEmpty);
-      await pumpEventQueue();
-
-      // The extension stops naming the channel while the read is in flight.
-      scopes.set(QuietAgentScopes.none);
-      gate.complete();
-      final feed = await read;
-
-      expect(feed.mentions.map((item) => item.id), ['agent-mention']);
-      expect(inbox.read().map((item) => item.id), ['agent-mention']);
-      expect(inbox.read().single.item.unquieted, isTrue);
-
-      // The next read finds the conversation unnamed from its start.
-      await container.read(activityProvider.notifier).refresh();
-      expect(inbox.read().map((item) => item.id), ['agent-mention']);
-      expect(inbox.read().single.item.unquieted, isFalse);
-    },
-  );
-
-  test('a conversation an extension names while the read runs is quiet once '
-      'it finishes, so the feed drops it', () async {
-    final agent = 'a' * 64;
-    NostrEvent mention(String id, int at, String pubkey) => NostrEvent(
-      id: id,
-      pubkey: pubkey,
-      createdAt: 1_700_000_000 + at,
-      kind: 9,
-      tags: const [
-        ['p', 'me_pk'],
-        ['h', 'channel-1'],
-      ],
-      content: id,
-      sig: '',
-    );
-    final session = _RecordingSessionNotifier()
-      ..seed(mention('agent-mention', 100, agent))
-      ..seed(mention('person', 200, 'other_pk'));
-    final container = _quietContainer(session, agent, const ['channel-1']);
-    final gate = session.batchGate = Completer<void>();
-    final inbox = container.listen(inboxItemsProvider, (_, _) {});
-    addTearDown(inbox.close);
-    await container.read(channelsProvider.future);
-    final read = container.read(activityProvider.future);
-    await _waitFor(() => session.queries.isNotEmpty);
-    await pumpEventQueue();
-
-    // The extension names the channel while the read is in flight.
-    final scopes =
-        container.read(quietAgentScopesProvider.notifier) as _QuietScopes;
-    scopes.set(
-      QuietAgentScopes.of(const [QuietAgentConversation.channel('channel-1')]),
-    );
-    session.batchGate = null;
-    gate.complete();
-    final feed = await read;
-
-    expect(feed.mentions.map((item) => item.id), ['person']);
-    expect(inbox.read().map((item) => item.id), ['person']);
-  });
-
-  test('a read retired by a newer read judges nothing, so the newer read is '
-      'judged by the scopes it finishes with', () async {
+  test('a read a newer one replaced remembers nothing as quiet, so the newer '
+      'one shows what is no longer quiet as it begins', () async {
     final agent = 'a' * 64;
     final session = _RecordingSessionNotifier()
       ..seed(
@@ -884,8 +784,7 @@ void main() {
         ),
       );
     final container = _quietContainer(session, agent, const ['channel-1']);
-    // The first reads are held, then a newer read replaces them and is held
-    // too.
+    // The first reads are held while the channel is named.
     final old = session.batchGate = Completer<void>();
     final inbox = container.listen(inboxItemsProvider, (_, _) {});
     addTearDown(inbox.close);
@@ -897,86 +796,24 @@ void main() {
     await container.read(channelsProvider.future);
     await _waitFor(() => session.queries.isNotEmpty);
     await pumpEventQueue();
+
+    // The extension stops naming the channel, then a newer read replaces the
+    // held ones and is held too.
+    scopes.set(QuietAgentScopes.none);
     final before = session.queries.length;
     final current = session.batchGate = Completer<void>();
     container.invalidate(activityProvider);
     final read = container.read(activityProvider.future);
     await _waitFor(() => session.queries.length > before);
 
-    // The retired read finishes while the channel is still named, then the
-    // extension stops naming it before the newer read finishes.
+    // The replaced reads finish first.
     old.complete();
     await pumpEventQueue();
-    scopes.set(QuietAgentScopes.none);
     current.complete();
     final feed = await read;
 
     expect(feed.mentions.map((item) => item.id), ['agent-mention']);
     expect(inbox.read().map((item) => item.id), ['agent-mention']);
-  });
-
-  test('a retired read that finishes after the newer one remembers nothing '
-      'as quiet for the newer community', () async {
-    final agent = 'a' * 64;
-    final mention = NostrEvent(
-      id: 'agent-mention',
-      pubkey: agent,
-      createdAt: 1_700_000_100,
-      kind: 9,
-      tags: const [
-        ['p', 'me_pk'],
-        ['h', 'channel-1'],
-      ],
-      content: 'progress',
-      sig: '',
-    );
-    final session = _RecordingSessionNotifier()..seed(mention);
-    final container = _quietContainer(session, agent, const ['channel-1']);
-    final relay =
-        container.read(relayConfigProvider.notifier) as _SwitchableRelayConfig;
-    final scopes =
-        container.read(quietAgentScopesProvider.notifier) as _QuietScopes;
-    // The first community's read is held.
-    final old = session.batchGate = Completer<void>();
-    final inbox = container.listen(inboxItemsProvider, (_, _) {});
-    addTearDown(inbox.close);
-    await container.read(channelsProvider.future);
-    await _waitFor(() => session.queries.isNotEmpty);
-    await pumpEventQueue();
-
-    // Another community loads, without the message, and publishes first.
-    session.unseed(mention.id);
-    final before = session.queries.length;
-    final current = session.batchGate = Completer<void>();
-    relay.use('https://other.example');
-    final read = container.read(activityProvider.future);
-    await _waitFor(() => session.queries.length > before);
-    session.batchGate = null;
-    current.complete();
-    expect((await read).all, isEmpty);
-
-    // The first community's read finishes, with the message, while an
-    // extension names its channel.
-    scopes.set(
-      QuietAgentScopes.of(const [QuietAgentConversation.channel('channel-1')]),
-    );
-    session.seed(mention);
-    old.complete();
-    await pumpEventQueue();
-
-    // Once the channel is no longer named, the newer community shows it.
-    scopes.set(QuietAgentScopes.none);
-    await container.read(activityProvider.notifier).refresh();
-    await pumpEventQueue();
-    expect(
-      container
-          .read(activityProvider)
-          .requireValue
-          .mentions
-          .map((item) => item.id),
-      [mention.id],
-    );
-    expect(inbox.read().map((item) => item.id), [mention.id]);
   });
 
   test('a mention the previous account read is not remembered as quiet for '
@@ -1025,79 +862,6 @@ void main() {
     expect((await read).all.map((item) => item.id), [mention.id]);
     await pumpEventQueue();
     expect(inbox.read().map((item) => item.id), [mention.id]);
-  });
-
-  test('an agent no longer named when a failed refill page finishes is kept, '
-      'and the feed keeps what a complete read would show', () async {
-    final agent = 'a' * 64;
-    NostrEvent mention(
-      String id,
-      int at,
-      String pubkey, {
-      bool agentsOnly = false,
-    }) => NostrEvent(
-      id: id,
-      pubkey: pubkey,
-      createdAt: 1_700_000_000 + at,
-      kind: 9,
-      tags: [
-        const ['p', 'me_pk'],
-        const ['h', 'channel-1'],
-        if (agentsOnly) const ['audience', 'agents'],
-      ],
-      content: id,
-      sig: '',
-    );
-    String person(int i) => 'person-${i.toString().padLeft(2, '0')}';
-    final session = _RecordingSessionNotifier();
-    for (var i = 0; i < 50; i++) {
-      session.seed(mention(person(i), 100 + i, 'other_pk'));
-    }
-    final container = _quietContainer(session, agent, const ['channel-1']);
-    final inbox = container.listen(inboxItemsProvider, (_, _) {});
-    addTearDown(inbox.close);
-    final scopes =
-        container.read(quietAgentScopesProvider.notifier) as _QuietScopes;
-    scopes.set(
-      QuietAgentScopes.of(const [QuietAgentConversation.channel('channel-1')]),
-    );
-    await container.read(channelsProvider.future);
-    var feed = await container.read(activityProvider.future);
-    expect(feed.mentions, hasLength(50));
-
-    // A new agent's mention and an agents-only post push the two oldest
-    // people out of the first window, so the read pages for one more
-    // mention. The extension stops naming the channel while that page is
-    // held, and the page read fails.
-    session
-      ..seed(mention('agent-new', 200, agent))
-      ..seed(mention('agents-only', 201, 'other_pk', agentsOnly: true));
-    final page = session.pageGate = Completer<void>();
-    final refresh = container.read(activityProvider.notifier).refresh();
-    await _waitFor(
-      () => session.queries.any(
-        (filters) => filters.any((filter) => filter.until != null),
-      ),
-    );
-    scopes.set(QuietAgentScopes.none);
-    session.failPages = true;
-    page.complete();
-    await refresh;
-    await pumpEventQueue();
-    feed = container.read(activityProvider).requireValue;
-
-    // The agent is shown now, so it takes a slot of the mention read's
-    // limit, as it would in a complete read: the oldest person drops.
-    final expected = ['agent-new', for (var i = 49; i >= 1; i--) person(i)];
-    expect(feed.complete, isFalse);
-    expect(feed.mentions.map((item) => item.id), expected);
-
-    session.failPages = false;
-    await container.read(activityProvider.notifier).refresh();
-    await pumpEventQueue();
-    feed = container.read(activityProvider).requireValue;
-    expect(feed.complete, isTrue);
-    expect(feed.mentions.map((item) => item.id), expected);
   });
 
   test('a pull to refresh that fails on both transports keeps the rows the '
@@ -4885,7 +4649,7 @@ ProviderContainer _quietContainer(
   final container = ProviderContainer(
     overrides: [
       if (readReady) readStateProvider.overrideWith(_ReadyReads.new),
-      relayConfigProvider.overrideWith(_SwitchableRelayConfig.new),
+      relayConfigProvider.overrideWith(_FixedRelayConfigNotifier.new),
       myPubkeyProvider.overrideWith((ref) => ref.watch(_accountProvider)),
       relaySessionProvider.overrideWith(() => session),
       channelsProvider.overrideWith(

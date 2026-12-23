@@ -251,17 +251,8 @@ class ActivityPage extends HookConsumerWidget {
 
     // Rows mark channel bot members as agents, so the sender filter does too.
     final channelAgents = <String, Set<String>>{};
-    // An agent People hides whose message is here only because its conversation
-    // stopped being quiet during the read. Nothing is looked up for one.
-    bool hiddenUnquieted(FeedItem e) {
-      if (!e.unquieted || sender.value != 'People') return false;
-      final pk = e.pubkey.toLowerCase();
-      return agents.contains(pk) || profiles[pk]?.ownerPubkey != null;
-    }
-
     bool includesSender(FeedItem e) {
       if (sender.value == 'Anyone') return true;
-      if (hiddenUnquieted(e)) return false;
       final pk = e.pubkey.toLowerCase();
       final channelId = e.channelId;
       final known = channelId == null
@@ -412,8 +403,7 @@ class ActivityPage extends HookConsumerWidget {
     final preloadPubkeys = {
       if (sender.value != 'Anyone')
         for (final item in allItems)
-          for (final e in item.groupItems)
-            if (!hiddenUnquieted(e)) e.pubkey.toLowerCase(),
+          for (final e in item.groupItems) e.pubkey.toLowerCase(),
       for (final item in visibleItems) item.item.pubkey.toLowerCase(),
       for (final item in visibleItems)
         ...mentionedPubkeysFromTags(item.item.tags),

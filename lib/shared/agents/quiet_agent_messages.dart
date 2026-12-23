@@ -138,24 +138,13 @@ class QuietAgentMessages {
   }) {
     if (isQuietAgentMessage(event.tags)) return true;
     if (_memo.quiet.contains(event.id)) return true;
-    if (!isNamedAgents(event, channelType: channelType, channelId: channelId)) {
+    if (!_inScope(event, channelId, channelType)) return false;
+    final signer = event.pubkey.toLowerCase();
+    if (!_isAgent(signer) && _relayedAgent(event, signer) == null) {
       return false;
     }
     _memo.remember(event.id);
     return true;
-  }
-
-  /// Whether [event] is an agent's in a conversation an extension named, by
-  /// this classifier alone: unlike [isQuiet] it neither reads nor adds to
-  /// the messages remembered as quiet.
-  bool isNamedAgents(
-    NostrEvent event, {
-    required String? channelType,
-    String? channelId,
-  }) {
-    if (!_inScope(event, channelId, channelType)) return false;
-    final signer = event.pubkey.toLowerCase();
-    return _isAgent(signer) || _relayedAgent(event, signer) != null;
   }
 
   /// Whether any of [channelId]'s messages could be quiet for an agent.
@@ -163,9 +152,8 @@ class QuietAgentMessages {
 
   /// The identities whose profiles would say whether [event], in a named
   /// conversation, is an agent's: its signer when nothing says yet that it is
-  /// an agent or that it relayed this message for an agent it owns, and the
-  /// agent its `relayed-from` tag names when that agent's owner isn't known
-  /// yet. Each is returned once per community and identity.
+  /// an agent, and the agent its `relayed-from` tag names when that agent's
+  /// owner isn't known yet. Each is returned once per community and identity.
   List<String> unknownSenders(
     NostrEvent event, {
     required String? channelType,
@@ -174,9 +162,8 @@ class QuietAgentMessages {
     if (!_inScope(event, channelId, channelType)) return const [];
     final signer = event.pubkey.toLowerCase();
     final relayed = _relayedFrom(event, signer);
-    final verified = relayed != null && _profileOwners[relayed] == signer;
     return [
-      if (!verified && !_isAgent(signer) && _hex64.hasMatch(signer)) signer,
+      if (!_isAgent(signer) && _hex64.hasMatch(signer)) signer,
       if (relayed != null && !_profileOwners.containsKey(relayed)) relayed,
     ].where(_memo.asked.add).toList();
   }
