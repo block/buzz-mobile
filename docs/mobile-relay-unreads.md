@@ -29,24 +29,30 @@ The `v1` marker covers these prerequisites for turning on sync in internal build
 - Skip unreadable queue entries and clear the account's queue on sign-out
   or community removal.
 
-As of December 23, 2026, the **Before merge** checklist on
-[#455 readiness marker](https://github.com/block/buzz-mobile/pull/455)
-also required three fixes that had yet to reach `main`.
+[#455 Readiness marker](https://github.com/block/buzz-mobile/pull/455)
+has merged. The list above is the complete set of prerequisites for `v1`.
+If you revert any change it covers, remove `BUZZ_V1_ACTIVITY_READY` in
+the same change.
+
+[#442 Queue cleanup](https://github.com/block/buzz-mobile/pull/442) clears
+the queue when the last membership using it is removed, even with sync
+off. [#443 Discovery marks](https://github.com/block/buzz-mobile/pull/443)
+keeps marks made during discovery queued if the check fails temporarily.
+If the relay confirms it lacks Activity v2 or protected imports, the phone
+removes those marks from the queue and keeps their local effect.
+
+On December 23, 2026, the author decided that the following changes would
+follow later. They are outside `v1`.
 
 - [#439 Channel bottom read](https://github.com/block/buzz-mobile/pull/439)
-  lets a reader clear an unread shown only by the relay by reaching the
-  bottom of a channel when the last post matches the current relay preview.
+  clears a relay-only unread after the reader stays at the bottom of a
+  channel and the last post matches the relay preview.
 - [#440 Offline read timestamp](https://github.com/block/buzz-mobile/pull/440)
-  reuses the saved timestamp when retrying a read that clears a conversation's
-  unread flag so a newer Mark unread on another device wins.
+  reuses the original read timestamp when available so a Mark unread
+  with a later timestamp on another device survives the retry.
 - [#441 Cutoff recovery](https://github.com/block/buzz-mobile/pull/441)
   keeps queued edits if the carryover cutoff is unreadable and uses the
   saved transfer plan or takes a fresh snapshot if no plan exists.
-
-The checklist at the time the marker merges is the complete list of
-additional fixes required to add the file. A fix removed from it before
-merge is outside `v1`. If you revert any change covered by `v1`, including
-any of these fixes retained on the checklist, remove the file in the same change.
 
 The marker alone does not qualify public builds for sync. First fix the
 limits listed below under **Fix these limits before public builds enable sync.**
