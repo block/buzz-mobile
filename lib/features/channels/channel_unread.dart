@@ -1,7 +1,7 @@
 import '../../shared/read_state/read_state_provider.dart';
 import 'channel.dart';
 import 'channels_provider.dart';
-import 'unread_badge/observed_unread_event.dart';
+import '../../shared/read_state/observed_unread_event.dart';
 
 /// Shared channel highlights, including reply and individual-message read marks.
 /// Every unread event highlights the channel, as Solo chats need.
@@ -56,9 +56,8 @@ _computeHighlights({
   if (!readState.isReady) return highlights;
 
   final forcedChannelIds = readState.locallyForcedChannelIds;
-  final latestObservedByChannel = channelsNotifier.latestObservedByChannel;
-  final observedEventsByChannel =
-      channelsNotifier.observedUnreadEventsByChannel;
+  final latestObservedByChannel = channelsNotifier.latestForDisplay;
+  final observedEventsByChannel = channelsNotifier.unreadForDisplayAndMarkRead;
   // Lists rebuild far more often than unread evidence changes, and a backlog
   // can hold a thousand events per channel: reuse each channel's outcome
   // until its events or the read state change.
@@ -113,7 +112,8 @@ const _rowUnread = 2;
 const _attention = 4;
 
 /// One channel's highlight flags. Stops reading events once no later event
-/// could change the outcome.
+/// could change the outcome, and looks up read marks only for an event that
+/// could still change it.
 int _channelHighlights({
   required Channel channel,
   required ReadStateState readState,
@@ -143,22 +143,31 @@ int _channelHighlights({
       ? readState.contexts['seen:${channel.id}']
       : null;
   for (final event in observedEvents.values) {
+    // What this event sets if it is unread.
+    var sets = 0;
+    if (!separateAttention || channel.isDm || !event.attention) {
+      sets |= _unread;
+      if (separateAttention &&
+          (channel.isDm || seenAt == null || event.createdAt > seenAt)) {
+        sets |= _rowUnread;
+      }
+    }
+    if (separateAttention && (channel.isDm || event.attention)) {
+      sets |= _attention;
+    }
+    // Finding an event's read time builds its mark keys, so skip it for an
+    // event that could add nothing: after a backlog's first unread post, the
+    // rest of the backlog. The channel mark, already in hand, is among the
+    // marks, so an event it covers is read whatever the others say.
+    if (flags | sets == flags) continue;
+    if (channelReadAt != null && event.createdAt <= channelReadAt) continue;
     final readAt = observedUnreadEventReadAt(
       event,
       channel.id,
       readState.effectiveTimestamp,
     );
     if (readAt != null && event.createdAt <= readAt) continue;
-    if (!separateAttention || channel.isDm || !event.attention) {
-      flags |= _unread;
-      if (separateAttention &&
-          (channel.isDm || seenAt == null || event.createdAt > seenAt)) {
-        flags |= _rowUnread;
-      }
-    }
-    if (separateAttention && (channel.isDm || event.attention)) {
-      flags |= _attention;
-    }
+    flags |= sets;
     if (flags == decided) break;
   }
   return flags;
@@ -192,4 +201,29 @@ class _HighlightMemo {
     }
     return separateAttention ? _separate : _combined;
   }
+}
+
+/// Evaluate a private recovery window without changing Home's highlight memo.
+({bool rowUnread, bool attention}) recoveredHighlights(
+  Channel channel,
+  ReadStateState readState,
+  Map<String, ObservedUnreadEvent>? events,
+) {
+  if (events == null || events.isEmpty || !readState.isReady) {
+    return (rowUnread: false, attention: false);
+  }
+  final flags = _channelHighlights(
+    channel: channel,
+    readState: readState,
+    forced: false,
+    latestObserved: events.values
+        .map((e) => e.createdAt)
+        .reduce((a, b) => a > b ? a : b),
+    observedEvents: events,
+    separateAttention: true,
+  );
+  return (
+    rowUnread: flags & _rowUnread != 0,
+    attention: flags & _attention != 0,
+  );
 }

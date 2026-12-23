@@ -34,6 +34,7 @@ abstract final class EventKind {
   static const typingIndicator = 20002;
   static const auth = 22242;
   static const agentObserverFrame = 24200;
+  static const readStateSignal = 24260;
   static const huddleReaction = 24810;
   static const readState = 30078;
   static const eventReminder = 30300;
@@ -324,6 +325,9 @@ class ProfileData {
   }
 }
 
+/// A 64-character lowercase hex key.
+final _hexKey = RegExp(r'^[0-9a-f]{64}$');
+
 /// Parsed kind:39000 channel metadata.
 @immutable
 class ChannelData {
@@ -359,6 +363,12 @@ class ChannelData {
   /// means member; anything but a single `member` value fails closed to guest.
   final bool joinsAsGuest;
 
+  /// The key the relay says signs this channel's member list (NIP-MA
+  /// `membership_authority`): lowercase hex, or null for a relay-managed
+  /// channel. Relay-signed, so it says who manages membership but proves
+  /// nothing on its own.
+  final String? membershipAuthority;
+
   const ChannelData({
     required this.id,
     required this.name,
@@ -375,6 +385,7 @@ class ChannelData {
     this.isArchived = false,
     this.isUnlisted = false,
     this.joinsAsGuest = false,
+    this.membershipAuthority,
   });
 
   factory ChannelData.fromEvent(NostrEvent event) {
@@ -457,6 +468,10 @@ class ChannelData {
       isArchived: isArchived,
       isUnlisted: event.tags.any((t) => t.isNotEmpty && t[0] == 'unlisted'),
       joinsAsGuest: joinsAsGuest,
+      membershipAuthority: switch (event.getTagValue('membership_authority')) {
+        final key? when _hexKey.hasMatch(key) => key,
+        _ => null,
+      },
     );
   }
 }
