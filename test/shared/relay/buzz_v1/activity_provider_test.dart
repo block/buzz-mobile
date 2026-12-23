@@ -208,7 +208,8 @@ void main() {
           ]);
         }
         fakeAsync((clock) {
-          final failures = carried ? 3 : 1;
+          // Keep failing through savedBatch() even if earlier saves use a lookup.
+          final failures = carried ? 5 : 1;
           carry.carryInputs = const CarryInputs(
             contexts: {'general': 5},
             overridden: {},
@@ -1589,6 +1590,7 @@ void main() {
         notifier.syncActivity();
         async.flushMicrotasks();
         final requests = relay.requests.length;
+        holdDiscovery = Completer<void>();
         reconnect();
         async.flushMicrotasks();
         final mark = automatic
@@ -1604,6 +1606,10 @@ void main() {
         expect(discovered, hasLength(1));
         expect(relay.intents, isEmpty);
         async.elapse(const Duration(seconds: 9));
+        expect(discovered, hasLength(2));
+        expect(relay.intents, isEmpty);
+        holdDiscovery!.complete();
+        async.flushMicrotasks();
         expect(relay.intents, [mark.toWire()]);
       });
     });
