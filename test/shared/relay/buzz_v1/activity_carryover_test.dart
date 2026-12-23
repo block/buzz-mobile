@@ -1077,14 +1077,23 @@ void main() {
   test('a saved edit keeps recording when the first plan save fails', () async {
     relay.put(channelRow('general', at: 1));
     flags.failSaves = (value) => value.journal.containsKey('plan');
-    final source = _Source(mutes: {});
+    final source = _Source(channels: [unreadGeneral]);
     final first = start(source);
+    final edits = first.store.muteEdits!;
+    final earlier = ReadIntent.markThrough('general', 'a' * 64);
+    final thread = ReadIntent.markThrough(
+      'general',
+      'b' * 64,
+      rootId: 'c' * 64,
+    );
+    edits.recordMarks([earlier, thread]);
     await trigger(first);
     expect(first.store.carried, isFalse);
     expect(flags.flags!.journal, isNot(contains('plan')));
-    final edits = first.store.muteEdits!;
+    final later = ReadIntent.markThrough('general', 'd' * 64);
+    edits.recordMarks([later]);
     edits.record('general', true);
-    expect((await edits.firstSaved())?.muted, isTrue);
+    expect((await edits.firstSaved())?.messageId, thread.messageId);
     first.carryover.dispose();
     first.store.dispose();
     expect(sent(), isEmpty);
@@ -1102,7 +1111,13 @@ void main() {
     flags.failSaves = null;
     final next = start(_Source(mutes: {}), writer: writer);
     await trigger(next);
-    expect(sent(), [mute('general'), mute('general', muted: false)]);
+    expect(sent(), [
+      carry('general'),
+      thread.toWire(),
+      later.toWire(),
+      mute('general'),
+      mute('general', muted: false),
+    ]);
     expect(next.store.carried, isTrue);
     expect(writer.hasWork, isFalse);
     expect(await reopen().firstSaved(), isNull);

@@ -216,7 +216,12 @@ void main() {
           'https://relay.example.org',
         );
         final writer = container.read(activityMuteEditsProvider(key));
-        final action = ReadIntent.markThrough('general', 'a' * 64);
+        // A thread read survives a carry on its parent channel.
+        final action = ReadIntent.markThrough(
+          'general',
+          'a' * 64,
+          rootId: 'c' * 64,
+        );
         container.read(buzzV1ActivityProvider.notifier).recordMarks([action]);
         clock.flushMicrotasks();
         expect(relay.intents, isEmpty);
@@ -418,8 +423,7 @@ void main() {
         'type': 'carry_unread',
         'target': {'channel_id': 'general'},
       },
-      read.toWire(),
-    ]);
+    ], reason: 'The earlier read must not clear the newly carried unread');
 
     final before = relay.requests.length;
     session.set(SessionStatus.reconnecting);

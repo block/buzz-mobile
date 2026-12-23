@@ -121,7 +121,10 @@ Future<EditWindow> updateEditRecords({
           ]);
         }
       }
-      if (append.isNotEmpty && cutoff != null) {
+      if (cutoff != null) {
+        // Commit the boundary and retire only reads already superseded by
+        // this snapshot. A later read can legitimately clear the carried flag.
+        _retireEarlierReads(db, cutoff.toSet());
         db.execute("INSERT OR IGNORE INTO metadata VALUES ('cutoff', ?)", [
           jsonEncode(cutoff),
         ]);
@@ -143,7 +146,7 @@ Future<EditWindow> updateEditRecords({
     ];
     // A valid frozen plan can be the only readable legacy record.
     // Keep it through restore until the writer drains its edits.
-    if (head.isEmpty && !restoring && support == null) {
+    if (head.isEmpty && remove.isNotEmpty) {
       db.execute("DELETE FROM metadata WHERE key='cutoff'");
     }
     final frozen = restoring
@@ -161,6 +164,38 @@ Future<EditWindow> updateEditRecords({
     db.close();
   }
 });
+
+void _retireEarlierReads(Database db, Set<String> scopes) {
+  if (scopes.isEmpty) return;
+  var after = 0;
+  while (true) {
+    final page = db.select(
+      'SELECT id,action FROM edits WHERE id > ? ORDER BY id LIMIT ?',
+      [after, activityMaxIntents],
+    );
+    for (final row in page) {
+      after = row['id'] as int;
+      final ReadIntent edit;
+      try {
+        edit = _decode(row['action'] as String);
+      } on Object catch (error) {
+        // Only retire identifiable through reads. Leave other records for
+        // the ordinary queue reader, including unknown future formats.
+        if (error is! FormatException && error is! TypeError) rethrow;
+        debugPrint('Unrecognized edit at carryover: ${error.runtimeType}');
+        continue;
+      }
+      if (edit.type != ReadIntentType.markThrough) continue;
+      final key = edit.rootId == null
+          ? edit.channelId
+          : '${edit.channelId}:${edit.rootId}';
+      if (scopes.contains(key)) {
+        db.execute('DELETE FROM edits WHERE id=?', [after]);
+      }
+    }
+    if (page.length < activityMaxIntents) return;
+  }
+}
 
 ReadIntent _decode(String raw) {
   final value = jsonDecode(raw) as Map;

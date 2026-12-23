@@ -50,6 +50,21 @@ class ActivityMuteEdits extends ChangeNotifier {
   }
 
   List<String>? cutoff;
+
+  // Serialize the snapshot between edits, before yielding to later actions.
+  Future<bool> freeze(List<String> scopes) {
+    cutoff = scopes;
+    _pending.add((
+      append: const <ReadIntent>[],
+      remove: const <int>[],
+      pendingMute: false,
+      support: null,
+      automatic: false,
+      cutoff: scopes,
+    ));
+    return flush();
+  }
+
   List<EditRecord>? _head;
   final _pending = Queue<_Change>();
   Future<bool>? _writing;
@@ -107,7 +122,7 @@ class ActivityMuteEdits extends ChangeNotifier {
       automatic: automatic,
       pendingMute: pendingMute,
       support: support,
-      cutoff: cutoff,
+      cutoff: null,
     ));
     unawaited(flush());
     notifyListeners();
@@ -169,7 +184,7 @@ class ActivityMuteEdits extends ChangeNotifier {
           legacy: const [],
           append: change.append,
           remove: change.remove,
-          cutoff: change.cutoff ?? cutoff,
+          cutoff: change.cutoff,
           automaticLimit: change.automatic ? automaticLimit : null,
           pendingMute: change.pendingMute,
           support: change.support,
@@ -177,7 +192,9 @@ class ActivityMuteEdits extends ChangeNotifier {
         );
         _head = result.head;
         if (result.full) _reportFull();
-        if (change.remove.isNotEmpty || change.support == false) {
+        if (change.remove.isNotEmpty ||
+            change.support == false ||
+            change.cutoff != null) {
           _reportedFull = false;
         }
         _unsaved -= change.append.length;
