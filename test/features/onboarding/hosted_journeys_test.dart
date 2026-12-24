@@ -716,7 +716,7 @@ void main() {
       f.organizationBound = f.secondKeys.public;
       await f.signInOrganization();
       final community = Community.create(
-        name: 'Block',
+        name: 'Example Organization',
         relayUrl: 'wss://${HostedJourneyFixture.organizationRelayHost}',
         pubkey: f.keys.public,
         nsec: f.keys.nsec,
