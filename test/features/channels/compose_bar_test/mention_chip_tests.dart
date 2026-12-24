@@ -1376,4 +1376,67 @@ void mentionChipTests() {
     await tester.pumpAndSettle();
     expect(sent, unorderedEquals([bob, alice]));
   });
+
+  testWidgets('the Mention button types over a selection', (tester) async {
+    final controller = await mount(
+      tester,
+      onSend: (_, _, {mediaTags = const []}) async {},
+    );
+    await tester.enterText(find.byType(TextField), 'Thanks Bob');
+    await tester.pumpAndSettle();
+    controller.selection = const TextSelection(baseOffset: 7, extentOffset: 10);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Mention'));
+    await tester.pumpAndSettle();
+    expect(controller.text, 'Thanks @');
+    await tester.tap(row('Bob'));
+    await tester.pumpAndSettle();
+    expect(controller.text, 'Thanks @Bob ');
+    expect(personChip, findsOneWidget);
+  });
+
+  testWidgets('the Mention button reopens a dismissed chooser', (tester) async {
+    final controller = await mount(
+      tester,
+      onSend: (_, _, {mediaTags = const []}) async {},
+    );
+    final suggestions = find.byKey(
+      const ValueKey('mention-suggestions-popover'),
+    );
+    await tester.enterText(find.byType(TextField), '@');
+    await tester.pumpAndSettle();
+    expect(suggestions, findsOneWidget);
+    await tester.tapAt(const Offset(20, 100));
+    await tester.pumpAndSettle();
+    expect(suggestions, findsNothing);
+    await tester.tap(find.byTooltip('Mention'));
+    await tester.pumpAndSettle();
+    expect(controller.text, '@');
+    expect(suggestions, findsOneWidget);
+    expect(row('Bob'), findsOneWidget);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
+
+  testWidgets('one Mention tap leaves the Android attachment menu', (
+    tester,
+  ) async {
+    final controller = await mount(
+      tester,
+      onSend: (_, _, {mediaTags = const []}) async {},
+    );
+    addTearDown(tester.view.reset);
+    tester.view.viewInsets = const FakeViewPadding(bottom: 300);
+    await tester.pumpAndSettle();
+    await _tapComposerControl(tester, 'Attachments');
+    await tester.pumpAndSettle();
+    // The keyboard goes down behind the open menu.
+    tester.view.viewInsets = FakeViewPadding.zero;
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('attachment-menu')), findsOneWidget);
+    await tester.tap(find.byTooltip('Mention'));
+    await tester.pumpAndSettle();
+    expect(find.byType(TextField), findsOneWidget);
+    expect(controller.text, '@');
+    expect(row('Bob'), findsOneWidget);
+    expect(tester.testTextInput.isVisible, isTrue);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.android));
 }

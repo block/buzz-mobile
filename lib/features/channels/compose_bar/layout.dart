@@ -25,6 +25,9 @@ class _ComposeBarLayout extends HookWidget {
   final Duration motionDuration;
   final Duration resizeDuration;
   final VoidCallback onEmoji;
+
+  /// Opens the `@` query at the caret again after it was dismissed.
+  final VoidCallback onReopenMention;
   final VoidCallback onVoiceNote;
 
   final bool canSend;
@@ -58,6 +61,7 @@ class _ComposeBarLayout extends HookWidget {
     required this.motionDuration,
     required this.resizeDuration,
     required this.onEmoji,
+    required this.onReopenMention,
     required this.onVoiceNote,
     required this.canSend,
     required this.hasPendingUploads,
@@ -65,15 +69,16 @@ class _ComposeBarLayout extends HookWidget {
     this.readOnly = false,
   });
 
-  /// The Mention button types `@` for the user and returns to the keyboard,
-  /// expanding a collapsed composer, so the mention chooser opens.
+  /// The Mention button types `@` for the user, or reopens the `@` already
+  /// at the caret, and returns to the keyboard so the chooser shows. Closing
+  /// a tray can collapse the editor, so it always asks to expand; an editor
+  /// that was open keeps the keyboard request.
   void _startMention() {
     onTextTap?.call();
     _insertComposerMentionStart(controller);
-    if (!isExpanded) {
-      onExpand();
-      return;
-    }
+    onReopenMention();
+    onExpand();
+    if (!isExpanded) return;
     focusNode.requestFocus();
     unawaited(SystemChannels.textInput.invokeMethod<void>('TextInput.show'));
   }
