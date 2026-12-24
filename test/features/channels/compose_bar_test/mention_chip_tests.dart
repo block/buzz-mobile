@@ -1393,6 +1393,35 @@ void mentionChipTests() {
     await tester.pumpAndSettle();
     expect(controller.text, 'Thanks @Bob ');
     expect(personChip, findsOneWidget);
+
+    // The preview hides the selection. Mention must keep the entire draft,
+    // even when there's already an empty query to reopen at the end.
+    addTearDown(tester.view.reset);
+    final drafts = ProviderScope.containerOf(
+      tester.element(find.byType(ComposeBar)),
+    ).read(composeDraftsProvider.notifier);
+    for (final text in [
+      'Please check the deploy',
+      'Please check the deploy @',
+    ]) {
+      tester.view.viewInsets = const FakeViewPadding(bottom: 300);
+      await tester.enterText(find.byType(TextField), text);
+      await tester.pumpAndSettle();
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyA);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+      await tester.pumpAndSettle();
+      expect(controller.selection.textInside(text), text);
+      await tester.drag(find.byTooltip('Emoji'), const Offset(0, 100));
+      tester.view.viewInsets = FakeViewPadding.zero;
+      await tester.pumpAndSettle();
+      expect(find.byType(TextField), findsNothing);
+      await tester.tap(find.byTooltip('Mention'));
+      await tester.pumpAndSettle();
+      expect(drafts.draftFor('channel-1')?.text, 'Please check the deploy @');
+      expect(controller.text, 'Please check the deploy @');
+      expect(row('Bob'), findsOneWidget);
+    }
   });
 
   testWidgets('the Mention button reopens a dismissed chooser', (tester) async {

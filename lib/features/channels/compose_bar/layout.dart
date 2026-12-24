@@ -75,6 +75,12 @@ class _ComposeBarLayout extends HookWidget {
   /// that was open keeps the keyboard request.
   void _startMention() {
     onTextTap?.call();
+    // The preview hides any selection retained when the editor closed.
+    if (!isExpanded && !controller.selection.isCollapsed) {
+      controller.selection = TextSelection.collapsed(
+        offset: controller.text.length,
+      );
+    }
     _insertComposerMentionStart(controller);
     onReopenMention();
     onExpand();
