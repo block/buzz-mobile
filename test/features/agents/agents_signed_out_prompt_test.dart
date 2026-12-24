@@ -81,14 +81,22 @@ void main() {
       expect(find.text('Manage on desktop'), findsNothing);
 
       // The capsule scrolls with the cards rather than pinning over them.
+      tester.platformDispatcher.textScaleFactorTestValue = 1.5;
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
       tester.view.physicalSize = const Size(390, 400);
       await tester.pumpAndSettle();
+      // Pulling from the prompt must reach the page refresher.
+      final beforeRefresh = h.controller.refreshes;
+      await tester.drag(find.text(prompt), const Offset(0, 400));
+      await tester.pumpAndSettle();
+      expect(h.controller.refreshes, beforeRefresh + 1);
+
       final promptBefore = tester.getTopLeft(find.text(prompt)).dy;
       final card = find.byKey(ValueKey(existingDesktopKeys.public));
       final cardBefore = tester.getTopLeft(card).dy;
       // Keep both widgets visible so their offsets can be compared.
       await tester.timedDrag(
-        find.byType(CustomScrollView).first,
+        find.text(prompt),
         const Offset(0, -48),
         const Duration(seconds: 1),
       );
@@ -97,6 +105,8 @@ void main() {
           tester.getTopLeft(find.text(prompt)).dy - promptBefore;
       expect(promptDelta, lessThan(-20));
       expect(tester.getTopLeft(card).dy - cardBefore, closeTo(promptDelta, 1));
+
+      tester.platformDispatcher.clearTextScaleFactorTestValue();
       tester.view.physicalSize = const Size(390, 844);
       await tester.pumpAndSettle();
 
