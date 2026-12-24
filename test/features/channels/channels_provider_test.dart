@@ -7,7 +7,6 @@ import 'dart:ui' as ui;
 
 import 'package:fake_async/fake_async.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -15,6 +14,8 @@ import 'package:shared_preferences_platform_interface/shared_preferences_platfor
 import 'package:buzz/shared/theme/theme.dart';
 import 'package:buzz/features/activity/activity_page.dart';
 import 'package:buzz/features/channels/channel.dart';
+import 'package:buzz/features/channels/channel_actions_sheet.dart';
+import 'package:buzz/features/channels/membership_authority_store.dart';
 import 'package:buzz/features/home/catch_up_feed.dart';
 import 'package:buzz/features/channels/channel_messages_provider.dart';
 import 'package:buzz/features/channels/channel_detail_page.dart';
@@ -34,9 +35,16 @@ import 'package:buzz/features/channels/channels_provider.dart';
 import 'package:buzz/features/channels/channel_sort/channel_sort_storage.dart';
 import 'package:buzz/features/channels/saved_channel_page.dart';
 import 'package:buzz/features/channels/thread_follows/thread_follows_provider.dart';
-import 'package:buzz/features/channels/unread_badge/observed_unread_event.dart';
+import 'package:buzz/shared/read_state/observed_unread_event.dart';
 import 'package:buzz/shared/read_state/read_state_format.dart';
 import 'package:buzz/shared/relay/relay.dart';
+import 'package:buzz/shared/relay/buzz_v1/activity_provider.dart'
+    show
+        BuzzV1ActivitySwitch,
+        buzzV1ActivityProvider,
+        buzzV1CarrySourceProvider,
+        buzzV1DiscoveryProvider;
+import 'package:buzz/features/age_gate/age_signal_provider.dart';
 import 'package:buzz/shared/extensions/quiet_agent_scopes.dart';
 import 'package:buzz/shared/agents/quiet_agent_messages.dart';
 import 'package:buzz/shared/mentions/agent_identity_provider.dart';
@@ -65,6 +73,12 @@ part 'channels_provider_saved_directory_cases.dart';
 part 'channels_provider_thread_interest_cases.dart';
 part 'channels_provider_unread_revision_cases.dart';
 part 'channels_provider_saved_page_cases.dart';
+
+FutureProvider<ChannelDetails> _detailsFor(ProviderContainer container) =>
+    channelDetailsProvider((
+      container.read(membershipAuthorityStoreProvider),
+      _channelA,
+    ));
 
 /// Tests for [ChannelsNotifier] in the pure-Nostr world.
 ///
@@ -325,12 +339,13 @@ void main() {
         metadata: [_meta(id: _channelA, name: 'general', createdAt: 100)],
       );
       final sessions = [session];
+      final writes = <Future<bool>>[];
       ProviderContainer launch() {
         final container = _buildContainer(
           session: session,
           overrides: [
             openChannelDirectoryStorageProvider.overrideWithValue(
-              OpenChannelDirectoryStorage(Future.value(file)),
+              _RecordingDirectoryStorage(Future.value(file), writes),
             ),
             channelDirectoryClockProvider.overrideWithValue(() => now),
           ],
@@ -349,7 +364,8 @@ void main() {
         for (final channel in container.read(channelsProvider).requireValue)
           channel.name,
       ];
-      // Saving runs behind the list update, on real file I/O.
+      // Saving runs behind the list update, on real file I/O: waits for
+      // every save started so far, not for a fixed time.
       Future<void> expectSaved(List<String> expected) async {
         List<String> saved() {
           if (!file.existsSync()) return const [];
@@ -361,8 +377,11 @@ void main() {
           ]..sort();
         }
 
-        for (var i = 0; i < 200 && !listEquals(saved(), expected); i++) {
-          await Future<void>.delayed(const Duration(milliseconds: 10));
+        await _settle();
+        for (var seen = -1; seen != writes.length;) {
+          seen = writes.length;
+          await Future.wait(writes);
+          await _settle();
         }
         expect(saved(), expected);
       }
@@ -474,7 +493,7 @@ void main() {
       await session.nextDirectoryQueryStarted;
       session.metadata = [];
       await expectLater(
-        container.read(channelDetailsProvider(_channelA).future),
+        container.read(_detailsFor(container).future),
         throwsException,
       );
       await _settle();
@@ -4778,6 +4797,186 @@ void main() {
     expect(notifier.channelById(_channelA), isNull);
   });
 
+  for (final result in ['success', 'error', 'independent details']) {
+    test('overlapping opens retain only accepted metadata ($result)', () async {
+      final session = _FakeRelaySession(
+        memberships: const [],
+        metadata: [
+          _meta(
+            id: _channelA,
+            name: 'general',
+            createdAt: 100,
+            membershipAuthority: 'a' * 64,
+          ),
+        ],
+      );
+      final container = _buildContainer(session: session);
+      addTearDown(container.dispose);
+      await container.read(channelsProvider.future);
+      final channels = container.read(channelsProvider.notifier);
+      final store = container.read(membershipAuthorityStoreProvider);
+
+      session.pauseNextMemberMetadataQuery();
+      final started = session.nextMemberMetadataQueryStarted;
+      final first = channels.fetchOpenChannel(_channelA);
+      await started;
+      session.metadata = [
+        _meta(id: _channelA, name: 'general', createdAt: 200),
+      ];
+      await channels.ensureDirectoryLoaded();
+      session.metadata = [];
+      expect(await channels.fetchOpenChannel(_channelA), isNull);
+      expect(store.wantsMetadata(_channelA), isTrue);
+      expect(store[_channelA], isNull);
+
+      if (result == 'independent details') {
+        session.metadata = [
+          _meta(
+            id: _channelA,
+            name: 'general',
+            createdAt: 300,
+            membershipAuthority: 'b' * 64,
+          ),
+        ];
+        await container.read(_detailsFor(container).future);
+      }
+      session.failClaimedMemberMetadataQuery = result != 'success';
+      session.resumePausedMemberMetadataQuery();
+      if (result == 'success') {
+        expect((await first)?.metadataRevision?.createdAt, 100);
+        expect(store[_channelA]?.revision?.createdAt, 200);
+        expect(store[_channelA]?.authority, isNull);
+      } else {
+        await expectLater(first, throwsException);
+        if (result == 'error') {
+          expect(store.wantsMetadata(_channelA), isFalse);
+        } else {
+          expect(store[_channelA]?.authority, 'b' * 64);
+        }
+      }
+    });
+  }
+
+  test('interrupted details resume only in the opening scope', () async {
+    final session = _FakeRelaySession(
+      memberships: const [],
+      metadata: [
+        _meta(id: _channelA, name: 'old', membershipAuthority: 'a' * 64),
+      ],
+    );
+    final container = _buildContainer(session: session);
+    addTearDown(container.dispose);
+    final details = _detailsFor(container);
+    session.pauseNextMemberMetadataQuery();
+    final started = session.nextMemberMetadataQueryStarted;
+    container.listen(details, (_, _) {});
+    await started;
+    container.read(_testPubkeyProvider.notifier).set('other');
+    session.resumePausedMemberMetadataQuery();
+    await _settle();
+    expect(container.read(details).hasError, isTrue);
+    expect(
+      container.read(membershipAuthorityStoreProvider).tracks(_channelA),
+      isFalse,
+    );
+    expect(session.historyFilters, hasLength(1));
+    session.metadata = [_meta(id: _channelA, name: 'fresh')];
+    container.read(_testPubkeyProvider.notifier).set('me');
+    expect((await container.read(details.future)).name, 'fresh');
+    expect(session.historyFilters, hasLength(2));
+  });
+
+  for (final active in [true, false]) {
+    test('returning to a scope reuses its details (active: $active)', () async {
+      final session = _FakeRelaySession(
+        memberships: const [],
+        metadata: [
+          _meta(
+            id: _channelA,
+            name: 'original',
+            unlisted: true,
+            membershipAuthority: 'a' * 64,
+          ),
+        ],
+      );
+      final container = _buildContainer(session: session);
+      addTearDown(container.dispose);
+      final initial = container.read(relayConfigProvider).baseUrl;
+      final details = _detailsFor(container);
+      final sub = container.listen(details, (_, _) {});
+      final first = await container.read(details.future);
+      if (!active) sub.close();
+      int reads() => session.historyFilters
+          .where((f) => f.kinds.contains(39000) && f.tags['#d'] != null)
+          .length;
+      expect(reads(), 1);
+      session.metadata = [];
+      container
+          .read(relayConfigProvider.notifier)
+          .update(baseUrl: 'https://other.example');
+      await _settle();
+      expect(reads(), 1);
+      container.read(relayConfigProvider.notifier).update(baseUrl: initial);
+      await _settle();
+      expect(await container.read(_detailsFor(container).future), same(first));
+      expect(reads(), 1);
+      expect(
+        container.read(membershipAuthorityStoreProvider)[_channelA]?.authority,
+        'a' * 64,
+      );
+    });
+  }
+
+  for (final changeSigner in [false, true]) {
+    test(
+      'unlisted channel metadata stays with its ${changeSigner ? "signer" : "relay"}',
+      () async {
+        final session = _FakeRelaySession(
+          memberships: const [],
+          metadata: [
+            _meta(
+              id: _channelA,
+              name: 'old',
+              createdAt: 300,
+              unlisted: true,
+              membershipAuthority: 'a' * 64,
+            ),
+          ],
+        );
+        final container = _buildContainer(session: session);
+        addTearDown(container.dispose);
+        await container.read(channelsProvider.future);
+        final details = _detailsFor(container);
+        final old = await container
+            .read(channelsProvider.notifier)
+            .fetchOpenChannel(_channelA);
+        expect(
+          (await container.read(details.future)).membershipAuthority,
+          'a' * 64,
+        );
+
+        session.metadata = [
+          _meta(id: _channelA, name: 'new', createdAt: 200, unlisted: true),
+        ];
+        if (changeSigner) {
+          container.read(_testPubkeyProvider.notifier).set('other');
+        } else {
+          container
+              .read(relayConfigProvider.notifier)
+              .update(baseUrl: 'https://community-b.example');
+        }
+        await container.read(channelsProvider.future);
+        final store = container.read(membershipAuthorityStoreProvider);
+        store.acceptChannel(old!.copyWith(isMember: false));
+        expect(store.tracks(_channelA), isFalse);
+        final fresh = await container.read(_detailsFor(container).future);
+        expect(fresh.name, 'new');
+        expect(fresh.membershipAuthority, isNull);
+        expect(store[_channelA]?.revision?.createdAt, 200);
+      },
+    );
+  }
+
   test('a DM opened ahead of the list stays in its community', () async {
     final session = _FakeRelaySession(
       memberships: [_membership(_channelA, myPk)],
@@ -4836,7 +5035,12 @@ void main() {
           _membership(_channelB, myPk),
         ],
         metadata: [
-          _meta(id: _channelA, name: 'active', unlisted: true),
+          _meta(
+            id: _channelA,
+            name: 'active',
+            unlisted: true,
+            membershipAuthority: 'b' * 64,
+          ),
           _meta(
             id: _channelB,
             name: 'expired-ttl',
@@ -4859,6 +5063,20 @@ void main() {
       // name in the relay's listed-name rule (starter setup relies on it).
       expect(active.isUnlisted, isTrue);
       expect(expired.isUnlisted, isFalse);
+      // NIP-MA: the key that signs the member list reaches the list and
+      // survives the saved channel list.
+      expect(active.membershipAuthority, 'b' * 64);
+      expect(Channel.fromJson(active.toJson()).membershipAuthority, 'b' * 64);
+      expect(expired.membershipAuthority, isNull);
+      // Channels without an authority save the same bytes as before, so the
+      // saved list doesn't grow toward its size cap.
+      expect(expired.toJson().containsKey('membership_authority'), isFalse);
+      // The kind:39000 revision that orders metadata copies stays in memory:
+      // saving drops it and adds no bytes.
+      expect(expired.metadataRevision, isNotNull);
+      final saved = Channel.fromJson(expired.toJson());
+      expect(saved.metadataRevision, isNull);
+      expect(jsonEncode(saved.toJson()), jsonEncode(expired.toJson()));
     },
   );
 
@@ -4886,7 +5104,7 @@ void main() {
       final detailsFiltersBefore = session.historyFilters
           .where((f) => f.kinds.contains(39000) && f.tags['#d'] != null)
           .length;
-      await container.read(channelDetailsProvider(_channelA).future);
+      await container.read(_detailsFor(container).future);
       final detailsFetchesAfterPrime =
           session.historyFilters
               .where((f) => f.kinds.contains(39000) && f.tags['#d'] != null)
@@ -4916,13 +5134,66 @@ void main() {
       // the prior cache was invalidated by the archive transition. Without
       // invalidation, Riverpod would return the cached pre-archive details and
       // no new `kinds:[39000], #d:[id]` filter would be sent.
-      await container.read(channelDetailsProvider(_channelA).future);
+      await container.read(_detailsFor(container).future);
       final detailsFetchesFromInvalidation =
           session.historyFilters
               .where((f) => f.kinds.contains(39000) && f.tags['#d'] != null)
               .length -
           detailsFiltersAfterRefresh;
       expect(detailsFetchesFromInvalidation, greaterThan(0));
+    },
+  );
+
+  test(
+    'a membership authority change does not reread channel details',
+    () async {
+      // The authority row reads the channel list, so a manager-only change
+      // must not send a details read beyond the list's own refresh.
+      final a = 'a' * 64;
+      final b = 'b' * 64;
+      final session = _FakeRelaySession(
+        memberships: [_membership(_channelA, myPk)],
+        metadata: [
+          _meta(id: _channelA, name: 'managed', membershipAuthority: a),
+        ],
+      );
+      final container = _buildContainer(session: session);
+      addTearDown(container.dispose);
+      await container.read(channelsProvider.future);
+
+      // Hold a listener, as an open conversation does.
+      final sub = container.listen(_detailsFor(container), (_, _) {});
+      addTearDown(sub.close);
+      await container.read(_detailsFor(container).future);
+
+      int detailsReads() => session.historyFilters
+          .where((f) => f.kinds.contains(39000) && f.tags['#d'] != null)
+          .length;
+
+      Future<int> refreshReads(String? authority) async {
+        session.metadata
+          ..clear()
+          ..add(
+            _meta(
+              id: _channelA,
+              name: 'managed',
+              membershipAuthority: authority,
+            ),
+          );
+        final before = detailsReads();
+        await container.read(channelsProvider.notifier).refresh();
+        await container.read(_detailsFor(container).future);
+        return detailsReads() - before;
+      }
+
+      final unchanged = await refreshReads(a);
+      for (final next in [b, null]) {
+        expect(await refreshReads(next), unchanged);
+        expect(
+          container.read(channelsProvider).value!.single.membershipAuthority,
+          next,
+        );
+      }
     },
   );
 
@@ -5234,6 +5505,7 @@ NostrEvent _hiddenDms(List<String> channelIds, {required String pubkey}) =>
 
 /// Build a kind:39000 channel metadata event.
 NostrEvent _meta({
+  String? eventId,
   required String id,
   required String name,
   String channelType = 'stream',
@@ -5245,9 +5517,11 @@ NostrEvent _meta({
   String? description,
   bool archived = false,
   bool unlisted = false,
+  String? membershipAuthority,
   List<String> participants = const [],
+  List<String> labels = const [],
 }) => NostrEvent(
-  id: 'meta-$id',
+  id: eventId ?? 'meta-$id',
   pubkey: 'creator',
   createdAt: createdAt,
   kind: 39000,
@@ -5258,10 +5532,13 @@ NostrEvent _meta({
     if (createdTag != null) ['created_at', createdTag],
     if (description != null) ['about', description],
     ['t', channelType],
+    for (final label in labels) ['t', label],
     [visibility == 'private' ? 'private' : 'public'],
     if (ttlSeconds != null) ['ttl', '$ttlSeconds'],
     if (archived) ['archived', 'true'],
     if (unlisted) ['unlisted'],
+    if (membershipAuthority != null)
+      ['membership_authority', membershipAuthority],
     for (final participant in participants) ['p', participant],
   ],
   content: '',
@@ -5471,6 +5748,9 @@ class _FakeRelaySession extends RelaySessionNotifier {
   Completer<void>? gapBatchGate;
   Object? latestBatchError;
   Object? messageHistoryError;
+  // Fails Activity's mention read, in a batch and on its own, while its
+  // other reads still return [recentMessages].
+  Object? mentionReadError;
   int messageHistoryCount = 0;
 
   final List<NostrFilter> directoryQueryFilters = [];
@@ -5769,8 +6049,16 @@ class _FakeRelaySession extends RelaySessionNotifier {
     // Per-filter websocket fallback of a message batch.
     messageHistoryCount++;
     if (messageHistoryError case final error?) throw error;
+    if (mentionReadError case final error?) {
+      if (_isMentionRead(filter)) throw error;
+      return _matching([filter], List.of(recentMessages));
+    }
     return const [];
   }
+
+  static bool _isMentionRead(NostrFilter filter) =>
+      filter.tags.containsKey('#p') &&
+      filter.kinds.contains(EventKind.streamMessageV2);
 
   @override
   Future<List<NostrEvent>> queryRelay(
@@ -5860,6 +6148,9 @@ class _FakeRelaySession extends RelaySessionNotifier {
       throw RelayException(400, '{"error":"too many explicit channels"}');
     }
     if (messageBatchError case final error?) throw error;
+    if (mentionReadError case final error? when filters.any(_isMentionRead)) {
+      throw error;
+    }
     if (headDeletionBatchError case final error?
         when filters.isNotEmpty &&
             filters.every(
@@ -5902,6 +6193,13 @@ class _FakeRelaySession extends RelaySessionNotifier {
         }
       }
     }
+    return _matching(filters, messageSnapshot);
+  }
+
+  List<NostrEvent> _matching(
+    List<NostrFilter> filters,
+    List<NostrEvent> messageSnapshot,
+  ) {
     final matched = <String, NostrEvent>{};
     for (final filter in filters) {
       final matches = messageSnapshot.where((event) {
