@@ -64,17 +64,18 @@ final _meChatAssistantChoicesProvider = Provider.autoDispose.family((
   final saved = ref.watch(
     _savedAssistantProvider(MeAgentChange.selectionKey(sync, channelId)),
   );
-  final agents = ref.watch(meAssistantsProvider).value ?? const [];
+  final agents = ref.watch(meAssistantsProvider);
+  final members = ref.watch(channelMembersProvider(channelId));
   final memberKeys = {
-    for (final member
-        in ref.watch(channelMembersProvider(channelId)).value ??
-            const <ChannelMember>[])
+    for (final member in members.value ?? const <ChannelMember>[])
       member.pubkey,
   };
   return (
     saved: saved,
+    agents: agents,
+    members: members,
     available: {
-      for (final agent in agents)
+      for (final agent in agents.value ?? const <AgentDirectoryEntry>[])
         if (memberKeys.contains(agent.pubkey)) agent.pubkey,
     },
   );
@@ -82,16 +83,25 @@ final _meChatAssistantChoicesProvider = Provider.autoDispose.family((
 
 /// Uses the same saved choice and inference as the chat header.
 final meChatAssistantSelectionProvider = Provider.autoDispose
-    .family<String?, String>((ref, channelId) {
+    .family<AsyncValue<String?>, String>((ref, channelId) {
       final choices = ref.watch(_meChatAssistantChoicesProvider(channelId));
+      for (final source in [choices.agents, choices.members]) {
+        if (source.hasError) {
+          return AsyncError(source.error!, source.stackTrace!);
+        }
+        if (source.isLoading) return const AsyncLoading();
+      }
       final messages = choices.saved == null && choices.available.length > 1
-          ? ref.watch(meMessagesProvider(channelId)).value
-          : null;
-      return resolveMeAssistant(
-        selected: choices.saved,
-        available: choices.available,
-        viewer: ref.watch(meSyncProvider).pubkey,
-        messages: messages ?? const [],
+          ? ref.watch(meMessagesProvider(channelId))
+          : const AsyncData(<NostrEvent>[]);
+      final viewer = ref.watch(meSyncProvider).pubkey;
+      return messages.whenData(
+        (events) => resolveMeAssistant(
+          selected: choices.saved,
+          available: choices.available,
+          viewer: viewer,
+          messages: events,
+        ),
       );
     });
 
@@ -116,12 +126,10 @@ useMeChatAssistant(
   final key = sync == null ? '' : MeAgentChange.selectionKey(sync, channelId);
   final container = ProviderScope.containerOf(context, listen: false);
   final busy = useState(false);
-  final List<AgentDirectoryEntry> agents = enabled
-      ? ref.watch(meAssistantsProvider).value ?? []
-      : [];
   final choices = enabled
       ? ref.watch(_meChatAssistantChoicesProvider(channelId))
       : null;
+  final agents = choices?.agents.value ?? const <AgentDirectoryEntry>[];
   final selected = choices == null
       ? null
       : resolveMeAssistant(

@@ -542,10 +542,11 @@ class _HuddleJoinSurface extends HookConsumerWidget {
                           session.phase != HuddleSessionPhase.leaving
                     ? () => unavailable
                           ? unawaited(
-                              _startMobileHuddleFromChannel(
+                              _startReplacementHuddle(
                                 context: context,
                                 ref: ref,
                                 parentChannelId: parentChannelId,
+                                replaceCallPage: false,
                               ),
                             )
                           : _openMobileHuddle(
@@ -565,41 +566,6 @@ class _HuddleJoinSurface extends HookConsumerWidget {
           ),
         ),
       ),
-    );
-  }
-}
-
-Future<void> _startMobileHuddleFromChannel({
-  required BuildContext context,
-  required WidgetRef ref,
-  required String parentChannelId,
-}) async {
-  try {
-    await ref
-        .read(mobileHuddleControllerProvider.notifier)
-        .start(parentChannelId: parentChannelId);
-    if (!context.mounted) return;
-    final session = ref.read(huddleSessionProvider);
-    final ephemeralChannelId = session.ephemeralChannelId;
-    if (ephemeralChannelId == null ||
-        session.phase == HuddleSessionPhase.failed) {
-      throw StateError(session.error ?? 'Unable to start a new Huddle.');
-    }
-    _showMobileHuddleCall(
-      context: context,
-      ref: ref,
-      invite: _HuddleInvite(
-        parentChannelId: parentChannelId,
-        ephemeralChannelId: ephemeralChannelId,
-        startedBy: session.currentPubkey ?? '',
-        startedEventId: session.startedEventId ?? '',
-      ),
-    );
-  } catch (error) {
-    if (!context.mounted) return;
-    ScaffoldMessenger.of(context).showFeedbackSnackBar(
-      SnackBar(content: Text(_huddleActionError(error))),
-      kind: ToastKind.error,
     );
   }
 }
@@ -654,6 +620,7 @@ Future<void> _startReplacementHuddle({
   required WidgetRef ref,
   required String parentChannelId,
   bool leaveCurrent = false,
+  bool replaceCallPage = true,
 }) async {
   final messenger = ScaffoldMessenger.of(context);
   try {
@@ -679,21 +646,24 @@ Future<void> _startReplacementHuddle({
         session.phase == HuddleSessionPhase.failed) {
       throw StateError(session.error ?? 'Unable to start a new Huddle.');
     }
-    ref.read(mobileHuddlePresentationProvider.notifier).showFullScreen();
-    Navigator.of(context, rootNavigator: true).pushReplacement<void, void>(
-      _mobileHuddleCallRoute(
-        context: context,
-        invite: _HuddleInvite(
-          parentChannelId: parentChannelId,
-          ephemeralChannelId: ephemeralChannelId,
-          startedBy: session.currentPubkey ?? '',
-          startedEventId: session.startedEventId ?? '',
-        ),
-      ),
+    final invite = _HuddleInvite(
+      parentChannelId: parentChannelId,
+      ephemeralChannelId: ephemeralChannelId,
+      startedBy: session.currentPubkey ?? '',
+      startedEventId: session.startedEventId ?? '',
     );
+    if (replaceCallPage) {
+      ref.read(mobileHuddlePresentationProvider.notifier).showFullScreen();
+      Navigator.of(context, rootNavigator: true).pushReplacement<void, void>(
+        _mobileHuddleCallRoute(context: context, invite: invite),
+      );
+    } else {
+      _showMobileHuddleCall(context: context, ref: ref, invite: invite);
+    }
   } catch (error) {
     // A rolled-back start also closes this call page, so show the error on
     // the page underneath.
+    if (!replaceCallPage && !context.mounted) return;
     messenger.showFeedbackSnackBar(
       SnackBar(content: Text(_huddleActionError(error))),
       kind: ToastKind.error,

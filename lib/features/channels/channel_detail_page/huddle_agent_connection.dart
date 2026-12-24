@@ -1,31 +1,63 @@
 part of '../channel_detail_page.dart';
 
-Future<String?> _soloHuddleCandidate(
-  BuildContext context,
+typedef _SoloHuddleAgent = ({String pubkey, String name});
+
+final _soloHuddleCandidateProvider = Provider.autoDispose
+    .family<AsyncValue<_SoloHuddleAgent?>, String>((ref, channelId) {
+      final connected = ref.watch(
+        relaySessionProvider.select(
+          (state) => state.status == SessionStatus.connected,
+        ),
+      );
+      if (!connected) {
+        return AsyncError(
+          StateError('Relay is disconnected.'),
+          StackTrace.current,
+        );
+      }
+      return ref
+          .watch(meChatAssistantSelectionProvider(channelId))
+          .when(
+            skipLoadingOnRefresh: false,
+            data: (agent) => agent == null
+                ? const AsyncData(null)
+                : ref
+                      .watch(ownedCodexVoiceAgentsProvider)
+                      .whenData(
+                        (eligible) => eligible.contains(agent)
+                            ? (
+                                pubkey: agent,
+                                name: ref
+                                    .watch(meAssistantNamesProvider)
+                                    .labelFor(agent),
+                              )
+                            : null,
+                      ),
+            error: AsyncError.new,
+            loading: AsyncLoading.new,
+          );
+    });
+
+Future<AsyncValue<_SoloHuddleAgent?>> _soloHuddleCandidate(
   WidgetRef ref,
   Channel channel,
 ) async {
-  if (!channel.isMember ||
-      channel.isArchived ||
-      ref.read(relaySessionProvider).status != SessionStatus.connected) {
-    return null;
-  }
-  final config = ref.read(relayConfigProvider);
+  if (!channel.isMember || channel.isArchived) return const AsyncData(null);
+  final result = Completer<AsyncValue<_SoloHuddleAgent?>>();
+  final subscription = ref.listenManual(
+    _soloHuddleCandidateProvider(channel.id),
+    (_, next) {
+      if (!next.isLoading && !result.isCompleted) result.complete(next);
+    },
+    fireImmediately: true,
+  );
   try {
-    await (
-      ref.read(meAssistantsProvider.future),
-      ref.read(channelMembersProvider(channel.id).future),
-    ).wait;
-    if (!context.mounted || ref.read(relayConfigProvider) != config) {
-      return null;
-    }
-    final agent = ref.read(meChatAssistantSelectionProvider(channel.id));
-    if (agent == null) return null;
-    final eligible = await ref.read(ownedCodexVoiceAgentsProvider.future);
-    return eligible.contains(agent) ? agent : null;
-  } catch (_) {
-    // An unavailable inventory must not prevent a human-only Huddle.
-    return null;
+    // A slow inventory or first history load must not block a human call.
+    return await result.future.timeout(const Duration(seconds: 8));
+  } on TimeoutException catch (error, stackTrace) {
+    return AsyncError(error, stackTrace);
+  } finally {
+    subscription.close();
   }
 }
 
@@ -37,25 +69,28 @@ Future<({String? agentPubkey})?> _confirmNewHuddle(
 }) async {
   final config = ref.read(relayConfigProvider);
   final solo = channel.isSolo;
-  final agent = solo
-      ? await _soloHuddleCandidate(context, ref, channel)
-      : dmAgent;
+  final lookup = solo ? await _soloHuddleCandidate(ref, channel) : null;
+  final agent = lookup?.asData?.value;
   if (!context.mounted || ref.read(relayConfigProvider) != config) return null;
   final confirmed = await showConfirmation(
     context: context,
     title: 'Start a Huddle?',
-    message: switch ((solo, agent)) {
-      (_, String()) =>
-        'Your microphone will turn on and your Codex agent will be invited. Keep Buzz open on the desktop running this agent.',
-      (true, null) =>
+    message: switch ((solo, agent, lookup?.hasError, dmAgent)) {
+      (true, final agent?, _, _) =>
+        'Your microphone will turn on and ${agent.name} will be invited. Keep Buzz open on the desktop running this agent.',
+      (true, null, true, _) =>
+        'Your microphone will turn on. We couldn’t check your selected agent. No agent will join.',
+      (true, null, _, _) =>
         'Your microphone will turn on. No agent will join. Select a Codex agent in this Solo chat to invite it to a new Huddle.',
+      (false, _, _, String()) =>
+        'Your microphone will turn on and your Codex agent will be invited. Keep Buzz open on the desktop running this agent.',
       _ =>
         'Your microphone will turn on, and others in this conversation can join.',
     },
     confirmLabel: 'Start Huddle',
   );
   return confirmed && context.mounted && ref.read(relayConfigProvider) == config
-      ? (agentPubkey: agent)
+      ? (agentPubkey: solo ? agent?.pubkey : dmAgent)
       : null;
 }
 
@@ -98,7 +133,7 @@ Future<bool> _offerSoloHuddleInvite(
   String room,
 ) async {
   final config = ref.read(relayConfigProvider);
-  final agent = await _soloHuddleCandidate(context, ref, channel);
+  final agent = (await _soloHuddleCandidate(ref, channel)).asData?.value;
   if (!context.mounted || ref.read(relayConfigProvider) != config) return false;
   if (agent == null || !await _soloRoomCanInvite(context, ref, room)) {
     return true;
@@ -106,9 +141,9 @@ Future<bool> _offerSoloHuddleInvite(
   if (!context.mounted || ref.read(relayConfigProvider) != config) return false;
   final confirmed = await showConfirmation(
     context: context,
-    title: 'Invite your agent?',
+    title: 'Invite ${agent.name}?',
     message:
-        'Your selected Codex agent is not invited to this Huddle. Invite it to hear this call? Keep Buzz open on the desktop running this agent.',
+        'This agent will be able to hear you in the Huddle. Keep Buzz open on the desktop running it.',
     confirmLabel: 'Invite and join',
   );
   if (!confirmed ||
@@ -118,7 +153,7 @@ Future<bool> _offerSoloHuddleInvite(
   }
   final eligible = await ref
       .read(mobileHuddleControllerProvider.notifier)
-      .resolveSoloVoiceAgent(channel.id, agent);
+      .resolveSoloVoiceAgent(channel.id, agent.pubkey);
   if (!context.mounted || ref.read(relayConfigProvider) != config) return false;
   if (eligible == null) {
     throw StateError('This agent is no longer available for voice.');
