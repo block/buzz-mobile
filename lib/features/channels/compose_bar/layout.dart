@@ -26,8 +26,9 @@ class _ComposeBarLayout extends HookWidget {
   final Duration resizeDuration;
   final VoidCallback onEmoji;
 
-  /// Opens the `@` query at the caret again after it was dismissed.
-  final VoidCallback onReopenMention;
+  /// Opens the `@` query at the caret again after it was dismissed. Null
+  /// where the chooser has no one to offer, which hides the Mention button.
+  final VoidCallback? onReopenMention;
   final VoidCallback onVoiceNote;
 
   final bool canSend;
@@ -61,7 +62,7 @@ class _ComposeBarLayout extends HookWidget {
     required this.motionDuration,
     required this.resizeDuration,
     required this.onEmoji,
-    required this.onReopenMention,
+    this.onReopenMention,
     required this.onVoiceNote,
     required this.canSend,
     required this.hasPendingUploads,
@@ -83,7 +84,7 @@ class _ComposeBarLayout extends HookWidget {
       );
     }
     _insertComposerMentionStart(controller);
-    onReopenMention();
+    onReopenMention?.call();
     onExpand();
     if (!isExpanded) return;
     focusNode.requestFocus();
@@ -385,7 +386,9 @@ class _ComposeBarLayout extends HookWidget {
                     reducedMotion: resizeDuration == Duration.zero,
                     draft: controller.text,
                     onEmoji: onEmoji,
-                    onMention: () => _runComposerAction(_startMention),
+                    onMention: onReopenMention == null
+                        ? null
+                        : () => _runComposerAction(_startMention),
                     enabled: !readOnly,
                     onAttachments: onAttachmentTap,
                     attachmentSurface: attachmentSurface,

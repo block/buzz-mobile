@@ -1161,7 +1161,10 @@ class ComposeBar extends HookConsumerWidget {
                   resizeDuration: resizeDuration,
                   onVoiceNote: voiceNote.startTranscription,
                   onEmoji: openEmoji,
-                  onReopenMention: mentionChooser.reopen,
+                  // A new chat's chooser can't list its drafted members.
+                  onReopenMention: draftMembers == null
+                      ? mentionChooser.reopen
+                      : null,
                   hasPendingUploads: uploadingCount.value > 0,
                   canSend: canSend(),
                   isSending:
