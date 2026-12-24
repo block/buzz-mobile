@@ -344,23 +344,20 @@ IosNavigationAction _huddleNavigationAction(
             );
             // A Start already waits for a left start's rollback.
             if (controller.startQueued) return;
-            // The header button is easy to hit by accident, so a new call asks first.
-            final confirmed = await showConfirmation(
-              context: context,
-              title: 'Start a Huddle?',
-              message: voiceAgent == null
-                  ? 'Your microphone will turn on, and others in this conversation can join.'
-                  : 'Your microphone will turn on and your Codex agent will be invited. Keep Buzz open on the desktop running this agent.',
-              confirmLabel: 'Start Huddle',
+            final confirmed = await _confirmNewHuddle(
+              context,
+              ref,
+              channel,
+              dmAgent: voiceAgent,
             );
-            if (!confirmed || !context.mounted) return;
+            if (confirmed == null || !context.mounted) return;
             // Another confirmation may have queued one meanwhile.
             if (controller.startQueued) return;
             try {
               if (!context.mounted) return;
               await controller.start(
                 parentChannelId: channel.id,
-                agentPubkey: voiceAgent,
+                agentPubkey: confirmed.agentPubkey,
               );
               if (!context.mounted) return;
               final started = ref.read(huddleSessionProvider);
@@ -656,12 +653,25 @@ Future<void> _startReplacementHuddle({
   required BuildContext context,
   required WidgetRef ref,
   required String parentChannelId,
+  bool leaveCurrent = false,
 }) async {
   final messenger = ScaffoldMessenger.of(context);
   try {
-    await ref
-        .read(mobileHuddleControllerProvider.notifier)
-        .start(parentChannelId: parentChannelId);
+    final config = ref.read(relayConfigProvider);
+    final channel = ref.read(channelByIdProvider(parentChannelId));
+    String? agentPubkey;
+    if (channel?.isSolo == true) {
+      final confirmed = await _confirmNewHuddle(context, ref, channel!);
+      if (confirmed == null || !context.mounted) return;
+      agentPubkey = confirmed.agentPubkey;
+    }
+    final controller = ref.read(mobileHuddleControllerProvider.notifier);
+    if (leaveCurrent) await controller.leave();
+    if (!context.mounted || ref.read(relayConfigProvider) != config) return;
+    await controller.start(
+      parentChannelId: parentChannelId,
+      agentPubkey: agentPubkey,
+    );
     if (!context.mounted) return;
     final session = ref.read(huddleSessionProvider);
     final ephemeralChannelId = session.ephemeralChannelId;

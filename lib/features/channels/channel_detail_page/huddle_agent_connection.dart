@@ -1,5 +1,139 @@
 part of '../channel_detail_page.dart';
 
+Future<String?> _soloHuddleCandidate(
+  BuildContext context,
+  WidgetRef ref,
+  Channel channel,
+) async {
+  if (!channel.isMember ||
+      channel.isArchived ||
+      ref.read(relaySessionProvider).status != SessionStatus.connected) {
+    return null;
+  }
+  final config = ref.read(relayConfigProvider);
+  try {
+    await (
+      ref.read(meAssistantsProvider.future),
+      ref.read(channelMembersProvider(channel.id).future),
+    ).wait;
+    if (!context.mounted || ref.read(relayConfigProvider) != config) {
+      return null;
+    }
+    final agent = ref.read(meChatAssistantSelectionProvider(channel.id));
+    if (agent == null) return null;
+    final eligible = await ref.read(ownedCodexVoiceAgentsProvider.future);
+    return eligible.contains(agent) ? agent : null;
+  } catch (_) {
+    // An unavailable inventory must not prevent a human-only Huddle.
+    return null;
+  }
+}
+
+Future<({String? agentPubkey})?> _confirmNewHuddle(
+  BuildContext context,
+  WidgetRef ref,
+  Channel channel, {
+  String? dmAgent,
+}) async {
+  final config = ref.read(relayConfigProvider);
+  final solo = channel.isSolo;
+  final agent = solo
+      ? await _soloHuddleCandidate(context, ref, channel)
+      : dmAgent;
+  if (!context.mounted || ref.read(relayConfigProvider) != config) return null;
+  final confirmed = await showConfirmation(
+    context: context,
+    title: 'Start a Huddle?',
+    message: switch ((solo, agent)) {
+      (_, String()) =>
+        'Your microphone will turn on and your Codex agent will be invited. Keep Buzz open on the desktop running this agent.',
+      (true, null) =>
+        'Your microphone will turn on. No agent will join. Select a Codex agent in this Solo chat to invite it to a new Huddle.',
+      _ =>
+        'Your microphone will turn on, and others in this conversation can join.',
+    },
+    confirmLabel: 'Start Huddle',
+  );
+  return confirmed && context.mounted && ref.read(relayConfigProvider) == config
+      ? (agentPubkey: agent)
+      : null;
+}
+
+/// An unknown room roster is enough to join as a person, but not to add an agent.
+Future<bool> _soloRoomCanInvite(
+  BuildContext context,
+  WidgetRef ref,
+  String room,
+) async {
+  final config = ref.read(relayConfigProvider);
+  try {
+    final members = await ref.refresh(channelMembersProvider(room).future);
+    if (!context.mounted ||
+        ref.read(relayConfigProvider) != config ||
+        members.isEmpty ||
+        members.any((member) => member.isBot)) {
+      return false;
+    }
+    final viewer = ref.read(currentPubkeyProvider);
+    final agents = await fetchTrustedManagedAgentPubkeys(
+      ref.read(relaySessionProvider.notifier),
+      members: [
+        for (final member in members)
+          MemberEntry(pubkey: member.pubkey, role: member.role),
+      ],
+      viewerPubkey: viewer,
+    );
+    return context.mounted &&
+        ref.read(relayConfigProvider) == config &&
+        agents.isEmpty;
+  } catch (_) {
+    return false;
+  }
+}
+
+Future<bool> _offerSoloHuddleInvite(
+  BuildContext context,
+  WidgetRef ref,
+  Channel channel,
+  String room,
+) async {
+  final config = ref.read(relayConfigProvider);
+  final agent = await _soloHuddleCandidate(context, ref, channel);
+  if (!context.mounted || ref.read(relayConfigProvider) != config) return false;
+  if (agent == null || !await _soloRoomCanInvite(context, ref, room)) {
+    return true;
+  }
+  if (!context.mounted || ref.read(relayConfigProvider) != config) return false;
+  final confirmed = await showConfirmation(
+    context: context,
+    title: 'Invite your agent?',
+    message:
+        'Your selected Codex agent is not invited to this Huddle. Invite it to hear this call? Keep Buzz open on the desktop running this agent.',
+    confirmLabel: 'Invite and join',
+  );
+  if (!confirmed ||
+      !context.mounted ||
+      ref.read(relayConfigProvider) != config) {
+    return false;
+  }
+  final eligible = await ref
+      .read(mobileHuddleControllerProvider.notifier)
+      .resolveSoloVoiceAgent(channel.id, agent);
+  if (!context.mounted || ref.read(relayConfigProvider) != config) return false;
+  if (eligible == null) {
+    throw StateError('This agent is no longer available for voice.');
+  }
+  // Another participant may have invited an agent while the dialog was open.
+  if (await _soloRoomCanInvite(context, ref, room) &&
+      context.mounted &&
+      ref.read(relayConfigProvider) == config) {
+    await ref
+        .read(channelActionsProvider)
+        .addMembers(channelId: room, pubkeys: [eligible], role: 'bot');
+  }
+  return true;
+}
+
 Future<void> _openMobileHuddle({
   required BuildContext context,
   required WidgetRef ref,
@@ -31,7 +165,17 @@ Future<void> _openMobileHuddle({
 
   try {
     final channel = ref.read(channelByIdProvider(invite.parentChannelId));
-    if (ref.read(dmVoiceCandidateProvider(invite.parentChannelId)) != null) {
+    if (channel?.isSolo == true) {
+      if (!await _offerSoloHuddleInvite(
+        context,
+        ref,
+        channel!,
+        invite.ephemeralChannelId,
+      )) {
+        return;
+      }
+    } else if (ref.read(dmVoiceCandidateProvider(invite.parentChannelId)) !=
+        null) {
       ref.invalidate(ownedAgentDirectoryProvider);
       ref.invalidate(identityArchivesProvider);
       final agents = await ref.read(ownedCodexVoiceAgentsProvider.future);
@@ -87,6 +231,7 @@ Future<void> _openMobileHuddle({
     return;
   }
 
+  if (!context.mounted || ref.read(relayConfigProvider) != config) return;
   final session = ref.read(huddleSessionProvider);
   _showMobileHuddleCall(context: context, ref: ref, invite: invite);
   if (session.ephemeralChannelId != invite.ephemeralChannelId ||
@@ -124,22 +269,31 @@ class _HuddleAgentConnectionNotice extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final channel = ref.watch(channelByIdProvider(invite.parentChannelId));
     final session = ref.watch(huddleSessionProvider);
-    if (channel?.isDm != true ||
-        channel!.participantPubkeys.toSet().length != 2 ||
-        !session.isConnected) {
+    if (channel == null ||
+        !session.isConnected ||
+        !(channel.isSolo ||
+            (channel.isDm && channel.participantPubkeys.toSet().length == 2))) {
       return const SizedBox.shrink();
     }
     final members =
         ref.watch(channelMembersProvider(invite.ephemeralChannelId)).value ??
         const <ChannelMember>[];
-    final bots = members
-        .where((member) => member.isBot)
-        .map((member) => member.pubkey)
-        .toSet();
     final eligible =
         ref.watch(ownedCodexVoiceAgentsProvider).value ?? const <String>{};
-    bots.addAll(channel.participantPubkeys.where(eligible.contains));
-    if (bots.isEmpty || bots.every(session.participantPubkeys.contains)) {
+    final expected = channel.isSolo
+        ? members
+              .map((member) => member.pubkey)
+              .where(eligible.contains)
+              .toSet()
+        : {
+            for (final member in members)
+              if (member.isBot) member.pubkey,
+            ...channel.participantPubkeys.where(eligible.contains),
+          };
+    if (expected.isEmpty ||
+        (channel.isSolo
+            ? expected.any(session.participantPubkeys.contains)
+            : expected.every(session.participantPubkeys.contains))) {
       return const SizedBox.shrink();
     }
     final expired =
@@ -160,12 +314,11 @@ class _HuddleAgentConnectionNotice extends ConsumerWidget {
           if (expired)
             TextButton(
               onPressed: () async {
-                await ref.read(mobileHuddleControllerProvider.notifier).leave();
-                if (!context.mounted) return;
                 await _startReplacementHuddle(
                   context: context,
                   ref: ref,
                   parentChannelId: invite.parentChannelId,
+                  leaveCurrent: true,
                 );
               },
               child: const Text('Start a new Huddle'),
