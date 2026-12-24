@@ -1443,6 +1443,36 @@ void mentionChipTests() {
     expect(controller.text, '@');
     expect(suggestions, findsOneWidget);
     expect(row('Bob'), findsOneWidget);
+
+    // The fallback attachment menu hides the highlight even after dismissal.
+    final drafts = ProviderScope.containerOf(
+      tester.element(find.byType(ComposeBar)),
+    ).read(composeDraftsProvider.notifier);
+    final menu = find.byKey(const ValueKey('attachment-menu'));
+    for (final dismiss in [true, false]) {
+      const text = 'Please check the deploy';
+      await tester.enterText(find.byType(TextField), text);
+      await tester.pumpAndSettle();
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.metaLeft);
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyA);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.metaLeft);
+      await tester.pumpAndSettle();
+      expect(controller.selection.textInside(text), text);
+      await _tapComposerControl(tester, 'Attachments');
+      await tester.pumpAndSettle();
+      expect(menu, findsOneWidget);
+      if (dismiss) {
+        await tester.tapAt(const Offset(20, 100));
+        await tester.pumpAndSettle();
+        expect(menu, findsNothing);
+      }
+      expect(find.byType(TextField), findsOneWidget);
+      await tester.tap(find.byTooltip('Mention'));
+      await tester.pumpAndSettle();
+      expect(drafts.draftFor('channel-1')?.text, '$text @');
+      expect(controller.text, '$text @');
+      expect(row('Bob'), findsOneWidget);
+    }
   }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
 
   testWidgets('one Mention tap leaves the Android attachment menu', (

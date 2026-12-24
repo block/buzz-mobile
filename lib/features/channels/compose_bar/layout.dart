@@ -74,9 +74,10 @@ class _ComposeBarLayout extends HookWidget {
   /// a tray can collapse the editor, so it always asks to expand; an editor
   /// that was open keeps the keyboard request.
   void _startMention() {
+    // The attachment menu can hide the selection without closing the editor.
+    final hadFocus = focusNode.hasFocus;
     onTextTap?.call();
-    // The preview hides any selection retained when the editor closed.
-    if (!isExpanded && !controller.selection.isCollapsed) {
+    if (!hadFocus && !controller.selection.isCollapsed) {
       controller.selection = TextSelection.collapsed(
         offset: controller.text.length,
       );
