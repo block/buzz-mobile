@@ -1281,6 +1281,7 @@ void iosControlsTests() {
     for (final control in [
       plus,
       find.byTooltip('Emoji'),
+      find.byTooltip('Mention'),
       find.byTooltip('Dictate'),
     ]) {
       expect(tester.getSize(control), const Size.square(32));
@@ -1288,6 +1289,7 @@ void iosControlsTests() {
     final dictateCenter = tester.getCenter(find.byTooltip('Dictate'));
     expect(tester.getCenter(plus).dy, dictateCenter.dy);
     expect(tester.getCenter(find.byTooltip('Emoji')).dy, dictateCenter.dy);
+    expect(tester.getCenter(find.byTooltip('Mention')).dy, dictateCenter.dy);
     expect(
       tester.getRect(find.byType(EditableText)).bottom,
       lessThanOrEqualTo(tester.getRect(plus).top - 4),
@@ -1315,6 +1317,10 @@ void iosControlsTests() {
     expect(
       tester.getRect(find.byTooltip('Emoji')).left,
       tester.getRect(plus).right + Grid.xxs,
+    );
+    expect(
+      tester.getRect(find.byTooltip('Mention')).left,
+      tester.getRect(find.byTooltip('Emoji')).right + Grid.xxs,
     );
     expect(find.byIcon(BuzzIcons.smile), findsOneWidget);
     expect(

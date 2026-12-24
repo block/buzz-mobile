@@ -1104,6 +1104,28 @@ void _insertComposerEmoji(
   if (restoreFocus) focusNode.requestFocus();
 }
 
+/// Types `@` at the caret, after a space when the caret follows a word, so
+/// the mention chooser opens there. An `@` already open at the caret stays.
+void _insertComposerMentionStart(TextEditingController controller) {
+  final text = controller.text;
+  final selection = controller.selection;
+  final cursor = selection.isValid
+      ? selection.baseOffset.clamp(0, text.length)
+      : text.length;
+  if (findMentionQuery(text, cursor)?.query == '') return;
+  final opens =
+      findMentionQuery(text.replaceRange(cursor, cursor, '@'), cursor + 1) !=
+      null;
+  final start = opens ? '@' : ' @';
+  _replaceComposerRange(
+    controller,
+    start: cursor,
+    end: cursor,
+    replacement: start,
+    caret: cursor + start.length,
+  );
+}
+
 /// Replaces the `:query` before the caret with [choice] when [emojiQuery] is
 /// still the active query.
 void _selectComposerEmoji(

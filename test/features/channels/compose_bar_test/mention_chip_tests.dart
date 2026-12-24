@@ -1334,4 +1334,46 @@ void mentionChipTests() {
     expect(sentText?.trim(), '@Bob #current');
     expect(sent, [bob]);
   });
+
+  testWidgets('the Mention button opens the chooser at the caret', (
+    tester,
+  ) async {
+    List<String>? sent;
+    final controller = await mount(
+      tester,
+      onSend: (text, keys, {mediaTags = const []}) async {
+        sent = keys;
+      },
+    );
+    final field = find.byType(TextField);
+    final mention = find.byTooltip('Mention');
+
+    // From the collapsed composer, the button opens the editor on an `@`.
+    FocusManager.instance.primaryFocus?.unfocus();
+    await tester.pumpAndSettle();
+    expect(field, findsNothing);
+    await tester.tap(mention);
+    await tester.pumpAndSettle();
+    expect(field, findsOneWidget);
+    expect(controller.text, '@');
+    await tester.tap(row('Bob'));
+    await tester.pumpAndSettle();
+    expect(personChip, findsOneWidget);
+
+    // After a word it adds a space first. A second tap adds no second `@`.
+    await tester.enterText(field, '${controller.text}thanks');
+    await tester.pumpAndSettle();
+    await tester.tap(mention);
+    await tester.pumpAndSettle();
+    await tester.tap(mention);
+    await tester.pumpAndSettle();
+    expect(controller.text, '@Bob thanks @');
+    await tester.tap(row('Alice'));
+    await tester.pumpAndSettle();
+    expect(controller.text, '@Bob thanks @Alice ');
+
+    await tester.tap(find.byIcon(BuzzIcons.arrowUp));
+    await tester.pumpAndSettle();
+    expect(sent, unorderedEquals([bob, alice]));
+  });
 }

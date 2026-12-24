@@ -65,6 +65,19 @@ class _ComposeBarLayout extends HookWidget {
     this.readOnly = false,
   });
 
+  /// The Mention button types `@` for the user and returns to the keyboard,
+  /// expanding a collapsed composer, so the mention chooser opens.
+  void _startMention() {
+    onTextTap?.call();
+    _insertComposerMentionStart(controller);
+    if (!isExpanded) {
+      onExpand();
+      return;
+    }
+    focusNode.requestFocus();
+    unawaited(SystemChannels.textInput.invokeMethod<void>('TextInput.show'));
+  }
+
   bool get inlineDictation =>
       defaultTargetPlatform == TargetPlatform.iOS &&
       voiceNoteRecorder is VoiceNoteComposerRecorder &&
@@ -360,6 +373,7 @@ class _ComposeBarLayout extends HookWidget {
                     reducedMotion: resizeDuration == Duration.zero,
                     draft: controller.text,
                     onEmoji: onEmoji,
+                    onMention: () => _runComposerAction(_startMention),
                     enabled: !readOnly,
                     onAttachments: onAttachmentTap,
                     attachmentSurface: attachmentSurface,
