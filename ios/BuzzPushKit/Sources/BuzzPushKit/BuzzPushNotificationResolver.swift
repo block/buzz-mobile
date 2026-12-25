@@ -188,6 +188,7 @@ public final class BuzzPushNotificationResolver: BuzzPushNotificationResolving {
       return try notificationCache.claimFirstUnpresented(
         candidates.map { (event: $0.candidate.0, scope: $0.scope) },
         scopes: communities.compactMap(BuzzNotificationCacheScope.init(community:)),
+        onRevoked: { tally?.noteRestricted() },
         canClaim: canClaim
       ).map { candidates[$0].candidate }
     } catch {
@@ -202,9 +203,12 @@ public final class BuzzPushNotificationResolver: BuzzPushNotificationResolving {
       loadCommunities().contains(where: {
         BuzzNotificationCacheScope(community: $0) == scope
           && $0.eligibilityInstallationId == community.eligibilityInstallationId
-      })
-    else { return nil }
-    return accountPrivateKey(for: community)
+      }), let key = accountPrivateKey(for: community)
+    else {
+      tally?.noteRestricted()
+      return nil
+    }
+    return key
   }
 
   // Initial requests share the snapshot loaded by resolve. Asynchronous results
@@ -221,7 +225,7 @@ public final class BuzzPushNotificationResolver: BuzzPushNotificationResolving {
     completion: @escaping ([VerifiedNostrEvent], BuzzRelayAssertion?) -> Void
   ) {
     guard let privateKey = accountPrivateKey(for: community), community.pubkey?.isEmpty == false else {
-      tally?.noteFailure(.other)
+      tally?.noteRestricted()
       completion([], nil)
       return
     }
@@ -324,7 +328,11 @@ public final class BuzzPushNotificationResolver: BuzzPushNotificationResolving {
   /// Responses fetched with an assertion are accepted only while its organization session lasts.
   private func isCurrent(_ assertion: BuzzRelayAssertion?) -> Bool {
     guard let assertion else { return true }
-    return assertionIssuer?.isCurrent(assertion) ?? false
+    guard assertionIssuer?.isCurrent(assertion) == true else {
+      tally?.noteRestricted()
+      return false
+    }
+    return true
   }
 
   /// Sends one signed `/query`. A timeout or dropped connection is retried once on a new
