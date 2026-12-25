@@ -402,7 +402,7 @@ class _FeedCard extends HookConsumerWidget {
                   focusComposer: true,
                   selectedId: message.id,
                   threadRootId: item.channel.isForum
-                      ? parseThreadReference(event.tags).rootId ?? event.id
+                      ? event.threadReference.rootId ?? event.id
                       : event.parentEventId ?? (threadCard ? event.id : null),
                 ),
                 channelId: channelId,
@@ -555,8 +555,7 @@ class _FeedCard extends HookConsumerWidget {
                     reply: event,
                     focusComposer: replyOnTap,
                     threadRootId: item.channel.isForum
-                        ? parseThreadReference(event.tags).rootId ??
-                              item.replyRootId
+                        ? event.threadReference.rootId ?? item.replyRootId
                         : null,
                   ),
                   reactionBubble: reactionBubble,
