@@ -18,6 +18,12 @@ end support remains in the controller, but the current mobile UI does not
 foreground a separate “End for everyone” control. On relaunch, parent event
 history reconstructs the visible card without silently reopening a microphone.
 
+Starting a Huddle in a Solo chat invites the currently selected agent if it
+is the caller's Codex agent and still belongs to that chat. When there is
+no eligible selection, the start confirmation says the call will have no
+agent. Joining an existing Huddle can invite the selected agent when the
+room has no agent yet. Keep the desktop app running to host the agent's voice.
+
 ## Control plane
 
 1. Connect to `WS /huddle/{ephemeral_channel_id}/audio`.
