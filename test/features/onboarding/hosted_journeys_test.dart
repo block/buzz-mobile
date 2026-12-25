@@ -710,7 +710,7 @@ void main() {
     (tester, f) async {
       f.relayAuthEnabled = true;
       f.organizationEnabled = true;
-      await f.initialize();
+      await f.initialize(localIdentity: false);
       // The organization binds another key than the one this device kept,
       // so changing accounts cannot help. The notice covers Home's header.
       f.organizationBound = f.secondKeys.public;
@@ -733,6 +733,7 @@ void main() {
       const refused = 'Denied access to this community.';
       expect(find.text(refused), findsOneWidget);
       expectAboveTabBar(tester, 'Sign out');
+      expect(await AccountIdentityStore().identities(), isEmpty);
 
       await f.tap(tester, 'Sign out');
       expect(find.text('Sign out?'), findsOneWidget);

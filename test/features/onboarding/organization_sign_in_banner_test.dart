@@ -223,6 +223,13 @@ void main() {
       await mount(tester, scale: 3, size: size);
       expect(tester.takeException(), isNull);
       expect(find.text('Denied access to this community.'), findsOneWidget);
+      // Sharing the page's controller breaks its keyboard scrolling.
+      expect(
+        PrimaryScrollController.of(
+          tester.element(find.byType(OrganizationSignInBanner)),
+        ).hasClients,
+        isFalse,
+      );
       Future<void> reach(String label) async {
         await tester.ensureVisible(find.text(label));
         await tester.pumpAndSettle();

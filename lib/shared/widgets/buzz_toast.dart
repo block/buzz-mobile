@@ -316,7 +316,7 @@ class _ToastBubble extends HookWidget {
                 child: Opacity(
                   opacity: contentOpacity,
                   child: stacked && !inline
-                      ? SingleChildScrollView(child: content)
+                      ? SingleChildScrollView(primary: false, child: content)
                       : content,
                 ),
               ),
