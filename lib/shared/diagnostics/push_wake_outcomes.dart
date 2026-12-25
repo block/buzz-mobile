@@ -1,10 +1,12 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
+import 'package:path_provider/path_provider.dart';
 
 import 'diagnostic_reporter.dart';
 
@@ -21,7 +23,10 @@ final pushWakeOutcomesDirectoryProvider =
     Provider<Future<Directory?> Function()>((ref) => _outcomesDirectory);
 
 Future<Directory?> _outcomesDirectory() async {
-  // Android's wake code writes none yet.
+  if (Platform.isAndroid) {
+    final files = await getApplicationSupportDirectory();
+    return Directory('${files.path}/push-wake-outcomes');
+  }
   if (!Platform.isIOS) return null;
   final path = await _appGroupChannel.invokeMethod<String>(
     'pushWakeOutcomesDirectory',
@@ -29,10 +34,18 @@ Future<Directory?> _outcomesDirectory() async {
   return path == null ? null : Directory(path);
 }
 
+final androidWakeReportingProvider = Provider<bool>(
+  (ref) => Platform.isAndroid,
+);
+
 /// Counts the saved outcomes at startup and on each return to the
 /// foreground, one pass at a time.
 final pushWakeOutcomeReportingProvider = Provider<void>((ref) {
   final reporter = ref.watch(diagnosticReporterProvider);
+  // The iOS extension always writes records, even in builds without reporting.
+  final android = ref.watch(androidWakeReportingProvider);
+  if (android && !reporter.reporting) return;
+  final drain = android ? countAndroidPushWakeOutcomes : countPushWakeOutcomes;
   final directory = ref.watch(pushWakeOutcomesDirectoryProvider);
   Future<void>? running;
   void count() {
@@ -41,7 +54,7 @@ final pushWakeOutcomeReportingProvider = Provider<void>((ref) {
     running = () async {
       try {
         if (await directory() case final found?) {
-          await countPushWakeOutcomes(found, reporter: reporter);
+          await drain(found, reporter: reporter);
         }
       } on Object catch (error, stackTrace) {
         // The folder itself is unreadable; reporting must not reach the app.
@@ -111,10 +124,71 @@ Future<void> countPushWakeOutcomes(
   }
 }
 
+/// Android processes the folder off the UI isolate, then reports in batches.
+Future<void> countAndroidPushWakeOutcomes(
+  Directory directory, {
+  required DiagnosticReporter reporter,
+  DateTime Function() now = DateTime.now,
+}) async {
+  if (!await directory.exists()) return;
+  final results = await _readOutcomes(directory.path, now());
+  var sent = 0;
+  for (final result in results) {
+    // Give foreground work a turn between small batches of SDK calls.
+    if (sent++ == 8) {
+      await Future<void>.delayed(Duration.zero);
+      sent = 1;
+    }
+    switch (result) {
+      case PushWakeCount wake:
+        reporter.countPushWake(wake);
+      case (Object error, StackTrace stack):
+        reporter.reportError(
+          error,
+          stack,
+          operation: DiagnosticOperation.storedData,
+        );
+    }
+  }
+}
+
+// Keep the reporter and its SDK state out of the isolate closure.
+Future<List<Object>> _readOutcomes(String path, DateTime now) =>
+    Isolate.run(() {
+      final files =
+          Directory(path)
+              .listSync(followLinks: false)
+              .whereType<File>()
+              .where((file) => file.path.endsWith('.json'))
+              .toList()
+            ..sort((a, b) => a.path.compareTo(b.path));
+      final results = <Object>[];
+      for (final file in files) {
+        try {
+          final bytes = file.readAsBytesSync();
+          file.deleteSync();
+          results.add(parsePushWakeOutcome(utf8.decode(bytes), now: now));
+        } on PathNotFoundException {
+          // The writer dropped an old record during this pass.
+          continue;
+        } on FileSystemException catch (error, stack) {
+          results.add((error, stack));
+          try {
+            file.deleteSync();
+          } on FileSystemException {
+            // A file still present may be retried. It hasn't been counted.
+          }
+        } on FormatException catch (error, stack) {
+          results.add((error, stack));
+        }
+      }
+      return results;
+    });
+
 /// The furthest a [DateTime] reaches from the epoch, in milliseconds.
 const _latestMillis = 8640000000000000;
 
-/// Reads one outcome file, as `BuzzPushWakeOutcome` in BuzzPushKit writes it.
+/// Reads one outcome file, as BuzzPushKit or Android WakeOutcomes writes it.
 /// Throws [FormatException] for anything else.
 PushWakeCount parsePushWakeOutcome(String text, {required DateTime now}) {
   final json = jsonDecode(text);

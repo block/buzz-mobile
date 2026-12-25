@@ -8,9 +8,11 @@ import 'package:nostr/nostr.dart' as nostr;
 import '../community/community.dart';
 import '../community/community_storage.dart';
 import '../crypto/event_signing.dart' show verifySchnorrHex;
+import '../diagnostics/diagnostic_reporter.dart' show PushWakeFailure;
 import '../relay/nostr_models.dart';
 import '../relay/relay_call_error.dart' show RelayCall;
 import '../relay/relay_client.dart' show RelayException;
+import '../relay/relay_closed_policy.dart' show isRelayDeadlineError;
 import '../relay/relay_http_query_client.dart';
 import '../relay/relay_provider.dart';
 import '../relay/relay_query_response.dart';
@@ -155,7 +157,9 @@ class PushWakeResult {
     this.failedCommunityIds = const [],
     this.interrupted = false,
     this.unreported = false,
+    this.claimFailed = false,
     this.relayBusy = false,
+    this.failure,
   });
 
   /// Every eligible unshown message, newest first, within the caps.
@@ -175,11 +179,17 @@ class PushWakeResult {
   /// beside any others. Unlike [incomplete], a retry can't recover it.
   final bool unreported;
 
+  /// Storage failed after a message was found. A later wake may retry it.
+  final bool claimFailed;
+
   /// Whether a relay turned away a community's read because it was busy
   /// (HTTP 503). That community's messages may be waiting even when other
   /// communities returned notifications, so the caller keeps its generic
   /// notification beside them until a later wake reads it.
   final bool relayBusy;
+
+  /// The most informative message lookup failure, excluding optional metadata.
+  final PushWakeFailure? failure;
 
   /// Whether the wake could not look everywhere. With no [notifications] the
   /// caller shows its generic notification, so the wake is never silent.
@@ -357,7 +367,9 @@ Future<PushWakeResult> resolvePushWake({
       notifications: capPushWakeNotifications(run.notifications),
       failedCommunityIds: run.failed.toSet().toList()..sort(),
       unreported: unreported,
+      claimFailed: run.claimFailed,
       relayBusy: run.relayBusy,
+      failure: run.pendingPages > 0 ? PushWakeFailure.timeout : run.failure,
     );
   } finally {
     timer.cancel();
@@ -386,6 +398,22 @@ class _WakeRun {
   final claimed = <String, List<PushWakeNotification>>{};
   bool closed = false;
   bool relayBusy = false;
+  int pendingPages = 0;
+  bool claimFailed = false;
+  PushWakeFailure? failure;
+
+  void noteFailure(Object error) {
+    final kind = switch (error) {
+      TimeoutException() => PushWakeFailure.timeout,
+      RelayException(statusCode: 401 || 403) => PushWakeFailure.authRefused,
+      RelayException(statusCode: 503) when isRelayDeadlineError(error) =>
+        PushWakeFailure.timeout,
+      _ => PushWakeFailure.other,
+    };
+    // Same precedence as iOS, independent of the order relays answered.
+    if (failure == null || kind.index < failure!.index) failure = kind;
+  }
+
   final _clock = Stopwatch()..start();
 
   /// Whether the wake's budget is spent, by [PushWakeTimeouts.total] or
@@ -482,7 +510,12 @@ Future<void> _resolveCommunity(
       call: RelayCall.query,
     );
     if (response.statusCode < 200 || response.statusCode >= 300) {
-      throw RelayException(response.statusCode, '');
+      // Only a small 503 can carry the relay's own query deadline signal.
+      final body =
+          response.statusCode == 503 && response.bodyBytes.length <= 4096
+          ? utf8.decode(response.bodyBytes, allowMalformed: true)
+          : '';
+      throw RelayException(response.statusCode, body);
     }
     return response;
   }
@@ -550,6 +583,7 @@ Future<void> _resolveCommunity(
         return (events: found.values.toList(), complete: false);
       }
       final List<NostrEvent> page;
+      run.pendingPages++;
       try {
         page = await query([
           for (final MapEntry(key: i, value: latest) in until.entries)
@@ -569,11 +603,14 @@ Future<void> _resolveCommunity(
           limit ~/= 2;
           continue;
         }
+        run.noteFailure(error);
         // The first page failing is the community failing. A later one only
         // leaves it unfinished, and the newest messages it did read still
         // show.
         if (pages == 0) rethrow;
         return (events: found.values.toList(), complete: false);
+      } finally {
+        run.pendingPages--;
       }
       pages++;
       for (final event in page) {
@@ -626,6 +663,8 @@ Future<void> _resolveCommunity(
     );
   }
   final fetch = await fetchMessages();
+  // A page cap or a repeated page also leaves a partial relay answer.
+  if (!fetch.complete) run.failure ??= PushWakeFailure.other;
   final selected = <({NostrEvent event, PushWakeCategory category})>[];
   for (final event in fetch.events) {
     if (event.pubkey.toLowerCase() == mine) continue;
@@ -719,6 +758,7 @@ Future<void> _resolveCommunity(
       try {
         won = await store.claim(community.id, event.id, createdAt);
       } on Object {
+        run.claimFailed = true;
         complete = false;
         break;
       } finally {

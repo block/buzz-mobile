@@ -23,6 +23,20 @@ val uploadSigningValues =
 val missingUploadSigningValues = uploadSigningValues.filterValues { it.isNullOrBlank() }.keys
 val hasUploadSigning = missingUploadSigningValues.isEmpty()
 val dartDefines = providers.gradleProperty("dart-defines").orNull.orEmpty()
+// Match diagnostic_startup.dart before any app launch, including after an
+// upgrade. Only the boolean goes into Android resources.
+val reportingDestination = dartDefines.split(',').mapNotNull { encoded ->
+    runCatching { String(Base64.getDecoder().decode(encoded)) }.getOrNull()
+        ?.takeIf { it.startsWith("BUZZ_SENTRY_DSN=") }?.substringAfter('=')
+}.lastOrNull().orEmpty()
+val wakeReporting = runCatching {
+    val uri = URI(reportingDestination)
+    // Dart normalizes final dot segments to a path without a project ID.
+    val project = uri.rawPath.orEmpty().substringAfterLast('/').replace("%2e", ".", ignoreCase = true)
+    uri.scheme in setOf("https", "http") && !uri.host.isNullOrEmpty() &&
+        uri.rawUserInfo.orEmpty().substringBefore(':').isNotEmpty() &&
+        project !in setOf("", ".", "..")
+}.getOrDefault(false)
 val pushGatewayDefinePrefix = "BUZZ_PUSH_GATEWAY_URL="
 val pushGatewayOrigins =
     dartDefines.split(',').mapNotNull { encoded ->
@@ -180,6 +194,7 @@ android {
         versionName = flutter.versionName
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         resValue("string", "app_name", "Buzz")
+        resValue("bool", "wake_reporting", wakeReporting.toString())
         // Firebase reads its options from these resources when no
         // google-services file is processed.
         suppliedFirebaseValues.forEach { (name, value) ->

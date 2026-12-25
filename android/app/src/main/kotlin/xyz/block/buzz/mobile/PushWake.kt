@@ -62,13 +62,19 @@ internal object PushWake {
     fun handle(context: Context) {
         check(Looper.myLooper() != Looper.getMainLooper()) { "Handle a wake off the main thread" }
         val app = context.applicationContext
-        val handled = CountDownLatch(1)
+        val handled = Wake()
         main.post { begin(app, handled) }
         // The watchdog ends the run; the extra time covers only its own posting.
-        handled.await(WATCHDOG_MS + 2_000, TimeUnit.MILLISECONDS)
+        handled.done.await(WATCHDOG_MS + 2_000, TimeUnit.MILLISECONDS)
     }
 
-    private fun begin(context: Context, handled: CountDownLatch) {
+    private class Wake {
+        val receivedAt = System.currentTimeMillis()
+        val started = SystemClock.elapsedRealtime()
+        val done = CountDownLatch(1)
+    }
+
+    private fun begin(context: Context, handled: Wake) {
         // Declined permission costs nothing else: nothing is fetched, the
         // app's own record of what it showed stays bounded, and a later grant
         // sees new messages.
@@ -78,7 +84,7 @@ internal object PushWake {
         // leaves it out: the system log must not reveal the age decision.
         if (foreground || AgeRestriction.isRestricted || !NotificationManagerCompat.from(context).areNotificationsEnabled()) {
             Log.i(TAG, "wake ignored foreground=$foreground")
-            handled.countDown()
+            handled.done.countDown()
             return
         }
         val current = run
@@ -96,13 +102,14 @@ internal object PushWake {
     private class Run(private val context: Context) {
         private val startedAt = SystemClock.elapsedRealtime()
         private val notifier = WakeNotifier(context)
-        private val waiting = mutableListOf<CountDownLatch>()
+        private val waiting = mutableListOf<Wake>()
         private var engine: FlutterEngine? = null
         private var channel: MethodChannel? = null
         private var ready = false
         private var wakeQueued = true
         private var outstanding = 0
         private var answered = false
+        private var outcome = WakeOutcome.NOT_QUERIED
         private var genericShown = false
         private var finished = false
         // Uptime the generic notification is scheduled for; Dart is told the
@@ -119,8 +126,8 @@ internal object PushWake {
         private fun log(stage: String) =
             Log.i(TAG, "stage=$stage t=${SystemClock.elapsedRealtime() - startedAt}ms")
 
-        fun join(latch: CountDownLatch) {
-            waiting += latch
+        fun join(wake: Wake) {
+            waiting += wake
             // Wakes before Dart is ready are covered by its first pass.
             if (ready) requestWake()
         }
@@ -181,6 +188,7 @@ internal object PushWake {
                         answer {
                             Log.w(TAG, "dart wake failed: $code $message")
                             answered = true
+                            if (outcome != WakeOutcome.SHOWN) outcome = WakeOutcome.NOT_QUERIED
                             showGeneric()
                         }
                     override fun notImplemented() = error("not_implemented", null, null)
@@ -197,6 +205,7 @@ internal object PushWake {
                 // A result the handler can't read is a failed fetch, not a crash.
                 Log.e(TAG, "unreadable wake result", error)
                 answered = true
+                if (outcome != WakeOutcome.SHOWN) outcome = WakeOutcome.UNSHOWABLE
                 if (!genericShown) showGeneric()
             }
             if (outstanding == 0) finish("done")
@@ -213,7 +222,17 @@ internal object PushWake {
                     if (key is String && png is ByteArray) key to png else null
                 }.toMap()
                 notifier.postConversations(notifications, avatars, silent = genericShown)
+                outcome = WakeOutcome.SHOWN
                 log("posted count=${notifications.size}")
+            }
+            // One result for the run, even if several conversations or a
+            // generic card beside a named notification were posted.
+            if (outcome != WakeOutcome.SHOWN) {
+                outcome = when {
+                    map["unreported"] == true || map["unshowable"] == true -> WakeOutcome.UNSHOWABLE
+                    map["incomplete"] == true || map["relayBusy"] == true -> WakeOutcome.fallback(map)
+                    else -> WakeOutcome.NOTHING
+                }
             }
             when {
                 // A message claimed but never returned can't be named, and no
@@ -251,10 +270,23 @@ internal object PushWake {
             main.removeCallbacks(watchdog)
             // No result at all (watchdog, failed engine): the wake must not be silent.
             if (!answered) showGeneric()
+            val ended = SystemClock.elapsedRealtime()
+            val result = when {
+                AgeRestriction.isRestricted -> null
+                !answered && why == "watchdog" -> WakeOutcome.EXPIRED
+                else -> outcome
+            }
+            // Queue the decision while Firebase still keeps the process alive.
+            // Neither delivery nor the next callback waits for storage.
+            if (result != null && context.resources.getBoolean(R.bool.wake_reporting)) {
+                waiting.forEach {
+                    WakeOutcomes.enqueue(context, it.receivedAt, ended - it.started, result)
+                }
+            }
             engine?.destroy()
             engine = null
             run = null
-            waiting.forEach { it.countDown() }
+            waiting.forEach { it.done.countDown() }
             log("finished_$why")
         }
     }

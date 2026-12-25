@@ -82,7 +82,9 @@ Map<String, Object?> pushWakeChannelPayload(PushWakeResult result) {
     if (avatars.isNotEmpty) 'avatars': avatars,
     'incomplete': result.incomplete,
     'unreported': result.unreported,
+    if (result.claimFailed) 'unshowable': true,
     'relayBusy': result.relayBusy,
+    'failure': ?result.failure?.name,
   };
 }
 
