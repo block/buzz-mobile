@@ -8,6 +8,7 @@ import 'dart:ui' as ui show Tristate;
 
 import 'package:duo_kit/duo_kit.dart';
 import 'package:flutter_hooks/flutter_hooks.dart' show HookBuilder;
+import 'package:buzz/shared/utils/string_utils.dart';
 import 'package:buzz/shared/widgets/unread_exit.dart';
 import 'package:buzz/shared/widgets/profile_workspace.dart';
 import 'package:buzz/shared/widgets/native_profile_sheet.dart';
@@ -2277,6 +2278,38 @@ void main() {
           .any((text) => hasEmphasis(text.text)),
       isTrue,
     );
+  });
+
+  testWidgets('a card marks a name its message did not notify', (tester) async {
+    // An unedited card shows the original message's tags. An edited one
+    // keeps plain chips: see the live edit in _wesRegressionTests.
+    await _openHome(
+      tester,
+      viewer: author,
+      inbox: buildInboxItems([
+        FeedItem(
+          id: 'mention',
+          kind: 9,
+          pubkey: author,
+          content: 'Edited ask for @Honey',
+          createdAt: 99,
+          channelId: 'mobile',
+          channelName: 'mobile',
+          tags: const [
+            ['mention', author],
+          ],
+          category: 'mention',
+        ),
+      ]),
+    );
+    final pill = tester.widget<MessageMentionPill>(
+      find.descendant(
+        of: find.byKey(const ValueKey('mention')),
+        matching: find.byType(MessageMentionPill),
+      ),
+    );
+    expect(pill.pubkey, author);
+    expect(pill.quiet, isTrue);
   });
 
   testWidgets(
@@ -5601,6 +5634,63 @@ void main() {
       }
     });
   }
+
+  testWidgets('a thread reply marks a name it did not notify until edited', (
+    tester,
+  ) async {
+    final relay = _ReactionRelay();
+    final reply = 'd' * 64;
+    await _openHome(
+      tester,
+      relay: relay,
+      inbox: buildInboxItems([
+        FeedItem(
+          id: reply,
+          kind: 9,
+          pubkey: 'reply-author',
+          content: 'Keep the wide shot, @Honey',
+          createdAt: 100,
+          channelId: 'mobile',
+          channelName: 'mobile',
+          tags: const [
+            ['e', root, '', 'reply'],
+            ['mention', author],
+          ],
+          category: 'activity',
+        ),
+      ]),
+    );
+    await _scrollToCard(tester, 'Thread replies');
+    await tester.pumpAndSettle();
+    MessageMentionPill pill() => tester.widget<MessageMentionPill>(
+      find.byWidgetPredicate(
+        (w) => w is MessageMentionPill && w.pubkey == author,
+      ),
+    );
+    expect(pill().quiet, isTrue);
+    // The edit's tags drop the original recipients.
+    relay.deliver(
+      'mobile',
+      NostrEvent(
+        id: 'edit-reply',
+        kind: EventKind.streamMessageEdit,
+        pubkey: 'reply-author',
+        createdAt: 101,
+        tags: [
+          ['h', 'mobile'],
+          ['e', reply],
+        ],
+        content: 'Use the wide shot, [@Honey](nostr:${fullNpub(author)!})',
+        sig: '',
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(
+      find.textContaining('Use the wide shot', findRichText: true),
+      findsWidgets,
+    );
+    expect(pill().quiet, isFalse);
+  });
 
   for (final (viewer, scale) in [
     ('reader', 1.0),

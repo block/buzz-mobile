@@ -65,6 +65,7 @@ class _UnreadThreadExchange extends HookConsumerWidget {
             effective.content,
             channelId: item.channel.id,
             tags: effective.tags,
+            marksUnnotified: !effective.edited,
             own: own,
             ink: ink,
             messageId: event.id,

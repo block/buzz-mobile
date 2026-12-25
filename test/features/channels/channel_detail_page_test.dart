@@ -5314,6 +5314,60 @@ void main() {
       );
     });
 
+    testWidgets('a reply draws a name it only references as not notified', (
+      tester,
+    ) async {
+      final mary = 'a' * 64;
+      final sam = 'c' * 64;
+      final root = _textMsg(
+        id: threadIdRoot,
+        pubkey: 'alice',
+        content: 'Question',
+        createdAt: 1000,
+      );
+      final replies = [
+        _textMsg(
+          id: 'reply-mention',
+          pubkey: 'bob',
+          content: 'ask @Mary Jane, cc @Sam Lee',
+          createdAt: 1100,
+          extraTags: [
+            ['e', threadIdRoot, '', 'reply'],
+            ['p', mary],
+            ['mention', sam],
+          ],
+        ),
+      ];
+      await tester.pumpWidget(
+        _buildTestable(
+          userCacheNotifier: _FakeUserCacheNotifier({
+            mary: UserProfile(pubkey: mary, displayName: 'Mary Jane'),
+            sam: UserProfile(pubkey: sam, displayName: 'Sam Lee'),
+          }),
+          messages: [root, ...replies],
+          threadReplies: {threadIdRoot: replies},
+          home: ThreadDetailPage(
+            threadHead: formatTimeline([root]).single,
+            allMessages: formatTimeline([root, ...replies]),
+            channelId: _channelId,
+            currentPubkey: 'self',
+            isMember: true,
+            isArchived: false,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      bool quiet(String key) => tester
+          .widget<MessageMentionPill>(
+            find.byWidgetPredicate(
+              (w) => w is MessageMentionPill && w.pubkey == key,
+            ),
+          )
+          .quiet;
+      expect(quiet(mary), isFalse);
+      expect(quiet(sam), isTrue);
+    });
+
     testWidgets('an open thread turns Today into Yesterday at midnight', (
       tester,
     ) async {
@@ -20547,6 +20601,17 @@ void main() {
                   ['p', owner, '', 'owner'],
                 ],
               ),
+              // An uppercase key marks whom the message notified, but loads
+              // no profile the lowercase tags don't name.
+              _textMsg(
+                id: 'uppercase',
+                pubkey: 'alice',
+                content: 'Ship it',
+                createdAt: 999,
+                extraTags: [
+                  ['p', 'C' * 64],
+                ],
+              ),
               for (var i = 0; i < 4; i++)
                 _textMsg(
                   id: 'plain$i',
@@ -20578,6 +20643,42 @@ void main() {
         expect(requested, {mary});
       },
     );
+
+    testWidgets('a message draws a name it only references as not notified', (
+      tester,
+    ) async {
+      final mary = 'a' * 64;
+      final sam = 'c' * 64;
+      await tester.pumpWidget(
+        _buildTestable(
+          userCacheNotifier: _FakeUserCacheNotifier({
+            mary: UserProfile(pubkey: mary, displayName: 'Mary Jane'),
+            sam: UserProfile(pubkey: sam, displayName: 'Sam Lee'),
+          }),
+          messages: [
+            _textMsg(
+              id: 'mention',
+              pubkey: 'alice',
+              content: 'thanks @Mary Jane, cc @Sam Lee',
+              extraTags: [
+                ['p', mary],
+                ['mention', sam],
+              ],
+            ),
+          ],
+        ),
+      );
+      await tester.pumpAndSettle();
+      bool quiet(String key) => tester
+          .widget<MessageMentionPill>(
+            find.byWidgetPredicate(
+              (w) => w is MessageMentionPill && w.pubkey == key,
+            ),
+          )
+          .quiet;
+      expect(quiet(mary), isFalse);
+      expect(quiet(sam), isTrue);
+    });
 
     testWidgets('edited messages show updated content and (edited) label', (
       tester,

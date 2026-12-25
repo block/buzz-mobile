@@ -43,6 +43,28 @@ bool tagsAddress(Iterable<List<String>> tags, String pubkey) {
   return ownerAttribution && !workflow;
 }
 
+/// The lowercase keys [tags] address, as [tagsAddress] decides for each key,
+/// in one pass over the tags. A `p` key in any case counts, as notifications
+/// match it.
+Set<String> addressedKeys(Iterable<List<String>> tags) {
+  final plain = <String>{};
+  final owner = <String>{};
+  var workflow = false;
+  for (final tag in tags) {
+    if (tag.length < 2) continue;
+    if (tag[0] == 'p') {
+      final key = tag[1].toLowerCase();
+      if (!isMentionKey(key)) continue;
+      (tag.length < 4 || tag[3] != 'owner' ? plain : owner).add(key);
+    } else if (tag[0] == 'buzz:workflow' &&
+        tag.length == 2 &&
+        tag[1] == 'true') {
+      workflow = true;
+    }
+  }
+  return workflow ? plain : {...plain, ...owner};
+}
+
 /// Why a writer refused a message's mention tags.
 enum MentionTagError { notMember, invalid, tooMany }
 
@@ -116,3 +138,15 @@ Set<String> mentionedPubkeysFromTags(Iterable<List<String>> tags) {
   final read = readMentionTags(tags);
   return {...read.mentions, ...read.references};
 }
+
+/// Whether [tags] mark a thread reply's channel copy
+/// (`buzz:sent-from-thread`). The copy names everyone as a reference so no
+/// one is notified twice, so its tags can't say whom the reply notified.
+bool isThreadChannelCopy(Iterable<List<String>> tags) =>
+    tags.any((tag) => tag.isNotEmpty && tag[0] == 'buzz:sent-from-thread');
+
+/// Whether [tags] mark a forwarded message (`buzz:forward`). A forward
+/// quotes the original without its recipients, so its tags can't say whom
+/// the original notified.
+bool isForwardedMessage(Iterable<List<String>> tags) =>
+    tags.any((tag) => tag.isNotEmpty && tag[0] == 'buzz:forward');
