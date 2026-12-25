@@ -14,6 +14,7 @@ import 'shared/share/signed_out_share_notice.dart';
 import 'shared/http/data_saver.dart';
 import 'shared/hosted/organization_environment.dart';
 import 'shared/widgets/ios_navigation_metrics.dart';
+import 'shared/widgets/interactive_keyboard.dart';
 import 'shared/widgets/orphaned_keyboard_guard.dart';
 import 'shared/community/paired_community_landing.dart';
 import 'shared/community/community_loading_surface.dart';
@@ -595,8 +596,10 @@ class App extends HookConsumerWidget {
                         excluding: pairedCommunity != null,
                         child: AbsorbPointer(
                           absorbing: pairedCommunity != null,
-                          child: ProfileWorkspace(
-                            child: child ?? const SizedBox.shrink(),
+                          child: InteractiveKeyboardInsetScope(
+                            child: ProfileWorkspace(
+                              child: child ?? const SizedBox.shrink(),
+                            ),
                           ),
                         ),
                       ),
