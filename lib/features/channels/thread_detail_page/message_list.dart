@@ -1,6 +1,10 @@
 part of '../thread_detail_page.dart';
 
 class _ThreadMessageList extends HookWidget {
+  final bool inlineHead;
+  final ObjectRef<DetailsExpansion?> expanding;
+  final bool Function() threadTailIsVisible;
+  final VoidCallback detachFromTail;
   final ScrollPhysics tailPhysics;
   final DateHeaderScrollActivity dateScrollActivity;
   final double headHeight;
@@ -37,6 +41,10 @@ class _ThreadMessageList extends HookWidget {
   final Map<String, List<TimelineMessage>> childrenByParent;
 
   const _ThreadMessageList({
+    required this.inlineHead,
+    required this.expanding,
+    required this.threadTailIsVisible,
+    required this.detachFromTail,
     required this.tailPhysics,
     required this.dateScrollActivity,
     required this.headHeight,
@@ -180,13 +188,19 @@ class _ThreadMessageList extends HookWidget {
     final head = this.head;
     if (head == null || headIsDeleted || accessDenied) return null;
     final live = liveMessages.any((message) => message.id == head.id);
-    final inputs = [head.id == highlightedMessageId, live];
+    final latest =
+        isDetailsMessage(head.tags) &&
+        replies.isEmpty &&
+        relayReplyState.hasValue &&
+        !relayReplyState.isLoading;
+    final inputs = [head.id == highlightedMessageId, live, latest];
     if (rowCache.reuse(head, inputs) case final row?) return row;
     return rowCache.keep(
       head,
       inputs,
       _ThreadMessage(
         message: head,
+        latest: latest,
         startsDay: true,
         channelNames: channelNames,
         channelId: channelId,
@@ -231,11 +245,17 @@ class _ThreadMessageList extends HookWidget {
       dateScrollActivity,
       headId,
     ]);
-    final headMessage = _cachedHeadMessage(
+    final headKey = useMemoized(GlobalKey.new, [headId]);
+    final cachedHead = _cachedHeadMessage(
       rowCache,
       liveMessages,
       readLiveMessages,
     );
+    // Reparent the same message when hydration switches from the inline
+    // row to the loading overlay and back, retaining its Markdown and focus.
+    final headMessage = cachedHead != null && isDetailsMessage(head!.tags)
+        ? KeyedSubtree(key: headKey, child: cachedHead)
+        : cachedHead;
     final headLink = useMemoized(LayerLink.new);
     final loadingHeadLink = useMemoized(LayerLink.new);
     final headScrollPosition = useRef<ScrollPosition?>(null);
@@ -309,6 +329,19 @@ class _ThreadMessageList extends HookWidget {
                           );
                         }
                         if (index == headIndex) {
+                          if (inlineHead) {
+                            return trackActiveScrollPosition(
+                              HookBuilder(
+                                builder: (context) {
+                                  useAutomaticKeepAlive();
+                                  return _buildHeadContent(
+                                    context,
+                                    headMessage,
+                                  );
+                                },
+                              ),
+                            );
+                          }
                           return Builder(
                             builder: (headContext) {
                               headScrollPosition.value = Scrollable.of(
@@ -383,6 +416,7 @@ class _ThreadMessageList extends HookWidget {
                         // takes the group's avatar from this reply.
                         final joinsTyping = showsTyping && typingJoins;
                         final inputs = [
+                          nextReply == null && isDetailsMessage(reply.tags),
                           showDayDivider,
                           showAuthor,
                           showAvatar && !joinsTyping,
@@ -442,6 +476,7 @@ class _ThreadMessageList extends HookWidget {
                                       ),
                                     _ThreadMessage(
                                       message: reply,
+                                      latest: nextReply == null,
                                       startsDay: showDayDivider,
                                       endsDay: endsDay,
                                       channelNames: channelNames,
@@ -509,45 +544,47 @@ class _ThreadMessageList extends HookWidget {
                     child: const SizedBox(),
                   ),
                 ),
-                Positioned(
-                  left: messageListHorizontalGutter,
-                  right: messageListHorizontalGutter,
-                  top: 0,
-                  child: CompositedTransformFollower(
-                    link: visible ? headLink : loadingHeadLink,
-                    showWhenUnlinked: false,
-                    child: _ThreadHeadScrollInput(
-                      enabled: visible,
-                      onUserScrollStart: onUserScrollStart,
-                      onUserScrollEnd: onUserScrollEnd,
-                      scrollPosition: () => headScrollPosition.value,
-                      positions: itemPositionsListener.itemPositions,
-                      viewportTopEdge:
-                          _threadHeaderHeight(context) / constraints.maxHeight,
-                      child: ConstrainedBox(
-                        constraints: BoxConstraints(
-                          maxHeight: visible
-                              ? double.infinity
-                              : math.max(
-                                  0,
-                                  constraints.maxHeight -
-                                      _threadHeaderHeight(context) -
-                                      Grid.xs -
-                                      bottomInset,
-                                ),
-                        ),
-                        child: SingleChildScrollView(
-                          key: const ValueKey('thread-initial-head'),
-                          primary: false,
-                          physics: visible
-                              ? const NeverScrollableScrollPhysics()
-                              : null,
-                          child: _buildHead(context, headMessage),
+                if (!inlineHead)
+                  Positioned(
+                    left: messageListHorizontalGutter,
+                    right: messageListHorizontalGutter,
+                    top: 0,
+                    child: CompositedTransformFollower(
+                      link: visible ? headLink : loadingHeadLink,
+                      showWhenUnlinked: false,
+                      child: _ThreadHeadScrollInput(
+                        enabled: visible,
+                        onUserScrollStart: onUserScrollStart,
+                        onUserScrollEnd: onUserScrollEnd,
+                        scrollPosition: () => headScrollPosition.value,
+                        positions: itemPositionsListener.itemPositions,
+                        viewportTopEdge:
+                            _threadHeaderHeight(context) /
+                            constraints.maxHeight,
+                        child: ConstrainedBox(
+                          constraints: BoxConstraints(
+                            maxHeight: visible
+                                ? double.infinity
+                                : math.max(
+                                    0,
+                                    constraints.maxHeight -
+                                        _threadHeaderHeight(context) -
+                                        Grid.xs -
+                                        bottomInset,
+                                  ),
+                          ),
+                          child: SingleChildScrollView(
+                            key: const ValueKey('thread-initial-head'),
+                            primary: false,
+                            physics: visible
+                                ? const NeverScrollableScrollPhysics()
+                                : null,
+                            child: _buildHead(context, headMessage),
+                          ),
                         ),
                       ),
                     ),
                   ),
-                ),
               ],
             ),
           ),
@@ -556,7 +593,28 @@ class _ThreadMessageList extends HookWidget {
     );
     return NotificationListener<ScrollNotification>(
       onNotification: dateScrollActivity.onNotification,
-      child: content,
+      child: NotificationListener<DetailsExpansion>(
+        onNotification: (event) {
+          expanding.value = event;
+          event.onSettled = () {
+            if (!context.mounted || expanding.value != event) return;
+            expanding.value = null;
+            if (!threadTailIsVisible()) detachFromTail();
+          };
+          return true;
+        },
+        child: Listener(
+          onPointerSignal: inlineHead
+              ? (event) {
+                  if (event is PointerScrollEvent &&
+                      event.scrollDelta.dy != 0) {
+                    detachFromTail();
+                  }
+                }
+              : null,
+          child: content,
+        ),
+      ),
     );
   }
 }
