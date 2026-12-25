@@ -6,8 +6,8 @@ final channelByIdProvider = Provider.autoDispose.family<Channel?, String>(
   (ref, channelId) =>
       ref.watch(
         channelsProvider.select(
-          (channels) => channels.value
-              ?.where((channel) => channel.id == channelId)
+          (channels) => channels.asData?.value
+              .where((channel) => channel.id == channelId)
               .firstOrNull,
         ),
       ) ??
@@ -17,31 +17,39 @@ final channelByIdProvider = Provider.autoDispose.family<Channel?, String>(
 extension ChannelLinkLookup on ChannelsNotifier {
   /// Read the target and our membership together. Public metadata on its
   /// own cannot tell a recent join from a read-only preview.
-  Future<Channel?> fetchLinkedChannel(String id, Duration timeout) async {
+  Future<Channel?> fetchLinkedChannel(
+    String id,
+    Duration timeout, {
+    required bool Function() eligible,
+  }) async {
     final me = _lifecycleRef.read(myPubkeyProvider);
     final session = _lifecycleRef.read(relaySessionProvider.notifier);
     final authorities = _lifecycleRef.read(membershipAuthorityStoreProvider);
-    final events = await session.queryRelay([
-      NostrFilters.channelMetadata([id]),
-      if (me != null) ...[
-        NostrFilter(
-          kinds: const [39002],
-          tags: {
-            '#d': [id],
-            '#p': [me],
-          },
-          limit: 1,
-        ),
-        NostrFilters.hiddenDms(me),
-        NostrFilter(
-          kinds: const [9007],
-          tags: {
-            '#h': [id],
-          },
-          limit: 1,
-        ),
+    final events = await session.queryWhileEligible(
+      [
+        NostrFilters.channelMetadata([id]),
+        if (me != null) ...[
+          NostrFilter(
+            kinds: const [39002],
+            tags: {
+              '#d': [id],
+              '#p': [me],
+            },
+            limit: 1,
+          ),
+          NostrFilters.hiddenDms(me),
+          NostrFilter(
+            kinds: const [9007],
+            tags: {
+              '#h': [id],
+            },
+            limit: 1,
+          ),
+        ],
       ],
-    ], timeout: timeout);
+      eligible,
+      timeout: timeout,
+    );
     final meta = _latestChannelEvents(events, kind: 39000)[id];
     if (meta == null) return null;
     final data = ChannelData.fromEvent(meta);
@@ -90,9 +98,31 @@ extension ChannelLinkLookup on ChannelsNotifier {
   /// Restore Messages and live mentions through the usual batched list read.
   void rememberLinkedChannel(Channel channel) {
     rememberOpened(channel);
-    if (channel.isMember && channelForLink(channel.id) == null) {
+    if (!channel.isMember || channelForLink(channel.id) != null) return;
+    final loading = pendingChannelList;
+    if (loading == null) {
       _noteListChanged();
+      return;
     }
+    // An initial read or snapshot refresh may already include this join.
+    // Keep opening immediately, and reconcile only a miss or a failed read.
+    // The opened row survives retries, but is dropped on a scope change
+    // or when a list includes it.
+    void reconcile() {
+      if (_lifecycleRef.mounted &&
+          identical(
+            _lifecycleRef.read(_openedAheadProvider)[channel.id],
+            channel,
+          )) {
+        _noteListChanged();
+      }
+    }
+
+    unawaited(
+      loading.then<void>((rows) {
+        if (!rows.any((row) => row.id == channel.id)) reconcile();
+      }, onError: (Object _) => reconcile()),
+    );
   }
 
   /// Decided: Only visible or listed conversations open immediately.

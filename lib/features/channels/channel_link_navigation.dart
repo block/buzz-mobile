@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:buzz/shared/auth/auth.dart';
 import 'package:buzz/shared/channels/open_channel_routes.dart';
 import 'package:buzz/shared/deeplink/deep_link.dart';
 import 'package:buzz/shared/relay/relay.dart';
@@ -113,6 +114,8 @@ Future<void>? activeChannelLookup(BuildContext context) =>
 Future<Channel?> resolveChannelToOpen(
   BuildContext context,
   String channelId, {
+  // An incoming link is already consumed. Report an interrupted opening.
+  bool Function()? canDispatch,
   // A share can still reach its composer when another page must stay up.
   void Function(Channel? channel, bool recording)? onShareWithoutNavigation,
 }) async {
@@ -143,7 +146,7 @@ Future<Channel?> resolveChannelToOpen(
   final signer = container.read(myPubkeyProvider);
   final progress = _LookupProgress();
   if (canPresent) unawaited(navigator.push(progress));
-  final connected = Completer<void>();
+  final listedTarget = Completer<Channel>();
   final interrupted = Completer<Channel?>();
   void stop() {
     if (!interrupted.isCompleted) {
@@ -151,17 +154,12 @@ Future<Channel?> resolveChannelToOpen(
     }
   }
 
-  final session = container.listen(
-    relaySessionProvider.select((s) => s.status),
-    (_, status) {
-      // Once started, the HTTP query owns the remaining time. A socket
-      // disconnect must not release the tap guard while it is running.
-      if (status == SessionStatus.connected && !connected.isCompleted) {
-        connected.complete();
-      }
-    },
-    fireImmediately: true,
-  );
+  // A saved list or a live update can supply the target while HTTP is in flight.
+  final list = container.listen(channelsProvider, (_, channels) {
+    if (listedTarget.isCompleted || !channels.hasValue) return;
+    final target = notifier.channelForLink(channelId);
+    if (target != null) listedTarget.complete(target);
+  });
   final config = container.listen(relayConfigProvider, (_, _) => stop());
   final identity = container.listen(myPubkeyProvider, (_, _) => stop());
   bool sameScope() =>
@@ -171,6 +169,7 @@ Future<Channel?> resolveChannelToOpen(
       container.read(myPubkeyProvider) == signer;
   bool active() =>
       !finished.isCompleted &&
+      (canDispatch?.call() ?? true) &&
       (progress.isCurrent || onShareWithoutNavigation != null) &&
       sameScope();
 
@@ -178,22 +177,39 @@ Future<Channel?> resolveChannelToOpen(
   final deadline = relay.elapsed + _lookupLimit;
   Object? failure;
   Future<Channel?> lookup() async {
-    if (container.read(channelsProvider).asData == null) {
-      try {
-        await container.read(channelsProvider.future);
-      } catch (_) {
-        // The targeted read can still resolve the conversation.
-      }
+    // Restoring local sign-in rebuilds the session and retires its requests.
+    if (connection.nsec != null && container.read(authProvider).isLoading) {
+      await container.read(authProvider.future);
       if (!active()) return null;
-      final channel = notifier.channelForLink(channelId);
-      if (channel != null) return channel;
     }
-    await connected.future;
+    // Give a local snapshot a turn to load. POST /query signs its own
+    // request and can run before socket authentication or list delivery.
+    if (container.read(channelsProvider).isLoading) {
+      await Future<void>.value();
+    }
     if (!active()) return null;
     final remaining = deadline - relay.elapsed;
     if (remaining <= Duration.zero) throw TimeoutException('Lookup expired');
-    return notifier.channelForLink(channelId) ??
-        await notifier.fetchLinkedChannel(channelId, remaining);
+    final saved = notifier.channelForLink(channelId);
+    if (saved != null) return saved;
+    try {
+      return await notifier.fetchLinkedChannel(
+        channelId,
+        remaining,
+        eligible: () => !listedTarget.isCompleted && active(),
+      );
+    } catch (_) {
+      // A failed POST need not beat an initial list already on its way.
+      // The outer timeout and scope listeners still bound this wait.
+      if (!active()) rethrow;
+      final loading = notifier.pendingChannelList;
+      if (loading == null) rethrow;
+      final rows = await loading;
+      if (!active()) return null;
+      final listed = rows.where((row) => row.id == channelId).firstOrNull;
+      if (listed == null) rethrow;
+      return listed;
+    }
   }
 
   Channel? channel;
@@ -201,21 +217,25 @@ Future<Channel?> resolveChannelToOpen(
   try {
     channel = await Future.any([
       interrupted.future,
+      listedTarget.future,
       lookup(),
     ]).timeout(_lookupLimit);
   } catch (error) {
     failure = error;
   } finally {
     current = progress.isCurrent;
-    session.close();
+    list.close();
     config.close();
     identity.close();
     if (progress.isActive) navigator.removeRoute(progress);
     _resolving.remove(navigator);
     finished.complete();
   }
-  if (!navigator.mounted || !sameScope()) return null;
+  if (!navigator.mounted) return null;
+  final available = sameScope() && (canDispatch?.call() ?? true);
+  if (!available && onShareWithoutNavigation != null) return null;
   final canNavigate =
+      available &&
       current &&
       progress.origin?.isCurrent == true &&
       (page?.navigator == navigator || page?.isCurrent != false);
@@ -224,16 +244,15 @@ Future<Channel?> resolveChannelToOpen(
       onShareWithoutNavigation(channel, !canPresent);
       return null;
     }
-    if (!canNavigate) return null;
-  }
-  if (channel != null) {
+    if (!canNavigate && canDispatch == null) return null;
+  } else {
     notifier.rememberLinkedChannel(channel);
     return channel;
   }
   ScaffoldMessenger.of(navigator.context).showFeedbackSnackBar(
     SnackBar(
       content: Text(
-        failure != null
+        !canNavigate || failure != null
             ? 'Could not open the conversation'
             : 'Conversation not found here',
       ),

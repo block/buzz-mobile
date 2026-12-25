@@ -1718,8 +1718,9 @@ class _ChannelMetadataRelaySession extends RelaySessionNotifier {
   SessionState build() => const SessionState(status: SessionStatus.connected);
 
   @override
-  Future<List<NostrEvent>> queryRelay(
-    List<NostrFilter> filters, {
+  Future<List<NostrEvent>> queryWhileEligible(
+    List<NostrFilter> filters,
+    bool Function() eligible, {
     Duration timeout = const Duration(seconds: 8),
   }) async => [
     for (final filter in filters)

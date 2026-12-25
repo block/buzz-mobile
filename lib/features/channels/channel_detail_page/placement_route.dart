@@ -141,8 +141,11 @@ Channel? _watchListedChannel(
   String channelId, {
   required bool ignoreStreamActivity,
 }) {
-  Channel? findChannel(AsyncValue<List<Channel>> channels) =>
-      channels.value?.where((channel) => channel.id == channelId).firstOrNull;
+  Channel? findChannel(AsyncValue<List<Channel>> channels) => channels
+      .asData
+      ?.value
+      .where((channel) => channel.id == channelId)
+      .firstOrNull;
 
   if (!ignoreStreamActivity) {
     return ref.watch(channelsProvider.select(findChannel));
