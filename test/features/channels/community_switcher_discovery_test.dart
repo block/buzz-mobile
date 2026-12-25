@@ -9,6 +9,7 @@ import 'package:buzz/shared/deeplink/deep_link.dart';
 import 'package:buzz/shared/hosted/known_communities_provider.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:buzz/shared/hosted/hosted_flow.dart';
 import 'package:buzz/shared/hosted/hosted_flow_provider.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import '../../helpers/hosted_communities_fixture.dart';
@@ -51,8 +52,9 @@ void main() {
   testWidgets('shows account destinations alongside saved communities once', (
     tester,
   ) async {
-    final discovery = Completer<List<AddCommunityDeepLink>>();
-    await tester.pumpWidget(_page(() => discovery.future));
+    final loads = <Completer<List<AddCommunityDeepLink>>>[];
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pumpWidget(_page(() => (loads..add(Completer())).last.future));
     await tester.pump();
     expect(find.text('Saved community'), findsOneWidget);
     // Loading adds nothing above the grid, so the grid does not move when the
@@ -60,7 +62,7 @@ void main() {
     expect(find.bySemanticsLabel('Loading account communities'), findsNothing);
     final savedTop = tester.getTopLeft(find.text('Saved community'));
     expect(find.byKey(const Key('community-switcher-add')), findsOneWidget);
-    discovery.complete([
+    loads.single.complete([
       AddCommunityDeepLink(name: 'Duplicate', relayUrl: '${_saved.relayUrl}/'),
       _discovered,
     ]);
@@ -70,6 +72,69 @@ void main() {
     expect(find.text('Duplicate'), findsNothing);
     expect(tester.getTopLeft(find.text('Saved community')), savedTop);
     expect(find.text('Find my communities'), findsNothing);
+
+    // A system sheet or Control Centre makes the app inactive without hiding
+    // it; that is not a return to the foreground.
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pump();
+    expect(loads, hasLength(1));
+
+    // Returning from the background re-reads the list behind the current rows.
+    void background() {
+      for (final state in const [
+        AppLifecycleState.inactive,
+        AppLifecycleState.hidden,
+        AppLifecycleState.paused,
+      ]) {
+        tester.binding.handleAppLifecycleStateChanged(state);
+      }
+    }
+
+    void foreground() {
+      for (final state in const [
+        AppLifecycleState.hidden,
+        AppLifecycleState.inactive,
+        AppLifecycleState.resumed,
+      ]) {
+        tester.binding.handleAppLifecycleStateChanged(state);
+      }
+    }
+
+    background();
+    await tester.pump();
+    expect(loads, hasLength(1));
+    foreground();
+    await tester.pump();
+    expect(loads, hasLength(2));
+    expect(find.text('Account community'), findsOneWidget);
+    expect(tester.getTopLeft(find.text('Saved community')), savedTop);
+    loads.last.complete([
+      _discovered,
+      const AddCommunityDeepLink(
+        name: 'Joined elsewhere',
+        relayUrl: 'wss://elsewhere.communities.buzz.xyz',
+      ),
+    ]);
+    await tester.pumpAndSettle();
+    expect(find.text('Account community'), findsOneWidget);
+    expect(find.text('Joined elsewhere'), findsOneWidget);
+
+    // A refresh that fails keeps the rows it could not replace.
+    background();
+    foreground();
+    await tester.pump();
+    expect(loads, hasLength(3));
+    loads.last.completeError(StateError('offline'));
+    await tester.pumpAndSettle();
+    expect(find.text('Account community'), findsOneWidget);
+    expect(find.text('Joined elsewhere'), findsOneWidget);
+    expect(
+      find.text('Could not load your account communities.'),
+      findsOneWidget,
+    );
+    expect(find.text('Try again'), findsOneWidget);
+
     await tester.tap(find.text('Edit'));
     await tester.pumpAndSettle();
     // Edit exposes removal for both local and account-saved destinations.
@@ -139,17 +204,42 @@ void main() {
     );
   }
 
-  testWidgets(
-    'external account destination uses the existing self-hosted entry dispatcher',
-    (tester) async {
+  // The app gate's add-community dispatcher owns both: self-hosted entry for
+  // another relay, and the refusal of a hosted-domain address this build
+  // cannot use its account session for. The hosted flow starts for neither.
+  for (final relay in [
+    'wss://team.example:8443',
+    'wss://team.communities.buzz.xyz:8443',
+  ]) {
+    testWidgets('account destination $relay goes to the add-community '
+        'dispatcher, not the hosted flow', (tester) async {
+      FlutterSecureStorage.setMockInitialValues({});
       PendingDeepLinkNotifier.debugUriStreamOverride =
           const Stream<Uri>.empty();
       addTearDown(() => PendingDeepLinkNotifier.debugUriStreamOverride = null);
-      const external = AddCommunityDeepLink(
-        name: 'External',
-        relayUrl: 'wss://team.example:8443',
+      final fixture = HostedCommunitiesFixture();
+      await fixture.initialize(widget: true);
+      addTearDown(fixture.dispose);
+      final external = AddCommunityDeepLink(name: 'External', relayUrl: relay);
+      await tester.pumpWidget(
+        WidgetHelpers.testable(
+          overrides: [
+            communityListProvider.overrideWith(_SavedCommunities.new),
+            activeCommunityProvider.overrideWith((ref) async => _saved),
+            knownCommunitiesProvider.overrideWith((ref) async => [external]),
+            communityIconPresentationProvider.overrideWith(
+              (ref, relay) => null,
+            ),
+            hostedFlowProvider.overrideWithValue(fixture.flow),
+          ],
+          child: CommunitySwitcherPage(
+            destination: null,
+            prepareLanding: () async => null,
+            onFlightChanged: (_) {},
+            onTransitionProgress: (_) {},
+          ),
+        ),
       );
-      await tester.pumpWidget(_page(() async => [external]));
       await tester.pumpAndSettle();
       final container = ProviderScope.containerOf(
         tester.element(find.byType(CommunitySwitcherPage)),
@@ -160,14 +250,13 @@ void main() {
       await tester.pumpAndSettle();
       expect(
         container.read(pendingDeepLinkProvider),
-        isA<AddCommunityDeepLink>().having(
-          (c) => c.relayUrl,
-          'relay',
-          external.relayUrl,
-        ),
+        isA<AddCommunityDeepLink>().having((c) => c.relayUrl, 'relay', relay),
       );
-    },
-  );
+      expect(fixture.flow.stage, HostedFlowStage.idle);
+      expect(fixture.admitted, isEmpty);
+      expect(fixture.requests, isEmpty);
+    });
+  }
 
   testWidgets('failed discovery keeps saved choices and Add, and can retry', (
     tester,
