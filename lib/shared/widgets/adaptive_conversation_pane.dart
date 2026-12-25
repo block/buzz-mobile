@@ -160,6 +160,7 @@ const voiceNoteHeldNotice = 'Finish or discard your voice note first';
 bool mayCoverConversation(
   BuildContext context, {
   NavigatorState? navigator,
+  bool includeNested = true,
   bool notify = true,
 }) {
   final stack = navigator ?? Navigator.of(context);
@@ -168,7 +169,8 @@ bool mayCoverConversation(
     final owner = entry.key.navigator;
     if (owner == null || !owner.mounted) return false;
     return (owner == stack ||
-            Navigator.of(owner.context, rootNavigator: true) == stack) &&
+            (includeNested &&
+                Navigator.of(owner.context, rootNavigator: true) == stack)) &&
         entry.value.any((guard) => guard());
   });
   if (!covered) return true;

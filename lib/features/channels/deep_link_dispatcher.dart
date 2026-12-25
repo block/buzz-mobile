@@ -426,6 +426,10 @@ class _DeepLinkDispatcherState extends ConsumerState<DeepLinkDispatcher> {
           threadRootId: link is MessageDeepLink ? link.threadRootId : null,
         ),
         usePane: false,
+        // A notification or OS link is consumed after dispatch. Let it
+        // open over a recording in the pane instead of losing the tap.
+        allowCoveringPaneRecording:
+            link is MessageDeepLink || link is ChannelDeepLink,
       ),
     );
   }
