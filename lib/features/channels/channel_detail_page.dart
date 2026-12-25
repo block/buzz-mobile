@@ -46,6 +46,7 @@ import 'package:clock/clock.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart' show ScrollCacheExtent, ScrollDirection;
+import 'package:flutter/scheduler.dart' show SchedulerPhase;
 import 'package:flutter/services.dart';
 import 'package:flutter_hooks/flutter_hooks.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
@@ -601,6 +602,19 @@ class _ResolvedChannelDetailPage extends HookConsumerWidget {
 
     // A page covered by another route is paused, so it isn't shown.
     final shown = TickerMode.valuesOf(context).enabled;
+    // A pop changes route ownership before the next build disables notices.
+    final route = ModalRoute.of(context);
+    // Closing Search pops the pane owner while its detail stays current.
+    final root = Navigator.of(context, rootNavigator: true);
+    bool isCurrent() => route == null || isOpenChannelShown(route, root);
+    final showNotices =
+        shown && ConversationPaneScope.isActiveOf(context) && isCurrent();
+    useEffect(
+      () => showNotices
+          ? messagesNotifier.registerVisibleTimeline(isCurrent: isCurrent)
+          : null,
+      [messagesNotifier, route, root, showNotices],
+    );
     useEffect(() {
       if (!shown) return null;
       final session = ref.read(relaySessionProvider.notifier);
@@ -974,6 +988,10 @@ class _ResolvedChannelDetailPage extends HookConsumerWidget {
                               dateScrollActivity: dateScrollActivity,
                               entries: timelineEntries,
                               allMessages: timelineMessages,
+                              searchHit:
+                                  targetsAwaitWindow &&
+                                  messageTarget == null &&
+                                  initialThreadRootId == null,
                               initialMessageId: personalChat
                                   ? initialMessageId ?? initialThreadRootId
                                   : initialMessageId,
