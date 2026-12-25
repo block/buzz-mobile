@@ -62,6 +62,9 @@ import '../../shared/widgets/modal_presentation.dart';
 import '../../shared/widgets/bottom_up_page_route.dart';
 import '../../shared/widgets/use_clock.dart';
 import '../../shared/widgets/use_scroll_to_top_on.dart';
+import '../../shared/me/me_sync.dart';
+import '../../shared/activity/marked_messages.dart';
+import '../../shared/activity/solo_preview_invalidations.dart';
 import '../channels/channel.dart';
 import '../channels/open_conversation.dart';
 import '../channels/channel_identity_names_provider.dart';
@@ -92,64 +95,14 @@ import '../../shared/read_state/observed_unread_event.dart';
 import 'reminders_provider.dart' hide ReminderTarget;
 
 part 'activity_page/header_actions.dart';
+part 'activity_page/direct_reads.dart';
 part 'activity_page/sections.dart';
 part 'activity_page/retained_rows.dart';
 part 'activity_page/inbox_row.dart';
+part 'activity_page/solo_unread.dart';
 part 'activity_page/lists.dart';
 part 'activity_page/standalone_scaffold.dart';
 part 'activity_page/status_views.dart';
-
-/// Conversation-oriented Activity inbox.
-///
-/// Matches desktop's Home inbox item design and semantics (see
-/// `desktop/src/features/home/ui/InboxListPane.tsx`): full sender avatar +
-/// name, destination chip, time,
-/// message preview — while keeping mobile's list → canonical destination
-/// navigation. Row taps deep-link to the represented message (oldest unread
-/// for grouped conversations) rather than just opening the channel.
-const _activityTypeOptions = {
-  InboxFilter.all: 'All',
-  InboxFilter.thread: 'Threads',
-  InboxFilter.mention: 'Mentions',
-  InboxFilter.dm: 'DMs',
-  InboxFilter.reminders: 'Reminders',
-  InboxFilter.drafts: 'Drafts',
-};
-
-enum ActivitySort { chronological, unreadFirst }
-
-// Roll in the order the choices appear in the sheet, including sender changes.
-({String text, int order}) activityFilterTitle(
-  InboxFilter type,
-  String sender,
-) {
-  final order =
-      _activityTypeOptions.keys.toList().indexOf(type) * _senderOptions.length;
-  final label = _activityTypeOptions[type]!;
-  if (type == InboxFilter.drafts || type == InboxFilter.reminders) {
-    return (text: label, order: order);
-  }
-  final base = type == InboxFilter.all ? 'All Activity' : label;
-  return (
-    text: sender == 'Anyone' ? base : '$base · $sender',
-    order: order + _senderOptions.keys.toList().indexOf(sender),
-  );
-}
-
-/// Snapshot only the openers that can move between these two filters.
-/// Participation itself is mutable, so compare membership by value.
-@immutable
-class _JoinedOpeners {
-  const _JoinedOpeners(this.ids);
-  final Set<String> ids;
-
-  @override
-  bool operator ==(Object other) =>
-      other is _JoinedOpeners && setEquals(ids, other.ids);
-
-  @override
-  int get hashCode => Object.hashAllUnordered(ids);
-}
 
 class ActivityPage extends HookConsumerWidget {
   const ActivityPage({
@@ -239,26 +192,45 @@ class ActivityPage extends HookConsumerWidget {
     final groups = attentionGroups == null ? null : ref.watch(attentionGroups!);
     final attentionRows = <InboxItem>{};
     final soloMarks = <InboxItem, Map<String, int>>{};
+    final previewRows = <InboxItem, FeedItem>{};
+    final manualHistory = useMemoized(() => <String, String>{}, [relay, myPk]);
+    if (channelsAsync.hasValue) {
+      manualHistory.removeWhere((_, id) {
+        final channel = channelById[id];
+        return channel == null || !channel.isMember || channel.isArchived;
+      });
+    }
+    final showManual =
+        manualChannels != null && filter.value == InboxFilter.all;
+    final flagged = showManual ? ref.watch(manualChannels!) : const <Channel>[];
+    final marks = readState.forcedUnreadContexts;
+    final legacy = showManual && (marks.isNotEmpty || manualHistory.isNotEmpty)
+        ? ref.watch(meGroupsProvider).asData?.value.channels ?? const <String>[]
+        : const <String>[];
+    final manual = <_ManualTarget>[];
+    final recapRead = <String>{};
     bool isDone(InboxItem item) =>
         !attentionRows.contains(item) &&
         !item.groupItems.any(
           (e) => readState.isForcedUnread(msgContextKey(e.id)),
         ) &&
-        isInboxItemDone(
-          item,
-          markerOf: markerOf,
-          rawMarkerOf: (contextId) => readState.contexts[contextId],
-          localUnreadOverrides: localState.unreadBaselines,
-          localDoneSet: localState.doneIds,
-        );
+        (previewRows.containsKey(item) ||
+            isInboxItemDone(
+              item,
+              markerOf: markerOf,
+              rawMarkerOf: (contextId) => readState.contexts[contextId],
+              localUnreadOverrides: localState.unreadBaselines,
+              localDoneSet: localState.doneIds,
+              recapRead: recapRead,
+            ));
 
     // Rows mark channel bot members as agents, so the sender filter does too.
     final channelAgents = <String, Set<String>>{};
-    bool includesSender(FeedItem e) {
+    bool includesSender(FeedItem e, {bool cached = false}) {
       if (sender.value == 'Anyone') return true;
       final pk = e.pubkey.toLowerCase();
       final channelId = e.channelId;
-      final known = channelId == null
+      final known = channelId == null || cached
           ? agents
           : channelAgents.putIfAbsent(
               channelId,
@@ -322,12 +294,66 @@ class ActivityPage extends HookConsumerWidget {
         }
       }
     }
-    final candidates = buildInboxItems(
-      allItems
-          .expand((i) => i.groupItems)
-          .where((e) => !covered.contains(e.id) && matches(e)),
-      isDmChannel: isDm,
+    // Group saved and feed events together, once. A whole-conversation mark
+    // has no message target and must never borrow an unrelated post.
+    final filteredFeed = _filterActivityFeed(allItems, covered, matches);
+    final originalRows = <InboxItem, InboxItem>{};
+    final previews = <String, FeedItem>{};
+    final unavailable = <String>{};
+    if (showManual && (marks.isNotEmpty || manualHistory.isNotEmpty)) {
+      _collectManualPreviews(
+        ref,
+        marks: marks,
+        flagged: flagged,
+        channelById: channelById,
+        manualHistory: manualHistory,
+        covered: covered,
+        localUnread: localState.unreadBaselines,
+        anyone: sender.value == 'Anyone',
+        matchesSender: (event) => includesSender(event, cached: true),
+        legacy: legacy,
+        manual: manual,
+        filteredFeed: filteredFeed,
+        recapRead: recapRead,
+        reads: readState,
+        previews: previews,
+        unavailable: unavailable,
+      );
+    }
+    // Sender lookup follows the displayed event, independent of read scope.
+    final previewIds = previews.keys.toSet();
+    if (attentionRows.isNotEmpty && previews.isNotEmpty) {
+      _joinHomeReminders(
+        attentionRows,
+        originalRows,
+        soloMarks,
+        previews,
+        filteredFeed,
+        isDm,
+      );
+    }
+    final candidates = _activityRowsWithPreviews(
+      filteredFeed,
+      previews,
+      originalRows,
+      isDm,
     );
+    if (previews.isNotEmpty) {
+      for (final row in candidates) {
+        // Restore only the displayed preview when all other events are read.
+        if (previews.containsKey(row.id) &&
+            row.groupItems.every(
+              (e) =>
+                  e.id == row.id ||
+                  (!marks.containsKey(msgContextKey(e.id)) &&
+                      !localState.unreadBaselines.containsKey(e.id) &&
+                      (recapRead.contains(e.id) ||
+                          isInboxEventRead(e, markerOf: markerOf))),
+            )) {
+          previewRows[row] = row.item;
+        }
+      }
+    }
     if (groups != null) {
       candidates.addAll(attentionRows);
       candidates.sort(
@@ -360,6 +386,8 @@ class ActivityPage extends HookConsumerWidget {
     final retained = _retainActivityRows(
       opened.value,
       visibleItems,
+      previewIds,
+      unavailable,
       channelById,
       ref.read(channelsProvider.notifier),
     );
@@ -407,9 +435,11 @@ class ActivityPage extends HookConsumerWidget {
       if (sender.value != 'Anyone')
         for (final item in allItems)
           for (final e in item.groupItems) e.pubkey.toLowerCase(),
-      for (final item in visibleItems) item.item.pubkey.toLowerCase(),
       for (final item in visibleItems)
-        ...mentionedPubkeysFromTags(item.item.tags),
+        if (!previewIds.contains(item.id)) item.item.pubkey.toLowerCase(),
+      for (final item in visibleItems)
+        if (!previewIds.contains(item.id))
+          ...mentionedPubkeysFromTags(item.item.tags),
     }.toList()..sort();
     final preloadPubkeysKey = preloadPubkeys.join('\u0000');
     useEffect(() {
@@ -476,20 +506,14 @@ class ActivityPage extends HookConsumerWidget {
       }
     }
 
-    // The catch-up scope covering a row: its thread, or its whole channel
-    // for a DM or top-level row.
-    String? scopeOf(InboxItem item) {
-      final threadRootId = item.conversationId.startsWith('dm:')
-          ? null
-          : item.threadRootId;
-      return threadRootId != null
-          ? threadContextKey(threadRootId)
-          : item.item.channelId;
-    }
-
     // A swipe captures the displayed IDs. Check the current window again
     // on release so a late, older event cannot be read by accident.
-    String? readFrontier(InboxItem item, String id, Map<String, int> marks) {
+    String? readFrontier(
+      InboxItem item,
+      String id,
+      Map<String, int> marks, {
+      required bool feedDm,
+    }) {
       final directory = ref.read(channelsProvider.notifier);
       final feed = ref.read(activityProvider);
       if (!directory.hasCompleteUnreadWindow(id) ||
@@ -497,8 +521,10 @@ class ActivityPage extends HookConsumerWidget {
           feed.asData?.value.complete != true) {
         return null;
       }
-      final current = ref.read(attentionGroups!);
-      if (current == null) return null;
+      final current = attentionGroups == null
+          ? null
+          : ref.read(attentionGroups!);
+      if (current == null && !feedDm) return null;
       final observed = directory.observedUnreadEventsByChannel[id];
       bool missing(String key, int at) =>
           at <= item.latestActivityAt && !marks.containsKey(key);
@@ -510,7 +536,7 @@ class ActivityPage extends HookConsumerWidget {
         )) {
           return null;
         }
-        for (final g in current) {
+        for (final g in current ?? const <AttentionGroup>[]) {
           if (g.events.first.channelId == id &&
               g.soloMarks.entries.any((m) => missing(m.key, m.value))) {
             return null;
@@ -523,6 +549,7 @@ class ActivityPage extends HookConsumerWidget {
       }
       final root = item.threadRootId;
       final threadOnly =
+          !feedDm &&
           root != null &&
           item.groupItems.every(
             (e) =>
@@ -534,7 +561,7 @@ class ActivityPage extends HookConsumerWidget {
           e.channelId == id &&
           missing(e.id, e.createdAt) &&
           (!threadOnly || threadReferenceOf(e.tags).rootId == root);
-      if (current.any((g) => g.events.any(hidden))) return null;
+      if (current?.any((g) => g.events.any(hidden)) == true) return null;
       final reads = ref.read(readStateProvider);
       final frontier = threadOnly ? threadContextKey(root) : id;
       if (notifier.coversUndisplayedMark(id, frontier, marks)) return null;
@@ -560,49 +587,6 @@ class ActivityPage extends HookConsumerWidget {
       return frontier;
     }
 
-    void recordDirect(
-      InboxItem item, {
-      required bool partial,
-      Map<String, int>? selected,
-    }) {
-      if (BuzzV1ActivitySwitch.enabled) {
-        final shown = {
-          for (final event in [item.item, ...item.groupItems])
-            if (selected == null || selected.containsKey(event.id))
-              event.id: event,
-        };
-        final marks = <ReadIntent>[];
-        final latest = <(String, String?), FeedItem>{};
-        for (final event in shown.values) {
-          final id = event.channelId;
-          if (id == null) continue;
-          final root = threadReferenceOf(event.tags).rootId;
-          // A filtered group must not clear messages it hides.
-          if (partial || readsByOwnMark(event)) {
-            if (myPk != null && tagsAddress(event.tags, myPk)) {
-              marks.add(ReadIntent.markRead(id, event.id, rootId: root));
-            }
-          } else {
-            final key = (id, root);
-            final old = latest[key];
-            if (old == null || event.createdAt > old.createdAt) {
-              latest[key] = event;
-            }
-          }
-        }
-        for (final entry in latest.entries) {
-          marks.add(
-            ReadIntent.markThrough(
-              entry.key.$1,
-              entry.value.id,
-              rootId: entry.key.$2,
-            ),
-          );
-        }
-        ref.read(buzzV1ActivityProvider.notifier).recordMarks(marks);
-      }
-    }
-
     // Sticky tablet dates and Android's segmented stack own different exits.
     final segmented =
         !stickyDates && expressiveToolbar && segmentControl != null;
@@ -614,107 +598,81 @@ class ActivityPage extends HookConsumerWidget {
           display == ActivitySort.unreadFirst &&
           !reduce &&
           currentVisit.value == opened) {
-        opened.value = {...opened.value, item.id: (item: item, action: action)};
+        opened.value = {
+          ...opened.value,
+          item.id: (
+            item: item,
+            action: action,
+            preview: previewIds.contains(item.id),
+          ),
+        };
       }
       final notifier = ref.read(readStateProvider.notifier);
       final inbox = ref.read(inboxLocalStateProvider.notifier);
-      // Partial rows retain precise per-message marks.
-      if (attentionRows.contains(item)) {
+      // Decided: saved previews do not change which feed messages Mark read covers.
+      final fromHome = attentionRows.contains(item);
+      final source = originalRows[item] ?? item;
+      if (item.groupItems.any((e) => previewIds.contains(e.id))) {
+        final original = originalRows[item];
+        final runAction = original != null && (fromHome || !isDone(original));
+        _clearSavedReminders(ref, item, original, recapRead);
+        if (!runAction) return;
+      }
+      final feedDm =
+          !fromHome &&
+          originalRows.containsKey(item) &&
+          source.conversationId.startsWith('dm:');
+      if (fromHome || feedDm) {
         final marks =
-            soloMarks[item] ??
-            {for (final event in item.groupItems) event.id: event.createdAt};
+            soloMarks[source] ??
+            {for (final event in source.groupItems) event.id: event.createdAt};
         inbox.clearUnread(marks.keys);
-        final id = item.item.channelId;
+        final id = source.item.channelId;
         if (id != null) {
-          final frontier = readFrontier(item, id, marks);
+          final frontier = readFrontier(source, id, marks, feedDm: feedDm);
           if (frontier != null) {
-            // Solo recaps cover ordinary posts locally. A relay timeline
-            // mark would also clear unseen mentions in delivery order.
-            recordDirect(
-              item,
-              partial: soloMarks.containsKey(item),
+            _recordDirect(
+              ref,
+              myPk,
+              source,
+              partial: soloMarks.containsKey(source),
               selected: marks,
             );
             notifier.clearCovered(displayed: marks.keys);
-            notifier.markContextRead(frontier, item.latestActivityAt);
+            notifier.markContextRead(frontier, source.latestActivityAt);
             if (frontier == id) {
               ref
                   .read(channelsProvider.notifier)
-                  .clearObservedUnreadCoveredByRead(id, item.latestActivityAt);
+                  .clearObservedUnreadCoveredByRead(
+                    id,
+                    source.latestActivityAt,
+                  );
             }
             return;
           }
         }
-        recordDirect(item, partial: true, selected: marks);
-        notifier.markMessagesRead(marks);
-        return;
-      }
-      recordDirect(item, partial: rowsArePartial);
-      inbox.clearUnread(groupedInboxItemIds(item));
-      notifier.clearCovered(displayed: groupedInboxItemIds(item));
-      final isDmRow = item.conversationId.startsWith('dm:');
-      final partialChannelId = rowsArePartial ? item.item.channelId : null;
-      if (partialChannelId != null) {
-        markPartialRowRead(item, partialChannelId, isDmRow: isDmRow);
-        return;
-      }
-      // Replies also sent to the channel are read by their own marks; the
-      // remaining events take the thread or channel marker as before.
-      var latestRemaining = item.latestActivityAt;
-      if (!isDmRow) {
-        final events = {
-          for (final e in [item.item, ...item.groupItems]) e.id: e,
-        }.values;
-        int? latest;
-        for (final e in events) {
-          if (readsByOwnMark(e)) {
-            // A user's read, so it syncs like the partial row's marks.
-            notifier.markContextRead(
-              msgContextKey(e.id),
-              e.createdAt,
-              explicit: true,
-            );
-          } else if (latest == null || e.createdAt > latest) {
-            latest = e.createdAt;
-          }
-        }
-        if (latest == null) return;
-        latestRemaining = latest;
-      }
-      // A DM row can group replies under several thread roots; its channel
-      // marker reads all of them.
-      final threadRootId = isDmRow ? null : item.threadRootId;
-      if (threadRootId != null) {
-        notifier.markContextRead(
-          threadContextKey(threadRootId),
-          latestRemaining,
+        _readPartialGroup(
+          ref,
+          myPk,
+          source,
+          marks,
+          dm: id != null && isDm(id) && !soloMarks.containsKey(source),
         );
-        final channelRead = groupedChannelReadTimestamp(item);
-        if (channelRead != null) {
-          notifier.markContextRead(
-            channelRead.channelId,
-            channelRead.timestamp,
-          );
-        }
         return;
       }
-      final channelId = item.item.channelId;
-      if (channelId != null) {
-        notifier.markContextRead(channelId, latestRemaining);
-        ref
-            .read(channelsProvider.notifier)
-            .clearObservedUnreadCoveredByRead(channelId, latestRemaining);
-        return;
-      }
-      ref.read(inboxLocalStateProvider.notifier).markDone(item.id);
+      _markFeedRead(ref, myPk, source, rowsArePartial, markPartialRowRead);
     }
 
     void markItemUnread(InboxItem item) {
       releaseRow(item);
+      if (previewRows[item] case final event?) {
+        _restoreManualUnread(context, ref, event, myPk, isDm(event.channelId!));
+        return;
+      }
       final readState = ref.read(readStateProvider);
       // Reconciliation compares the full conversation, even if a filter
       // exposed only an older message. Reopen only the visible IDs.
-      final ids = groupedInboxItemIds(item).toSet();
+      final ids = groupedInboxItemIds(originalRows[item] ?? item).toSet();
       final full = allItems.firstWhere(
         (row) => row.groupItems.any((event) => ids.contains(event.id)),
         orElse: () => item,
@@ -727,7 +685,7 @@ class ActivityPage extends HookConsumerWidget {
               full,
               markerOf: (contextId) => readState.contexts[contextId],
             ),
-            scope: scopeOf(item),
+            scope: _scopeOf(item),
           );
     }
 
@@ -746,13 +704,19 @@ class ActivityPage extends HookConsumerWidget {
       // Deep-link to the represented message: oldest unread in the group,
       // falling back to the latest event.
       final target = item.deepLinkTarget(
-        (event) => isInboxEventRead(event, markerOf: markerOf),
+        (event) =>
+            !readState.isForcedUnread(msgContextKey(event.id)) &&
+            (recapRead.contains(event.id) ||
+                isInboxEventRead(event, markerOf: markerOf)),
       );
-      final thread = threadReferenceOf(target.tags);
+      final routingTags = target.tags;
+      final thread = threadReferenceOf(routingTags);
       // A reply also sent to the channel opens in its thread when the row is
       // a thread row, so the row's ordinary replies stay in view.
       final threadRootId =
-          isBroadcastReply(target.tags) && item.threadRootId == null
+          !previewRows.containsKey(item) &&
+              isBroadcastReply(routingTags) &&
+              item.threadRootId == null
           ? null
           : thread.parentId ??
                 (byThread && joined.contains(target.id) ? target.id : null);
@@ -822,7 +786,11 @@ class ActivityPage extends HookConsumerWidget {
                     currentVisit.value == opened) {
                   opened.value = {
                     ...opened.value,
-                    target.id: (item: item, action: null),
+                    target.id: (
+                      item: item,
+                      action: null,
+                      preview: previewIds.contains(item.id),
+                    ),
                   };
                 }
               }
@@ -883,19 +851,6 @@ class ActivityPage extends HookConsumerWidget {
 
     // Every state is a sliver of one scroll view, so the filters stay in it
     // and stay usable whether the page has rows or a status message.
-    final manual =
-        manualChannels != null &&
-            filter.value == InboxFilter.all &&
-            sender.value == 'Anyone'
-        ? ref.watch(manualChannels!)
-        : const <Channel>[];
-    void clearManual(Channel channel) {
-      final notifier = ref.read(readStateProvider.notifier);
-      for (final mark in readState.forcedUnreadContexts.entries) {
-        if (mark.value == channel.id) notifier.clearForcedUnread(mark.key);
-      }
-    }
-
     final magnetic = useMagneticStack();
     // Preserve the departing row's position until the gap closes, even
     // though its read mark is already saved. Never delay the mark itself.
@@ -913,8 +868,17 @@ class ActivityPage extends HookConsumerWidget {
       channelById,
       visit: opened,
       animate: visible && !reduce,
-      clear: clearManual,
-      stack: magnetic,
+      clear: (mark) =>
+          ref.read(readStateProvider.notifier).clearForcedUnread(mark.key),
+      tile: (mark, index, radius, clear) => _manualFallback(
+        context,
+        mark.channel,
+        mark.key,
+        clear,
+        magnetic,
+        index,
+        radius,
+      ),
       segmented: segmented,
       joinsFeed:
           segmented &&
@@ -997,6 +961,8 @@ class ActivityPage extends HookConsumerWidget {
           currentPubkey: myPk,
           chronological: display == ActivitySort.chronological,
           isDone: read,
+          cachedIdentity: previewIds.contains(item.id),
+          previewUnavailable: unavailable.contains(item.id),
           selected: splitIos ? matchesSelection(item) : null,
           onTap: () => unawaited(openItem(item)),
           onMarkRead: (action) => markItemRead(item, action),
@@ -1023,6 +989,11 @@ class ActivityPage extends HookConsumerWidget {
               stickyDates,
               unreadInFeed ? null : headingExit,
             ),
+          if (allItems.isEmpty &&
+              visibleItems.isNotEmpty &&
+              (feedAsync.hasError || feed?.complete == false) &&
+              filter.value == InboxFilter.all)
+            SliverToBoxAdapter(child: _ErrorView(onRetry: refresh)),
           if (whiteRows)
             Theme(data: context.theme, child: bodySliver)
           else

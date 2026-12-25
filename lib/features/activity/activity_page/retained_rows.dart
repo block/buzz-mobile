@@ -3,21 +3,27 @@ part of '../activity_page.dart';
 enum _ReadAction { swipe, menu }
 
 /// A selection is held until the next tap. Explicit reads leave immediately.
-typedef _HeldActivity = ({InboxItem item, _ReadAction? action});
+typedef _HeldActivity = ({InboxItem item, _ReadAction? action, bool preview});
 
 Map<InboxItem, _HeldActivity> _retainActivityRows(
   Map<String, _HeldActivity> opened,
   List<InboxItem> visibleItems,
+  Set<String> previewIds,
+  Set<String> unavailable,
   Map<String, Channel> channelById,
   ChannelsNotifier directory,
 ) {
   if (opened.isEmpty) return const {};
   // Never retain the preview of a message known to have been deleted.
   opened.removeWhere(
-    (_, held) => held.item.groupItems.any(
-      (event) =>
-          directory.isUnreadDeleted(event.id, channelId: event.channelId),
-    ),
+    (_, held) =>
+        (held.preview &&
+            (!previewIds.contains(held.item.id) ||
+                unavailable.contains(held.item.id))) ||
+        held.item.groupItems.any(
+          (event) =>
+              directory.isUnreadDeleted(event.id, channelId: event.channelId),
+        ),
   );
   // Prefer current content when an unread group merges into history.
   final live = {
@@ -45,22 +51,28 @@ Map<InboxItem, _HeldActivity> _retainActivityRows(
 /// channel's position while the real unread inventory updates immediately.
 ({List<Widget> rows, Animation<double>? headingExit}) _useManualRows(
   BuildContext context,
-  List<Channel> manual,
+  List<_ManualTarget> manual,
   Map<String, Channel> channels, {
   required Object visit,
-  required MagneticStack stack,
   required bool segmented,
   required bool joinsFeed,
   required bool animate,
-  required void Function(Channel) clear,
+  required void Function(_ManualTarget) clear,
+  required Widget Function(_ManualTarget, int, BorderRadius?, VoidCallback)
+  tile,
 }) {
   final pending = useListenable(
-    useValueNotifier<Map<String, ({int index, bool swipe})>>(const {}, [visit]),
+    useValueNotifier<
+      Map<String, ({int index, bool swipe, _ManualTarget mark})>
+    >(const {}, [visit]),
   );
-  final live = {for (final channel in manual) channel.id};
+  final live = {for (final mark in manual) mark.key};
   final leaving = {
     for (final id in pending.value.keys)
-      if (animate && !live.contains(id) && channels.containsKey(id)) id,
+      if (animate &&
+          !live.contains(id) &&
+          channels.containsKey(pending.value[id]!.mark.channel.id))
+        id,
   };
   final exits = useUnreadExits(
     context,
@@ -73,53 +85,43 @@ Map<InboxItem, _HeldActivity> _retainActivityRows(
   final shown = [...manual];
   for (final id in leaving) {
     final index = pending.value[id]!.index;
-    shown.insert(index.clamp(0, shown.length), channels[id]!);
+    shown.insert(index.clamp(0, shown.length), pending.value[id]!.mark);
   }
 
-  Widget row(int index, Channel channel) {
-    final id = channel.id;
+  Widget row(int index, _ManualTarget mark) {
+    final id = mark.key;
     void read({required bool swipe}) {
       // Clearing a manual mark removes its row immediately, so the
       // feed must retain the feedback even for a magnetic swipe.
       if (animate) {
-        pending.value = {...pending.value, id: (index: index, swipe: swipe)};
+        pending.value = {
+          ...pending.value,
+          id: (index: index, swipe: swipe, mark: mark),
+        };
       }
-      clear(channel);
+      clear(mark);
     }
 
-    final tile = ListTile(
-      title: Text(channel.name),
-      subtitle: const Text('Marked unread'),
-      onTap: () =>
-          openConversation(context, ConversationTarget(channel: channel)),
-      trailing: IconButton(
-        tooltip: 'Mark read',
-        icon: const Icon(Icons.done),
-        onPressed: () => read(swipe: false),
-      ),
+    final radius = segmented
+        ? segmentCorners(index == 0, index == shown.length - 1 && !joinsFeed)
+        : null;
+    final content = tile(mark, index, radius, () => read(swipe: true));
+    // The exit supplies its own confirmation. Drop the live swipe backing.
+    final child = KeyedSubtree(
+      key: ValueKey(id),
+      child: leaving.contains(id) && content is InboxReadSwipe
+          ? content.child
+          : content,
     );
     if (leaving.contains(id)) {
       return _explicitReadExit(
         context,
         exits[id]!,
-        tile,
+        child,
         swiped: pending.value[id]!.swipe,
       );
     }
-    return InboxReadSwipe(
-      key: ValueKey(id),
-      id: 'manual-$id',
-      stack: stack,
-      position: index,
-      section: 'Unread',
-      segmentRadius: segmented
-          ? segmentCorners(index == 0, index == shown.length - 1 && !joinsFeed)
-          : null,
-      segmentColor: segmented ? _activityRowColor(context) : null,
-      fadeOnRead: true,
-      onAction: () => read(swipe: true),
-      child: tile,
-    );
+    return child;
   }
 
   return (
