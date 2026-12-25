@@ -244,6 +244,40 @@ typedef _EmojiChoice = ({String code, String text, String? url});
 // Enough rows to scroll through without ranking the whole catalog into a list.
 const _emojiSuggestionLimit = 50;
 
+/// The ranked `:query` rows. Loads the catalog on the first colon query, then
+/// keeps it so the next token reuses the index instead of rebuilding it.
+List<_EmojiChoice> _useEmojiSuggestions(
+  WidgetRef ref,
+  String? query,
+  List<CustomEmoji> customEmoji,
+) {
+  final emojiIndexWanted = useRef(false);
+  if (query != null) emojiIndexWanted.value = true;
+  final dataset = emojiIndexWanted.value
+      ? ref.watch(emojiDatasetOrEmptyProvider)
+      : null;
+  final emojiIndex = useMemoized(
+    () => dataset == null
+        ? null
+        : ShortcodeIndex<_EmojiChoice>([
+            for (final entry in customEmoji)
+              (
+                code: entry.shortcode,
+                text: ':${entry.shortcode}:',
+                url: entry.url,
+              ),
+            for (final entry in dataset.all)
+              if (entry.skinIndex == 0)
+                (code: entry.id, text: entry.native, url: null),
+          ], (entry) => entry.code),
+    [dataset, customEmoji],
+  );
+  return useMemoized(() {
+    if (query == null || emojiIndex == null) return const <_EmojiChoice>[];
+    return emojiIndex.rank(query, limit: _emojiSuggestionLimit);
+  }, [query, emojiIndex]);
+}
+
 final _emojiToken = RegExp(r'(?:^|[\s(\[{]):([a-zA-Z0-9_+-]{2,64})$');
 
 final _emojiSuffix = RegExp(r'[a-zA-Z0-9_+-]*:?');

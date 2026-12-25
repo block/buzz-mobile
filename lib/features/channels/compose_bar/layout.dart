@@ -25,6 +25,10 @@ class _ComposeBarLayout extends HookWidget {
   final Duration motionDuration;
   final Duration resizeDuration;
   final VoidCallback onEmoji;
+
+  /// Opens the `@` query at the caret again after it was dismissed. Null
+  /// where the chooser has no one to offer, which hides the Mention button.
+  final VoidCallback? onReopenMention;
   final VoidCallback onVoiceNote;
 
   final bool canSend;
@@ -58,12 +62,34 @@ class _ComposeBarLayout extends HookWidget {
     required this.motionDuration,
     required this.resizeDuration,
     required this.onEmoji,
+    this.onReopenMention,
     required this.onVoiceNote,
     required this.canSend,
     required this.hasPendingUploads,
     required this.isSending,
     this.readOnly = false,
   });
+
+  /// The Mention button types `@` for the user, or reopens the `@` already
+  /// at the caret, and returns to the keyboard so the chooser shows. Closing
+  /// a tray can collapse the editor, so it always asks to expand; an editor
+  /// that was open keeps the keyboard request.
+  void _startMention() {
+    // The attachment menu can hide the selection without closing the editor.
+    final hadFocus = focusNode.hasFocus;
+    onTextTap?.call();
+    if (!hadFocus && !controller.selection.isCollapsed) {
+      controller.selection = TextSelection.collapsed(
+        offset: controller.text.length,
+      );
+    }
+    _insertComposerMentionStart(controller);
+    onReopenMention?.call();
+    onExpand();
+    if (!isExpanded) return;
+    focusNode.requestFocus();
+    unawaited(SystemChannels.textInput.invokeMethod<void>('TextInput.show'));
+  }
 
   bool get inlineDictation =>
       defaultTargetPlatform == TargetPlatform.iOS &&
@@ -360,6 +386,9 @@ class _ComposeBarLayout extends HookWidget {
                     reducedMotion: resizeDuration == Duration.zero,
                     draft: controller.text,
                     onEmoji: onEmoji,
+                    onMention: onReopenMention == null
+                        ? null
+                        : () => _runComposerAction(_startMention),
                     enabled: !readOnly,
                     onAttachments: onAttachmentTap,
                     attachmentSurface: attachmentSurface,
