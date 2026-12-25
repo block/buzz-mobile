@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'package:buzz/shared/activity/feed_item.dart';
 import 'package:buzz/features/activity/inbox_item.dart';
 import 'package:buzz/features/activity/inbox_read_state.dart';
+import 'package:fake_async/fake_async.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:nostr/nostr.dart' as nostr;
 import 'package:shared_preferences/shared_preferences.dart';
@@ -571,17 +572,59 @@ class _MemoryRelay extends RelaySessionNotifier {
       if (threadFollowsSlotOf(event) != null) event,
   ];
 
+  /// Whether each read was a delta, in order.
+  final reads = <bool>[];
+
+  /// Holds complete reads only, so a delta can finish while one waits.
+  Future<void>? holdComplete;
+
+  /// Refuses every delta, so the transport reads in full instead, as after
+  /// a 400 from a relay that predates deltas.
+  bool rejectDelta = false;
+
+  /// Fails every complete read, as a link too slow for the whole snapshot
+  /// does, while deltas still succeed.
+  bool failComplete = false;
+
+  /// The event ids retained when each cursor was issued. A delta from a
+  /// cursor carries what has been stored since, as the relay's receive-time
+  /// cursor does.
+  final _cursors = <Set<String>>[];
+
   @override
-  Future<List<NostrEvent>> fetchReadStateSnapshot({
+  Future<ReadStateRead> fetchReadStateSnapshot({
     Duration timeout = const Duration(seconds: 8),
+    ReadStateCursor? after,
+    void Function()? onCompleteQuery,
   }) async {
     if (offline) throw TimeoutException('offline');
     fetches++;
     final held = hold;
     final error = fetchError;
     if (held != null) await held;
+    if (rejectDelta) after = null;
+    final seen = after == null ? null : _cursors[after.value];
+    // The transport reports a complete query before it sends it.
+    if (seen == null) onCompleteQuery?.call();
     if (error != null) throw error;
-    return retained.values.toList();
+    final heldComplete = holdComplete;
+    if (seen == null && heldComplete != null) await heldComplete;
+    reads.add(seen != null);
+    if (failComplete && seen == null) throw TimeoutException('slow link');
+    _cursors.add({for (final event in retained.values) event.id});
+    return (
+      events: [
+        for (final event in retained.values)
+          if (seen == null || !seen.contains(event.id)) event,
+      ],
+      cursor: (
+        origin: 'https://relay.example',
+        viewer: '',
+        community: '',
+        value: _cursors.length - 1,
+      ),
+      delta: seen != null,
+    );
   }
 
   final List<void Function(RelaySubscriptionStatus)> _statusListeners = [];
