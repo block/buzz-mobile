@@ -76,8 +76,8 @@ extension on _ResolvedChannelDetailPage {
       List<String> recipients,
       List<List<String>> tags, {
       NostrEvent? possiblySent,
-      bool failed = false,
       List<String>? dmPartners,
+      SendMembership? refusal,
     }) {
       if (!placementKnown) {
         ref.invalidate(meGroupsProvider);
@@ -86,7 +86,7 @@ extension on _ResolvedChannelDetailPage {
       String? implicitAgent;
       if (personalChat) {
         if (!resolvedChannel.isPersonalChat(
-          outboxScope?.pubkey,
+          (refusal?.scope ?? outboxScope)?.pubkey,
           mePlacement?.asData?.value.channels ?? const [],
         )) {
           throw StateError('Refresh Solo before sending to this chat.');
@@ -102,7 +102,7 @@ extension on _ResolvedChannelDetailPage {
         }
       }
       return queueText(
-        scope: outboxScope,
+        scope: refusal?.scope ?? outboxScope,
         id: id,
         channelId: channel.id,
         channel: resolvedChannel,
@@ -113,7 +113,7 @@ extension on _ResolvedChannelDetailPage {
         personal: personalChat,
         implicitSoloAgent: implicitAgent,
         possiblySent: possiblySent,
-        failed: failed,
+        refusal: refusal,
         sentDmPartners: dmPartners,
       );
     }
@@ -189,8 +189,8 @@ extension on _ResolvedChannelDetailPage {
                     recipients,
                     tags, {
                     possiblySent,
-                    failed = false,
                     dmPartners,
+                    refusal,
                   }) => queueAction.value(
                     id,
                     text,
@@ -198,7 +198,7 @@ extension on _ResolvedChannelDetailPage {
                     recipients,
                     tags,
                     possiblySent: possiblySent,
-                    failed: failed,
+                    refusal: refusal,
                     dmPartners: dmPartners,
                   )
                 : queueOffline

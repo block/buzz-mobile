@@ -82,8 +82,8 @@ void draftAttachmentTests() {
                 recipients,
                 tags, {
                 possiblySent,
-                bool failed = false,
                 List<String>? dmPartners,
+                SendMembership? refusal,
               }) async {
                 await store.enqueue(scope, id, (
                   channelId: 'channel-1',
