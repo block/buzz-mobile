@@ -21,7 +21,6 @@ import 'package:buzz/features/activity/activity_page.dart';
 import 'package:buzz/features/activity/reminders_provider.dart';
 import 'package:buzz/features/activity/inbox_unread_provider.dart';
 import 'package:buzz/features/activity/activity_provider.dart';
-import 'package:buzz/features/channels/channel_sections/section_reorder_sheet.dart';
 import 'package:buzz/shared/activity/feed_item.dart';
 import 'package:buzz/features/activity/inbox_item.dart';
 import 'package:buzz/features/channels/channels_page.dart';
@@ -97,6 +96,7 @@ import 'package:scrollable_positioned_list/scrollable_positioned_list.dart';
 import 'package:scrollable_positioned_list/src/positioned_list.dart';
 import 'package:buzz/features/channels/channel.dart';
 import 'package:buzz/features/channels/channel_detail_page.dart';
+import 'package:buzz/shared/channels/open_channel_routes.dart';
 import 'package:buzz/features/channels/open_conversation.dart';
 import 'package:buzz/features/channels/voice_note_recording.dart';
 import 'package:buzz/features/channels/channel_link_navigation.dart';
@@ -428,6 +428,9 @@ Widget _buildTestable({
   Future<SavedChannelPreview?>? savedPreview,
   Future<List<NostrEvent>?>? savedThreadPreview,
 
+  /// Reads the saved thread page again after each prune.
+  Future<List<NostrEvent>?> Function()? readSavedThreadPreview,
+
   /// The channel's own history in a personal chat, which [messagesNotifier]
   /// does not back there.
   _FakeMessagesNotifier? channelMessagesNotifier,
@@ -437,6 +440,7 @@ Widget _buildTestable({
   List<Override> extraOverrides = const [],
   ChannelStarsNotifier Function()? pinsNotifier,
   String? initialMessageId,
+  bool highlightThreadOpener = false,
   String? initialThreadRootId,
   InitialThreadRouteBehavior initialThreadRouteBehavior =
       InitialThreadRouteBehavior.push,
@@ -535,6 +539,11 @@ Widget _buildTestable({
         }),
       if (savedThreadPreview != null)
         savedThreadPreviewProvider.overrideWith((ref, _) => savedThreadPreview),
+      if (readSavedThreadPreview != null)
+        savedThreadPreviewProvider.overrideWith((ref, page) {
+          ref.watch(savedMessagePreviewRevisionProvider(page.channelId));
+          return readSavedThreadPreview();
+        }),
       channelMessagesProvider(_huddleChannelId).overrideWith(
         () => _FakeMessagesNotifier(
           huddleMessages,
@@ -760,6 +769,7 @@ Widget _buildTestable({
             personalChat: personalChat,
             placement: placement,
             initialMessageId: initialMessageId,
+            highlightThreadOpener: highlightThreadOpener,
             initialThreadRootId: initialThreadRootId,
             initialThreadRouteBehavior: initialThreadRouteBehavior,
           ),
@@ -24213,6 +24223,249 @@ void main() {
       expect(dismissedDecoration.color, Colors.transparent);
     });
 
+    group('a Messages row landing on a thread opener', () {
+      final messages = [
+        for (var i = 0; i < 20; i++)
+          _textMsg(
+            id: i == 5 ? threadIdRoot : 'm$i',
+            pubkey: 'alice',
+            content: 'Message $i',
+            createdAt: 1000 + i,
+          ),
+      ];
+      Color tint(WidgetTester tester, String id) => tester
+          .widget<Material>(
+            find
+                .ancestor(
+                  of: find.byKey(ValueKey('message-row-$id')),
+                  matching: find.byType(Material),
+                )
+                .first,
+          )
+          .color!;
+      // The opener's replies aren't loaded, as for one older than the window.
+      final threadLink = find.descendant(
+        of: find.byKey(const ValueKey('thread-summary-$threadIdRoot')),
+        matching: find.text('View thread'),
+      );
+
+      for (final dm in [false, true]) {
+        testWidgets('tints the opener for a moment and keeps its thread link'
+            '${dm ? ' in a DM' : ''}', (tester) async {
+          final semantics = tester.ensureSemantics();
+          await tester.pumpWidget(
+            _buildTestable(
+              messages: messages,
+              channel: dm
+                  ? Channel(
+                      id: _channelId,
+                      name: 'Alice',
+                      channelType: 'dm',
+                      visibility: 'private',
+                      description: '',
+                      createdBy: 'alice',
+                      createdAt: DateTime(2025),
+                      memberCount: 2,
+                      participantPubkeys: const ['alice', 'abc123'],
+                      isMember: true,
+                    )
+                  : null,
+              threadReplies: {
+                threadIdRoot: [
+                  _textMsg(
+                    id: 'r1',
+                    pubkey: 'bob',
+                    content: 'The reply',
+                    createdAt: 1100,
+                    extraTags: [
+                      ['e', threadIdRoot, '', 'reply'],
+                    ],
+                  ),
+                ],
+              },
+              initialMessageId: threadIdRoot,
+              highlightThreadOpener: true,
+            ),
+          );
+          await tester.pumpAndSettle();
+          expect(tint(tester, threadIdRoot).a, closeTo(0.12, 0.001));
+          expect(tint(tester, 'm6'), Colors.transparent);
+          expect(threadLink, findsOneWidget);
+          // The link's spoken label names it once.
+          expect(find.bySemanticsLabel('View thread'), findsOneWidget);
+
+          await tester.pump(const Duration(seconds: 3));
+          await tester.pumpAndSettle();
+          expect(tint(tester, threadIdRoot), Colors.transparent);
+          expect(threadLink, findsOneWidget);
+
+          await tester.tap(threadLink);
+          await tester.pumpAndSettle();
+          expect(find.byType(ThreadDetailPage), findsOneWidget);
+          expect(find.text('The reply'), findsOneWidget);
+          semantics.dispose();
+        });
+      }
+
+      for (final highlight in [true, false]) {
+        testWidgets('holds unread messages only off the opener landing: '
+            'highlight=$highlight', (tester) async {
+          // The thread opens over the page, which stays mounted: a message it
+          // held would outlive a deletion seen when the thread reloads.
+          // u1, a reply also sent to the channel, is its oldest unread.
+          final channelsNotifier = _FakeChannelsNotifier(
+            [_testChannel],
+            observedUnread: {
+              _channelId: [
+                makeObservedUnreadEvent(
+                  id: 'u1',
+                  createdAt: 1102,
+                  rootId: null,
+                  highPriority: false,
+                  channelType: 'stream',
+                  isThreadedReply: false,
+                ),
+              ],
+            },
+          );
+          final readState = _SynchronousReadStateNotifier(
+            const ReadStateState(
+              isReady: true,
+              pubkey: 'self',
+              contexts: {_channelId: 1000},
+              version: 0,
+              forcedUnreadContexts: {
+                'msg:r1': _channelId,
+                'msg:r2': _channelId,
+                'msg:b1': _channelId,
+                'msg:m7': _channelId,
+              },
+            ),
+          );
+          await tester.pumpWidget(
+            _buildTestable(
+              messages: [
+                ...messages,
+                _textMsg(
+                  id: 'b1',
+                  pubkey: 'bob',
+                  content: 'Also sent to the channel',
+                  createdAt: 1101,
+                  extraTags: [
+                    ['e', threadIdRoot, '', 'reply'],
+                    ['broadcast', '1'],
+                  ],
+                ),
+                _textMsg(
+                  id: 'u1',
+                  pubkey: 'bob',
+                  content: 'Also new in the channel',
+                  createdAt: 1102,
+                  extraTags: [
+                    ['e', threadIdRoot, '', 'reply'],
+                    ['broadcast', '1'],
+                  ],
+                ),
+              ],
+              channelsNotifier: channelsNotifier,
+              readStateNotifier: readState,
+              initialMessageId: threadIdRoot,
+              highlightThreadOpener: highlight,
+            ),
+          );
+          await tester.pumpAndSettle();
+          final notifier =
+              ProviderScope.containerOf(
+                    tester.element(find.byType(ChannelDetailPage)),
+                  ).read(channelMessagesProvider(_channelId).notifier)
+                  as _FakeMessagesNotifier;
+          expect(notifier.loadedEventIds, contains(threadIdRoot));
+          for (final id in ['r1', 'r2', 'b1', 'm7', 'u1']) {
+            expect(
+              notifier.loadedEventIds.contains(id),
+              !highlight,
+              reason: id,
+            );
+          }
+        });
+      }
+
+      testWidgets('an ordinary landing has no tint or placeholder link', (
+        tester,
+      ) async {
+        await tester.pumpWidget(
+          _buildTestable(messages: messages, initialMessageId: threadIdRoot),
+        );
+        await tester.pumpAndSettle();
+        await tester.pump(const Duration(milliseconds: 60));
+        expect(tint(tester, threadIdRoot), Colors.transparent);
+        expect(threadLink, findsNothing);
+      });
+
+      testWidgets('a later link ends the tint and the placeholder link', (
+        tester,
+      ) async {
+        await tester.pumpWidget(
+          _buildTestable(
+            messages: messages,
+            initialMessageId: threadIdRoot,
+            highlightThreadOpener: true,
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(tint(tester, threadIdRoot).a, closeTo(0.12, 0.001));
+
+        ProviderScope.containerOf(
+              tester.element(find.byType(ChannelDetailPage)),
+            )
+            .read(openChannelRoutesProvider)
+            .latest(_channelId)!
+            .messageTarget
+            .value = ChannelMessageTarget(
+          'm6',
+          null,
+        );
+        await tester.pumpAndSettle();
+        expect(tint(tester, threadIdRoot), Colors.transparent);
+        expect(tint(tester, 'm6'), Colors.transparent);
+        expect(threadLink, findsNothing);
+      });
+
+      for (final ios in [false, true]) {
+        testWidgets(
+          'with ${ios ? 'iOS Reduce Motion' : 'animations removed'}, the '
+          'tint shows and clears without fading',
+          (tester) async {
+            if (ios) {
+              tester.platformDispatcher.accessibilityFeaturesTestValue =
+                  const FakeAccessibilityFeatures(reduceMotion: true);
+              addTearDown(
+                tester.platformDispatcher.clearAccessibilityFeaturesTestValue,
+              );
+            }
+            await tester.pumpWidget(
+              _buildTestable(
+                messages: messages,
+                initialMessageId: threadIdRoot,
+                highlightThreadOpener: true,
+                disableAnimations: !ios,
+              ),
+            );
+            await tester.pump();
+            await tester.pump();
+            await tester.pump(const Duration(milliseconds: 60));
+            expect(tint(tester, threadIdRoot).a, closeTo(0.12, 0.001));
+
+            await tester.pump(const Duration(seconds: 3));
+            expect(tint(tester, threadIdRoot), Colors.transparent);
+          },
+          variant: TargetPlatformVariant.only(
+            ios ? TargetPlatform.iOS : TargetPlatform.android,
+          ),
+        );
+      }
+    });
+
     testWidgets('does not replace a newer route after delayed hydration', (
       tester,
     ) async {
@@ -29161,9 +29414,20 @@ class _FakeMessagesNotifier extends ChannelMessagesNotifier {
     }
   }
 
+  /// When set, a by-ID read waits for it, as one sent offline does, then
+  /// finds only [foundEventsById].
+  Completer<void>? offlineEventsById;
+  Set<String> foundEventsById = {};
+
+  @override
+  bool hasDeepLinkEvent(String eventId) =>
+      foundEventsById.contains(eventId) || super.hasDeepLinkEvent(eventId);
+
   @override
   Future<void> loadEventsById(Iterable<String> eventIds) async {
     loadedEventIds.addAll(eventIds);
+    final offline = offlineEventsById;
+    if (offline != null) return offline.future;
     await super.loadEventsById(eventIds);
   }
 

@@ -10,6 +10,7 @@ import 'text_outbox_rows.dart';
 import 'solo_follow_ups.dart';
 import 'solo_queue_store.dart';
 import '../../shared/widgets/app_list.dart';
+import '../../shared/widgets/reduce_motion.dart';
 
 import 'package:duo_kit/duo_kit.dart';
 
@@ -67,6 +68,7 @@ import '../../shared/huddle/huddle.dart';
 import '../../shared/identity_names/identity_names.dart';
 import '../../shared/identity_names/identity_names_provider.dart';
 import '../../shared/mentions/agent_identity_provider.dart';
+import '../../shared/relay/channel_event_order.dart';
 import '../../shared/relay/relay.dart';
 import '../../shared/relay/relay_author_provider.dart';
 import '../../shared/theme/theme.dart';
@@ -184,6 +186,9 @@ part 'channel_detail_page/composer_dock.dart';
 part 'channel_detail_page/dm_identity.dart';
 part 'channel_detail_page/deep_link_targets.dart';
 part 'channel_detail_page/unread_coverage.dart';
+part 'channel_detail_page/timeline_days.dart';
+part 'channel_detail_page/opener_highlight.dart';
+part 'channel_detail_page/saved_opener.dart';
 
 /// Fetch channel members and preload their profiles into the user cache.
 /// One-to-one DMs additionally refresh participant profiles for identity gates.
@@ -210,6 +215,7 @@ class _ResolvedChannelDetailPage extends HookConsumerWidget {
   final String? initialAssistant;
   final String? initialMessageId;
   final String? initialThreadRootId;
+  final bool highlightThreadOpener;
   final ChannelMessageTarget? messageTarget;
   final ChannelMessageTarget? pendingTarget;
 
@@ -230,6 +236,7 @@ class _ResolvedChannelDetailPage extends HookConsumerWidget {
     required this.placementKnown,
     this.initialAssistant,
     this.initialMessageId,
+    this.highlightThreadOpener = false,
     this.focusComposer = false,
     this.initialThreadRootId,
     this.messageTarget,
@@ -246,6 +253,15 @@ class _ResolvedChannelDetailPage extends HookConsumerWidget {
     final initialThreadRootId = messageTarget == null
         ? this.initialThreadRootId
         : messageTarget.threadRootId;
+    // A later link to this page lands elsewhere, so it ends the opener's
+    // highlight and its placeholder thread link.
+    final threadOpenerId =
+        highlightThreadOpener &&
+            messageTarget == null &&
+            initialThreadRootId == null &&
+            !personalChat
+        ? initialMessageId
+        : null;
     final messagesProvider = personalChat
         ? meMessagesProvider(channel.id)
         : channelMessagesProvider(channel.id);
@@ -302,6 +318,8 @@ class _ResolvedChannelDetailPage extends HookConsumerWidget {
     final initialOrdinaryUnreadMessageIdsRef = useRef<Set<String>>(const {});
     final initialOldestOrdinaryUnreadMessageIdRef = useRef<String?>(null);
     final initialForcedUnreadMessageIdsRef = useRef<Set<String>>(const {});
+    final initialHeldForcedUnreadMessageIdsRef = useRef<Set<String>>(const {});
+    final initialHeldOldestOrdinaryUnreadMessageIdRef = useRef<String?>(null);
     final didCaptureInitialReadAt = useRef(false);
     if (readStateReady && !didCaptureInitialReadAt.value) {
       final readState = ref.read(readStateProvider);
@@ -331,6 +349,16 @@ class _ResolvedChannelDetailPage extends HookConsumerWidget {
           if (entry.value == channel.id && entry.key.startsWith('msg:'))
             entry.key.substring('msg:'.length),
       };
+      // The opener's thread is pushed over this page, which stays mounted, so
+      // a message it held would outlive a deletion. Nothing on this landing
+      // goes to an unread message, so it holds only its own targets.
+      final opensAtThreadOpener = threadOpenerId != null;
+      initialHeldForcedUnreadMessageIdsRef.value = opensAtThreadOpener
+          ? const {}
+          : initialForcedUnreadMessageIdsRef.value;
+      initialHeldOldestOrdinaryUnreadMessageIdRef.value = opensAtThreadOpener
+          ? null
+          : initialOldestOrdinaryUnreadMessageIdRef.value;
       didCaptureInitialReadAt.value = true;
     }
     final initialOrdinaryUnreadMessageIds =
@@ -621,7 +649,7 @@ class _ResolvedChannelDetailPage extends HookConsumerWidget {
       return null;
     }, [channel.id]);
 
-    _useDeepLinkTargets(
+    final missingTargets = _useDeepLinkTargets(
       channel: channel,
       notifier: ref.read(messagesProvider.notifier),
       targetsAwaitWindow: targetsAwaitWindow,
@@ -629,8 +657,8 @@ class _ResolvedChannelDetailPage extends HookConsumerWidget {
       initialMessageId: initialMessageId,
       initialThreadRootId: initialThreadRootId,
       initialOldestOrdinaryUnreadMessageId:
-          initialOldestOrdinaryUnreadMessageId,
-      initialForcedUnreadMessageIds: initialForcedUnreadMessageIds,
+          initialHeldOldestOrdinaryUnreadMessageIdRef.value,
+      initialForcedUnreadMessageIds: initialHeldForcedUnreadMessageIdsRef.value,
     );
 
     // Opening reads only while this page is in front and the app is in use.
@@ -771,7 +799,18 @@ class _ResolvedChannelDetailPage extends HookConsumerWidget {
     // The page also rebuilds for read state, presence, roster and layout
     // changes. Reformat only when events, reaction identity, or trusted edit
     // authorship changes; the notifier publishes a new list for event changes.
-    final events = messagesState.value ?? const <NostrEvent>[];
+    final loadedEvents = messagesState.value ?? const <NostrEvent>[];
+    final savedOpener = _savedThreadOpener(
+      ref,
+      channelId: channel.id,
+      openerId: threadOpenerId,
+      events: loadedEvents,
+      readFoundNothing: missingTargets.contains(threadOpenerId),
+    );
+    final events = useMemoized(
+      () => _withSavedOpener(loadedEvents, savedOpener),
+      [loadedEvents, savedOpener],
+    );
     final outboxRows = outboxScope == null || resolvedChannel.isForum
         ? null
         : TextOutboxRows(
@@ -981,6 +1020,8 @@ class _ResolvedChannelDetailPage extends HookConsumerWidget {
                                   personalChat || !placementKnown
                                   ? null
                                   : initialThreadRootId,
+                              threadOpenerId: threadOpenerId,
+                              threadOpenerSaved: savedOpener != null,
                               initialThreadRouteBehavior: messageTarget == null
                                   ? initialThreadRouteBehavior
                                   : InitialThreadRouteBehavior.push,

@@ -725,6 +725,9 @@ class _ThreadSummaryRow extends ConsumerWidget {
   /// Agents typing in this message's thread.
   final List<String> working;
   final TimelineMessage message;
+
+  /// Whether [message] is a saved copy, so its thread treats it as one.
+  final bool headFromSavedPage;
   final List<TimelineMessage> Function() readAllMessages;
   final String channelId;
   final String? currentPubkey;
@@ -735,6 +738,7 @@ class _ThreadSummaryRow extends ConsumerWidget {
     required this.summary,
     this.working = const [],
     required this.message,
+    this.headFromSavedPage = false,
     required this.readAllMessages,
     required this.channelId,
     required this.currentPubkey,
@@ -760,6 +764,7 @@ class _ThreadSummaryRow extends ConsumerWidget {
           context,
           ThreadDetailPage(
             threadHead: message,
+            headFromSavedPage: headFromSavedPage,
             allMessages: readAllMessages(),
             channelId: channelId,
             currentPubkey: currentPubkey,
