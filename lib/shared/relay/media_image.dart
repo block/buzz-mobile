@@ -469,8 +469,8 @@ class MediaImageProvider extends ImageProvider<MediaImageProvider> {
   /// The original's bytes: from a variant download the relay served them
   /// at, or else downloaded, and saved once they decode.
   Future<Uint8List> _downloadOriginal(_SharedFetch fetch) async {
-    // One download of the original serves this load and a full-resolution
-    // load of it, such as a pinch, whichever started first.
+    // A cancelled disk miss must not re-register its abandoned fetch.
+    if (fetch.isAborted) throw FetchCancelledException(Uri.parse(url));
     final key = _originalFetchKey;
     final other = _inFlight[key];
     if (other != null && other != fetch) return _join(other, fetch);

@@ -277,13 +277,16 @@ class MediaImageViewerPage extends HookConsumerWidget {
       duration: const Duration(milliseconds: 180),
     );
     final zoomResetListener = useRef<VoidCallback?>(null);
-    final fullResolutionIndices = useState<Set<int>>(<int>{});
-    // The copy each upgraded photo zooms into, fixed when it upgrades so a
-    // data saver change never swaps a loading photo: null for the original.
-    final zoomVariants = useRef(<int, MediaVariant?>{});
+    // Permission belongs to this visit. Remounts start on the preview.
+    final settledIndex = useState(safeInitialIndex);
+    final zoomSources = useRef(<int, MediaVariant?>{});
+    final permission = useRef<Object?>(null);
+    // Keep the zoom target fixed through changes to Data Saver.
+    final zoomVariant = useRef<MediaVariant?>(null);
+    final requested = useState<int?>(null);
     // False while the pager moves, so photos passed on the way to another
     // don't preload.
-    final pageSettled = useState(true);
+    final pageSettled = useRef(true);
     // Photos whose original failed during the current gesture.
     final failedUpgrades = useRef(<int>{});
     final isTransformed = useState(false);
@@ -345,6 +348,7 @@ class MediaImageViewerPage extends HookConsumerWidget {
 
     void onPageChanged(int index) {
       if (index != currentIndex.value) {
+        permission.value = null;
         unawaited(HapticFeedback.selectionClick());
       }
       _precacheViewerImages(context, images, index);
@@ -359,58 +363,122 @@ class MediaImageViewerPage extends HookConsumerWidget {
     }
 
     bool needsFullResolution(int index) =>
+        index == currentIndex.value &&
+        index == settledIndex.value &&
         images[index].previewDecodeWidth != null &&
-        !fullResolutionIndices.value.contains(index) &&
+        requested.value != index &&
         !failedUpgrades.value.contains(index);
 
-    void upgradeToFullResolution(int index, {required MediaVariant? variant}) {
+    void upgradeForZoom(int index) {
       if (!needsFullResolution(index)) return;
-      zoomVariants.value[index] = variant;
-      fullResolutionIndices.value = {...fullResolutionIndices.value, index};
-    }
-
-    // Under data saver, or before the first answer, zoom into the large copy,
-    // a fraction of the original's size and enough for a moderate zoom. A
-    // saved original still shows.
-    void upgradeForZoom(int index) => upgradeToFullResolution(
-      index,
-      variant: (ref.read(dataSaverProvider) ?? true)
+      zoomVariant.value = (ref.read(dataSaverProvider) ?? true)
           ? MediaVariant.large
-          : null,
-    );
+          : null;
+      requested.value = index;
+    }
 
     // The original failed and the timeline's copy is back on screen. Drop
     // the upgrade so a later pinch tries again, but not the one in progress,
     // which would only hit the cooldown on every frame.
     void dropFailedUpgrade(int index) {
+      if (settledIndex.value != index) return;
       if (!failedUpgrades.value.add(index)) return;
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!context.mounted) return;
-        fullResolutionIndices.value = {...fullResolutionIndices.value}
-          ..remove(index);
+        if (settledIndex.value != index) return;
+        zoomSources.value.remove(index);
+        zoomVariant.value = null;
+        requested.value = null;
+        permission.value = null;
       });
     }
 
-    final routeAnimation = ModalRoute.of(context)?.animation;
-    final routeSettled = useListenableSelector(
-      routeAnimation,
-      () => routeAnimation?.isCompleted ?? true,
-    );
-    // Preload the original for zoom once a photo settles, unless a fresh
-    // answer says data saver is on. Wait for the route too: the hero flies
-    // the timeline's copy. Moving on before the answer cancels the preload.
-    useEffect(() {
-      if (!routeSettled || !pageSettled.value) return null;
+    final route = ModalRoute.of(context);
+    // Decided: With Data Saver off, the viewer decodes the full photo
+    // when the page settles so pinch zoom can reuse it. The image widget
+    // joins the preview's transfer while it can still supply the original.
+    void selectOriginal() {
       final index = currentIndex.value;
-      var cancelled = false;
+      if (permission.value != null ||
+          !pageSettled.value ||
+          route?.animation?.isCompleted == false ||
+          !needsFullResolution(index)) {
+        return;
+      }
+      final check = permission.value = Object();
       unawaited(
         ref.read(dataSaverProvider.notifier).refresh().then((on) {
-          if (cancelled || on || !context.mounted) return;
-          upgradeToFullResolution(index, variant: null);
+          if (on ||
+              permission.value != check ||
+              !context.mounted ||
+              route?.isCurrent == false ||
+              !needsFullResolution(index)) {
+            return;
+          }
+          final photo = fullResolutionMediaImageProvider(
+            ref,
+            images[index].url,
+          );
+          if (photo.refreshingVariant) return;
+          zoomVariant.value = null;
+          requested.value = index;
         }),
       );
-      return () => cancelled = true;
-    }, [routeSettled, pageSettled.value, currentIndex.value]);
+    }
+
+    useEffect(() {
+      final animation = route?.animation;
+      void changed(AnimationStatus status) {
+        if (status == AnimationStatus.completed) {
+          selectOriginal();
+        } else {
+          permission.value = null;
+        }
+      }
+
+      animation?.addStatusListener(changed);
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (context.mounted) selectOriginal();
+      });
+      return () {
+        animation?.removeStatusListener(changed);
+        permission.value = null;
+      };
+    }, [route]);
+
+    // The indicator changes at halfway. Keep the reader and displayed
+    // source until the pager actually stops, including a reversal.
+    void settlePage() {
+      // Touching a ballistic scroll ends it even between pages.
+      final page = pageController.page;
+      if (page == null ||
+          (page - currentIndex.value).abs() > precisionErrorTolerance) {
+        return;
+      }
+      pageSettled.value = true;
+      final index = currentIndex.value;
+      if (settledIndex.value != index) {
+        final previous = settledIndex.value;
+        if (requested.value == previous &&
+            !failedUpgrades.value.contains(previous) &&
+            _hasImageTransform(transformationControllers[previous].value)) {
+          zoomSources.value[previous] = zoomVariant.value;
+        } else {
+          zoomSources.value.remove(previous);
+        }
+        permission.value = null;
+        zoomVariant.value = null;
+        requested.value = null;
+        failedUpgrades.value.clear();
+        settledIndex.value = index;
+        if (_hasImageTransform(transformationControllers[index].value) &&
+            zoomSources.value.containsKey(index)) {
+          zoomVariant.value = zoomSources.value[index];
+          requested.value = index;
+        }
+      }
+      selectOriginal();
+    }
 
     void onImageInteractionStart(int index, ScaleStartDetails details) {
       failedUpgrades.value.remove(index);
@@ -620,8 +688,11 @@ class MediaImageViewerPage extends HookConsumerWidget {
                       if (notification.depth != 0) return false;
                       if (notification is ScrollStartNotification) {
                         pageSettled.value = false;
+                        // Invalidate a pending permission check. An active
+                        // reader stays until the page changes or closes.
+                        permission.value = null;
                       } else if (notification is ScrollEndNotification) {
-                        pageSettled.value = true;
+                        settlePage();
                       }
                       return false;
                     },
@@ -671,7 +742,7 @@ class MediaImageViewerPage extends HookConsumerWidget {
                                             ref.watch(dataSaverProvider) ??
                                             false,
                                       )
-                                    : zoomVariants.value[index],
+                                    : zoomVariant.value,
                                 boundDecodeToLayout: false,
                                 fit: BoxFit.contain,
                                 semanticLabel: image.semanticLabel,
@@ -683,13 +754,12 @@ class MediaImageViewerPage extends HookConsumerWidget {
                                     icon: BuzzIcons.imageOff,
                                   );
                               final preview = image.previewDecodeWidth;
-                              // Until a pinch asks for full resolution, show
+                              // Until settlement or a pinch, show
                               // the timeline's copy so the hero reuses it. The
                               // original may not be saved, so if it fails to
                               // load, that copy stays until the next pinch.
                               final upgraded =
-                                  preview != null &&
-                                  fullResolutionIndices.value.contains(index);
+                                  preview != null && requested.value == index;
                               return GestureDetector(
                                 key: ValueKey(
                                   'message-media-image-viewer-gesture:$index',
@@ -790,6 +860,7 @@ class MediaImageViewerPage extends HookConsumerWidget {
                     currentIndex: currentIndex.value,
                     onSelect: (index) {
                       if (index == currentIndex.value) return;
+                      permission.value = null;
                       if (MediaQuery.disableAnimationsOf(context)) {
                         pageController.jumpToPage(index);
                         return;
@@ -867,11 +938,7 @@ class MediaImageViewerPage extends HookConsumerWidget {
                   ),
                 ),
               ),
-            // Not while the pager moves: the bar resolves the photo itself, so
-            // passing one whose download was abandoned would restart it.
-            if (pageSettled.value &&
-                images[currentIndex.value].previewDecodeWidth != null &&
-                fullResolutionIndices.value.contains(currentIndex.value))
+            if (requested.value == settledIndex.value)
               Positioned(
                 top: inRail ? 0 : MediaQuery.paddingOf(context).top,
                 left: 0,
@@ -881,10 +948,10 @@ class MediaImageViewerPage extends HookConsumerWidget {
                   child: _FullResolutionLoadingBar(
                     key: ValueKey(
                       'message-media-image-viewer-original-progress:'
-                      '${currentIndex.value}',
+                      '${settledIndex.value}:${zoomVariant.value}',
                     ),
-                    url: images[currentIndex.value].url,
-                    variant: zoomVariants.value[currentIndex.value],
+                    url: images[settledIndex.value].url,
+                    variant: zoomVariant.value,
                   ),
                 ),
               ),
