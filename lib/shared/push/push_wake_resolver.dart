@@ -18,6 +18,8 @@ import '../relay/relay_session.dart' show buildNip98AuthHeader;
 import '../relay/thread_reference.dart' show isBroadcastReply;
 import '../utils/string_utils.dart';
 import 'notification_body.dart';
+import 'push_subscription.dart'
+    show buzzPushEligibleKinds, buzzPushRecoversGroupMentions;
 import 'push_wake_avatars.dart';
 import 'push_wake_eligibility.dart';
 import 'shown_message_store.dart';
@@ -288,10 +290,12 @@ Future<PushWakeResult> resolvePushWake({
   PushWakeAvatars? avatars,
   PushWakeTimeouts timeouts = const PushWakeTimeouts(),
   DateTime Function()? now,
+  // Times the wake's budget. Tests in fake time pass one that follows it.
+  Stopwatch Function() stopwatch = Stopwatch.new,
 }) async {
   final clock = now ?? DateTime.now;
   // The budget starts here, so reading the community list spends it too.
-  final run = _WakeRun();
+  final run = _WakeRun(stopwatch());
   final deadline = Completer<void>();
   final timer = Timer(timeouts.total, deadline.complete);
   final client = RelayHttpQueryClient(client: httpClient);
@@ -372,6 +376,10 @@ Future<PushWakeResult> resolvePushWake({
 const _claimGrace = Duration(milliseconds: 250);
 
 class _WakeRun {
+  _WakeRun(this._clock) {
+    _clock.start();
+  }
+
   final notifications = <PushWakeNotification>[];
   final failed = <String>[];
   final done = <String>{};
@@ -386,7 +394,9 @@ class _WakeRun {
   final claimed = <String, List<PushWakeNotification>>{};
   bool closed = false;
   bool relayBusy = false;
-  final _clock = Stopwatch()..start();
+
+  /// Monotonic by default; fake-time tests pass one that follows their clock.
+  final Stopwatch _clock;
 
   /// Whether the wake's budget is spent, by [PushWakeTimeouts.total] or
   /// because the wake already stopped waiting for its tasks.
@@ -421,7 +431,42 @@ class _WakeRun {
     }
     return left;
   }
+
+  /// How long a community whose messages are fetched may still wait for its
+  /// group mentions read: until [pushWakeAnswerMargin] before the advertised
+  /// generic notification while that is ahead, and never past that margin
+  /// before the deadline. A slow read so never costs the fetched messages a
+  /// place they'd have had without it.
+  Duration mentionsWait(PushWakeTimeouts timeouts) {
+    final elapsed = _clock.elapsed;
+    var left = timeouts.total - elapsed - pushWakeAnswerMargin;
+    final generic = timeouts.untilGeneric;
+    // While the generic notification is still ahead, the messages already
+    // fetched must answer before it, so with no room left there is no wait.
+    if (generic != null && generic > elapsed) {
+      final beforeGeneric = generic - elapsed - pushWakeAnswerMargin;
+      if (beforeGeneric < left) left = beforeGeneric;
+    }
+    return left.isNegative ? Duration.zero : left;
+  }
 }
+
+/// The read a wake makes for a lease that opted into group push: mentions of
+/// [reader] since [since], those that tag it with `p` and those that tag a
+/// group it is in with `g` (NIP-LM, `buzz:mentions-groups`). The relay takes
+/// it only alone in a request, and refuses it without `kinds`. A `g` tag
+/// mentions a group on every kind a lease wakes for, so the relay takes them
+/// all.
+Map<String, dynamic> pushWakeMentionsFilter(String reader, int since) => {
+  'kinds': buzzPushEligibleKinds,
+  '#t': const ['buzz:mentions', 'buzz:mentions-groups'],
+  '#p': [reader],
+  'since': since,
+  'limit': pushWakeMessagePageSize,
+  // As the message fetch: the mention that caused the wake has just arrived,
+  // and a lagging replica may not have it yet.
+  'consistency': 'strong',
+};
 
 Future<void> _resolveCommunity(
   Community community, {
@@ -625,13 +670,64 @@ Future<void> _resolveCommunity(
       ),
     );
   }
+  // A lease that opted into group push is woken for mentions of a group I'm
+  // in, which name no `p`, so no subscription's fetch finds them. They come
+  // from a read of mentions of me, made alongside the fetch and reaching
+  // further back, and preview eligibility below keeps only those the
+  // relay woke this phone for. A read that fails, is refused or is slow is no
+  // events, so the wake goes on as it would without it.
+  //
+  // The read always covers every message that can still cause a wake, so
+  // nothing shown meanwhile moves it past a group mention an earlier read
+  // failed to find. Nor does a group mention move the messages' next fetch:
+  // it could go back, to messages too old to show, or past ones a failed page
+  // left unread.
+  final groups = buzzPushRecoversGroupMentions(community.pushSubscriptionState);
+  Future<List<NostrEvent>> fetchMentions() async {
+    if (!groups) return const [];
+    try {
+      return await query([
+        pushWakeMentionsFilter(
+          mine,
+          from.millisecondsSinceEpoch ~/ 1000 -
+              shownGroupMentionReorderWindow.inSeconds,
+        ),
+      ], timeout: timeouts.request);
+    } on Object {
+      return const [];
+    }
+  }
+
+  final mentionsFetch = fetchMentions();
   final fetch = await fetchMessages();
-  final selected = <({NostrEvent event, PushWakeCategory category})>[];
-  for (final event in fetch.events) {
+  final mentions = await mentionsFetch.timeout(
+    run.mentionsWait(timeouts),
+    onTimeout: () => const [],
+  );
+  // Group candidates: mentions of me that no subscription's fetch found.
+  final groupOnly = {for (final event in mentions) event.id}
+    ..removeAll(fetch.events.map((event) => event.id));
+  final selected =
+      <({NostrEvent event, PushWakeCategory category, Duration window})>[];
+  for (final event in {
+    for (final event in [...fetch.events, ...mentions]) event.id: event,
+  }.values) {
     if (event.pubkey.toLowerCase() == mine) continue;
+    // The mentions read reaches further back than the messages did, and also
+    // returns mentions of me by name and in DMs. Those are as old as on main.
+    final ordinary = subscriptions.any(
+      (subscription) => pushSubscriptionMatches(subscription, event),
+    );
+    if (ordinary && event.createdAt < since) continue;
+    // A group candidate matches as a `p` mention does, but the relay's count
+    // of each group's members decides the hellthread limit, and eligibility
+    // carries it. Everything else matches exactly as without group push.
     final matching = [
       for (final subscription in subscriptions)
-        if (pushSubscriptionMatches(subscription, event)) subscription,
+        if (groupOnly.contains(event.id)
+            ? pushSubscriptionMatchesMentioning(subscription, event, mine)
+            : pushSubscriptionMatches(subscription, event))
+          subscription,
     ];
     // Verify last, so events this wake discards cost no signature check.
     if (matching.isEmpty ||
@@ -644,6 +740,9 @@ Future<void> _resolveCommunity(
       category: matching.any((s) => s.filter.hTags != null)
           ? PushWakeCategory.directMessage
           : PushWakeCategory.mention,
+      window: ordinary
+          ? shownMessageReorderWindow
+          : shownGroupMentionReorderWindow,
     ));
   }
   // Claim oldest first. Each claim can advance the store's watermark, and a
@@ -658,18 +757,20 @@ Future<void> _resolveCommunity(
 
   final installation =
       community.pushSubscriptionState.eligibilityInstallationId;
-  if (installation != null && selected.isNotEmpty) {
+  // Which of [ids] the relay may preview for this installation (preview
+  // eligibility). Throws when it can't say.
+  Future<Set<String>> eligible(String installation, List<String> ids) async {
     if (!RegExp(r'^[0-9a-f]{32}$').hasMatch(installation)) {
       throw const FormatException('Invalid lease installation');
     }
     final allowed = <String>{};
     // Validate every batch before the first claim. An error in a later
     // batch must not leave a partially presented community.
-    for (var i = 0; i < selected.length; i += 64) {
-      final ids = selected.skip(i).take(64).map((e) => e.event.id).toList();
+    for (var i = 0; i < ids.length; i += 64) {
+      final batch = ids.skip(i).take(64).toList();
       final response = await post(
         url.resolve('/buzz/v1/push/eligible'),
-        {'installation_id': installation, 'event_ids': ids},
+        {'installation_id': installation, 'event_ids': batch},
         timeouts.request,
         8192,
       );
@@ -681,14 +782,43 @@ Future<void> _resolveCommunity(
       }
       var previous = -1;
       for (final id in body['eligible_event_ids'] as List) {
-        final index = id is String ? ids.indexOf(id) : -1;
+        final index = id is String ? batch.indexOf(id) : -1;
         if (index <= previous) {
           throw const FormatException('Invalid eligibility subset');
         }
         previous = index;
-        allowed.add(ids[index]);
+        allowed.add(batch[index]);
       }
     }
+    return allowed;
+  }
+
+  if (groups) {
+    // Group push: only group candidates need the relay's word, and without
+    // it they alone are dropped. Messages the subscriptions fetched show as
+    // they would without group push.
+    final candidates = [
+      for (final e in selected)
+        if (groupOnly.contains(e.event.id)) e.event.id,
+    ];
+    if (candidates.isNotEmpty) {
+      Set<String> allowed;
+      try {
+        allowed = await eligible(
+          community.pushSubscriptionState.groupsInstallationId!,
+          candidates,
+        );
+      } on Object {
+        allowed = const {};
+      }
+      selected.removeWhere(
+        (e) => groupOnly.contains(e.event.id) && !allowed.contains(e.event.id),
+      );
+    }
+  } else if (installation != null && selected.isNotEmpty) {
+    final allowed = await eligible(installation, [
+      for (final e in selected) e.event.id,
+    ]);
     selected.removeWhere((e) => !allowed.contains(e.event.id));
   }
 
@@ -700,7 +830,7 @@ Future<void> _resolveCommunity(
     final claimed = run.claimed[community.id] = <PushWakeNotification>[];
     final senders = <String, String>{};
     var complete = fetch.complete;
-    for (final (:event, :category) in selected) {
+    for (final (:event, :category, :window) in selected) {
       // Stop at the deadline. Messages not yet claimed stay unclaimed, so the
       // next wake gets them, and the ones already claimed are still returned.
       if (run.expired(timeouts)) {
@@ -717,7 +847,13 @@ Future<void> _resolveCommunity(
       final bool won;
       run.claiming[community.id] = event;
       try {
-        won = await store.claim(community.id, event.id, createdAt);
+        won = await store.claim(
+          community.id,
+          event.id,
+          createdAt,
+          window: window,
+          movesNewest: !groupOnly.contains(event.id),
+        );
       } on Object {
         complete = false;
         break;

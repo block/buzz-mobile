@@ -71,6 +71,7 @@ class PushWakeFixture {
     DateTime? at,
     ShownMessageStore? store,
     PushWakeTimeouts timeouts = const PushWakeTimeouts(),
+    Stopwatch Function() stopwatch = Stopwatch.new,
     Future<List<Community>> Function()? loadCommunities,
     Future<String?> Function(Community community)? relayMetadataKey,
   }) => resolvePushWake(
@@ -88,6 +89,7 @@ class PushWakeFixture {
     httpClient: client,
     timeouts: timeouts,
     now: () => at ?? pushWakeClock,
+    stopwatch: stopwatch,
   );
 }
 
@@ -119,8 +121,39 @@ class FakePushRelay {
   final _muted = <String>{};
   var _sequence = 0;
 
-  /// Withholds answers until completed, as a slow relay would.
+  /// Withholds answers until completed, as a slow relay would. A mentions
+  /// read waits for [mentionsHold] instead.
   Completer<void>? hold;
+
+  /// Whether the phone's accepted lease opted into group push, every
+  /// subscription carrying `groups`.
+  bool groupsOptIn = false;
+
+  /// Whether that lease also opted into preview eligibility, as a relay that
+  /// refused the v2 lease would not record.
+  bool groupsEligibility = true;
+
+  /// The groups I'm in, which the relay resolves a mentions read against.
+  final myGroups = <String>{'team'};
+
+  /// The lease address an opted-in lease checks preview eligibility under.
+  static final eligibilityInstallation = 'a' * 32;
+
+  /// The events the relay queued a wake for on this installation, which
+  /// preview eligibility returns; null for every event.
+  Set<String>? queued;
+
+  /// Answers preview eligibility with this instead.
+  http.Response Function()? eligibleResponse;
+
+  /// The bodies of the preview eligibility requests made.
+  final eligibilityRequests = <Map<String, dynamic>>[];
+
+  /// Withholds mentions answers, already chosen, until completed.
+  Completer<void>? mentionsHold;
+
+  /// Answers mentions reads with this instead.
+  http.Response Function()? mentionsResponse;
 
   /// Never answers.
   bool silent = false;
@@ -130,6 +163,9 @@ class FakePushRelay {
 
   /// Refuses connections once it has answered this many queries.
   int? unreachableAfter;
+
+  /// Whether every page of the message fetch after its first fails.
+  bool laterPagesFail = false;
 
   /// Answers every query with this body instead of the stored events, as a
   /// hostile relay would.
@@ -152,18 +188,28 @@ class FakePushRelay {
     relayUrl: 'https://$host',
     pubkey: me.pubkey,
     nsec: me.keys.nsec,
-    pushSubscriptionState: BuzzPushLeaseSubscriptionState.desired(
-      desired: buildDesiredBuzzPushSubscriptions(
-        myPubkey: me.pubkey,
-        channelIds: [
-          for (final channel in _channels)
-            if (channel.isDm) channel.id,
-        ],
-        mutedChannelIds: _muted,
-      ),
-    ),
+    pushSubscriptionState: _subscriptionState(),
     addedAt: pushWakeClock,
   );
+
+  BuzzPushLeaseSubscriptionState _subscriptionState() {
+    final desired = buildDesiredBuzzPushSubscriptions(
+      myPubkey: me.pubkey,
+      channelIds: [
+        for (final channel in _channels)
+          if (channel.isDm) channel.id,
+      ],
+      mutedChannelIds: _muted,
+    );
+    final state = BuzzPushLeaseSubscriptionState.desired(desired: desired);
+    if (!groupsOptIn) return state;
+    return state.withAccepted(
+      subscriptions: [for (final s in desired) s.withGroups()],
+      generation: 1,
+      // Group push comes with preview eligibility.
+      groupsInstallationId: groupsEligibility ? eligibilityInstallation : null,
+    );
+  }
 
   FakeChannel dmChannel() => _addChannel(isDm: true);
   FakeChannel channel({bool forged = false, nostr.Keys? signedBy}) =>
@@ -271,6 +317,11 @@ class FakePushRelay {
     if (unreachable || queries.length >= (unreachableAfter ?? 1 << 30)) {
       throw const SocketException('connection refused');
     }
+    if (request.method == 'POST' &&
+        request.url.path == '/buzz/v1/push/eligible' &&
+        request.headers['Authorization'] != null) {
+      return _eligible(jsonDecode(request.body) as Map<String, dynamic>);
+    }
     if (request.method != 'POST' ||
         request.url.path != '/query' ||
         request.headers['Authorization'] == null) {
@@ -279,6 +330,10 @@ class FakePushRelay {
     final filters = (jsonDecode(request.body) as List)
         .cast<Map<String, dynamic>>();
     queries.add(filters);
+    if (filters.any(_isMentionsRead)) return _mentions(filters);
+    if (laterPagesFail && filters.any((f) => f.containsKey('until'))) {
+      throw const SocketException('connection refused');
+    }
     if (silent) await Completer<void>().future;
     await hold?.future;
     final hostile = hostileResponse;
@@ -301,6 +356,109 @@ class FakePushRelay {
     }
     return http.Response(
       jsonEncode([for (final e in result.values) e.toJson()]),
+      200,
+      headers: {'content-type': 'application/json'},
+    );
+  }
+
+  /// A message that mentions a group I'm in with `g` and names no `p`.
+  NostrEvent groupMention(
+    FakeChannel channel,
+    FakePerson author,
+    String text, {
+    String group = 'team',
+    Duration? age,
+  }) => message(
+    channel,
+    author,
+    text,
+    age: age,
+    extraTags: [
+      ['g', group],
+    ],
+  );
+
+  /// The relay's preview eligibility (`POST /buzz/v1/push/eligible`): the
+  /// candidates, in order, that it queued a wake for on this installation.
+  http.Response _eligible(Map<String, dynamic> body) {
+    eligibilityRequests.add(body);
+    final response = eligibleResponse;
+    if (response != null) return response();
+    final ids = (body['event_ids'] as List).cast<String>();
+    if (body['installation_id'] != eligibilityInstallation ||
+        ids.isEmpty ||
+        ids.length > 64) {
+      return http.Response('bad request', 400);
+    }
+    return http.Response(
+      jsonEncode({
+        'eligible_event_ids': [
+          for (final id in ids)
+            if (queued?.contains(id) ?? true) id,
+        ],
+      }),
+      200,
+      headers: {'content-type': 'application/json'},
+    );
+  }
+
+  static bool _isMentionsRead(Map<String, dynamic> filter) =>
+      (filter['#t'] as List?)?.contains('buzz:mentions-groups') ?? false;
+
+  /// The kinds the relay's mentions read takes: NIP-LM's, and those whose `g`
+  /// tags mention groups.
+  static const _mentionsKinds = {
+    9, 40002, 40003, 40007, 45001, 45003, 46010, //
+  };
+
+  /// The relay's read of mentions of me: events that tag me with `p` or a
+  /// group I'm in with `g`. It takes only its own filter, alone, for the
+  /// signed-in reader, and refuses one that names no kinds or others.
+  Future<http.Response> _mentions(List<Map<String, dynamic>> filters) async {
+    final filter = filters.single;
+    final limit = filter['limit'];
+    final since = filter['since'];
+    final kinds = filter['kinds'];
+    if (kinds is! List ||
+        kinds.isEmpty ||
+        !_mentionsKinds.containsAll(kinds) ||
+        filter.keys.toSet().difference({
+          'kinds',
+          '#t',
+          '#p',
+          'since',
+          'limit',
+          'consistency',
+        }).isNotEmpty ||
+        jsonEncode(filter['#t']) !=
+            jsonEncode(['buzz:mentions', 'buzz:mentions-groups']) ||
+        jsonEncode(filter['#p']) != jsonEncode([me.pubkey]) ||
+        limit is! int ||
+        since is! int ||
+        filter['consistency'] != 'strong') {
+      return http.Response('bad mentions filter', 400);
+    }
+    bool mentionsMe(NostrEvent e) => e.tags.any(
+      (t) =>
+          t.length > 1 &&
+          ((t[0] == 'p' && t[1] == me.pubkey) ||
+              (t[0] == 'g' && myGroups.contains(t[1]))),
+    );
+    final answer =
+        events
+            .where(
+              (e) =>
+                  e.createdAt >= since &&
+                  kinds.contains(e.kind) &&
+                  mentionsMe(e),
+            )
+            .toList()
+          ..sort((a, b) => b.createdAt.compareTo(a.createdAt));
+    await mentionsHold?.future;
+    final response = mentionsResponse;
+    if (response != null) return response();
+    return http.Response(
+      jsonEncode([for (final e in answer.take(limit)) e.toJson()]),
       200,
       headers: {'content-type': 'application/json'},
     );
@@ -359,10 +517,18 @@ class SlowShownMessageStore implements ShownMessageStore {
   Future<bool> claim(
     String community,
     String eventId,
-    DateTime createdAt,
-  ) async {
+    DateTime createdAt, {
+    Duration window = shownMessageReorderWindow,
+    bool movesNewest = true,
+  }) async {
     await Future<void>.delayed(delay);
-    return _inner.claim(community, eventId, createdAt);
+    return _inner.claim(
+      community,
+      eventId,
+      createdAt,
+      window: window,
+      movesNewest: movesNewest,
+    );
   }
 
   @override
@@ -404,15 +570,30 @@ class HeldClaimShownMessageStore implements ShownMessageStore {
   Future<bool> claim(
     String community,
     String eventId,
-    DateTime createdAt,
-  ) async {
+    DateTime createdAt, {
+    Duration window = shownMessageReorderWindow,
+    bool movesNewest = true,
+  }) async {
     if (eventId != this.eventId) {
-      return _inner.claim(community, eventId, createdAt);
+      return _inner.claim(
+        community,
+        eventId,
+        createdAt,
+        window: window,
+        movesNewest: movesNewest,
+      );
     }
     entered = true;
     await release;
-    final won = await _inner.claim(community, eventId, createdAt);
-    _recorded.complete(won);
+    final won = await _inner.claim(
+      community,
+      eventId,
+      createdAt,
+      window: window,
+      movesNewest: movesNewest,
+    );
+    // A group mention is claimed again, in the group read's own record.
+    if (!_recorded.isCompleted) _recorded.complete(won);
     return won;
   }
 
@@ -445,11 +626,23 @@ class FailingShownMessageStore implements ShownMessageStore {
   }) => _inner.recordBaseline(community, at, restart: restart);
 
   @override
-  Future<bool> claim(String community, String eventId, DateTime createdAt) {
+  Future<bool> claim(
+    String community,
+    String eventId,
+    DateTime createdAt, {
+    Duration window = shownMessageReorderWindow,
+    bool movesNewest = true,
+  }) {
     if (community == this.community && succeed-- <= 0) {
       throw const FileSystemException('No space left on device');
     }
-    return _inner.claim(community, eventId, createdAt);
+    return _inner.claim(
+      community,
+      eventId,
+      createdAt,
+      window: window,
+      movesNewest: movesNewest,
+    );
   }
 
   @override
@@ -481,11 +674,23 @@ class StalledShownMessageStore implements ShownMessageStore {
   }) => _inner.recordBaseline(community, at, restart: restart);
 
   @override
-  Future<bool> claim(String community, String eventId, DateTime createdAt) {
+  Future<bool> claim(
+    String community,
+    String eventId,
+    DateTime createdAt, {
+    Duration window = shownMessageReorderWindow,
+    bool movesNewest = true,
+  }) {
     if (community == this.community && succeed-- <= 0) {
       return Completer<bool>().future;
     }
-    return _inner.claim(community, eventId, createdAt);
+    return _inner.claim(
+      community,
+      eventId,
+      createdAt,
+      window: window,
+      movesNewest: movesNewest,
+    );
   }
 
   @override
