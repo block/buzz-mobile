@@ -15,6 +15,9 @@ class ComposeBar extends HookConsumerWidget {
   final String? soloDestination;
   final Future<void> Function()? onMissingRecipient;
 
+  /// An optional text note, like Forward's: it can send empty, no attachments.
+  final bool optionalNote;
+
   /// Temporarily freezes composition while its destination is being changed.
   final bool interactionLocked;
 
@@ -51,6 +54,10 @@ class ComposeBar extends HookConsumerWidget {
   /// the viewer's own agents has written in prefills that agent.
   final bool prefillWholeLevel;
 
+  /// Mentions an empty composer starts with instead of the agents from
+  /// [prefillScopeMessages], kept out of the draft until edited.
+  final List<MentionCandidate>? prefillMentions;
+
   /// The draft's text style. Null uses [chatBodyTextStyle], which matches chat
   /// bubbles; Forum passes [messageBodyTextStyle] to match its published posts.
   final TextStyle? textStyle;
@@ -67,6 +74,7 @@ class ComposeBar extends HookConsumerWidget {
     this.channelName = '',
     this.hintText,
     this.draftMembers,
+    this.optionalNote = false,
     this.onSendingChanged,
     this.threadHeadId,
     this.rootId,
@@ -76,6 +84,7 @@ class ComposeBar extends HookConsumerWidget {
     this.onFocusRequested,
     this.prefillScopeMessages,
     this.prefillWholeLevel = false,
+    this.prefillMentions,
     this.textStyle,
     required this.onSend,
     this.onQueueText,
@@ -142,6 +151,7 @@ class ComposeBar extends HookConsumerWidget {
     final lockedNow = useRef(interactionLocked);
     lockedNow.value = interactionLocked;
     bool rejectsAttachment() =>
+        optionalNote ||
         !attachments.current ||
         draftMembers != null &&
             (isSending.value || uploadingCount.value > 0 || lockedNow.value);
@@ -381,6 +391,7 @@ class ComposeBar extends HookConsumerWidget {
       prefillText: prefillText,
       isModifyingText: isModifyingText,
       hasAttachments: attachments.hasMedia,
+      fixed: prefillMentions,
     );
 
     // Detect @mention query and broadcast typing on text / selection change.
@@ -512,16 +523,14 @@ class ComposeBar extends HookConsumerWidget {
       focusNode.requestFocus();
     }
 
-    void removeAttachment(int id) {
-      _removePendingAttachment(attachments, draftRevision, id);
-    }
-
     bool canSend() =>
         preparingAttachments.value == 0 &&
         !attachments.drafts.cameraOpen(draftKey) &&
         !attachments.unavailable &&
         !interactionLocked &&
-        (controller.text.trim().isNotEmpty || attachments.value.isNotEmpty) &&
+        (optionalNote ||
+            controller.text.trim().isNotEmpty ||
+            attachments.value.isNotEmpty) &&
         !isSending.value &&
         uploadingCount.value == 0;
 
@@ -1166,7 +1175,8 @@ class ComposeBar extends HookConsumerWidget {
                     attachmentSurface.value = _AttachmentSurface.closed;
                   },
                   attachments: attachments.value,
-                  onRemoveAttachment: removeAttachment,
+                  onRemoveAttachment: (id) =>
+                      _removePendingAttachment(attachments, draftRevision, id),
                   uploadError: uploadError.value,
                   isExpanded: isComposerExpanded.value,
                   controller: controller,
@@ -1186,6 +1196,7 @@ class ComposeBar extends HookConsumerWidget {
                   onEmoji: openEmoji,
                   hasPendingUploads: uploadingCount.value > 0,
                   canSend: canSend(),
+                  showAttachments: !optionalNote,
                   isSending:
                       isSending.value || (draftMembers != null && sending),
                   readOnly: readOnly,

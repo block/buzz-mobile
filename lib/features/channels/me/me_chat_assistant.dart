@@ -51,6 +51,10 @@ String? resolveMeAssistant({
   return null;
 }
 
+/// Where a Solo chat's header choice of agent is saved on this phone.
+String meAssistantPrefKey(MeSync sync, String channelId) =>
+    'me-assistant:${sync.community}:${sync.pubkey}:$channelId';
+
 final _savedAssistantProvider = Provider.autoDispose.family<String?, String>(
   (ref, key) => ref.watch(meSyncProvider).prefs?.getString(key),
 );
@@ -73,9 +77,7 @@ useMeChatAssistant(
   required List<NostrEvent> messages,
 }) {
   final sync = enabled ? ref.watch(meSyncProvider) : null;
-  final key = sync == null
-      ? ''
-      : 'me-assistant:${sync.community}:${sync.pubkey}:$channelId';
+  final key = sync == null ? '' : meAssistantPrefKey(sync, channelId);
   final saved = enabled ? ref.watch(_savedAssistantProvider(key)) : null;
   final container = ProviderScope.containerOf(context, listen: false);
   final busy = useState(false);
