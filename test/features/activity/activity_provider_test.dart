@@ -348,6 +348,16 @@ class _FixedRelayConfigNotifier extends RelayConfigNotifier {
       const RelayConfig(baseUrl: 'https://relay.example', nsec: null);
 }
 
+/// The signed-in account; [use] switches to another on the same relay.
+class _Account extends Notifier<String?> {
+  @override
+  String? build() => 'me_pk';
+
+  void use(String pubkey) => state = pubkey;
+}
+
+final _accountProvider = NotifierProvider<_Account, String?>(_Account.new);
+
 const _hexMe =
     '1111111111111111111111111111111111111111111111111111111111111111';
 const _hexAlice =
@@ -754,6 +764,104 @@ void main() {
       expect(session.queries.length, reads, reason: 'no page past them');
     });
   }
+
+  test('a read a newer one replaced remembers nothing as quiet, so the newer '
+      'one shows what is no longer quiet as it begins', () async {
+    final agent = 'a' * 64;
+    final session = _RecordingSessionNotifier()
+      ..seed(
+        NostrEvent(
+          id: 'agent-mention',
+          pubkey: agent,
+          createdAt: 1_700_000_100,
+          kind: 9,
+          tags: const [
+            ['p', 'me_pk'],
+            ['h', 'channel-1'],
+          ],
+          content: 'progress',
+          sig: '',
+        ),
+      );
+    final container = _quietContainer(session, agent, const ['channel-1']);
+    // A read that starts with the channel named is held.
+    final scopes =
+        container.read(quietAgentScopesProvider.notifier) as _QuietScopes;
+    scopes.set(
+      QuietAgentScopes.of(const [QuietAgentConversation.channel('channel-1')]),
+    );
+    await container.read(channelsProvider.future);
+    final old = session.batchGate = Completer<void>();
+    final inbox = container.listen(inboxItemsProvider, (_, _) {});
+    addTearDown(inbox.close);
+    await _waitFor(() => session.queries.isNotEmpty);
+
+    // The extension stops naming the channel, then a newer read replaces the
+    // held one and is held too.
+    scopes.set(QuietAgentScopes.none);
+    final before = session.queries.length;
+    final current = session.batchGate = Completer<void>();
+    container.invalidate(activityProvider);
+    final read = container.read(activityProvider.future);
+    await _waitFor(() => session.queries.length > before);
+
+    // The replaced read finishes first.
+    old.complete();
+    await pumpEventQueue();
+    current.complete();
+    final feed = await read;
+
+    expect(feed.mentions.map((item) => item.id), ['agent-mention']);
+    expect(inbox.read().map((item) => item.id), ['agent-mention']);
+  });
+
+  test('a mention the previous account read is not remembered as quiet for '
+      'the next account while its read loads', () async {
+    final agent = 'a' * 64;
+    final mention = NostrEvent(
+      id: 'agent-mention',
+      pubkey: agent,
+      createdAt: 1_700_000_100,
+      kind: 9,
+      tags: const [
+        ['p', 'me_pk'],
+        ['p', 'next_pk'],
+        ['h', 'channel-1'],
+      ],
+      content: 'progress',
+      sig: '',
+    );
+    final session = _RecordingSessionNotifier()..seed(mention);
+    final container = _quietContainer(session, agent, const ['channel-1']);
+    final scopes =
+        container.read(quietAgentScopesProvider.notifier) as _QuietScopes;
+    final inbox = container.listen(inboxItemsProvider, (_, _) {});
+    addTearDown(inbox.close);
+    await container.read(channelsProvider.future);
+    await container.read(activityProvider.future);
+    expect(inbox.read().map((item) => item.id), [mention.id]);
+
+    // Another account on the same relay loads, held, while an extension
+    // names the channel and then stops.
+    final before = session.queries.length;
+    final next = session.batchGate = Completer<void>();
+    container.read(_accountProvider.notifier).use('next_pk');
+    final read = container.read(activityProvider.future);
+    await _waitFor(() => session.queries.length > before);
+    scopes.set(
+      QuietAgentScopes.of(const [QuietAgentConversation.channel('channel-1')]),
+    );
+    expect(inbox.read(), isEmpty);
+    scopes.set(QuietAgentScopes.none);
+    expect(inbox.read(), isEmpty);
+
+    // The next account's own read shows the mention.
+    session.batchGate = null;
+    next.complete();
+    expect((await read).all.map((item) => item.id), [mention.id]);
+    await pumpEventQueue();
+    expect(inbox.read().map((item) => item.id), [mention.id]);
+  });
 
   test('a pull to refresh that fails on both transports keeps the rows the '
       'feed showed', () async {
@@ -4541,7 +4649,7 @@ ProviderContainer _quietContainer(
     overrides: [
       if (readReady) readStateProvider.overrideWith(_ReadyReads.new),
       relayConfigProvider.overrideWith(_FixedRelayConfigNotifier.new),
-      myPubkeyProvider.overrideWithValue('me_pk'),
+      myPubkeyProvider.overrideWith((ref) => ref.watch(_accountProvider)),
       relaySessionProvider.overrideWith(() => session),
       channelsProvider.overrideWith(
         () => _CaughtUpChannels([
