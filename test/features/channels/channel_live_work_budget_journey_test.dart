@@ -11,6 +11,7 @@ import 'package:buzz/shared/relay/buzz_v1/activity_provider.dart';
 import '../../shared/relay/buzz_v1/fake_buzz_v1_relay.dart';
 import '../../shared/relay/buzz_v1/memory_activity_storage.dart';
 
+import 'package:buzz/features/activity/activity_edits.dart';
 import 'package:buzz/features/channels/channel.dart';
 import 'package:buzz/features/channels/channel_detail_page.dart';
 import 'package:buzz/features/channels/channel_messages_provider.dart';
@@ -1919,6 +1920,61 @@ void main() {
     expect(preview, findsOneWidget);
     await app.quit();
   }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
+
+  testWidgets('Activity: a burst of edits to a shown mention publishes once, '
+      'and edits of other messages publish nothing', (tester) async {
+    final app = await AppJourney.start(
+      tester,
+      channels: {_channelId: 'general'},
+    );
+    await app.openTab('Activity');
+    await app.tapText('All Activity');
+    final author = nostr.Keys.generate();
+    var clock = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+    NostrEvent post(int kind, String text, List<String> tag) => app.relay.sign(
+      kind: kind,
+      content: text,
+      createdAt: ++clock,
+      author: author,
+      tags: [
+        ['h', _channelId],
+        tag,
+      ],
+    );
+    final mention = post(EventKind.streamMessage, 'review the plan', [
+      'p',
+      app.relay.pubkey,
+    ]);
+    app.relay.deliver(mention);
+    await app.settle();
+    app.expectSees(['review the plan']);
+    final container = ProviderScope.containerOf(
+      tester.element(find.byType(MaterialApp).first),
+    );
+    var publishes = 0;
+    final edits = container.listen(activityEditsProvider, (_, _) {
+      publishes++;
+    });
+    addTearDown(edits.close);
+    final queries = app.relay.queries.length;
+    void burst(String target) {
+      for (var i = 0; i < 8; i++) {
+        app.relay.deliver(
+          post(EventKind.streamMessageEdit, 'plan draft $i', ['e', target]),
+        );
+      }
+    }
+
+    burst(mention.id);
+    await app.settle();
+    app.expectSees(['plan draft 7']);
+    expect(publishes, 1);
+    burst('f' * 64);
+    await app.settle();
+    expect(publishes, 1);
+    expect(app.relay.queries, hasLength(queries));
+    await app.quit();
+  });
 
   testWidgets('quiet agents: a live burst from a sender not known yet asks '
       'for its profile once, and the profile quiets the burst in one '

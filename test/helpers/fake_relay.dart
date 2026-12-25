@@ -356,12 +356,23 @@ class FakeRelay {
   List<NostrEvent>? _query(List<Map<String, dynamic>> filters) {
     if (!_answerable(filters)) return null;
     final result = <String, NostrEvent>{};
+    // Like the relay, history leaves out deleted events.
+    final deleted = {
+      for (final event in stored)
+        if (event.kind == EventKind.deletion ||
+            event.kind == EventKind.nip29DeleteEvent)
+          for (final tag in event.tags)
+            if (tag.length > 1 && tag[0] == 'e') tag[1],
+    };
     for (final filter in filters) {
       final limit = filter['limit'] as int?;
       // Buzz offset pagination: `page` N (from 1) skips N-1 pages of `limit`.
       final page = filter['page'] as int?;
-      final matches = stored.where((e) => _matches(filter, e)).toList()
-        ..sort(_newestFirst);
+      final matches =
+          stored
+              .where((e) => _matches(filter, e) && !deleted.contains(e.id))
+              .toList()
+            ..sort(_newestFirst);
       final skipped = page == null || limit == null
           ? matches
           : matches.skip((page - 1) * limit);

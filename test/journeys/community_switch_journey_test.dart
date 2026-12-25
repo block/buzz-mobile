@@ -2,17 +2,20 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:buzz/app.dart';
+import 'package:buzz/features/activity/activity_edits.dart';
 import 'package:buzz/features/activity/activity_provider.dart';
 import 'package:buzz/features/home/catch_up_page.dart';
 import 'package:buzz/shared/community/community.dart';
 import 'package:buzz/shared/community/community_provider.dart';
 import 'package:buzz/shared/deeplink/pending_deep_link_provider.dart';
+import 'package:buzz/shared/relay/relay.dart';
 import 'package:buzz/shared/shortcuts/keyboard_shortcuts.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
+import 'package:nostr/nostr.dart' as nostr;
 
 import '../helpers/fake_relay.dart';
 import 'app_journey.dart';
@@ -164,11 +167,17 @@ void main() {
         // Activity has a chat, but Messages is empty. Release a tap in
         // Messages after storage changes, before Flutter draws a frame.
         app.teammatePosts(_otherChannel, 'A different conversation');
-        final mention = app.teammatePosts(
-          _channel,
-          'Review the plan',
-          mentionsMe: true,
+        final author = nostr.Keys.generate();
+        final mention = app.relay.sign(
+          kind: EventKind.streamMessage,
+          content: 'Review the plan',
+          author: author,
+          tags: [
+            ['h', _channel],
+            ['p', app.relay.pubkey],
+          ],
         );
+        app.relay.deliver(mention);
         await app.settle();
         await app.openTab('Activity');
         await app.tapText('All Activity');
@@ -205,12 +214,39 @@ void main() {
         // The same rows must also disappear while Activity is on screen.
         await app.openTab('Activity');
         app.expectSees(['Review the plan']);
+        // An edit withdrawn unseen makes the edit read ask for its deletion.
+        final edit = app.relay.sign(
+          kind: EventKind.streamMessageEdit,
+          content: 'Review the new plan',
+          author: author,
+          tags: [
+            ['h', _channel],
+            ['e', mention.id],
+          ],
+        );
+        app.relay.deliver(edit);
+        await app.settle();
+        app.expectSees(['Review the new plan']);
+        app.relay.seed([
+          app.relay.sign(
+            kind: EventKind.deletion,
+            tags: [
+              ['h', _channel],
+              ['e', edit.id],
+            ],
+          ),
+        ]);
+        oldIds.add(edit.id);
         // An outgoing HTTP response arrives after B connects. Its filters
         // must never be retried as WebSocket requests on B.
         final outgoing = app.relay.holdQuery();
         final count = app.relay.queries.length;
         final refresh = container.read(activityProvider.notifier).refresh();
+        // The second read of the shown rows' edits waits for the first.
+        final edits = container.read(activityEditsProvider.notifier);
+        edits.refresh();
         await tester.idle();
+        edits.refresh();
         final heldFilters = app.relay.queries
             .skip(count)
             .expand((batch) => batch);
@@ -219,11 +255,16 @@ void main() {
           isTrue,
         );
         expect(heldFilters.any((f) => f['#h']?.contains(_dm) == true), isTrue);
+        expect(
+          heldFilters.any((f) => f['#e']?.contains(mention.id) == true),
+          isTrue,
+        );
         final delayed = other.holdQuery();
         await shortcut(LogicalKeyboardKey.digit2, settle: false);
         await app.settle(const Duration(milliseconds: 700));
         expect(container.read(activeCommunityProvider).value?.id, second.id);
         expect(app.sees('Review the plan'), isFalse);
+        expect(app.sees('Review the new plan'), isFalse);
         delayed.complete();
         await app.settle();
         outgoing.complete();
