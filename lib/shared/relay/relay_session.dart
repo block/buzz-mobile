@@ -154,6 +154,7 @@ class RelaySessionNotifier extends Notifier<SessionState> {
   SessionState build() {
     final config = ref.watch(relayConfigProvider);
     _relayUrl = config.baseUrl;
+    _rateLimitGate.onPauseEnded = _noteRateLimitPause;
     // A switch names the next member before this session is rebuilt, so the
     // old community's in-flight replies must not be filed under it.
     _diagnostics = SignerDiagnosticReporter(

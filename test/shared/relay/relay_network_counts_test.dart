@@ -148,6 +148,15 @@ void main() {
     ]);
     expect(s.counts.events.every((e) => e.backend == 'relay.test'), isTrue);
     expect(s.counts.errors, isEmpty);
+
+    // The pause that rate limit began is counted once, when it ends, with the
+    // second the relay asked for.
+    s.counts.clear();
+    s.settle(const Duration(seconds: 1));
+    expect(s.counts.outcomes, [
+      (NetworkEndpoint.relayRateLimit, NetworkFailure.rateLimited),
+    ]);
+    expect(s.counts.events.single.duration, const Duration(seconds: 1));
   });
 
   journey('operations lost with the socket are counted once each', (async, s) {
