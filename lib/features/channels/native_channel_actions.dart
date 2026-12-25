@@ -57,7 +57,7 @@ class _NativeChannelActions extends HookConsumerWidget {
     final presentationEnded = useRef(false);
     final openingHuddle = useState(false);
     final avatarCancellation = useRef<ValueNotifier<bool>?>(null);
-    final resolvedImages = useState(<String, String>{});
+    final resolvedImages = useState(<String, Uint8List>{});
     final imageSources = <String, bool>{
       if (settings?.agentAvatarUrl?.isNotEmpty == true)
         settings!.agentAvatarUrl!: true,
@@ -79,7 +79,7 @@ class _NativeChannelActions extends HookConsumerWidget {
           final client = ref.read(mediaHttpClientProvider);
           final diskCache = ref.read(mediaDiskCacheProvider);
           Future<void> resolveImages() async {
-            final images = <String, String>{};
+            final images = <String, Uint8List>{};
             for (final entry in imageSources.entries) {
               final bytes = await nativeAvatarImage(
                 cancelled: cancelled,
@@ -97,10 +97,7 @@ class _NativeChannelActions extends HookConsumerWidget {
                 ),
               );
               if (!active || cancelled.value) return;
-              if (bytes != null) {
-                images[entry.key] =
-                    'data:image/png;base64,${base64Encode(bytes)}';
-              }
+              if (bytes != null) images[entry.key] = bytes;
             }
             if (active) resolvedImages.value = images;
           }
@@ -119,9 +116,12 @@ class _NativeChannelActions extends HookConsumerWidget {
         colors.onPrimaryContainer,
       ],
     );
-    String imageSource(String? url) => url?.startsWith('data:') == true
-        ? url!
-        : resolvedImages.value[url] ?? '';
+    // The sheet's engine can't download media, so it gets each avatar drawn
+    // here. Only a legacy emoji avatar, drawn from the picture itself, goes as
+    // the picture.
+    String imageSource(String? url) =>
+        url?.startsWith('data:') == true ? url! : '';
+    Uint8List? imageBytes(String? url) => resolvedImages.value[url];
     final callbacks = <String, FutureOr<void> Function()>{};
     final sections = <List<Map<String, Object>>>[];
     Map<String, Object> entry(
@@ -180,6 +180,7 @@ class _NativeChannelActions extends HookConsumerWidget {
                 'displayName': row.displayName ?? '',
                 'contextualLabel': row.contextualLabel ?? '',
                 'avatarUrl': imageSource(row.avatarUrl),
+                'avatarBytes': imageBytes(row.avatarUrl),
                 'archived': row.isArchived,
               },
             });
@@ -201,6 +202,7 @@ class _NativeChannelActions extends HookConsumerWidget {
               if (row.subtitle != null && settings != null)
                 'agent': {
                   'avatarUrl': imageSource(settings!.agentAvatarUrl),
+                  'avatarBytes': imageBytes(settings!.agentAvatarUrl),
                   'initial': settings!.agentInitial,
                   'selected': settings!.hasAgent,
                 },
@@ -241,6 +243,7 @@ class _NativeChannelActions extends HookConsumerWidget {
       if (detailsChannel != null) 'details': detailsChannel!.toJson(),
       if (profileRow != null) 'profileAction': profileRow!.title,
       'heroAvatarUrl': imageSource(heroAvatarUrl),
+      'heroAvatarBytes': imageBytes(heroAvatarUrl),
       'heroIsAgent': heroIsAgent,
       'memberLabel': memberLabel ?? '',
       'tiles':

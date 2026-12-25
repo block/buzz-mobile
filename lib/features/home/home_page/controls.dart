@@ -456,7 +456,7 @@ Widget _communityMenuButton(
   BuildContext context, {
   required List<({String label, String symbol, VoidCallback onPressed})>
   actions,
-  required String? communityIcon,
+  required Uint8List? communityIcon,
   required String communityName,
   required String? relayUrl,
   required bool Function() mayCover,
@@ -465,7 +465,7 @@ Widget _communityMenuButton(
     ? IosMessageCreateButton(
         actions: actions,
         dividerBefore: OrganizationEnvironment.enabled ? const {} : const {1},
-        avatarUrl: communityIcon,
+        avatarBytes: communityIcon,
         avatarInitial: communityName.isEmpty
             ? '?'
             : communityName.characters.first.toUpperCase(),

@@ -1,6 +1,6 @@
 # Buzz domain language
 
-Shared terminology for Buzz product behavior. This glossary starts with the everyday nouns for [communities](#communities) and [conversations](#conversations). Beyond those it covers the [notification body](#notification-body), the [notification reply](#notification-reply), [mobile builds](#mobile-builds), [build-time extensions](#build-time-extension), [diagnostic reporting](#diagnostic-reporting), [sharing](#sharing), [quick send](#quick-send) and the [open-channel directory](#open-channel-directory); it is not a complete model of Buzz. [Push suppression](#push-suppression) terms are defined in block/buzz.
+Shared terminology for Buzz product behavior. This glossary starts with the everyday nouns for [communities](#communities) and [conversations](#conversations). Beyond those it covers the [notification body](#notification-body), the [notification reply](#notification-reply), [mobile builds](#mobile-builds), [build-time extensions](#build-time-extension), [diagnostic reporting](#diagnostic-reporting), [sharing](#sharing), [quick send](#quick-send), the [open-channel directory](#open-channel-directory) and [embedded pictures](#embedded-picture); it is not a complete model of Buzz. [Push suppression](#push-suppression) terms are defined in block/buzz.
 
 ## Communities
 
@@ -165,6 +165,20 @@ _Avoid_: Default agent, main agent, assistant
 Sending a message to Buzz from outside the app (Siri, Shortcuts, the Action button) without opening Buzz. A quick send to the [Bestie](#bestie) posts the message in the person's [DM](#direct-message) with the Bestie.
 
 _Avoid_: Siri message, dictation, background send
+
+## Profiles
+
+### Embedded picture
+
+A profile picture carried inline in the profile itself, as a `data:` URL, rather than as a link to an image.
+
+_Avoid_: Inline avatar, data URL avatar, embedded image
+
+### Legacy emoji avatar
+
+The [embedded picture](#embedded-picture) that older Buzz clients saved for an emoji avatar: a fixed SVG template of one emoji on a coloured disc. Current clients save an emoji avatar as an uploaded image instead.
+
+_Avoid_: SVG avatar, emoji SVG
 
 ## Channels
 
