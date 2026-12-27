@@ -384,20 +384,35 @@ class _MessageImageStack extends HookConsumerWidget {
                 adjustments: _stackTuningEnabled ? tuning : null,
               ),
           };
-          // Align the outer painted edge with the message, including the
-          // backing cards that fan farther out while the deck is swiped.
+          // Keep the resting inset as a floor so a card tucking behind the
+          // deck cannot pull the front photo with it. Only move farther in
+          // when the fan would otherwise cross the message edge.
           final cardBounds = Rect.fromCenter(
             center: Offset.zero,
             width: cardWidth,
             height: cardHeight,
           );
-          final bounds = poses.values
-              .map((pose) => MatrixUtils.transformRect(pose.matrix, cardBounds))
-              .reduce((a, b) => a.expandToInclude(b));
+          double inset(_StackCardPose pose) {
+            final bounds = MatrixUtils.transformRect(pose.matrix, cardBounds);
+            return mirrored
+                ? bounds.right - cardBounds.right
+                : cardBounds.left - bounds.left;
+          }
+
+          var edgeInset = poses.values.map(inset).reduce(math.max);
+          for (var slot = 0; slot < math.min(items.length, 3); slot++) {
+            final resting = _StackCardPose(
+              slot.toDouble(),
+              items.length,
+              cardWidth,
+              mirrored,
+              0,
+              adjustments: _stackTuningEnabled ? tuning : null,
+            );
+            edgeInset = math.max(edgeInset, inset(resting));
+          }
           final stackOffset = Offset(
-            mirrored
-                ? cardBounds.right - bounds.right
-                : cardBounds.left - bounds.left,
+            mirrored ? -edgeInset : edgeInset,
             Grid.quarter,
           );
           // Keep the front pair ordered even arbitrarily close to an integer.

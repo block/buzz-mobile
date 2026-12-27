@@ -258,6 +258,60 @@ void stackJourneyTests() {
     );
   });
 
+  for (final count in [2, 3]) {
+    for (final own in [false, true]) {
+      for (final direction in [-1, 1]) {
+        testWidgets(
+          'front photo travel for $count photos, own=$own, direction=$direction',
+          (tester) async {
+            _setSurfaceSize(tester, const Size(375, 800));
+            await tester.pumpWidget(
+              _testable(
+                MessageContent(
+                  bubble: true,
+                  ownMessage: own,
+                  content: List.generate(
+                    count,
+                    (i) => '![photo](https://example.com/$i.png)',
+                  ).join('\n'),
+                ),
+              ),
+            );
+            await tester.pumpAndSettle();
+            final stack = find.byKey(const ValueKey('message-media-stack'));
+            final dx = direction * (own ? -1.0 : 1.0);
+            final drag = await tester.startGesture(tester.getCenter(stack));
+            await drag.moveBy(Offset(20 * dx, 0));
+            final next = direction % count;
+            Offset center(int index) {
+              final box = tester.renderObject<RenderBox>(
+                find.descendant(
+                  of: find.byKey(ValueKey('stack-card:$index')),
+                  matching: find.byType(ClipRSuperellipse),
+                ),
+              );
+              return box.localToGlobal(box.size.center(Offset.zero));
+            }
+
+            var peak = 0.0;
+            for (var step = 1; step <= 100; step++) {
+              // Track the same photo across each step, including the layer swap.
+              final front = step <= 50 ? 0 : next;
+              final before = center(front);
+              await drag.moveBy(Offset(1.4 * dx, 0));
+              await tester.pump();
+              final travel = (center(front) - before).distance;
+              if (travel > peak) peak = travel;
+            }
+            await drag.up();
+            await tester.pumpAndSettle();
+            expect(peak, lessThan(4));
+          },
+        );
+      }
+    }
+  }
+
   testWidgets(
     'sent and received stacks browse whole cards and open the selected gallery photo',
     (tester) async {
