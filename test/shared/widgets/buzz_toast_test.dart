@@ -235,6 +235,12 @@ void main() {
         (widget) => widget is Semantics && widget.properties.onDismiss != null,
       );
       final node = tester.getSemantics(dismissible);
+      expect(node.label, 'Couldn’t save changes');
+      expect(node.flagsCollection.isLiveRegion, isTrue);
+      expect(
+        node.getSemanticsData().hasAction(SemanticsAction.dismiss),
+        isTrue,
+      );
       node.owner!.performAction(node.id, SemanticsAction.dismiss);
       await tester.pumpAndSettle();
       expect(button, findsNothing);

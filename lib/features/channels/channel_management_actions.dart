@@ -164,6 +164,7 @@ class ChannelActions {
           .firstOrNull;
     }
 
+    final scope = _ref.read(membershipAuthorityStoreProvider).scope;
     final metadataRequest = latest(39000);
     final rosterRequest = latest(39002);
     // Future.wait rethrows the first failure unchanged.
@@ -191,6 +192,9 @@ class ChannelActions {
       archivedAt: details.archivedAt,
       ttlSeconds: details.ttlSeconds,
       ttlDeadline: details.ttlDeadline,
+      authorityScope: scope,
+      membershipAuthority: details.membershipAuthority,
+      metadataRevision: details.metadataRevision,
     );
   }
 
@@ -442,7 +446,7 @@ class ChannelActions {
     var sources = _ref.read(identityNameSourcesProvider);
     final owner = sources.factFor(refusal.agent)?.ownerPubkey;
     String? nameOf(String? key) =>
-        key == null ? null : sources.factFor(key)?.name.trim().toLowerCase();
+        key == null ? null : sources.factFor(key)?.name.trim();
     final clashing = {nameOf(refusal.agent), ?nameOf(owner)};
     final namesakes = [
       for (final key in keys)
@@ -768,7 +772,8 @@ class ChannelActions {
   }
 
   void _invalidateChannelDetails(String channelId) {
-    _ref.invalidate(channelDetailsProvider(channelId));
+    final store = _ref.read(membershipAuthorityStoreProvider);
+    _ref.invalidate(channelDetailsProvider((store, channelId)));
     _ref.invalidate(channelMembersProvider(channelId));
     _ref.invalidate(channelBotPubkeysProvider(channelId));
     _ref.invalidate(channelCanvasProvider(channelId));

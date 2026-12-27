@@ -35,6 +35,7 @@ class _NativeChannelActions extends HookConsumerWidget {
     this.title,
     this.detailsChannel,
     this.heroAvatarUrl,
+    this.profileRow,
     this.heroIsAgent = false,
     this.memberLabel,
     this.solo = false,
@@ -44,6 +45,7 @@ class _NativeChannelActions extends HookConsumerWidget {
   final MeChatSettings? settings;
   final Channel? detailsChannel;
   final String? heroAvatarUrl;
+  final AppListRow? profileRow;
   final bool heroIsAgent;
   final String? memberLabel;
   final String? title;
@@ -151,7 +153,20 @@ class _NativeChannelActions extends HookConsumerWidget {
       } else if (group is SheetActionSection) {
         final rows = <Map<String, Object>>[];
         for (final row in group.children) {
-          if (row is _ChannelMemberPreviewRow) {
+          if (row is _MembershipAuthorityRow) {
+            // Keyed by the manager, like member previews: a choice made
+            // before a handoff finds no action rather than the next manager.
+            rows.add({
+              ...entry(
+                row.title,
+                () => row.onMemberTap(context, row.pubkey),
+                icon: BuzzIcons.shieldCheck,
+                id: 'membership-authority:${row.pubkey}',
+              ),
+              'subtitle': _MembershipAuthorityRow.subtitle,
+              'button': true,
+            });
+          } else if (row is _ChannelMemberPreviewRow) {
             rows.add({
               ...entry(
                 row.member.pubkey,
@@ -224,6 +239,7 @@ class _NativeChannelActions extends HookConsumerWidget {
       'solo': solo,
       'title': title ?? '',
       if (detailsChannel != null) 'details': detailsChannel!.toJson(),
+      if (profileRow != null) 'profileAction': profileRow!.title,
       'heroAvatarUrl': imageSource(heroAvatarUrl),
       'heroIsAgent': heroIsAgent,
       'memberLabel': memberLabel ?? '',
@@ -344,5 +360,6 @@ String _channelActionSymbol(IconData? icon) => switch (icon) {
   BuzzIcons.archive => 'archivebox',
   BuzzIcons.archiveRestore => 'archiveRestore',
   BuzzIcons.trash2 => 'trash',
+  BuzzIcons.shieldCheck => 'checkmark.shield',
   _ => 'ellipsis',
 };

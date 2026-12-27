@@ -1,5 +1,6 @@
 import 'ios_composition_layer.dart';
 import 'dart:async';
+import 'dart:math' as math;
 import 'dart:ui' as ui;
 
 import 'package:flutter/foundation.dart';
@@ -126,7 +127,7 @@ class _ToastBubble extends HookWidget {
     this.persistent = false,
     this.actionLabel = 'Retry',
     this.destructiveAction = false,
-    this.secondaryAction,
+    this.secondaryActions = const [],
     this.inline = false,
   });
 
@@ -139,7 +140,7 @@ class _ToastBubble extends HookWidget {
   final bool persistent;
   final String actionLabel;
   final bool destructiveAction;
-  final ({String label, VoidCallback onPressed})? secondaryAction;
+  final List<({String label, VoidCallback onPressed})> secondaryActions;
   final bool inline;
 
   @override
@@ -147,7 +148,7 @@ class _ToastBubble extends HookWidget {
     // Tall cards need fixed corners and the standard entrance so enlarged
     // text is not clipped by a capsule or Dynamic Island surface.
     final stacked =
-        secondaryAction != null ||
+        secondaryActions.isNotEmpty ||
         (onRetry != null &&
             MediaQuery.textScalerOf(context).scale(14) > 14 * 1.3);
     final origin = !stacked && !inline
@@ -262,11 +263,25 @@ class _ToastBubble extends HookWidget {
     final foreground = dark
         ? darkColorScheme.onSurface
         : lightColorScheme.onInverseSurface;
+    // Keep the message and its accessibility actions inside the scroll boundary.
+    final content = Semantics(
+      liveRegion: true,
+      onDismiss: persistent ? null : onDismiss,
+      child: ToastCapsuleContent(
+        message: message,
+        foreground: foreground,
+        actionLabel: actionLabel,
+        destructiveAction: destructiveAction,
+        secondaryActions: secondaryActions,
+        onAction: onRetry,
+        stackActions: stacked,
+      ),
+    );
     final bubble = IgnorePointer(
       ignoring: onRetry == null || exiting,
       child: Align(
         alignment: Alignment.topCenter,
-        heightFactor: inline ? 1 : null,
+        heightFactor: 1,
         child: FractionalTranslation(
           translation: Offset(0, -(island == null ? 1 : 0.5) * (1 - progress)),
           child: Transform.translate(
@@ -274,45 +289,35 @@ class _ToastBubble extends HookWidget {
               0,
               ((island?.center.dy ?? 0) - top) * (1 - progress),
             ),
-            child: Semantics(
-              liveRegion: true,
-              onDismiss: persistent ? null : onDismiss,
-              // Lay text out once at its full width. Only the capsule's
-              // painted bounds expand, revealing rather than scaling text.
-              child: CustomPaint(
-                painter: island == null || shader == null
-                    ? null
-                    : _ToastIslandSurface(
-                        shader: shader,
-                        reveal: reveal,
-                        pixelRatio: MediaQuery.devicePixelRatioOf(context),
-                        island: island,
-                        top: top,
-                        progress: progress,
-                      ),
-                child: PhysicalShape(
-                  clipper: _ToastRevealClipper(
-                    reveal,
-                    radius: stacked ? Radii.navigationCapsule : null,
-                  ),
-                  clipBehavior: Clip.antiAlias,
-                  color: island != null && shader != null
-                      ? Colors.transparent
-                      : background,
-                  elevation: island != null && shader != null ? 0 : 4,
-                  shadowColor: Colors.black.withValues(alpha: 0.18),
-                  child: Opacity(
-                    opacity: contentOpacity,
-                    child: ToastCapsuleContent(
-                      message: message,
-                      foreground: foreground,
-                      actionLabel: actionLabel,
-                      destructiveAction: destructiveAction,
-                      secondaryAction: secondaryAction,
-                      onAction: onRetry,
-                      stackActions: stacked,
+            // Lay text out once at its full width. Only the capsule's
+            // painted bounds expand, revealing rather than scaling text.
+            child: CustomPaint(
+              painter: island == null || shader == null
+                  ? null
+                  : _ToastIslandSurface(
+                      shader: shader,
+                      reveal: reveal,
+                      pixelRatio: MediaQuery.devicePixelRatioOf(context),
+                      island: island,
+                      top: top,
+                      progress: progress,
                     ),
-                  ),
+              child: PhysicalShape(
+                clipper: _ToastRevealClipper(
+                  reveal,
+                  radius: stacked ? Radii.navigationCapsule : null,
+                ),
+                clipBehavior: Clip.antiAlias,
+                color: island != null && shader != null
+                    ? Colors.transparent
+                    : background,
+                elevation: island != null && shader != null ? 0 : 4,
+                shadowColor: Colors.black.withValues(alpha: 0.18),
+                child: Opacity(
+                  opacity: contentOpacity,
+                  child: stacked && !inline
+                      ? SingleChildScrollView(primary: false, child: content)
+                      : content,
                 ),
               ),
             ),
@@ -333,7 +338,18 @@ class _ToastBubble extends HookWidget {
       top: top,
       left: Grid.gutter,
       right: Grid.gutter,
-      child: bubble,
+      // A tall card scrolls rather than push actions off screen.
+      child: ConstrainedBox(
+        constraints: BoxConstraints(
+          maxHeight: math.max(
+            0,
+            MediaQuery.sizeOf(context).height -
+                top -
+                MediaQuery.paddingOf(context).bottom,
+          ),
+        ),
+        child: bubble,
+      ),
     );
   }
 }

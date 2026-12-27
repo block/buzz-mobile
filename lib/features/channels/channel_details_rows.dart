@@ -1,5 +1,20 @@
 part of 'channel_actions_sheet.dart';
 
+({Rect rect, GlobalKey key, String? imageUrl})? _visibleAvatarBounds(
+  GlobalKey key,
+  String? imageUrl,
+) {
+  final context = key.currentContext;
+  if (context == null || reduceMotionOf(context)) return null;
+  final box = context.findRenderObject();
+  if (box is! RenderBox || !box.hasSize || !box.attached) return null;
+  final bounds = box.localToGlobal(Offset.zero) & box.size;
+  final screen = Offset.zero & MediaQuery.sizeOf(context);
+  return screen.intersect(bounds) == bounds
+      ? (rect: bounds, key: key, imageUrl: imageUrl)
+      : null;
+}
+
 class _ChannelDetailsHero extends StatelessWidget {
   const _ChannelDetailsHero({
     required this.channel,
@@ -7,6 +22,7 @@ class _ChannelDetailsHero extends StatelessWidget {
     required this.nameKey,
     required this.displayName,
     this.avatar,
+    this.onAvatarTap,
     this.onChannelTap,
   });
 
@@ -15,6 +31,7 @@ class _ChannelDetailsHero extends StatelessWidget {
   final GlobalKey nameKey;
   final String displayName;
   final Widget? avatar;
+  final VoidCallback? onAvatarTap;
 
   /// Opens a channel link in the description. Without it, as in the native
   /// iOS sheet's separate engine, the description stays plain text so its
@@ -33,21 +50,32 @@ class _ChannelDetailsHero extends StatelessWidget {
       ),
       child: Column(
         children: [
-          avatar ??
-              Container(
-                key: const ValueKey('channel-details-avatar'),
-                width: 80,
-                height: 80,
-                decoration: BoxDecoration(
-                  color: context.controlSurface,
-                  shape: BoxShape.circle,
-                ),
-                child: Icon(
-                  icon ?? _channelDetailsIcon(channel),
-                  size: 32,
-                  color: context.colors.onPrimaryContainer,
-                ),
+          if (onAvatarTap != null && avatar != null)
+            Semantics(
+              button: true,
+              label: 'View profile',
+              child: GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTap: onAvatarTap,
+                child: ExcludeSemantics(child: avatar),
               ),
+            )
+          else
+            avatar ??
+                Container(
+                  key: const ValueKey('channel-details-avatar'),
+                  width: 80,
+                  height: 80,
+                  decoration: BoxDecoration(
+                    color: context.controlSurface,
+                    shape: BoxShape.circle,
+                  ),
+                  child: Icon(
+                    icon ?? _channelDetailsIcon(channel),
+                    size: 32,
+                    color: context.colors.onPrimaryContainer,
+                  ),
+                ),
           const SizedBox(height: Grid.xxs),
           KeyedSubtree(
             key: const ValueKey('channel-details-name'),
@@ -194,5 +222,38 @@ class _ChannelDetailsChevron extends StatelessWidget {
     BuzzIcons.chevronRight,
     size: 18,
     color: context.colors.onSurfaceVariant,
+  );
+}
+
+/// NIP-MA: names the key that decides this channel's member changes and opens
+/// its profile. The native sheet keys its action by [pubkey], so a tap made
+/// before a handoff can never open the next manager.
+class _MembershipAuthorityRow extends StatelessWidget {
+  const _MembershipAuthorityRow({
+    super.key,
+    required this.pubkey,
+    required this.label,
+    required this.onMemberTap,
+  });
+
+  final String pubkey;
+  final String? label;
+  final FutureOr<void> Function(BuildContext context, String pubkey)
+  onMemberTap;
+
+  String get title => 'Members managed by $label';
+  static const subtitle =
+      'Joining, leaving and member changes are requests it decides.';
+
+  @override
+  Widget build(BuildContext context) => Semantics(
+    // Opens the authority's profile, so it reads as a button.
+    button: true,
+    child: AppListRow(
+      icon: BuzzIcons.shieldCheck,
+      title: title,
+      subtitle: subtitle,
+      onTap: () => onMemberTap(context, pubkey),
+    ),
   );
 }
