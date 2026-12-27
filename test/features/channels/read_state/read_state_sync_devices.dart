@@ -10,11 +10,14 @@ extension on _SyncFixture {
         final key = msgContextKey(root);
         final at = clock - 30;
         phone.seedContextRead(key, at);
+        phone.seedContextRead(channel, at);
         await sync(phone, desktop);
+        expect(phone.publishedThrough(channel), isNull);
         expect(desktop.getEffectiveTimestamp(key) ?? 0, lessThan(at));
 
         phone.markMessagesRead({root: at});
         await sync(phone, desktop);
+        expect(phone.publishedThrough(key), at);
         expect(desktop.getEffectiveTimestamp(key), at);
         expect(desktop.getEffectiveTimestamp(channel) ?? 0, lessThan(at));
       },

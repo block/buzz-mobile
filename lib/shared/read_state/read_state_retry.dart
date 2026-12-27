@@ -24,6 +24,16 @@ const _snapshotRetryMax = Duration(minutes: 5);
 /// Failed-sync retry, unpublished-state checks, refused-publish recovery
 /// and acknowledgement.
 extension ReadStateRetry on ReadStateManager {
+  /// Only acknowledged slots prove this device has shared the read.
+  int? publishedThrough(String contextId) {
+    int? latest;
+    for (final slot in _published.values) {
+      final at = slot[contextId];
+      if (at != null && (latest == null || at > latest)) latest = at;
+    }
+    return latest;
+  }
+
   /// Whether synced read state has yet to load: no snapshot has merged
   /// since this manager started, and the relay has not refused it for the
   /// session. Local-only read state never waits.

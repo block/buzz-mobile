@@ -1953,16 +1953,25 @@ void main() {
     },
   );
 
-  for (final mode in ['Home', 'feed', 'partial', 'mention first']) {
-    final home = mode == 'Home';
+  for (final mode in [
+    'Home',
+    'feed',
+    'partial',
+    'People',
+    'seed',
+    'mention first',
+  ]) {
+    final home = mode == 'Home' || mode == 'seed';
     final partial = mode == 'partial';
     testWidgets(
-      'cleared DM preview respects coverage on the next read: $mode',
+      'cleared DM preview respects relay scope and local coverage on the next read: $mode',
       (tester) async {
         BuzzV1ActivitySwitch.debugEnabledOverride = true;
         addTearDown(() => BuzzV1ActivitySwitch.debugEnabledOverride = null);
         final sink = RecordedMarks();
         final self = '1' * 64;
+        final sender = ValueNotifier(mode == 'People' ? 'People' : 'Anyone');
+        addTearDown(sender.dispose);
         final type = ValueNotifier(InboxFilter.all);
         addTearDown(type.dispose);
         final mentionFirst = mode == 'mention first';
@@ -1986,7 +1995,7 @@ void main() {
           channelId: chat.id,
           channelName: chat.name,
           tags: [
-            ['p', self],
+            if (!partial) ['p', self],
           ],
           category: mentionFirst && age == 1 ? 'mention' : 'activity',
         );
@@ -2003,6 +2012,7 @@ void main() {
         await tester.pumpWidget(
           await buildTestable(
             channels: [chat],
+            senderFilter: sender,
             typeFilter: type,
             overrides: [
               myPubkeyProvider.overrideWithValue(self),
@@ -2010,7 +2020,7 @@ void main() {
             ],
             manualChannels: Provider<List<Channel>>((_) => []),
             readContexts: {
-              chat.id: now - 900,
+              chat.id: mode == 'seed' ? now : now - 900,
               if (partial) 'msg:new-2': now - 2,
             },
             groups: groups,
@@ -2037,9 +2047,13 @@ void main() {
         expect(sink.marks, isEmpty);
         final firstWrites = Map.of(reads.writes);
         reads.writes.clear();
+        final count = switch (mode) {
+          'People' => 1,
+          'Home' || 'feed' => 500,
+          _ => 2,
+        };
         events = [
-          for (var i = 1; i <= (partial || mentionFirst ? 2 : 500); i++)
-            post('new-$i', i),
+          for (var i = 1; i <= count; i++) post('new-$i', i),
           if (partial)
             for (var i = 0; i < 28; i++) post('covered-$i', 900 + i),
         ];
@@ -2058,6 +2072,12 @@ void main() {
         if (partial) {
           reads.markContextUnread('msg:covered-0', channelId: chat.id);
         }
+        if (mode == 'seed') {
+          reads.localSeed = true;
+          reads.markContextUnread('msg:new-1', channelId: chat.id);
+          reads.markContextUnread('msg:new-2', channelId: chat.id);
+          events = [events.first];
+        }
         scope.invalidate(groups);
         await tester.pumpAndSettle();
         if (mentionFirst) {
@@ -2074,24 +2094,29 @@ void main() {
         }
         await tester.drag(_unreadRow('new-1'), const Offset(-600, 0));
         await tester.pumpAndSettle();
+        if (mode == 'seed') {
+          expect(reads.writes, {'msg:new-1': now - 1});
+          expect(
+            scope.read(readStateProvider).forcedUnreadContexts,
+            contains('msg:new-2'),
+          );
+          return;
+        }
         expect(scope.read(readStateProvider).forcedUnreadContexts, isEmpty);
+        expect(sink.marks.map((m) => m.messageId), ['new-1']);
         expect(
-          sink.marks.map((m) => m.toWire()['message_id']),
-          unorderedEquals(['new-1', if (partial) 'new-2']),
+          sink.marks.single.toWire()['type'],
+          mode == 'People' ? 'mark_read' : 'mark_through',
         );
+        expect(firstWrites, isEmpty);
         expect(
-          [firstWrites, reads.writes],
-          [
-            {},
-            if (partial)
-              {'msg:new-1': now - 1, 'msg:new-2': now - 2}
-            else
-              {chat.id: now - 1},
-          ],
+          reads.writes,
+          partial
+              ? {'msg:new-1': now - 1, 'msg:new-2': now - 2}
+              : {chat.id: now - 1},
         );
         if (partial) {
-          // Once the DM timestamp covers the entire group, clearing a new
-          // reminder should only remove the displayed flag.
+          // Published coverage suppresses legacy writes, never the relay action.
           reads.markContextRead(chat.id, now);
           reads.writes.clear();
           sink.marks.clear();
@@ -2100,8 +2125,18 @@ void main() {
           await tester.drag(_unreadRow('new-1'), const Offset(-600, 0));
           await tester.pumpAndSettle();
           expect(scope.read(readStateProvider).forcedUnreadContexts, isEmpty);
-          expect(sink.marks, isEmpty);
+          expect(sink.marks.single.messageId, 'new-1');
           expect(reads.writes, isEmpty);
+
+          // The identical timestamp seeded only on this phone covers nothing.
+          reads.localSeed = true;
+          reads.markContextUnread('msg:covered-0', channelId: chat.id);
+          await tester.pumpAndSettle();
+          await tester.drag(_unreadRow('new-1'), const Offset(-600, 0));
+          await tester.pumpAndSettle();
+          expect(reads.writes, {
+            for (final e in events) msgContextKey(e.id): e.createdAt,
+          });
         }
       },
     );
@@ -4464,6 +4499,9 @@ class _RecordingUserCacheNotifier extends _FakeUserCacheNotifier {
 }
 
 class _FakeReadStateNotifier extends ReadStateNotifier {
+  bool localSeed = false;
+  @override
+  int? publishedThrough(String id) => localSeed ? null : state.contexts[id];
   final writes = <String, int>{};
   bool rejectMark = false;
   String? lastRoot;

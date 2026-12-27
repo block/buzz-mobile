@@ -107,27 +107,15 @@ void _markFeedRead(
   ref.read(inboxLocalStateProvider.notifier).markDone(item.id);
 }
 
-/// Check the complete row for hidden messages before calling this fallback.
-/// A message-only read may still be local, so only the DM timestamp exempts it.
-void _readPartialGroup(
-  WidgetRef ref,
-  String? myPk,
-  InboxItem source,
-  Map<String, int> marks, {
-  required bool dm,
-}) {
+/// The local first-landing timestamp does not cover reads on other devices.
+void _readPartialDm(WidgetRef ref, InboxItem source, Map<String, int> marks) {
   final notifier = ref.read(readStateProvider.notifier);
-  if (dm) {
-    final through = ref.read(readStateProvider).contexts[source.item.channelId];
-    notifier.clearCovered(displayed: marks.keys);
-    if (through != null) {
-      marks = {
-        for (final entry in marks.entries)
-          if (entry.value > through) entry.key: entry.value,
-      };
-    }
-  }
-  if (marks.isEmpty) return;
-  _recordDirect(ref, myPk, source, partial: true, selected: marks);
-  notifier.markMessagesRead(marks);
+  final id = source.item.channelId;
+  final through = id == null ? null : notifier.publishedThrough(id);
+  notifier.clearCovered(displayed: marks.keys);
+  final pending = {
+    for (final entry in marks.entries)
+      if (through == null || entry.value > through) entry.key: entry.value,
+  };
+  if (pending.isNotEmpty) notifier.markMessagesRead(pending);
 }

@@ -622,6 +622,8 @@ class ActivityPage extends HookConsumerWidget {
           !fromHome &&
           originalRows.containsKey(item) &&
           source.conversationId.startsWith('dm:');
+      // Relay scope follows the visible feed, independent of local coverage.
+      if (feedDm) _recordDirect(ref, myPk, source, partial: rowsArePartial);
       if (fromHome || feedDm) {
         final marks =
             soloMarks[source] ??
@@ -631,13 +633,15 @@ class ActivityPage extends HookConsumerWidget {
         if (id != null) {
           final frontier = readFrontier(source, id, marks, feedDm: feedDm);
           if (frontier != null) {
-            _recordDirect(
-              ref,
-              myPk,
-              source,
-              partial: soloMarks.containsKey(source),
-              selected: marks,
-            );
+            if (fromHome) {
+              _recordDirect(
+                ref,
+                myPk,
+                source,
+                partial: soloMarks.containsKey(source),
+                selected: marks,
+              );
+            }
             notifier.clearCovered(displayed: marks.keys);
             notifier.markContextRead(frontier, source.latestActivityAt);
             if (frontier == id) {
@@ -651,13 +655,12 @@ class ActivityPage extends HookConsumerWidget {
             return;
           }
         }
-        _readPartialGroup(
-          ref,
-          myPk,
-          source,
-          marks,
-          dm: id != null && isDm(id) && !soloMarks.containsKey(source),
-        );
+        if (fromHome) {
+          _recordDirect(ref, myPk, source, partial: true, selected: marks);
+          notifier.markMessagesRead(marks);
+        } else {
+          _readPartialDm(ref, source, marks);
+        }
         return;
       }
       _markFeedRead(ref, myPk, source, rowsArePartial, markPartialRowRead);
