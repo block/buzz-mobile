@@ -351,11 +351,13 @@ abstract class VoiceNotePlayerController extends ChangeNotifier {
 /// Arbitrates the single voice note allowed to own playback at a time.
 class VoiceNotePlaybackCoordinator {
   VoiceNotePlayerController? _active;
+  final busy = ValueNotifier(false);
 
   Future<bool> activate(VoiceNotePlayerController controller) async {
     if (identical(_active, controller)) return true;
     final previous = _active;
     _active = controller;
+    busy.value = true;
     await previous?.pause();
     return identical(_active, controller);
   }
@@ -364,7 +366,10 @@ class VoiceNotePlaybackCoordinator {
       identical(_active, controller);
 
   void release(VoiceNotePlayerController controller) {
-    if (identical(_active, controller)) _active = null;
+    if (identical(_active, controller)) {
+      _active = null;
+      busy.value = false;
+    }
   }
 }
 
