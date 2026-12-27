@@ -164,14 +164,21 @@ class _DetailsBody extends HookWidget {
             child: builder(parts.opening, last: !more),
           ),
         ),
-        if (brief != null) ...[
-          Positioned.fill(child: Semantics(container: true, label: brief.text)),
-          for (final action in brief.actions)
-            Positioned.fromRect(
-              rect: action.rect,
-              child: _BriefActionTarget(action),
-            ),
-        ],
+        if (brief != null)
+          for (final (index, part) in brief.indexed)
+            if (part.tap == null)
+              Positioned.fill(
+                child: Semantics(
+                  container: true,
+                  sortKey: OrdinalSortKey(index.toDouble()),
+                  label: part.label,
+                ),
+              )
+            else
+              Positioned.fromRect(
+                rect: part.rect,
+                child: _BriefActionTarget(part, index),
+              ),
       ],
     );
     final peek = parts.peek == null
@@ -352,8 +359,21 @@ class _RenderDetailsHeight extends RenderFlex {
   // A clipped paragraph normally contributes its entire semantics label.
   // Read the actual line boundaries, including wrapping at the current scale.
   _Brief _visibleBrief(double limit) {
-    final labels = <String>[];
-    final actions = <_BriefAction>[];
+    final parts = <_BriefPart>[];
+    final textRun = StringBuffer();
+    void flushText() {
+      final label = textRun.toString().trim();
+      if (label.isNotEmpty) {
+        parts.add((label: label, rect: Rect.zero, tap: null, link: false));
+      }
+      textRun.clear();
+    }
+
+    void addAction(_BriefPart action) {
+      flushText();
+      parts.add(action);
+    }
+
     final clip = Offset.zero & Size(size.width, limit);
 
     void visit(RenderObject node, [VoidCallback? tap]) {
@@ -369,9 +389,9 @@ class _RenderDetailsHeight extends RenderFlex {
         final label = node.properties.label!;
         final activate = node.properties.onTap ?? tap;
         if (activate == null) {
-          labels.add(label);
+          textRun.write(label);
         } else {
-          actions.add((rect: rect, label: label, tap: activate, link: true));
+          addAction((rect: rect, label: label, tap: activate, link: true));
         }
         return;
       }
@@ -380,7 +400,7 @@ class _RenderDetailsHeight extends RenderFlex {
             (node.localToGlobal(Offset.zero, ancestor: this) & node.size)
                 .intersect(clip);
         if (!rect.isEmpty) {
-          actions.add((
+          addAction((
             rect: rect,
             label: 'Copy code',
             tap: (node.metaData as _CodeCopy).copy,
@@ -394,6 +414,7 @@ class _RenderDetailsHeight extends RenderFlex {
         node.visitChildren((child) => visit(child, tap));
         return;
       }
+      if (textRun.isNotEmpty) textRun.writeln();
       final origin = node.localToGlobal(Offset.zero, ancestor: this);
       if (origin.dy >= limit) return;
       final text = node.text.toPlainText(includeSemanticsLabels: false);
@@ -426,7 +447,7 @@ class _RenderDetailsHeight extends RenderFlex {
             ? recognizer.onTap
             : tap;
         if (activate == null) {
-          labels.add(label);
+          textRun.write(label);
         } else {
           final boxes = node.getBoxesForSelection(
             TextSelection(baseOffset: start, extentOffset: offset),
@@ -438,12 +459,7 @@ class _RenderDetailsHeight extends RenderFlex {
                 .shift(origin)
                 .intersect(clip);
             if (!rect.isEmpty) {
-              actions.add((
-                rect: rect,
-                label: label,
-                tap: activate,
-                link: true,
-              ));
+              addAction((rect: rect, label: label, tap: activate, link: true));
             }
           }
         }
@@ -456,7 +472,16 @@ class _RenderDetailsHeight extends RenderFlex {
     final original =
         (firstChild! as RenderStack).firstChild! as RenderExcludeSemantics;
     visit(original.child!);
-    return (text: labels.join('\n').trim(), actions: actions);
+    flushText();
+    return parts;
+  }
+
+  void refreshBrief() {
+    if (!attached || firstChild == null || !firstChild!.hasSize) return;
+    final limit = _configuration.line * _briefLines;
+    if (firstChild!.size.height > limit + 1) {
+      _configuration.report(_visibleBrief(limit));
+    }
   }
 
   @override
@@ -497,8 +522,8 @@ class _RenderDetailsHeight extends RenderFlex {
   }
 }
 
-typedef _Brief = ({String text, List<_BriefAction> actions});
-typedef _BriefAction = ({String label, Rect rect, VoidCallback tap, bool link});
+typedef _Brief = List<_BriefPart>;
+typedef _BriefPart = ({String label, Rect rect, VoidCallback? tap, bool link});
 
 class _CodeCopy {
   const _CodeCopy(this.copy);
@@ -508,13 +533,15 @@ class _CodeCopy {
 // Only keyboard and assistive input use this target. Pointer gestures keep
 // going to the original Markdown underneath, including long presses.
 class _BriefActionTarget extends HookWidget {
-  const _BriefActionTarget(this.action);
-  final _BriefAction action;
+  const _BriefActionTarget(this.action, this.index);
+  final _BriefPart action;
+  final int index;
   @override
   Widget build(BuildContext context) {
     final highlight = useState(false);
     return Semantics(
       container: true,
+      sortKey: OrdinalSortKey(index.toDouble()),
       label: action.label,
       link: action.link,
       button: !action.link,
@@ -524,7 +551,7 @@ class _BriefActionTarget extends HookWidget {
         actions: {
           ActivateIntent: CallbackAction<ActivateIntent>(
             onInvoke: (_) {
-              action.tap();
+              action.tap!();
               return null;
             },
           ),

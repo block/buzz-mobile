@@ -122,6 +122,64 @@ void messageDetailsTests() {
     expect(taps, [key]);
   });
 
+  testWidgets('folded details refresh actions and keep names in reading order', (
+    tester,
+  ) async {
+    final launcher = _FakeUrlLauncher();
+    final key = 'a' * 64;
+    final taps = <String>[];
+    const url = 'https://example.org/plan';
+    Future<void> show(bool loaded, String channel) async {
+      await tester.pumpWidget(
+        _testable(
+          MessageContent(
+            content:
+                '@Ana approved [the plan]($url) today.  \ntwo  \nthree  \nfour  \nfive  \nsix',
+            detailsId: 'late',
+            bubble: true,
+            tags: [
+              ['audience', 'details'],
+              ['p', key],
+            ],
+            mentionNames: {if (loaded) key: 'Ana'},
+            channelNames: {'id': channel},
+            onMentionTap: taps.add,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+    }
+
+    await show(false, 'general');
+    await show(true, 'general');
+    await show(true, 'renamed');
+    expect(find.text('Show more'), findsOneWidget);
+    void activate(String label) {
+      final node = tester.getSemantics(
+        find.bySemanticsLabel(RegExp(label)).last,
+      );
+      node.owner!.performAction(node.id, SemanticsAction.tap);
+    }
+
+    activate('Ana');
+    activate('the plan');
+    await tester.pumpAndSettle();
+    expect(taps, [key]);
+    expect(launcher.launched, [url]);
+    final tree = tester
+        .binding
+        .renderViews
+        .single
+        .owner!
+        .semanticsOwner!
+        .rootSemanticsNode!
+        .toStringDeep();
+    expect(
+      tree,
+      stringContainsInOrder(['Ana', 'approved', 'the plan', 'today.']),
+    );
+  });
+
   testWidgets('details resolves qualified mentions across the whole message', (
     tester,
   ) async {
