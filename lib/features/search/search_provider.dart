@@ -33,6 +33,17 @@ class SearchHit {
     this.tags = const [],
   });
 
+  /// The message as it was sent, to apply edits to.
+  NostrEvent get event => NostrEvent(
+    id: eventId,
+    pubkey: pubkey,
+    createdAt: createdAt,
+    kind: kind,
+    tags: tags,
+    content: content,
+    sig: '',
+  );
+
   factory SearchHit.fromJson(Map<String, dynamic> json) => SearchHit(
     eventId: json['event_id'] as String,
     content: json['content'] as String? ?? '',
@@ -56,6 +67,10 @@ enum MessageSearchFailure { none, failed, retryUnavailable }
 class SearchState {
   final String query;
   final List<SearchHit> messageResults;
+
+  /// Every edit of [messageResults]. A hit is the message as it was sent, so
+  /// a row applies the latest edit by someone who may edit the message.
+  final List<NostrEvent> messageEdits;
   final List<DirectoryUser> userResults;
   final List<Channel> channelResults;
   final bool isLoading;
@@ -70,6 +85,7 @@ class SearchState {
   const SearchState({
     this.query = '',
     this.messageResults = const [],
+    this.messageEdits = const [],
     this.userResults = const [],
     this.channelResults = const [],
     this.isLoading = false,
@@ -80,6 +96,7 @@ class SearchState {
   const SearchState.initial()
     : query = '',
       messageResults = const [],
+      messageEdits = const [],
       userResults = const [],
       channelResults = const [],
       isLoading = false,
@@ -89,6 +106,7 @@ class SearchState {
   SearchState copyWith({
     String? query,
     List<SearchHit>? messageResults,
+    List<NostrEvent>? messageEdits,
     List<DirectoryUser>? userResults,
     List<Channel>? channelResults,
     bool? isLoading,
@@ -97,6 +115,7 @@ class SearchState {
   }) => SearchState(
     query: query ?? this.query,
     messageResults: messageResults ?? this.messageResults,
+    messageEdits: messageEdits ?? this.messageEdits,
     userResults: userResults ?? this.userResults,
     channelResults: channelResults ?? this.channelResults,
     isLoading: isLoading ?? this.isLoading,
@@ -366,6 +385,20 @@ class SearchNotifier extends Notifier<SearchState> {
         ),
       );
 
+      // Read before the hits show, so none shows text its author has removed.
+      final edits = events.isEmpty
+          ? const <NostrEvent>[]
+          : await session.fetchHistory(
+              NostrFilter(
+                kinds: const [EventKind.streamMessageEdit],
+                tags: {
+                  '#e': [for (final event in events) event.id],
+                },
+                limit: 500,
+              ),
+            );
+      if (!ref.mounted || generation != _generation) return;
+
       // Channel-name lookup from the cached channels list — not all hits
       // will have a known channel (e.g. ones we're not a member of).
       final channelsById = {
@@ -392,9 +425,12 @@ class SearchNotifier extends Notifier<SearchState> {
           )
           .toList();
 
-      if (!ref.mounted || generation != _generation) return;
       _messagesPending = false;
-      state = state.copyWith(messageResults: hits, isLoading: _isLoading);
+      state = state.copyWith(
+        messageResults: hits,
+        messageEdits: edits,
+        isLoading: _isLoading,
+      );
     } catch (e) {
       if (!ref.mounted || generation != _generation) return;
       _messagesPending = false;

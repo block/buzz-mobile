@@ -220,28 +220,65 @@ void main() {
     final general = find.byKey(const ValueKey('search-channel-row-general-id'));
     expect(general, findsOneWidget);
     expect(failed, findsOneWidget);
+    NostrEvent message(
+      String id,
+      String content, {
+      required String by,
+      int kind = EventKind.streamMessage,
+      int createdAt = 1,
+      String? edits,
+    }) => NostrEvent(
+      id: id * 64,
+      pubkey: by * 64,
+      createdAt: createdAt,
+      kind: kind,
+      tags: [
+        const ['h', 'general-id'],
+        if (edits != null) ['e', edits * 64],
+      ],
+      content: content,
+      sig: '',
+    );
+    final hit = message('a', 'general notes', by: 'b');
+    final row = find.byKey(ValueKey('search-message-row-${hit.id}'));
+    // Without its edits, a message could show text that an edit removed.
+    session.readEdits = (_) async => throw TimeoutException('relay');
     await tester.tap(retry);
-    session.searches.removeAt(0).complete([
-      NostrEvent(
-        id: 'a' * 64,
-        pubkey: 'b' * 64,
-        createdAt: 1,
-        kind: 9,
-        tags: const [
-          ['h', 'general-id'],
-        ],
-        content: 'general notes',
-        sig: '',
-      ),
-    ]);
+    session.searches.removeAt(0).complete([hit]);
+    await tester.pump();
+    expect(failed, findsOneWidget);
+    expect(row, findsNothing);
+
+    // It shows its latest edit by someone who may edit it.
+    NostrEvent edit(String id, String content, int createdAt, String by) =>
+        message(
+          id,
+          content,
+          by: by,
+          kind: EventKind.streamMessageEdit,
+          createdAt: createdAt,
+          edits: 'a',
+        );
+    session.readEdits = (messageIds) async {
+      expect(messageIds, [hit.id]);
+      return [
+        edit('e', 'general stranger', 4, 'c'),
+        edit('d', 'general plan', 3, 'b'),
+        edit('c', 'general draft', 2, 'b'),
+      ];
+    };
+    await tester.tap(retry);
+    session.searches.removeAt(0).complete([hit]);
     await tester.pump();
     expect(spinner, findsNothing);
     expect(failed, findsNothing);
     expect(general, findsOneWidget);
-    expect(
-      find.byKey(ValueKey('search-message-row-${'a' * 64}')),
-      findsOneWidget,
+    Finder shows(String text) => find.descendant(
+      of: row,
+      matching: find.textContaining(text, findRichText: true),
     );
+    expect(shows('general plan'), findsOneWidget);
+    expect(shows('general notes'), findsNothing);
     // The row's channel role lookup arms a relay subscription timeout.
     await tester.pump(const Duration(milliseconds: 500));
   });
@@ -866,6 +903,10 @@ class _HeldSession extends RelaySessionNotifier {
 
   final searches = <Completer<List<NostrEvent>>>[];
 
+  /// Answers a read of the edits of the messages a search found.
+  Future<List<NostrEvent>> Function(List<String> messageIds) readEdits =
+      (_) async => const [];
+
   @override
   SessionState build() => const SessionState(status: SessionStatus.connected);
 
@@ -874,6 +915,9 @@ class _HeldSession extends RelaySessionNotifier {
     NostrFilter filter, {
     Duration timeout = const Duration(seconds: 8),
   }) {
+    if (filter.kinds.contains(EventKind.streamMessageEdit)) {
+      return readEdits(filter.tags['#e']!);
+    }
     final search = Completer<List<NostrEvent>>();
     searches.add(search);
     return search.future;

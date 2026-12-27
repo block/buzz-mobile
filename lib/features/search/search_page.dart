@@ -35,7 +35,9 @@ import '../../shared/widgets/ios_glass_navigation_button.dart';
 import '../../shared/widgets/message_author_meta.dart';
 import '../channels/channel.dart';
 import '../channels/channel_detail_page.dart';
+import '../channels/edit_authority.dart';
 import '../channels/open_conversation.dart';
+import '../channels/timeline_message.dart';
 import '../channels/channel_identity_names_provider.dart';
 import '../channels/channel_link_navigation.dart';
 import '../channels/channel_management_provider.dart';
@@ -49,6 +51,7 @@ import '../forum/forum_thread_page.dart';
 import '../profile/profile_provider.dart';
 import '../../shared/profile/user_cache_provider.dart';
 import '../../shared/profile/user_profile.dart';
+import '../../shared/relay/nostr_models.dart';
 import '../../shared/relay/thread_reference.dart';
 import 'recent_searches_provider.dart';
 import 'search_provider.dart';
@@ -527,6 +530,7 @@ class _SearchBody extends ConsumerWidget {
               if (showMessages && state.messageResults.isNotEmpty)
                 _MessagesSection(
                   hits: state.messageResults,
+                  edits: state.messageEdits,
                   currentPubkey: currentPubkey,
                   onResultSelected: recordResultSelection,
                 ),
@@ -833,11 +837,13 @@ class _PeopleSection extends ConsumerWidget {
 
 class _MessagesSection extends HookConsumerWidget {
   final List<SearchHit> hits;
+  final List<NostrEvent> edits;
   final String? currentPubkey;
   final VoidCallback onResultSelected;
 
   const _MessagesSection({
     required this.hits,
+    required this.edits,
     required this.currentPubkey,
     required this.onResultSelected,
   });
@@ -847,10 +853,32 @@ class _MessagesSection extends HookConsumerWidget {
     final profiles = ref.watch(userCacheProvider);
     final channels = ref.watch(channelsProvider).asData?.value ?? [];
 
+    // A message shows its latest edit by someone who may edit it, as it does
+    // in its channel.
+    final events = useMemoized(
+      () => edits.isEmpty
+          ? const <NostrEvent>[]
+          : [for (final hit in hits) hit.event, ...edits],
+      [hits, edits],
+    );
+    final (:owners, :relayKey) = useEditAuthority(ref, events);
+    final edited = useMemoized(
+      () => {
+        for (final message in formatTimeline(
+          events,
+          agentOwners: owners,
+          relayPubkey: relayKey,
+        ))
+          if (message.edited) message.id: message,
+      },
+      [events, owners, relayKey],
+    );
+
     // Preload author profiles.
     final preloadPubkeys = {
       for (final hit in hits) hit.pubkey.toLowerCase(),
-      for (final hit in hits) ...mentionedPubkeysFromTags(hit.tags),
+      for (final hit in hits)
+        ...mentionedPubkeysFromTags(edited[hit.eventId]?.tags ?? hit.tags),
     }.toList()..sort();
     final preloadPubkeysKey = preloadPubkeys.join('\u0000');
     useEffect(() {
@@ -869,6 +897,7 @@ class _MessagesSection extends HookConsumerWidget {
           hits.length,
           _MessageTile(
             hit: hit,
+            edited: edited[hit.eventId],
             authorProfile: profiles[hit.pubkey.toLowerCase()],
             userCache: profiles,
             channel: channels.where((c) => c.id == hit.channelId).firstOrNull,

@@ -13,6 +13,9 @@ String _literalSearchPreview(String content) {
 
 class _MessageTile extends ConsumerWidget {
   final SearchHit hit;
+
+  /// [hit] with its latest edit applied, or null when nothing edited it.
+  final TimelineMessage? edited;
   final UserProfile? authorProfile;
   final Map<String, UserProfile> userCache;
   final Channel? channel;
@@ -21,6 +24,7 @@ class _MessageTile extends ConsumerWidget {
 
   const _MessageTile({
     required this.hit,
+    required this.edited,
     required this.authorProfile,
     required this.userCache,
     required this.channel,
@@ -28,16 +32,20 @@ class _MessageTile extends ConsumerWidget {
     required this.onResultSelected,
   });
 
+  String get _content => edited?.content ?? hit.content;
+
+  /// The tags that go with [_content]. Opening the hit reads its own tags,
+  /// which place it in its thread.
+  List<List<String>> get _tags => edited?.tags ?? hit.tags;
+
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final rich = hit.content.length <= _richSearchPreviewLimit;
+    final rich = _content.length <= _richSearchPreviewLimit;
     // Identity links name their own keys: resolve those for display only.
-    final taggedPubkeys = rich
-        ? mentionedPubkeysFromTags(hit.tags)
-        : <String>{};
+    final taggedPubkeys = rich ? mentionedPubkeysFromTags(_tags) : <String>{};
     final linkedPubkeys = rich
         // Only links in the two-line preview render, so only those resolve.
-        ? messagePreviewIdentityKeys(hit.content, maxLines: 2)
+        ? messagePreviewIdentityKeys(_content, maxLines: 2)
         : const <String>{};
     // A hit is labelled within its channel, as it would be there.
     final hitChannelId = channel?.id ?? hit.channelId;
@@ -149,9 +157,9 @@ class _MessageTile extends ConsumerWidget {
     WidgetRef ref,
     Map<String, String> labels,
   ) {
-    if (hit.content.length > _richSearchPreviewLimit) {
+    if (_content.length > _richSearchPreviewLimit) {
       return Text(
-        _literalSearchPreview(hit.content),
+        _literalSearchPreview(_content),
         key: ValueKey('search-message-body-${hit.eventId}'),
         maxLines: 2,
         overflow: TextOverflow.ellipsis,
@@ -161,11 +169,11 @@ class _MessageTile extends ConsumerWidget {
       );
     }
     final profileMentionNames = {
-      for (final pubkey in mentionedPubkeysFromTags(hit.tags))
+      for (final pubkey in mentionedPubkeysFromTags(_tags))
         if (userCache[pubkey]?.displayName?.trim().isNotEmpty == true)
           pubkey: userCache[pubkey]!.displayName!.trim(),
     };
-    final mentionPubkeys = mentionedPubkeysFromTags(hit.tags);
+    final mentionPubkeys = mentionedPubkeysFromTags(_tags);
     final knownAgentPubkeys = channel == null
         ? ref.watch(knownAgentPubkeysProvider)
         : ref.watch(agentMentionPubkeysProvider(channel!.id));
@@ -185,11 +193,11 @@ class _MessageTile extends ConsumerWidget {
 
     return MessagePreview(
       key: ValueKey('search-message-body-${hit.eventId}'),
-      content: hit.content,
+      content: _content,
       mentionNames: mentionNames,
       mentionLabels: labels,
       agentMentionPubkeys: agentMentionPubkeys,
-      tags: hit.tags,
+      tags: _tags,
       maxLines: 2,
       baseStyle: activityPreviewTextStyle.copyWith(
         color: context.colors.onSurface,
