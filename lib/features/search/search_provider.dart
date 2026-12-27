@@ -57,7 +57,10 @@ class SearchState {
   final List<DirectoryUser> userResults;
   final List<Channel> channelResults;
   final bool isLoading;
-  final String? error;
+
+  /// The message search failed, so [messageResults] being empty does not mean
+  /// that no message matches.
+  final bool messageSearchFailed;
 
   /// The open-channel directory failed to load, so channel results may be
   /// missing open channels the user has not joined.
@@ -69,7 +72,7 @@ class SearchState {
     this.userResults = const [],
     this.channelResults = const [],
     this.isLoading = false,
-    this.error,
+    this.messageSearchFailed = false,
     this.channelSearchFailed = false,
   });
 
@@ -79,7 +82,7 @@ class SearchState {
       userResults = const [],
       channelResults = const [],
       isLoading = false,
-      error = null,
+      messageSearchFailed = false,
       channelSearchFailed = false;
 
   SearchState copyWith({
@@ -88,7 +91,7 @@ class SearchState {
     List<DirectoryUser>? userResults,
     List<Channel>? channelResults,
     bool? isLoading,
-    String? error,
+    bool? messageSearchFailed,
     bool? channelSearchFailed,
   }) => SearchState(
     query: query ?? this.query,
@@ -96,7 +99,7 @@ class SearchState {
     userResults: userResults ?? this.userResults,
     channelResults: channelResults ?? this.channelResults,
     isLoading: isLoading ?? this.isLoading,
-    error: error ?? this.error,
+    messageSearchFailed: messageSearchFailed ?? this.messageSearchFailed,
     channelSearchFailed: channelSearchFailed ?? this.channelSearchFailed,
   );
 }
@@ -294,6 +297,14 @@ class SearchNotifier extends Notifier<SearchState> {
     _refreshChannels();
   }
 
+  /// Searches messages again after the search for the current query failed.
+  void retryMessages() {
+    if (!state.messageSearchFailed) return;
+    _messagesPending = true;
+    state = state.copyWith(messageSearchFailed: false, isLoading: true);
+    _searchMessages(state.query, _generation);
+  }
+
   /// Loads the open-channel directory so search also finds open channels the
   /// user has not joined, as desktop search does.
   void _loadDirectory() {
@@ -374,7 +385,8 @@ class SearchNotifier extends Notifier<SearchState> {
     } catch (e) {
       if (!ref.mounted || generation != _generation) return;
       _messagesPending = false;
-      state = state.copyWith(isLoading: _isLoading, error: e.toString());
+      debugPrint('Message search failed: $e');
+      state = state.copyWith(isLoading: _isLoading, messageSearchFailed: true);
     }
   }
 

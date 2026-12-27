@@ -1,6 +1,7 @@
 import 'package:buzz/shared/theme/expressive.dart';
 import 'package:buzz/shared/widgets/expressive_list.dart';
 import 'package:buzz/shared/widgets/profile_workspace.dart';
+
 import '../../shared/widgets/top_edge_fade.dart';
 
 import 'dart:async';
@@ -18,6 +19,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_hooks/flutter_hooks.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:buzz/shared/theme/buzz_icons.dart';
+
 import '../../shared/identity_archives/identity_archives.dart';
 import '../../shared/identity_names/identity_names_provider.dart';
 import '../../shared/mentions/agent_identity_provider.dart';
@@ -445,11 +447,31 @@ class _SearchBody extends ConsumerWidget {
     // A failed directory means unjoined open channels may be missing, so the
     // page must not claim there are no results.
     final channelsFailed = showChannels && state.channelSearchFailed;
-    void retryChannels() => ref.read(searchProvider.notifier).retryChannels();
+    final channelsNotice = _SearchFailed(
+      key: const Key('search-channels-failed'),
+      message: "Open channel search couldn't finish.",
+      retryLabel: 'Retry channels',
+      onRetry: ref.read(searchProvider.notifier).retryChannels,
+    );
+    final messagesFailed = showMessages && state.messageSearchFailed;
+    final messagesNotice = _SearchFailed(
+      key: const Key('search-messages-failed'),
+      message: "Message search couldn't finish.",
+      retryLabel: 'Retry messages',
+      onRetry: ref.read(searchProvider.notifier).retryMessages,
+    );
 
-    if (!state.isLoading && !hasAnyResults && channelsFailed) {
+    if (!state.isLoading &&
+        !hasAnyResults &&
+        (channelsFailed || messagesFailed)) {
       return _CentredAboveKeyboard(
-        child: _ChannelSearchFailed(onRetry: retryChannels),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (channelsFailed) channelsNotice,
+            if (messagesFailed) messagesNotice,
+          ],
+        ),
       );
     }
 
@@ -492,10 +514,7 @@ class _SearchBody extends ConsumerWidget {
                   channels: state.channelResults,
                   onResultSelected: recordResultSelection,
                 ),
-              if (channelsFailed)
-                SliverToBoxAdapter(
-                  child: _ChannelSearchFailed(onRetry: retryChannels),
-                ),
+              if (channelsFailed) SliverToBoxAdapter(child: channelsNotice),
               if (showPeople && people.isNotEmpty)
                 _PeopleSection(
                   users: people,
@@ -507,6 +526,7 @@ class _SearchBody extends ConsumerWidget {
                   currentPubkey: currentPubkey,
                   onResultSelected: recordResultSelection,
                 ),
+              if (messagesFailed) SliverToBoxAdapter(child: messagesNotice),
               if (state.isLoading)
                 const SliverToBoxAdapter(
                   child: Padding(
@@ -527,16 +547,22 @@ class _SearchBody extends ConsumerWidget {
   }
 }
 
-/// Tells the user open-channel search failed, with desktop's Retry channels.
-class _ChannelSearchFailed extends StatelessWidget {
+/// Tells the user one part of the search failed, with a button to retry it.
+class _SearchFailed extends StatelessWidget {
+  final String message;
+  final String retryLabel;
   final VoidCallback onRetry;
 
-  const _ChannelSearchFailed({required this.onRetry});
+  const _SearchFailed({
+    super.key,
+    required this.message,
+    required this.retryLabel,
+    required this.onRetry,
+  });
 
   @override
   Widget build(BuildContext context) {
     return Padding(
-      key: const Key('search-channels-failed'),
       padding: const EdgeInsets.symmetric(
         horizontal: Grid.gutter,
         vertical: Grid.xs,
@@ -547,14 +573,14 @@ class _ChannelSearchFailed extends StatelessWidget {
           Semantics(
             liveRegion: true,
             child: Text(
-              "Open channel search couldn't finish.",
+              message,
               textAlign: TextAlign.center,
               style: context.textTheme.bodyMedium?.copyWith(
                 color: context.colors.onSurfaceVariant,
               ),
             ),
           ),
-          TextButton(onPressed: onRetry, child: const Text('Retry channels')),
+          TextButton(onPressed: onRetry, child: Text(retryLabel)),
         ],
       ),
     );
