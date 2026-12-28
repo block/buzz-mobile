@@ -1,3 +1,4 @@
+import '../../helpers/voice_note_mp4.dart';
 import 'dart:async';
 import 'dart:io';
 import 'package:buzz/features/channels/voice_note_duration.dart';
@@ -109,27 +110,7 @@ void main() {
         url.replaceFirst('.org', '.org:80'),
         url.replaceFirst('.org', '.org.invalid'),
       ];
-      http.Response header() => http.Response.bytes([
-        0,
-        0,
-        0,
-        36,
-        ...ascii.encode('moov'),
-        0,
-        0,
-        0,
-        28,
-        ...ascii.encode('mvhd'),
-        ...List.filled(12, 0),
-        0,
-        0,
-        0,
-        1,
-        0,
-        0,
-        0,
-        17,
-      ], 206);
+      http.Response header() => http.Response.bytes(voiceNoteHeader(17), 206);
       await tester.pumpWidget(
         ProviderScope(
           overrides: [

@@ -239,7 +239,7 @@ class HostedRelayAuth extends ChangeNotifier {
 
   /// Headers for optional reads, without starting account work or changing
   /// recovery state. Null means protected metadata must wait for active auth.
-  Map<String, String>? cachedHeaders(RelayConfig config) {
+  Map<String, String>? cachedHeaders(RelayConfig config, {String? publicKey}) {
     if (_disposed) return null;
     final client = _accountFor(config);
     if (client == null) return const {};
@@ -247,7 +247,7 @@ class HostedRelayAuth extends ChangeNotifier {
         when _required[origin] == false) {
       return const {};
     }
-    final pubkey = pubkeyFromNsec(config.nsec);
+    final pubkey = publicKey ?? pubkeyFromNsec(config.nsec);
     if (pubkey == null) return null;
     final cached = _cached[(relay: _relayScope(config), pubkey: pubkey)];
     if (cached == null ||

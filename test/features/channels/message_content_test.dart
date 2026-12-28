@@ -1,3 +1,4 @@
+import '../../helpers/voice_note_mp4.dart';
 import 'package:buzz/features/channels/channel_link_navigation.dart';
 import 'package:buzz/shared/diagnostics/diagnostic_reporter.dart';
 import 'package:buzz/shared/http/app_http_client.dart';
@@ -233,7 +234,8 @@ class _ExpiredHostedRelayAuth extends HostedRelayAuth {
   _ExpiredHostedRelayAuth() : super(BuilderlabAccountClient(), enabled: false);
 
   @override
-  Map<String, String>? cachedHeaders(RelayConfig config) => null;
+  Map<String, String>? cachedHeaders(RelayConfig config, {String? publicKey}) =>
+      null;
 
   @override
   Future<Map<String, String>> headersForUrl(
@@ -544,7 +546,103 @@ class _TestChannelsNotifier extends ChannelsNotifier {
   Future<List<Channel>> build() => channels;
 }
 
+class _ProbeTransport extends http.BaseClient {
+  int calls = 0;
+  bool aborted = false;
+  @override
+  Future<http.StreamedResponse> send(http.BaseRequest request) async {
+    if (++calls == 1) {
+      await (request as http.Abortable).abortTrigger;
+      aborted = true;
+      throw http.RequestAbortedException();
+    }
+    return http.StreamedResponse(const Stream.empty(), 206);
+  }
+}
+
 void main() {
+  test('Play aborts a probe and lock keeps queued reads dormant', () async {
+    final coordinator = VoiceNotePlaybackCoordinator();
+    final player = _FakeVoiceNotePlayer();
+    addTearDown(player.dispose);
+    final lifecycle = _ResumedLifecycle();
+    final transport = _ProbeTransport();
+    final container = ProviderContainer.test(
+      overrides: [
+        appLifecycleProvider.overrideWith(() => lifecycle),
+        relayConfigProvider.overrideWith(
+          () => _FixedRelayConfig(
+            const RelayConfig(baseUrl: 'https://relay.example'),
+          ),
+        ),
+        voiceNotePlaybackCoordinatorProvider.overrideWithValue(coordinator),
+        durationTransportProvider.overrideWithValue(transport),
+      ],
+    );
+    final first = voiceNoteDurationProvider(
+      'https://relay.example/media/${'a' * 64}.mp4',
+    );
+    final second = voiceNoteDurationProvider(
+      'https://relay.example/media/${'b' * 64}.mp4',
+    );
+    final active = container.listen(first, (_, _) {});
+    container.listen(second, (_, _) {});
+    await pumpEventQueue();
+    expect(transport.calls, 1);
+    await coordinator.activate(player);
+    await pumpEventQueue();
+    expect(transport.aborted, isTrue);
+    lifecycle.enter(AppLifecycleState.paused);
+    coordinator.release(player);
+    await pumpEventQueue();
+    expect(transport.calls, 1);
+    lifecycle.enter(AppLifecycleState.resumed);
+    await pumpEventQueue();
+    expect(transport.calls, 2);
+    active.close();
+    await pumpEventQueue();
+    container.listen(first, (_, _) {});
+    await pumpEventQueue();
+    expect(transport.calls, 3);
+  });
+
+  test('only complete probe misses survive remount', () async {
+    var requests = 0;
+    final client = MockClient((_) async {
+      requests++;
+      if (requests == 1) throw http.ClientException('offline');
+      if (requests == 2) return http.Response('', 403);
+      return http.Response.bytes(
+        List.filled(requests == 3 ? 4095 : 4096, 0),
+        206,
+      );
+    });
+    final container = ProviderContainer.test(
+      overrides: [
+        relayConfigProvider.overrideWith(
+          () => _FixedRelayConfig(
+            const RelayConfig(baseUrl: 'https://relay.example'),
+          ),
+        ),
+        appLifecycleProvider.overrideWith(_ResumedLifecycle.new),
+        durationTransportProvider.overrideWithValue(client),
+      ],
+    );
+    for (var i = 0; i < 5; i++) {
+      final sub = container.listen(
+        voiceNoteDurationProvider(
+          'https://relay.example/media/${'c' * 64}.mp4#$i',
+        ).future,
+        (_, _) {},
+      );
+      await container.pump();
+      expect(await sub.read(), isNull);
+      sub.close();
+      await container.pump();
+    }
+    expect(requests, 4);
+  });
+
   test(
     'passive voice reads wait for Play and never refresh expired credentials',
     () async {
@@ -2192,38 +2290,9 @@ void main() {
         );
         await tester.pump();
         expect(find.text('–:––'), findsOneWidget);
-        // Fast-start MP4 with a movie timescale of 1000 and 17000 ticks.
-        response.complete(
-          http.Response.bytes([
-            0,
-            0,
-            0,
-            8,
-            ...ascii.encode('ftyp'),
-            0,
-            0,
-            0,
-            116,
-            ...ascii.encode('moov'),
-            0,
-            0,
-            0,
-            108,
-            ...ascii.encode('mvhd'),
-            ...List.filled(12, 0),
-            0,
-            0,
-            3,
-            232,
-            0,
-            0,
-            66,
-            104,
-            ...List.filled(80, 0),
-          ], 206),
-        );
+        response.complete(http.Response.bytes(voiceNoteHeader(25), 206));
         await tester.pumpAndSettle();
-        expect(find.text('0:17'), findsOneWidget);
+        expect(find.text('0:25'), findsOneWidget);
         expect(requests.single.headers['Range'], 'bytes=0-4095');
         expect(find.bySemanticsLabel('Play voice note'), findsOneWidget);
       });
