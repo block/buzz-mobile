@@ -10,19 +10,16 @@ const _eligibleRoles = {'owner', 'admin', 'member'};
 
 /// [target]'s roster entry when [viewer] may remove it as an agent they own
 /// outside a DM: both hold an eligible role in a loaded roster, and
-/// [verifiedOwner], from [target]'s signed profile, is [viewer].
+/// [verifiedOwner], from [target]'s signed profile, is [viewer]. It is read
+/// last, so no signature check is queued for a row these rule out.
 ChannelMember? ownedAgentRemovable(
   AsyncValue<List<ChannelMember>> roster, {
   required String? viewer,
   required String target,
-  required String? verifiedOwner,
+  required String? Function() verifiedOwner,
 }) {
   final key = target.toLowerCase();
-  if (viewer == null ||
-      key == viewer ||
-      verifiedOwner?.toLowerCase() != viewer ||
-      roster.isLoading ||
-      roster.hasError) {
+  if (viewer == null || key == viewer || roster.isLoading || roster.hasError) {
     return null;
   }
   final members = roster.asData?.value ?? const <ChannelMember>[];
@@ -31,7 +28,8 @@ ChannelMember? ownedAgentRemovable(
   final viewerRole = find(viewer)?.role;
   final member = find(key);
   return _eligibleRoles.contains(viewerRole) &&
-          _eligibleRoles.contains(member?.role)
+          _eligibleRoles.contains(member?.role) &&
+          verifiedOwner()?.toLowerCase() == viewer
       ? member
       : null;
 }
@@ -78,7 +76,7 @@ bool ownedAgentStillRemovable(
             container.read(channelMembersProvider(channelId)),
             viewer: viewer,
             target: key,
-            verifiedOwner: container.read(
+            verifiedOwner: () => container.read(
               checkedAgentOwnerProvider((agent: key, viewer: viewer)),
             ),
           )?.role ==

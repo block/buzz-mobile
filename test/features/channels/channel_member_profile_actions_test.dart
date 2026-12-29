@@ -713,7 +713,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(actions.calls, ['test:alice:remove']);
     expect(
-      find.text('Could not remove this person. Please try again.'),
+      find.text('Could not remove this member. Please try again.'),
       findsOneWidget,
     );
   });

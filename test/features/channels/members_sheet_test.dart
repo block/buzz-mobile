@@ -35,12 +35,16 @@ class _Cache extends UserCacheNotifier {
 
 class _Removals extends Fake implements ChannelActions {
   final calls = <String>[];
+  Object? refusal;
 
   @override
   Future<void> removeMember({
     required String channelId,
     required String pubkey,
-  }) async => calls.add('$channelId:$pubkey');
+  }) async {
+    if (refusal case final error?) throw error;
+    calls.add('$channelId:$pubkey');
+  }
 }
 
 class _Statuses extends UserStatusCacheNotifier {
@@ -530,6 +534,20 @@ void main() {
       await tester.tap(find.text('Remove'));
       await tester.pumpAndSettle();
       expect(removals.calls, ['channel:${mine.public}']);
+    });
+
+    testWidgets('and a refused removal says so', (tester) async {
+      final removals = await confirmMine(tester)
+        ..refusal = const RelayEventRejectedException('restricted');
+      await tester.tap(find.text('Remove'));
+      await tester.pumpAndSettle();
+      expect(
+        find.text('Could not remove Mine. Please try again.'),
+        findsOneWidget,
+      );
+      expect(removals.calls, isEmpty);
+      await tester.pump(const Duration(seconds: 5));
+      await tester.pumpAndSettle();
     });
 
     testWidgets('but not once its signed owner is withdrawn', (tester) async {

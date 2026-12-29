@@ -159,7 +159,28 @@ void main() {
           ),
       ];
       final visible = _notice(relay, 120, 'Shown');
-      relay.seed([...messages, ...hidden, visible]);
+      // Self-joins and voluntary leaves have no row of their own, but older
+      // history paging looks for them, so they stay in the timeline.
+      NostrEvent membership(String type, int second) => NostrEvent(
+        id: sha256.convert(utf8.encode('$type:$second')).toString(),
+        pubkey: relay.pubkey,
+        kind: EventKind.systemMessage,
+        content: jsonEncode({
+          'type': type,
+          'actor': 'a' * 64,
+          'target': 'a' * 64,
+        }),
+        createdAt: second,
+        sig: '0' * 128,
+        tags: const [
+          ['h', _channelId],
+        ],
+      );
+      final quiet = [
+        membership('member_joined', 125),
+        membership('member_left', 126),
+      ];
+      relay.seed([...messages, ...hidden, visible, ...quiet]);
       final container = ProviderContainer(overrides: relay.overrides);
       addTearDown(container.dispose);
       final subscription = container.listen(
@@ -176,10 +197,13 @@ void main() {
           .expand((filter) => filter['#e'] as List)
           .toSet();
       expect(targets, contains(visible.id));
-      expect(targets.intersection(hidden.map((e) => e.id).toSet()), isEmpty);
+      expect(
+        targets.intersection({...hidden, ...quiet}.map((e) => e.id).toSet()),
+        isEmpty,
+      );
       expect(
         subscription.read().requireValue.map((event) => event.id),
-        contains(visible.id),
+        containsAll([visible.id, ...quiet.map((event) => event.id)]),
       );
     });
   });

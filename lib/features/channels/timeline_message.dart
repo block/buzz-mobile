@@ -1,6 +1,8 @@
 import 'dart:convert';
+import 'dart:isolate';
 
 import 'package:flutter/foundation.dart';
+import 'package:hooks_riverpod/hooks_riverpod.dart';
 
 import '../../shared/relay/relay.dart';
 import '../../shared/custom_emoji/custom_emoji.dart';
@@ -44,6 +46,16 @@ class SystemEvent {
     this.purpose,
     this.ephemeralChannelId,
   });
+
+  /// A self-join or a voluntary leave, which the timeline leaves out.
+  bool get isHiddenMembership {
+    if (type == SystemEventType.memberLeft) return true;
+    if (type != SystemEventType.memberJoined) return false;
+    final actor = actorPubkey?.trim().toLowerCase();
+    return actor != null &&
+        actor.isNotEmpty &&
+        actor == targetPubkey?.trim().toLowerCase();
+  }
 
   /// Parse a system event from the JSON content of a kind-40099 event.
   /// Returns null if the payload is unrecognised.
@@ -149,10 +161,51 @@ class SystemEvent {
 /// metadata with no mobile surface. Omitted before grouping so it cannot
 /// leave blank rows or split sender groups.
 SystemEvent? shownSystemEvent(NostrEvent event) {
-  final systemEvent = SystemEvent.fromContent(event.content);
+  final systemEvent = (_parsedNotices[event] ??= (
+    event: SystemEvent.fromContent(event.content),
+  )).event;
   return systemEvent?.type == SystemEventType.purposeChanged
       ? null
       : systemEvent;
+}
+
+/// Each notice's parsed content, by event, so the formatter reuses a
+/// background parse. A null result (hidden or malformed) is kept too, so it
+/// isn't parsed again.
+final _parsedNotices = Expando<({SystemEvent? event})>();
+
+/// Whether [event] is a notice the timeline renders as its own row, and so
+/// one whose reactions and deletions are worth reading.
+bool showsNoticeRow(NostrEvent event) =>
+    shownSystemEvent(event)?.isHiddenMembership == false;
+
+/// Parses notice contents, in order.
+typedef NoticeParser =
+    Future<List<SystemEvent?>> Function(List<String> contents);
+
+/// Parses notices off the UI isolate; tests under fake async, which can't
+/// run an isolate, parse inline.
+final noticeParserProvider = Provider<NoticeParser>(
+  (ref) =>
+      (contents) => Isolate.run(
+        () => [
+          for (final content in contents) SystemEvent.fromContent(content),
+        ],
+      ),
+);
+
+/// Parses those of [events] not yet parsed with [parse], so a later
+/// [shownSystemEvent] for them needs no parse on the UI isolate.
+Future<void> parseNotices(NoticeParser parse, List<NostrEvent> events) async {
+  final pending = [
+    for (final event in events)
+      if (_parsedNotices[event] == null) event,
+  ];
+  if (pending.isEmpty) return;
+  final parsed = await parse([for (final event in pending) event.content]);
+  for (final (index, event) in pending.indexed) {
+    _parsedNotices[event] ??= (event: parsed[index]);
+  }
 }
 
 /// Caption fragment for a channel topic or purpose change, e.g.
@@ -270,16 +323,8 @@ class MainTimelineEntry {
 /// Whether [message] is a self-join or a voluntary leave. Like desktop, the
 /// timeline leaves these out: only additions by someone else and removals
 /// show as membership notices.
-bool isHiddenMembershipNotice(TimelineMessage message) {
-  final event = message.systemEvent;
-  if (!message.isSystem || event == null) return false;
-  if (event.type == SystemEventType.memberLeft) return true;
-  if (event.type != SystemEventType.memberJoined) return false;
-  final actor = event.actorPubkey?.trim().toLowerCase();
-  return actor != null &&
-      actor.isNotEmpty &&
-      actor == event.targetPubkey?.trim().toLowerCase();
-}
+bool isHiddenMembershipNotice(TimelineMessage message) =>
+    message.isSystem && message.systemEvent?.isHiddenMembership == true;
 
 bool _isGroupableMembership(MainTimelineEntry entry) {
   final event = entry.message.systemEvent;

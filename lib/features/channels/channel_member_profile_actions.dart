@@ -49,7 +49,7 @@ class ChannelMemberProfileActions extends HookConsumerWidget {
       String? currentActor,
       Channel current,
       IdentityNameSources sources,
-      String? verifiedOwner,
+      String? Function() verifiedOwner,
     ) {
       if (current.isArchived ||
           snapshot.isLoading ||
@@ -106,11 +106,8 @@ class ChannelMemberProfileActions extends HookConsumerWidget {
       actor,
       currentChannel,
       names,
-      actor == null
-          ? null
-          : ref.watch(
-              checkedAgentOwnerProvider((agent: target, viewer: actor)),
-            ),
+      () =>
+          ref.watch(checkedAgentOwnerProvider((agent: target, viewer: actor!))),
     );
     // A failure stays visible even while the rows wait on a reload.
     if (member == null) return errorText ?? const SizedBox.shrink();
@@ -136,7 +133,7 @@ class ChannelMemberProfileActions extends HookConsumerWidget {
                 actor,
                 latest,
                 ref.read(identityNameSourcesProvider),
-                ref.read(
+                () => ref.read(
                   checkedAgentOwnerProvider((agent: target, viewer: actor!)),
                 ),
               )?.role ==
@@ -183,7 +180,7 @@ class ChannelMemberProfileActions extends HookConsumerWidget {
           error.value = role == null
               ? isDm
                     ? 'Could not remove this agent. Please try again.'
-                    : 'Could not remove this person. Please try again.'
+                    : 'Could not remove this member. Please try again.'
               : 'Could not change this role. Please try again.';
         }
       } finally {

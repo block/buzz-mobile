@@ -6,6 +6,7 @@ import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:buzz/shared/theme/buzz_icons.dart';
 
 import '../../shared/identity_archives/identity_archives.dart';
+import '../../shared/relay/relay.dart';
 import '../../shared/identity_names/identity_names_provider.dart';
 import '../../shared/theme/theme.dart';
 import '../../shared/widgets/buzz_toast.dart';
@@ -281,14 +282,12 @@ class _MemberTile extends ConsumerWidget {
               ref.watch(channelMembersProvider(channelId)),
               viewer: viewer,
               target: member.pubkey,
-              verifiedOwner: viewer == null
-                  ? null
-                  : ref.watch(
-                      checkedAgentOwnerProvider((
-                        agent: member.pubkey.toLowerCase(),
-                        viewer: viewer,
-                      )),
-                    ),
+              verifiedOwner: () => ref.watch(
+                checkedAgentOwnerProvider((
+                  agent: member.pubkey.toLowerCase(),
+                  viewer: viewer!,
+                )),
+              ),
             ) !=
             null;
     final showRemove = showManagementActions || canRemoveDmAgent || ownedAgent;
@@ -470,12 +469,21 @@ class _MemberTile extends ConsumerWidget {
                       }
                       {
                         final actions = container.read(channelActionsProvider);
-                        await change(
-                          () => actions.removeMember(
-                            channelId: channelId,
-                            pubkey: member.pubkey,
-                          ),
-                        );
+                        try {
+                          await change(
+                            () => actions.removeMember(
+                              channelId: channelId,
+                              pubkey: member.pubkey,
+                            ),
+                          );
+                        } on RelayEventRejectedException {
+                          if (!overlay.mounted) return;
+                          showBuzzToastOn(
+                            overlay,
+                            'Could not remove $label. Please try again.',
+                            kind: ToastKind.error,
+                          );
+                        }
                       }
                     },
                   ),
