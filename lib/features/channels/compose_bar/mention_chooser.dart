@@ -173,7 +173,10 @@ _MentionChooser _useMentionChooser(
   final opening = useRef(0);
   final shown = useRef<_MentionRows>(_noMentionRows);
   final viewerRef = useRef(viewer)..value = viewer;
-  final soloAgentKey = soloAgent?.toLowerCase();
+  // The editor listener outlives a rebuild, so it reads the agent the
+  // Solo chat sends to now, not the one it had when it was installed.
+  final soloAgentRef = useRef(soloAgent)..value = soloAgent;
+  String? soloAgentKey() => soloAgentRef.value?.toLowerCase();
   String? partner() => _oneToOnePartner(
     ref.read(channelByIdProvider(channelId)),
     ref.read(channelMembersProvider(channelId)).asData?.value,
@@ -183,7 +186,7 @@ _MentionChooser _useMentionChooser(
   // notifies anyway. Null for an ordinary query.
   Set<String>? quietExcluded(String? raw) =>
       quietPicks && raw != null && quietMentionQuery(raw) != null
-      ? {?viewerRef.value?.toLowerCase(), ?partner(), ?soloAgentKey}
+      ? {?viewerRef.value?.toLowerCase(), ?partner(), ?soloAgentKey()}
       : null;
   String? search(String? raw) =>
       raw == null ? null : quietMentionQuery(raw) ?? raw;
@@ -303,8 +306,11 @@ _MentionChooser _useMentionChooser(
         ref.invalidate(mentionUserSearchProvider(open));
       }
     },
-    quietRefusal: (quiet) =>
-        quietMentionRefusal(quiet, partner: partner(), soloAgent: soloAgentKey),
+    quietRefusal: (quiet) => quietMentionRefusal(
+      quiet,
+      partner: partner(),
+      soloAgent: soloAgentKey(),
+    ),
     track: track,
   );
 }

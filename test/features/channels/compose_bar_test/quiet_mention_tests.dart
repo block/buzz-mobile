@@ -193,4 +193,43 @@ void quietMentionTests() {
       await tester.pump(const Duration(seconds: 5));
     });
   }
+
+  testWidgets('solo: switching agents moves who the chooser leaves out', (
+    tester,
+  ) async {
+    final signer = nostr.Keys.generate();
+    final pat = 'c' * 64;
+    Widget build(String agent) => _buildComposeBar(
+      uploadService: _testUploadService(signer.nsec),
+      currentPubkey: signer.public,
+      relayConfig: () => _SwitchableRelayConfigNotifier(
+        RelayConfig(baseUrl: 'https://relay.example', nsec: signer.nsec),
+      ),
+      members: [
+        member(signer.public, 'Viewer'),
+        member(pat, 'Pat'),
+        member(mary, 'Mary'),
+      ],
+      channels: [_makeCurrentChannel()],
+      soloAgent: agent,
+      onSend: (_, _, {mediaTags = const []}) async {},
+    );
+    await tester.pumpWidget(build(pat));
+    await _expandComposer(tester);
+    await tester.pumpWidget(build(mary));
+    await tester.pumpAndSettle();
+
+    // Pat is no longer the agent, so their exact name picks them quietly.
+    await type(tester, '@.Pat');
+    expect(rows('Pat'), findsOneWidget);
+    expect(rows('Mary'), findsNothing);
+    await type(tester, '@.Pat ');
+    expect(chips(tester), [('Pat', true)]);
+
+    await type(tester, '@.Mary');
+    await type(tester, '@.Mary ');
+    expect(chips(tester), isEmpty);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump(const Duration(seconds: 5));
+  });
 }
