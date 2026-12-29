@@ -108,13 +108,12 @@ class _InlineComponentInputs {
     required this.emojiSize,
     required this.hasMentionHandler,
     required List<List<String>> tags,
-    required Set<String>? notified,
+    required this.notified,
     required this.hasMediaReply,
     required this.hasMediaMore,
   }) : tags = List.unmodifiable(
          tags.map((tag) => List<String>.unmodifiable(tag)),
        ),
-       notified = notified == null ? null : Set.unmodifiable(notified),
        mentionNames = Map.unmodifiable(mentionNames),
        mentionLabels = Map.unmodifiable(mentionLabels),
        bindings = Map.unmodifiable({

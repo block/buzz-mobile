@@ -396,16 +396,24 @@ class MessageContent extends HookConsumerWidget {
     // reference, and a forward quotes the original without its recipients,
     // so none of them can say.
     final recipients = recipientTags ?? (edited ? null : tags);
-    final notified =
-        marksUnnotified &&
-            recipients != null &&
-            recipients.isNotEmpty &&
-            !isThreadChannelCopy(recipients) &&
-            !isForwardedMessage(recipients)
-        ? (identical(recipients, tags)
-              ? loadedMentions.addressed
-              : addressedKeys(recipients))
+    // Edits retain the original event's tag list across row rebuilds.
+    // For the effective tags use the fresh result from profile loading.
+    final addressed = identical(recipients, tags)
+        ? loadedMentions.addressed
         : null;
+    final (notified, recipientKey) = useMemoized(() {
+      if (!marksUnnotified ||
+          recipients == null ||
+          recipients.isEmpty ||
+          isThreadChannelCopy(recipients) ||
+          isForwardedMessage(recipients)) {
+        return (null, null);
+      }
+      final keys = Set<String>.unmodifiable(
+        addressed ?? addressedKeys(recipients),
+      );
+      return (keys, (keys.toList()..sort()).join('\u0001'));
+    }, [marksUnnotified, recipients, addressed]);
     final mentionPresentationKey = [
       for (final entry
           in (resolvedMentionNames.entries.toList()
@@ -413,7 +421,6 @@ class MessageContent extends HookConsumerWidget {
         '${entry.key}\u0000${entry.value}',
       ...(resolvedAgentMentionPubkeys.toList()..sort()),
       ...(signedMentionPubkeys.toList()..sort()),
-      if (notified != null) ...['notified', ...(notified.toList()..sort())],
     ].join('\u0001');
 
     // Decided here rather than by the caller: this is where the event's own
@@ -466,7 +473,7 @@ class MessageContent extends HookConsumerWidget {
         }
         return segment;
       });
-    }, [markdownContent, mentionPresentationKey, mentionLabels]);
+    }, [markdownContent, mentionPresentationKey, recipientKey, mentionLabels]);
 
     final inlinePatterns = _useMessageInlinePatterns(
       ownBubble: _onOutgoingBubble,
@@ -499,11 +506,12 @@ class MessageContent extends HookConsumerWidget {
     );
 
     Widget renderMarkdown(String text) => KeyedSubtree(
-      key: channelSnapshot != null
-          ? ValueKey((text, mentionPresentationKey, channelSnapshot))
-          : ValueKey(
-              '$text\u0000$mentionPresentationKey\u0000$channelPresentationKey',
-            ),
+      key: ValueKey((
+        text,
+        mentionPresentationKey,
+        recipientKey,
+        channelSnapshot ?? channelPresentationKey,
+      )),
       child: _LinkPressHighlight(
         pressed: pressedLink,
         child: GptMarkdown(
