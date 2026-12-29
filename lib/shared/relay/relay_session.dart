@@ -241,9 +241,12 @@ class RelaySessionNotifier extends Notifier<SessionState> {
   /// endpoint's verified heads (kind:30382) are kept: [searchedPeople] finds
   /// people with no kind:0 by them.
   ///
-  /// While [eligible] says no, such as once the chooser that asked has
-  /// closed, neither request is sent and a 404 or 405 starts no NIP-50
-  /// search: the answer is empty.
+  /// [eligible] says whether the search is still wanted, such as while the
+  /// chooser that asked stays open. Each request checks it once its sign-in
+  /// headers are ready and throws [HostedRequestExpired] instead of sending,
+  /// as when the chooser closes during hosted sign-in. Only the fallback
+  /// check answers empty: once it says no, a 404 or 405 from the endpoint
+  /// starts no NIP-50 search.
   Future<List<NostrEvent>> searchProfiles(
     String query, {
     int limit = 50,
