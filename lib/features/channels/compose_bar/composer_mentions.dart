@@ -235,8 +235,8 @@ bool _startsSelectedMention(List<_ComposerMention> mentions, int start) =>
 
 /// The recipients a send notifies, in text order: every bound mention, then
 /// typed names outside a chip, and the keys it names without notifying them,
-/// its quiet chips. A quiet chip is no recipient and lends its key to no
-/// typed name; [quietRefusal] says why the send can't name them, which is
+/// its quiet chips. A quiet chip is no recipient, lends its key to no
+/// typed name, and no typed name notifies its key; [quietRefusal] says why the send can't name them, which is
 /// thrown. A typed name notifies when it is exact and
 /// unique among the chips and [members], ends as [typedMentionNotifies]
 /// requires and is not a Markdown link's label, so `@Alice@example.org` and
@@ -298,6 +298,7 @@ _resolveComposerMentions(
       if (mention.quiet) (pubkey: mention.pubkey, name: mention.label(text)),
   ];
   if (quietRefusal(quiet) case final reason?) throw FormatException(reason);
+  final quietKeys = {for (final person in quiet) person.pubkey.toLowerCase()};
   final notifying = [
     for (final mention in mentions)
       if (!mention.quiet) mention,
@@ -338,7 +339,11 @@ _resolveComposerMentions(
         'The mention @${range.label} is ambiguous. Choose a recipient from the mention picker.',
       );
     }
-    found.add((range.start, resolve(identities.values.single)));
+    final identity = identities.values.single;
+    // A typed name is text on desktop, so it never notifies someone the
+    // draft names quietly: the dashed chip says what the send does.
+    if (quietKeys.contains(identity.pubkey.toLowerCase())) continue;
+    found.add((range.start, resolve(identity)));
   }
   found.sort((a, b) => a.$1.compareTo(b.$1));
   final winners = <String, MentionCandidate>{};

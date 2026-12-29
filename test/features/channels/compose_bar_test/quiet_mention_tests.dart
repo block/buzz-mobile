@@ -89,8 +89,11 @@ void quietMentionTests() {
     expect(draftText(tester), 'hi @Mary and @Ned @Ned ');
     expect(chips(tester), [('Mary', true), ('Ned', false), ('Ned', false)]);
 
-    // An unpicked `@.name` stays text, dot and all.
-    await type(tester, 'hi @Mary and @Ned @Ned @.nobody');
+    // An unpicked `@.name` stays text, dot and all. So does Mary's typed but
+    // unpicked name: it is text on desktop, and her chip says she won't be
+    // notified.
+    await type(tester, 'hi @Mary and @Ned @Ned @.nobody @Mary');
+    expect(chips(tester), [('Mary', true), ('Ned', false), ('Ned', false)]);
 
     // The draft keeps quiet names apart, so an older build drops them
     // rather than notify them.
@@ -112,7 +115,7 @@ void quietMentionTests() {
 
     await tester.tap(find.byIcon(BuzzIcons.arrowUp));
     await tester.pumpAndSettle();
-    expect(sentContent, 'hi @Mary and @Ned @Ned @.nobody');
+    expect(sentContent, 'hi @Mary and @Ned @Ned @.nobody @Mary');
     expect(sentRecipients, [ned]);
     expect(sentTags, [
       ['mention', mary],
