@@ -5319,6 +5319,8 @@ void main() {
     ) async {
       final mary = 'a' * 64;
       final sam = 'c' * 64;
+      final dee = 'd' * 64;
+      final editedReply = '2' * 64;
       final root = _textMsg(
         id: threadIdRoot,
         pubkey: 'alice',
@@ -5337,12 +5339,31 @@ void main() {
             ['mention', sam],
           ],
         ),
+        // An edited reply keeps its original recipients.
+        _textMsg(
+          id: editedReply,
+          pubkey: 'bob',
+          content: 'and [@Dee](nostr:${fullNpub(dee)})',
+          createdAt: 1200,
+          extraTags: [
+            ['e', threadIdRoot, '', 'reply'],
+            ['mention', dee],
+          ],
+        ),
+        _edit(
+          id: 'reply-edited-edit',
+          pubkey: 'bob',
+          targetId: editedReply,
+          content: 'and [@Dee](nostr:${fullNpub(dee)}) too',
+          createdAt: 1300,
+        ),
       ];
       await tester.pumpWidget(
         _buildTestable(
           userCacheNotifier: _FakeUserCacheNotifier({
             mary: UserProfile(pubkey: mary, displayName: 'Mary Jane'),
             sam: UserProfile(pubkey: sam, displayName: 'Sam Lee'),
+            dee: UserProfile(pubkey: dee, displayName: 'Dee'),
           }),
           messages: [root, ...replies],
           threadReplies: {threadIdRoot: replies},
@@ -5366,6 +5387,7 @@ void main() {
           .quiet;
       expect(quiet(mary), isFalse);
       expect(quiet(sam), isTrue);
+      expect(quiet(dee), isTrue);
     });
 
     testWidgets('an open thread turns Today into Yesterday at midnight', (
@@ -20679,6 +20701,59 @@ void main() {
       expect(quiet(mary), isFalse);
       expect(quiet(sam), isTrue);
     });
+
+    testWidgets(
+      'an edited message still draws a name its original only referenced as not notified',
+      (tester) async {
+        final mary = 'a' * 64;
+        final sam = 'c' * 64;
+        final original = '1' * 64;
+        String link(String label, String key) =>
+            '[@$label](nostr:${fullNpub(key)})';
+        await tester.pumpWidget(
+          _buildTestable(
+            userCacheNotifier: _FakeUserCacheNotifier({
+              mary: UserProfile(pubkey: mary, displayName: 'Mary Jane'),
+              sam: UserProfile(pubkey: sam, displayName: 'Sam Lee'),
+            }),
+            messages: [
+              _textMsg(
+                id: original,
+                pubkey: 'alice',
+                content: 'thanks ${link('Mary', mary)} cc ${link('Sam', sam)}',
+                extraTags: [
+                  ['p', mary],
+                  ['mention', sam],
+                ],
+              ),
+              // An edit carries no recipients; the original's still say
+              // whom the message notified.
+              _edit(
+                id: 'mention-edit',
+                targetId: original,
+                content:
+                    'thanks ${link('Mary', mary)}, cc ${link('Sam', sam)}!',
+                createdAt: 1100,
+              ),
+            ],
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(
+          tester.widget<MessageContent>(find.byType(MessageContent)).edited,
+          isTrue,
+        );
+        bool quiet(String key) => tester
+            .widget<MessageMentionPill>(
+              find.byWidgetPredicate(
+                (w) => w is MessageMentionPill && w.pubkey == key,
+              ),
+            )
+            .quiet;
+        expect(quiet(mary), isFalse);
+        expect(quiet(sam), isTrue);
+      },
+    );
 
     testWidgets('edited messages show updated content and (edited) label', (
       tester,

@@ -218,10 +218,14 @@ class MessageContent extends HookConsumerWidget {
   final double mediaCarouselTrailingOverflow;
 
   /// Draws the names this message shows but its `p` tags don't address as
-  /// not notified. Only an original message's own body opts in: an edit's
-  /// tags, a status's emoji tags and a preview's tags don't say whom the
-  /// message notified.
+  /// not notified. Only a message's own body opts in: a status's emoji tags
+  /// and a preview's tags don't say whom the message notified.
   final bool marksUnnotified;
+
+  /// The original message's tags, which say whom it notified, when [tags]
+  /// come from an edit. An edit carries no recipients, so without these an
+  /// edited body marks no one.
+  final List<List<String>>? recipientTags;
 
   const MessageContent({
     super.key,
@@ -252,6 +256,7 @@ class MessageContent extends HookConsumerWidget {
     this.mediaCarouselLeadingOverflow = 0,
     this.mediaCarouselTrailingOverflow = 0,
     this.marksUnnotified = false,
+    this.recipientTags,
   });
 
   @override
@@ -385,17 +390,21 @@ class MessageContent extends HookConsumerWidget {
       ref.watch(customEmojiListProvider),
     );
     // The keys this message notified, so the names it didn't notify draw as
-    // such. An edit's tags don't carry the original recipients, untagged
-    // text isn't a message's, a thread reply's channel copy names everyone
-    // as a reference, and a forward quotes the original without its
-    // recipients, so none of them can say.
+    // such. An edit carries no recipients, so an edited body asks the
+    // original's tags and marks no one without them. Untagged text isn't a
+    // message's, a thread reply's channel copy names everyone as a
+    // reference, and a forward quotes the original without its recipients,
+    // so none of them can say.
+    final recipients = recipientTags ?? (edited ? null : tags);
     final notified =
         marksUnnotified &&
-            !edited &&
-            tags.isNotEmpty &&
-            !isThreadChannelCopy(tags) &&
-            !isForwardedMessage(tags)
-        ? loadedMentions.addressed
+            recipients != null &&
+            recipients.isNotEmpty &&
+            !isThreadChannelCopy(recipients) &&
+            !isForwardedMessage(recipients)
+        ? (identical(recipients, tags)
+              ? loadedMentions.addressed
+              : addressedKeys(recipients))
         : null;
     final mentionPresentationKey = [
       for (final entry

@@ -348,6 +348,7 @@ class _MessageBubble extends HookConsumerWidget {
                                         content: message.content,
                                         edited: message.edited,
                                         marksUnnotified: true,
+                                        recipientTags: message.recipientTags,
                                         bubble: true,
                                         additionalTextWidth:
                                             !ownMessage && !showSenderIdentity

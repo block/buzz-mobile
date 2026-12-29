@@ -192,6 +192,11 @@ class TimelineMessage {
   final int createdAtMs;
   final String content;
   final List<List<String>> tags;
+
+  /// The original event's tags, which say whom the message notified. [tags]
+  /// come from the latest edit, which carries no recipients, so an edited
+  /// message keeps these, as desktop keeps its original recipients.
+  final List<List<String>> recipientTags;
   final bool isSystem;
   final bool edited;
   final SystemEvent? systemEvent;
@@ -215,6 +220,7 @@ class TimelineMessage {
     int? createdAtMs,
     required this.content,
     this.tags = const [],
+    List<List<String>>? recipientTags,
     this.isSystem = false,
     this.edited = false,
     this.systemEvent,
@@ -222,7 +228,8 @@ class TimelineMessage {
     this.reactions = const [],
     this.parentId,
     this.rootId,
-  }) : createdAtMs = createdAtMs ?? createdAt * 1000;
+  }) : createdAtMs = createdAtMs ?? createdAt * 1000,
+       recipientTags = recipientTags ?? tags;
 
   /// Attachment messages stay visually distinct from surrounding messages,
   /// even when several are sent by the same author in quick succession.
@@ -587,6 +594,7 @@ List<TimelineMessage> _formatTimeline(
         createdAtMs: channelEventMilliseconds(event),
         content: edit?.content ?? event.content,
         tags: effectiveTags,
+        recipientTags: event.tags,
         edited: edit != null,
         mentionPubkeys: mentions,
         reactions: reactionsFor(event.id),
