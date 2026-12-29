@@ -217,47 +217,72 @@ void main() {
     }
   });
 
-  test('quiet names are saved apart from the recipients', () {
+  test('quiet names are saved apart and as picked', () {
     final mary = 'a' * 64;
     final ned = 'b' * 64;
-    ComposeDraft? read(Map<String, Object?> mentions) => ComposeDraft.fromJson({
-      'key': 'ch1',
-      'channel_id': 'ch1',
-      'text': '@Mary @Ned',
-      'updated_at': 1,
-      ...mentions,
-    });
+    ComposeDraft? read(String text, Map<String, Object?> mentions) =>
+        ComposeDraft.fromJson({
+          'key': 'ch1',
+          'channel_id': 'ch1',
+          'text': text,
+          'updated_at': 1,
+          ...mentions,
+        });
     final draft = ComposeDraft(
       key: 'ch1',
       channelId: 'ch1',
       threadHeadId: null,
-      text: '@Mary @Ned',
+      text: 'cc @Mary @Ned',
       updatedAt: 1,
       mentions: [
-        ComposeDraftMention(start: 0, end: 5, pubkey: mary, quiet: true),
-        ComposeDraftMention(start: 6, end: 10, pubkey: ned),
+        ComposeDraftMention(start: 3, end: 8, pubkey: mary, quiet: true),
+        ComposeDraftMention(start: 9, end: 13, pubkey: ned),
       ],
     );
     final json = draft.toJson();
-    // A build that predates quiet names reads only `mentions`, so it drops
-    // Mary instead of notifying her.
+    // A build that predates quiet names reads only `text` and `mentions`: it
+    // shows `@.Mary` as text and notifies only Ned.
+    expect(json['text'], 'cc @.Mary @Ned');
     expect(json['mentions'], [
-      {'start': 6, 'end': 10, 'pubkey': ned},
+      {'start': 10, 'end': 14, 'pubkey': ned},
     ]);
     expect(json['quiet_mentions'], [
-      {'start': 0, 'end': 5, 'pubkey': mary, 'quiet': true},
+      {'start': 3, 'end': 9, 'pubkey': mary, 'quiet': true},
     ]);
-    expect(ComposeDraft.fromJson(json)!.mentions, draft.mentions);
+    final restored = ComposeDraft.fromJson(json)!;
+    expect(restored.text, draft.text);
+    expect(restored.mentions, draft.mentions);
 
-    for (final broken in <Object?>[
-      'Mary',
-      [
-        {'start': 0, 'end': 3, 'pubkey': mary},
-      ],
+    for (final (text, broken) in <(String, Object?)>[
+      ('cc @.Mary @Ned', 'Mary'),
+      (
+        'cc @.Mary @Ned',
+        [
+          {'start': 3, 'end': 6, 'pubkey': mary},
+        ],
+      ),
+      // Saved without its dot, as an older build of this change wrote it.
+      (
+        'cc @Mary @Ned',
+        [
+          {'start': 3, 'end': 8, 'pubkey': mary},
+        ],
+      ),
+      (
+        'cc @. @Ned',
+        [
+          {'start': 3, 'end': 5, 'pubkey': mary},
+        ],
+      ),
     ]) {
-      final restored = read({'mentions': <Object>[], 'quiet_mentions': broken});
+      final restored = read(text, {
+        'mentions': <Object>[],
+        'quiet_mentions': broken,
+      });
       expect(restored!.mentionsInvalid, isTrue, reason: '$broken');
       expect(restored.mentions, isEmpty);
+      // The dot stays, so the text still notifies nobody.
+      expect(restored.text, text);
     }
   });
 

@@ -273,17 +273,18 @@ bool _startsSelectedMention(List<_ComposerMention> mentions, int start) =>
 /// the bubble's parser reads, including double backticks and `~~~` fences.
 /// Such a name is not refused as ambiguous either.
 ///
-/// The text is scanned once, against the chips' names, the names their
-/// recipients go by now and the [members] index. `nameEnds` is that scan:
-/// where the longest known name starting at each `@` ends, which
-/// [_qualifiedMentionContent] reads to see a chip that would draw as someone
-/// else. A name known only as a chip recipient's current name notifies
-/// nobody by being typed, and no shorter name inside it does either.
+/// The text is scanned against the notifying chips' names, the names their
+/// recipients go by now and the [members] index, and, when the draft has
+/// quiet chips, once more with their names for display. `qualify` is where
+/// the content names a key ([_mentionQualifications]); more than
+/// [maxQualifiedTypedMentions] typed names needing one is refused, keeping
+/// the draft. A match overlapping any chip is that chip's text. A name known
+/// only as a chip recipient's current name notifies nobody by being typed,
+/// and no shorter name inside it does either.
 ({
   List<MentionCandidate> recipients,
   List<String> quiet,
-  Map<int, int> nameEnds,
-  List<_TypedMention> typed,
+  Map<int, String> qualify,
 })
 _resolveComposerMentions(
   String text,
@@ -318,7 +319,9 @@ _resolveComposerMentions(
     for (final mention in mentions)
       if (mention.quiet) (pubkey: mention.pubkey, name: mention.label(text)),
   ];
-  if (quietRefusal(quiet) case final reason?) throw FormatException(reason);
+  if (quiet.isNotEmpty) {
+    if (quietRefusal(quiet) case final reason?) throw FormatException(reason);
+  }
   final quietKeys = {for (final person in quiet) person.pubkey.toLowerCase()};
   final notifying = [
     for (final mention in mentions)
@@ -337,24 +340,35 @@ _resolveComposerMentions(
     ...byName.keys,
     for (final (_, candidate) in found) candidate.label.toLowerCase(),
   };
-  // Display reads every label, quiet ones too, so a chip or typed name that
-  // a longer quiet name would swallow in the bubble is qualified. Typed
-  // names resolve against the notifying labels and the roster alone, so a
-  // quiet `@Ann Marie` never hides a typed `@Ann`.
-  final nameEnds = <int, int>{
-    for (final range in mentionOccurrences(text, {
-      ...notifyingLabels,
-      for (final person in quiet) foldMentionLabel(person.name),
-    }, known: members.labels))
-      range.start: range.end,
-  };
-  final typed = <({int start, int end, String label})>[];
-  for (final range in mentionOccurrences(
+  // Typed names resolve against the notifying labels and the roster alone,
+  // so a quiet `@Ann Marie` never hides a typed `@Ann`. Display reads every
+  // label, quiet ones too, so a chip or typed name that a longer quiet name
+  // would swallow in the bubble is qualified; without quiet names the two
+  // scans are one.
+  final occurrences = mentionOccurrences(
     text,
     notifyingLabels,
     known: members.labels,
-  )) {
-    if (mentions.any((m) => m.start == range.start)) continue;
+  ).toList();
+  final nameEnds = <int, int>{
+    for (final range
+        in quiet.isEmpty
+            ? occurrences
+            : mentionOccurrences(text, {
+                ...notifyingLabels,
+                for (final person in quiet) foldMentionLabel(person.name),
+              }, known: members.labels))
+      range.start: range.end,
+  };
+  final typed = <({int start, int end, String label})>[];
+  // One walk through the sorted chips: a match overlapping any chip, such
+  // as `@Bob` inside a quiet `@Sam @Bob`, is that chip's text.
+  var chip = 0;
+  for (final range in occurrences) {
+    while (chip < mentions.length && mentions[chip].end <= range.start) {
+      chip++;
+    }
+    if (chip < mentions.length && mentions[chip].start < range.end) continue;
     if (!typedMentionNotifies(text, range.start, range.end)) continue;
     if (code.any((c) => c.start < range.start && range.end < c.end)) continue;
     typed.add(range);
@@ -390,62 +404,85 @@ _resolveComposerMentions(
   for (final (_, candidate) in found) {
     winners[candidate.pubkey.toLowerCase()] ??= candidate;
   }
+  final qualify = _mentionQualifications(
+    text,
+    mentions,
+    typed: resolvedTyped,
+    nameEnds: nameEnds,
+  );
+  // Each qualified typed name grows the message and the bubble's scan, so a
+  // long paste of one is refused before the rewrite, keeping the draft.
+  final qualifiedTyped = resolvedTyped
+      .where((name) => qualify.containsKey(name.end))
+      .length;
+  if (qualifiedTyped > maxQualifiedTypedMentions) {
+    throw const FormatException(
+      'Too many typed names could read as someone else. Pick them from the '
+      'mention picker instead.',
+    );
+  }
   return (
     recipients: winners.values.toList(),
     quiet: {for (final person in quiet) person.pubkey}.toList(),
-    nameEnds: nameEnds,
-    typed: resolvedTyped,
+    qualify: qualify,
   );
 }
 
-/// A typed name the send resolved to a recipient: its range and key.
+/// The most typed names one send qualifies with their key; see
+/// [_mentionQualifications].
+const maxQualifiedTypedMentions = 32;
+
+/// A name the send resolved to a key: its range and the key.
 typedef _TypedMention = ({int start, int end, String pubkey});
 
-/// The content sent for [text]. A bound mention is written `@Name (<key>)`
-/// when its plain text would read as someone else in the bubble: when bound
-/// mentions of different keys share its name, ignoring case, as buzz-app's
-/// `composer-markdown.ts` qualifies them, or when the text typed against it
-/// spells a longer known name (`-bot` after a picked `@Bob`, beside a
-/// `Bob-bot`), which the bubble's longest-name match would otherwise draw
-/// as that other person. [nameEnds] says where the longest name at each `@`
-/// ends, among the chips, the recipients and the channel's members; it is
-/// the send's display scan, from [_resolveComposerMentions]. A [typed] name
-/// is qualified the same way when a longer name would swallow it. One key
-/// under a name stays bare. No live mention sits inside code, where the controller
-/// keeps a binding dormant, so code is sent as typed. The composer itself
-/// never showed the key.
-String _qualifiedMentionContent(
+/// Where the content sent for [text] names a key, by the end of the name
+/// it follows. A bound mention is written `@Name (<key>)` when its plain text
+/// would read as someone else in the bubble: when mentions of different keys
+/// share its name, ignoring case, as buzz-app's `composer-markdown.ts`
+/// qualifies them, or when the text typed against it spells a longer known
+/// name (`-bot` after a picked `@Bob`, beside a `Bob-bot`), which the
+/// bubble's longest-name match would otherwise draw as that other person.
+/// [nameEnds] says where the longest name at each `@` ends, among the chips,
+/// the recipients and the channel's members: the send's display scan. A
+/// [typed] recipient counts as a mention here, so a typed `@Mary` beside a
+/// chip for another Mary qualifies both. One key under a name stays bare.
+/// No live mention sits inside code, where the controller keeps a binding
+/// dormant, so code is sent as typed. The composer never showed the key.
+Map<int, String> _mentionQualifications(
   String text,
   List<_ComposerMention> mentions, {
+  required List<_TypedMention> typed,
   required Map<int, int> nameEnds,
-  List<_TypedMention> typed = const [],
 }) {
-  // Typed recipients count too: a typed `@Mary` for one key beside a chip
-  // for another needs both qualified, or neither link reads as its person.
+  final named = [
+    for (final m in mentions) (start: m.start, end: m.end, pubkey: m.pubkey),
+    ...typed,
+  ];
+  String folded(_TypedMention name) =>
+      foldMentionLabel(text.substring(name.start + 1, name.end));
   final keysByName = <String, Set<String>>{};
-  for (final (start, end, key) in [
-    for (final m in mentions) (m.start, m.end, m.pubkey),
-    for (final name in typed) (name.start, name.end, name.pubkey),
-  ]) {
-    (keysByName[foldMentionLabel(text.substring(start + 1, end))] ??= {}).add(
-      key.toLowerCase(),
-    );
+  for (final name in named) {
+    (keysByName[folded(name)] ??= {}).add(name.pubkey.toLowerCase());
   }
-  bool namesake(int start, int end) =>
-      keysByName[foldMentionLabel(text.substring(start + 1, end))]!.length > 1;
-  bool swallowed(int start, int end) => (nameEnds[start] ?? 0) > end;
-  final keyAt = <int, String>{
-    for (final mention in mentions)
-      if (namesake(mention.start, mention.end) ||
-          swallowed(mention.start, mention.end))
-        mention.end: mention.pubkey,
-    for (final name in typed)
-      if (namesake(name.start, name.end) || swallowed(name.start, name.end))
+  return {
+    for (final name in named)
+      if (keysByName[folded(name)]!.length > 1 ||
+          (nameEnds[name.start] ?? 0) > name.end)
         name.end: name.pubkey,
   };
-  var content = text;
-  for (final end in keyAt.keys.toList()..sort((a, b) => b - a)) {
-    content = content.replaceRange(end, end, ' (${keyAt[end]})');
+}
+
+/// [text] with each key in [qualify] written after the name it ends, in one
+/// pass.
+String _qualifiedMentionContent(String text, Map<int, String> qualify) {
+  if (qualify.isEmpty) return text;
+  final out = StringBuffer();
+  var offset = 0;
+  for (final end in qualify.keys.toList()..sort()) {
+    out
+      ..write(text.substring(offset, end))
+      ..write(' (${qualify[end]})');
+    offset = end;
   }
-  return content;
+  return (out..write(text.substring(offset))).toString();
 }

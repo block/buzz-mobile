@@ -550,14 +550,12 @@ class ComposeBar extends HookConsumerWidget {
       // The recipients: every chip, then typed names the fallback resolves.
       final List<MentionCandidate> selectedMentions;
       final List<String> quiet;
-      final Map<int, int> nameEnds;
-      final List<_TypedMention> typed;
+      final Map<int, String> qualify;
       try {
         (
           recipients: selectedMentions,
           :quiet,
-          :nameEnds,
-          :typed,
+          :qualify,
         ) = _resolveComposerMentions(
           draft,
           mentions,
@@ -592,12 +590,7 @@ class ComposeBar extends HookConsumerWidget {
       }
       // Namesakes of different keys are told apart on the wire; the
       // composer itself never showed the key.
-      final text = _qualifiedMentionContent(
-        draft,
-        mentions,
-        nameEnds: nameEnds,
-        typed: typed,
-      ).trim();
+      final text = _qualifiedMentionContent(draft, qualify).trim();
       final sendWithOrigin = _withSubmittedDraft(
         onSend,
         submittedOrigin,

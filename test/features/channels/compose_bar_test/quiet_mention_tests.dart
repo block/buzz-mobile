@@ -95,8 +95,8 @@ void quietMentionTests() {
     await type(tester, 'hi @Mary and @Ned @Ned @.nobody @Mary');
     expect(chips(tester), [('Mary', true), ('Ned', false), ('Ned', false)]);
 
-    // The draft keeps quiet names apart, so an older build drops them
-    // rather than notify them.
+    // The saved draft keeps quiet names apart and spells them as picked, so
+    // an older build shows `@.Mary` as text that notifies nobody.
     final saved =
         (jsonDecode(
                   _testPrefs.getString(
@@ -105,12 +105,13 @@ void quietMentionTests() {
                 )
                 as List)
             .single;
+    expect(saved['text'], 'hi @.Mary and @Ned @.Ned @.nobody @Mary');
     expect(saved['mentions'], [
-      {'start': 13, 'end': 17, 'pubkey': ned},
+      {'start': 14, 'end': 18, 'pubkey': ned},
     ]);
     expect(saved['quiet_mentions'], [
-      {'start': 3, 'end': 8, 'pubkey': mary, 'quiet': true},
-      {'start': 18, 'end': 22, 'pubkey': ned, 'quiet': true},
+      {'start': 3, 'end': 9, 'pubkey': mary, 'quiet': true},
+      {'start': 19, 'end': 24, 'pubkey': ned, 'quiet': true},
     ]);
 
     await tester.tap(find.byIcon(BuzzIcons.arrowUp));
@@ -137,10 +138,10 @@ void quietMentionTests() {
           {
             'key': 'channel-1',
             'channel_id': 'channel-1',
-            'text': '@Pat ',
+            'text': '@.Pat ',
             'mentions': <Object>[],
             'quiet_mentions': [
-              {'start': 0, 'end': 4, 'pubkey': partner},
+              {'start': 0, 'end': 5, 'pubkey': partner},
             ],
             'updated_at': 1,
           },
@@ -237,6 +238,7 @@ void quietMentionTests() {
   });
 
   // Restores one saved draft for channel-1, as reopening the composer does.
+  /// Saves a draft the way the composer does, from editor offsets.
   Future<void> saveDraft(
     String viewer,
     String text, {
@@ -245,14 +247,18 @@ void quietMentionTests() {
   }) => _testPrefs.setString(
     'compose_drafts_v1:https://relay.example:$viewer',
     jsonEncode([
-      {
-        'key': 'channel-1',
-        'channel_id': 'channel-1',
-        'text': text,
-        'mentions': mentions,
-        'quiet_mentions': quiet,
-        'updated_at': 1,
-      },
+      ComposeDraft(
+        key: 'channel-1',
+        channelId: 'channel-1',
+        threadHeadId: null,
+        text: text,
+        updatedAt: 1,
+        mentions: [
+          for (final raw in mentions) ComposeDraftMention.fromJson(raw, text)!,
+          for (final raw in quiet)
+            ComposeDraftMention.fromJson(raw, text, quiet: true)!,
+        ],
+      ).toJson(),
     ]),
   );
 
@@ -441,6 +447,94 @@ void quietMentionTests() {
     expect(draftText(tester), '$text@.Ma');
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pump(const Duration(seconds: 5));
+  });
+
+  testWidgets('a long paste of names to qualify is refused, keeping it', (
+    tester,
+  ) async {
+    final signer = nostr.Keys.generate();
+    final ann = 'd' * 64;
+    final annMarie = 'e' * 64;
+    // Each typed `@Ann Marie` is Ann, and needs her key beside a quiet pick
+    // of Ann Marie, who is not in the channel.
+    final pasted = List.filled(maxQualifiedTypedMentions + 1, '@Ann Marie');
+    final text = '@Ann Marie ${pasted.join(' ')}';
+    await saveDraft(
+      signer.public,
+      text,
+      quiet: [
+        {'start': 0, 'end': 10, 'pubkey': annMarie},
+      ],
+    );
+    var sent = false;
+    await tester.pumpWidget(
+      _buildComposeBar(
+        uploadService: _testUploadService(signer.nsec),
+        currentPubkey: signer.public,
+        relayConfig: () => _SwitchableRelayConfigNotifier(
+          RelayConfig(baseUrl: 'https://relay.example', nsec: signer.nsec),
+        ),
+        members: [member(signer.public, 'Viewer'), member(ann, 'Ann')],
+        channels: [_makeCurrentChannel()],
+        onSend: (_, _, {mediaTags = const []}) async => sent = true,
+      ),
+    );
+    await tester.tap(_collapsedInput);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byIcon(BuzzIcons.arrowUp));
+    await tester.pumpAndSettle();
+    expect(sent, isFalse);
+    expect(
+      find.text(
+        'Too many typed names could read as someone else. Pick them from the '
+        'mention picker instead.',
+      ),
+      findsOneWidget,
+    );
+    expect(draftText(tester), text);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump(const Duration(seconds: 5));
+  });
+
+  testWidgets("a name inside a quiet chip's label notifies nobody", (
+    tester,
+  ) async {
+    final signer = nostr.Keys.generate();
+    final bob = 'd' * 64;
+    final sam = 'e' * 64;
+    // A quiet pick of someone named `Sam @Bob`, beside the member Bob.
+    await saveDraft(
+      signer.public,
+      'hi @Sam @Bob',
+      quiet: [
+        {'start': 3, 'end': 12, 'pubkey': sam},
+      ],
+    );
+    List<String>? sentRecipients;
+    List<List<String>>? sentTags;
+    await tester.pumpWidget(
+      _buildComposeBar(
+        uploadService: _testUploadService(signer.nsec),
+        currentPubkey: signer.public,
+        relayConfig: () => _SwitchableRelayConfigNotifier(
+          RelayConfig(baseUrl: 'https://relay.example', nsec: signer.nsec),
+        ),
+        members: [member(signer.public, 'Viewer'), member(bob, 'Bob')],
+        channels: [_makeCurrentChannel()],
+        onSend: (content, recipients, {mediaTags = const []}) async {
+          sentRecipients = recipients;
+          sentTags = mediaTags;
+        },
+      ),
+    );
+    await tester.tap(_collapsedInput);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byIcon(BuzzIcons.arrowUp));
+    await tester.pumpAndSettle();
+    expect(sentRecipients, isEmpty);
+    expect(sentTags, [
+      ['mention', sam],
+    ]);
   });
 
   testWidgets('quiet chips read the notified keys once per binding change', (
