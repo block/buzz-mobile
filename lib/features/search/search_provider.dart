@@ -68,8 +68,9 @@ class SearchState {
   final String query;
   final List<SearchHit> messageResults;
 
-  /// Every edit of [messageResults]. A hit is the message as it was sent, so
-  /// a row applies the latest edit by someone who may edit the message.
+  /// Edits of [messageResults], including each one's latest. A hit is the
+  /// message as it was sent, so a row applies the latest edit by someone who
+  /// may edit the message.
   final List<NostrEvent> messageEdits;
   final List<DirectoryUser> userResults;
   final List<Channel> channelResults;
@@ -386,17 +387,7 @@ class SearchNotifier extends Notifier<SearchState> {
       );
 
       // Read before the hits show, so none shows text its author has removed.
-      final edits = events.isEmpty
-          ? const <NostrEvent>[]
-          : await session.fetchHistory(
-              NostrFilter(
-                kinds: const [EventKind.streamMessageEdit],
-                tags: {
-                  '#e': [for (final event in events) event.id],
-                },
-                limit: 500,
-              ),
-            );
+      final edits = await _readEdits(session, events, generation);
       if (!ref.mounted || generation != _generation) return;
 
       // Channel-name lookup from the cached channels list — not all hits
@@ -440,6 +431,40 @@ class SearchNotifier extends Notifier<SearchState> {
         messageSearchFailure: MessageSearchFailure.failed,
       );
     }
+  }
+
+  /// The most edits one read asks for.
+  static const _editLimit = 500;
+
+  /// The edits of [messages], including each one's latest. Stops early once
+  /// the search is no longer the current one.
+  Future<List<NostrEvent>> _readEdits(
+    RelaySessionNotifier session,
+    List<NostrEvent> messages,
+    int generation,
+  ) async {
+    final edits = <NostrEvent>[];
+    var ids = {for (final message in messages) message.id};
+    while (ids.isNotEmpty && ref.mounted && generation == _generation) {
+      final page = await session.fetchHistory(
+        NostrFilter(
+          kinds: const [EventKind.streamMessageEdit],
+          tags: {'#e': ids.toList()},
+          limit: _editLimit,
+        ),
+      );
+      edits.addAll(page);
+      if (page.length < _editLimit) break;
+      // A full page is the newest edits, so a message in it has its latest
+      // one. Ask again for the rest, which much-edited messages may have
+      // crowded out.
+      final left = ids.difference({
+        for (final edit in page) edit.getTagValue('e')?.toLowerCase(),
+      });
+      if (left.length == ids.length) break;
+      ids = left;
+    }
+    return edits;
   }
 
   /// People asked of the directory search: more than [searchPeopleShown],

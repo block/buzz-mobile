@@ -228,13 +228,13 @@ void main() {
       int createdAt = 1,
       String? edits,
     }) => NostrEvent(
-      id: id * 64,
+      id: id.padLeft(64, '0'),
       pubkey: by * 64,
       createdAt: createdAt,
       kind: kind,
       tags: [
         const ['h', 'general-id'],
-        if (edits != null) ['e', edits * 64],
+        if (edits != null) ['e', edits.padLeft(64, '0')],
       ],
       content: content,
       sig: '',
@@ -249,36 +249,63 @@ void main() {
     expect(failed, findsOneWidget);
     expect(row, findsNothing);
 
-    // It shows its latest edit by someone who may edit it.
-    NostrEvent edit(String id, String content, int createdAt, String by) =>
-        message(
-          id,
-          content,
-          by: by,
-          kind: EventKind.streamMessageEdit,
-          createdAt: createdAt,
-          edits: 'a',
-        );
-    session.readEdits = (messageIds) async {
-      expect(messageIds, [hit.id]);
-      return [
-        edit('e', 'general stranger', 4, 'c'),
-        edit('d', 'general plan', 3, 'b'),
-        edit('c', 'general draft', 2, 'b'),
-      ];
+    // Each shows its latest edit by someone who may edit it, even when one
+    // message has enough edits to fill a read.
+    final other = message('9', 'general venue', by: 'b');
+    NostrEvent edit(
+      String id,
+      String content,
+      int createdAt, {
+      String by = 'b',
+      String of = 'a',
+    }) => message(
+      id,
+      content,
+      by: by,
+      kind: EventKind.streamMessageEdit,
+      createdAt: createdAt,
+      edits: of,
+    );
+    final newestFirst = [
+      edit('e', 'general stranger', 5, by: 'c'),
+      edit('d', 'general plan', 4),
+      for (var i = 0; i < 1000; i++) edit('c$i', 'general draft', 3),
+      edit('f', 'general office', 2, of: '9'),
+    ];
+    var editReads = 0;
+    session.readEdits = (filter) async {
+      editReads++;
+      final ids = filter.tags['#e']!;
+      return newestFirst
+          .where((edit) => ids.contains(edit.getTagValue('e')))
+          .take(filter.limit)
+          .toList();
     };
     await tester.tap(retry);
-    session.searches.removeAt(0).complete([hit]);
+    session.searches.removeAt(0).complete([hit, other]);
     await tester.pump();
     expect(spinner, findsNothing);
     expect(failed, findsNothing);
     expect(general, findsOneWidget);
-    Finder shows(String text) => find.descendant(
-      of: row,
-      matching: find.textContaining(text, findRichText: true),
+    Finder shows(String text) =>
+        find.textContaining(text, findRichText: true).hitTestable();
+    expect(
+      find.descendant(of: row, matching: shows('general plan')),
+      findsOneWidget,
     );
-    expect(shows('general plan'), findsOneWidget);
+    expect(shows('general office'), findsOneWidget);
     expect(shows('general notes'), findsNothing);
+    expect(shows('general venue'), findsNothing);
+
+    // A late reply to a search the user cleared reads no edits.
+    editReads = 0;
+    await tester.enterText(find.byType(TextField), 'general notes');
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.enterText(find.byType(TextField), '');
+    await tester.pump();
+    session.searches.removeLast().complete([hit]);
+    await tester.pump();
+    expect(editReads, 0);
     // The row's channel role lookup arms a relay subscription timeout.
     await tester.pump(const Duration(milliseconds: 500));
   });
@@ -904,8 +931,8 @@ class _HeldSession extends RelaySessionNotifier {
   final searches = <Completer<List<NostrEvent>>>[];
 
   /// Answers a read of the edits of the messages a search found.
-  Future<List<NostrEvent>> Function(List<String> messageIds) readEdits =
-      (_) async => const [];
+  Future<List<NostrEvent>> Function(NostrFilter filter) readEdits = (_) async =>
+      const [];
 
   @override
   SessionState build() => const SessionState(status: SessionStatus.connected);
@@ -916,7 +943,7 @@ class _HeldSession extends RelaySessionNotifier {
     Duration timeout = const Duration(seconds: 8),
   }) {
     if (filter.kinds.contains(EventKind.streamMessageEdit)) {
-      return readEdits(filter.tags['#e']!);
+      return readEdits(filter);
     }
     final search = Completer<List<NostrEvent>>();
     searches.add(search);
