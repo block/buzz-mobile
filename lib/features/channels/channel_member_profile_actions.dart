@@ -5,7 +5,6 @@ import 'package:buzz/shared/theme/buzz_icons.dart';
 
 import '../../shared/identity_names/identity_names.dart';
 import '../../shared/identity_names/identity_names_provider.dart';
-import '../../shared/profile/verified_profile_owner.dart';
 import '../../shared/theme/theme.dart';
 import '../../shared/widgets/app_list.dart';
 import '../../shared/widgets/app_list_card.dart';
@@ -107,7 +106,11 @@ class ChannelMemberProfileActions extends HookConsumerWidget {
       actor,
       currentChannel,
       names,
-      ref.watch(verifiedProfileOwnerProvider(target)),
+      actor == null
+          ? null
+          : ref.watch(
+              checkedAgentOwnerProvider((agent: target, viewer: actor)),
+            ),
     );
     // A failure stays visible even while the rows wait on a reload.
     if (member == null) return errorText ?? const SizedBox.shrink();
@@ -133,7 +136,9 @@ class ChannelMemberProfileActions extends HookConsumerWidget {
                 actor,
                 latest,
                 ref.read(identityNameSourcesProvider),
-                ref.read(verifiedProfileOwnerProvider(target)),
+                ref.read(
+                  checkedAgentOwnerProvider((agent: target, viewer: actor!)),
+                ),
               )?.role ==
               member.role;
     }

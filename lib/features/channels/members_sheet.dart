@@ -16,7 +16,6 @@ import '../../shared/widgets/modal_presentation.dart';
 import '../../shared/widgets/confirmation_dialog.dart';
 import '../../shared/profile/user_cache_provider.dart';
 import '../../shared/profile/user_profile.dart';
-import '../../shared/profile/verified_profile_owner.dart';
 import '../profile/user_status.dart';
 import '../profile/user_status_cache_provider.dart';
 import 'agent_activity/agent_activity_sheet.dart';
@@ -282,9 +281,14 @@ class _MemberTile extends ConsumerWidget {
               ref.watch(channelMembersProvider(channelId)),
               viewer: viewer,
               target: member.pubkey,
-              verifiedOwner: ref.watch(
-                verifiedProfileOwnerProvider(member.pubkey.toLowerCase()),
-              ),
+              verifiedOwner: viewer == null
+                  ? null
+                  : ref.watch(
+                      checkedAgentOwnerProvider((
+                        agent: member.pubkey.toLowerCase(),
+                        viewer: viewer,
+                      )),
+                    ),
             ) !=
             null;
     final showRemove = showManagementActions || canRemoveDmAgent || ownedAgent;
@@ -371,6 +375,9 @@ class _MemberTile extends ConsumerWidget {
     // the lazy roster recycles it, or the members sheet closes. The root
     // overlay outlives both, and shows above every sheet.
     final overlay = Overlay.of(context, rootOverlay: true);
+    // Read after the confirmation through the container, not this row's
+    // ref: a roster reload can unmount the row while the dialog is open.
+    final container = ProviderScope.containerOf(context, listen: false);
     Future<void> change(Future<void> Function() send) async {
       try {
         await send();
@@ -447,7 +454,7 @@ class _MemberTile extends ConsumerWidget {
                       if (confirmed != true) return;
                       if (recheckOwnedAgent &&
                           !ownedAgentStillRemovable(
-                            ref,
+                            container,
                             channelId: channelId,
                             viewer: currentPubkey!.toLowerCase(),
                             target: member,
@@ -462,7 +469,7 @@ class _MemberTile extends ConsumerWidget {
                         return;
                       }
                       {
-                        final actions = ref.read(channelActionsProvider);
+                        final actions = container.read(channelActionsProvider);
                         await change(
                           () => actions.removeMember(
                             channelId: channelId,

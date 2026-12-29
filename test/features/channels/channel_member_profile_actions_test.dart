@@ -8,6 +8,7 @@ import 'package:buzz/features/channels/channels_provider.dart';
 import 'package:buzz/shared/mentions/agent_identity_provider.dart';
 import 'package:buzz/shared/profile/user_cache_provider.dart';
 import 'package:buzz/shared/profile/user_profile.dart';
+import 'package:buzz/shared/profile/verified_profile_owner.dart';
 import 'package:buzz/shared/relay/nostr_models.dart';
 import 'package:buzz/shared/theme/theme.dart';
 import 'package:flutter/material.dart';
@@ -78,12 +79,14 @@ Future<ProviderContainer> _pump(
   Map<String, String> owners = const {},
   _Actions? actions,
   Future<List<ChannelMember>> Function()? load,
+  Future<void> Function()? ownerCheck,
 }) async {
   final channel = _channel(dm: dm, archived: archived);
   await tester.pumpWidget(
     ProviderScope(
       overrides: [
         currentPubkeyProvider.overrideWithValue(actor),
+        checkOwnersInTest(gate: ownerCheck),
         channelsProvider.overrideWith(() => _Channels(channel)),
         channelMembersProvider('test').overrideWith(
           (ref) async => load == null
@@ -267,13 +270,15 @@ void main() {
   group('an owned agent outside a DM', () {
     // Ownership must come from the agent's signed profile.
     final me = nostr.Keys.generate(), agent = nostr.Keys.generate();
-    final mine = signedAgentProfile(agent, owner: me);
+    // A fresh event each time: checked results outlive provider containers.
+    NostrEvent mine() => signedAgentProfile(agent, owner: me);
     Future<ProviderContainer> pumpOwned(
       WidgetTester tester, {
       required List<ChannelMember> Function() roster,
       NostrEvent? profile,
       Map<String, String> owners = const {},
       _Actions? actions,
+      Future<void> Function()? ownerCheck,
     }) async {
       final container = await _pump(
         tester,
@@ -282,6 +287,7 @@ void main() {
         owners: owners,
         actions: actions,
         load: () async => roster(),
+        ownerCheck: ownerCheck,
       );
       if (profile != null) {
         container.read(userCacheProvider.notifier).cacheProfileEvent(profile);
@@ -299,7 +305,7 @@ void main() {
             _member(me.public, 'member'),
             _member(agent.public, role),
           ],
-          profile: mine,
+          profile: mine(),
           actions: actions,
         );
         expect(find.text('Make conversation admin'), findsNothing);
@@ -311,6 +317,63 @@ void main() {
         expect(actions.calls, ['test:${agent.public}:remove']);
       });
     }
+
+    testWidgets('Remove waits for the background ownership check', (
+      tester,
+    ) async {
+      final checksBefore = verifiedOwnerChecks;
+      final gate = Completer<void>();
+      await pumpOwned(
+        tester,
+        roster: () => [
+          _member(me.public, 'member'),
+          _member(agent.public, 'owner'),
+        ],
+        profile: mine(),
+        ownerCheck: () => gate.future,
+      );
+      expect(find.text('Remove from conversation'), findsNothing);
+      gate.complete();
+      await tester.pumpAndSettle();
+      expect(find.text('Remove from conversation'), findsOneWidget);
+      expect(
+        verifiedOwnerChecks,
+        checksBefore,
+        reason: 'none on the UI isolate',
+      );
+    });
+
+    testWidgets('a newer profile still being checked stops the removal', (
+      tester,
+    ) async {
+      final actions = _Actions();
+      final gate = Completer<void>();
+      var held = false;
+      final container = await pumpOwned(
+        tester,
+        roster: () => [
+          _member(me.public, 'member'),
+          _member(agent.public, 'owner'),
+        ],
+        profile: mine(),
+        actions: actions,
+        ownerCheck: () async {
+          if (held) await gate.future;
+        },
+      );
+      await tester.tap(find.text('Remove from conversation'));
+      await tester.pumpAndSettle();
+      held = true;
+      container
+          .read(userCacheProvider.notifier)
+          .cacheProfileEvent(
+            signedAgentProfile(agent, owner: me, createdAt: 2),
+          );
+      await tester.pump();
+      await tester.tap(find.text('Remove'));
+      await tester.pumpAndSettle();
+      expect(actions.calls, isEmpty);
+    });
 
     testWidgets('an owner hint without a signed profile offers no Remove', (
       tester,
@@ -336,7 +399,7 @@ void main() {
             _member(me.public, role),
             _member(agent.public, 'owner'),
           ],
-          profile: mine,
+          profile: mine(),
         );
         expect(find.text('Remove from conversation'), findsNothing);
       }
@@ -370,7 +433,7 @@ void main() {
             if (role != null) _member(me.public, role),
             _member(agent.public, 'owner'),
           ],
-          profile: mine,
+          profile: mine(),
           actions: actions,
         );
         await tester.tap(find.text('Remove from conversation'));

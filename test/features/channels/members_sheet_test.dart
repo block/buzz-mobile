@@ -13,6 +13,7 @@ import 'package:buzz/shared/identity_names/identity_names.dart';
 import 'package:buzz/shared/identity_names/identity_names_provider.dart';
 import 'package:buzz/shared/profile/user_cache_provider.dart';
 import 'package:buzz/shared/profile/user_profile.dart';
+import 'package:buzz/shared/profile/verified_profile_owner.dart';
 import 'package:buzz/shared/theme/theme.dart';
 import 'package:buzz/shared/theme/buzz_icons.dart';
 import 'package:buzz/shared/widgets/modal_presentation.dart';
@@ -30,6 +31,16 @@ class _Cache extends UserCacheNotifier {
   Map<String, UserProfile> build() => {};
   @override
   Future<bool> preload(List<String> pubkeys) async => true;
+}
+
+class _Removals extends Fake implements ChannelActions {
+  final calls = <String>[];
+
+  @override
+  Future<void> removeMember({
+    required String channelId,
+    required String pubkey,
+  }) async => calls.add('$channelId:$pubkey');
 }
 
 class _Statuses extends UserStatusCacheNotifier {
@@ -53,6 +64,8 @@ Future<void> _pump(
   bool asModal = false,
   Map<String, String> owners = const {},
   VoidCallback? onNamesRead,
+  Future<List<ChannelMember>> Function()? load,
+  Future<void> Function()? ownerCheck,
 }) async {
   final names = IdentityNameSources.empty.scope(
     members.map((m) => m.pubkey),
@@ -76,7 +89,11 @@ Future<void> _pump(
     ProviderScope(
       overrides: [
         ...relay,
-        channelMembersProvider('channel').overrideWith((ref) async => members),
+        currentPubkeyProvider.overrideWithValue(currentPubkey ?? _key(0)),
+        checkOwnersInTest(gate: ownerCheck),
+        channelMembersProvider(
+          'channel',
+        ).overrideWith((ref) => load?.call() ?? Future.value(members)),
         channelIdentityNamesProvider('channel').overrideWith((ref) => names),
         userCacheProvider.overrideWith(_Cache.new),
         userStatusCacheProvider.overrideWith(_Statuses.new),
@@ -451,9 +468,7 @@ void main() {
     expect(reads, 0);
   });
 
-  testWidgets('in a stream, a person may remove an agent they verifiably own', (
-    tester,
-  ) async {
+  group('in a stream, a person may remove an agent they verifiably own', () {
     final me = nostr.Keys.generate();
     final mine = nostr.Keys.generate(), hinted = nostr.Keys.generate();
     final roster = [
@@ -469,39 +484,87 @@ void main() {
           displayName: name,
         ),
     ];
-    // Hinted names its owner only in the display-only directory.
-    await _pump(
-      tester,
-      roster,
-      currentPubkey: me.public,
-      owners: {hinted.public: me.public},
-    );
-    ProviderScope.containerOf(tester.element(find.byType(MembersSheet)))
-        .read(userCacheProvider.notifier)
-        .cacheProfileEvent(signedAgentProfile(mine, owner: me));
-    await tester.pumpAndSettle();
     Finder menuFor(String name) => find.descendant(
       of: find.ancestor(of: find.text(name), matching: find.byType(ListTile)),
       matching: find.byTooltip('Member actions'),
     );
-    expect(menuFor('Hinted'), findsNothing);
-    await tester.tap(menuFor('Mine'));
-    await tester.pumpAndSettle();
-    expect(find.text('Remove from conversation'), findsOneWidget);
-    expect(find.text('Role'), findsNothing);
+    ProviderContainer container(WidgetTester tester) =>
+        ProviderScope.containerOf(tester.element(find.byType(MembersSheet)));
 
-    // A newer profile drops the attestation while the person confirms.
-    await tester.tap(find.text('Remove from conversation'));
-    await tester.pumpAndSettle();
-    ProviderScope.containerOf(tester.element(find.byType(MembersSheet)))
-        .read(userCacheProvider.notifier)
-        .cacheProfileEvent(signedAgentProfile(mine, createdAt: 2));
-    await tester.tap(find.text('Remove'));
-    await tester.pumpAndSettle();
-    expect(find.text('This agent can no longer be removed.'), findsOneWidget);
-    await tester.pump(const Duration(seconds: 5));
-    await tester.pumpAndSettle();
-    expect(tester.takeException(), isNull);
+    // Opens Mine's confirmation; Hinted names its owner only in the
+    // display-only directory.
+    Future<_Removals> confirmMine(
+      WidgetTester tester, {
+      Future<List<ChannelMember>> Function()? load,
+    }) async {
+      final removals = _Removals();
+      await _pump(
+        tester,
+        roster,
+        currentPubkey: me.public,
+        owners: {hinted.public: me.public},
+        relay: [channelActionsProvider.overrideWithValue(removals)],
+        load: load,
+      );
+      container(tester)
+          .read(userCacheProvider.notifier)
+          .cacheProfileEvent(signedAgentProfile(mine, owner: me));
+      await tester.pumpAndSettle();
+      expect(menuFor('Hinted'), findsNothing);
+      await tester.tap(menuFor('Mine'));
+      await tester.pumpAndSettle();
+      expect(find.text('Role'), findsNothing);
+      await tester.tap(find.text('Remove from conversation'));
+      await tester.pumpAndSettle();
+      return removals;
+    }
+
+    testWidgets('and the removal is sent', (tester) async {
+      final checksBefore = verifiedOwnerChecks;
+      final removals = await confirmMine(tester);
+      expect(
+        verifiedOwnerChecks,
+        checksBefore,
+        reason: 'none on the UI isolate',
+      );
+      await tester.tap(find.text('Remove'));
+      await tester.pumpAndSettle();
+      expect(removals.calls, ['channel:${mine.public}']);
+    });
+
+    testWidgets('but not once its signed owner is withdrawn', (tester) async {
+      final removals = await confirmMine(tester);
+      container(tester)
+          .read(userCacheProvider.notifier)
+          .cacheProfileEvent(signedAgentProfile(mine, createdAt: 2));
+      await tester.tap(find.text('Remove'));
+      await tester.pumpAndSettle();
+      expect(removals.calls, isEmpty);
+      expect(find.text('This agent can no longer be removed.'), findsOneWidget);
+      await tester.pump(const Duration(seconds: 5));
+      await tester.pumpAndSettle();
+    });
+
+    testWidgets('and a roster reload during confirmation sends nothing', (
+      tester,
+    ) async {
+      var loads = 0;
+      final removals = await confirmMine(
+        tester,
+        load: () => loads++ == 0
+            ? Future.value(roster)
+            : Completer<List<ChannelMember>>().future,
+      );
+      // The reload unmounts the row behind the open confirmation.
+      container(tester).invalidate(channelMembersProvider('channel'));
+      await tester.pump();
+      await tester.tap(find.text('Remove'));
+      await tester.pump();
+      expect(removals.calls, isEmpty);
+      expect(tester.takeException(), isNull);
+      expect(find.text('This agent can no longer be removed.'), findsOneWidget);
+      await tester.pump(const Duration(seconds: 5));
+    });
   });
 
   testWidgets('empty roster retains empty message', (tester) async {

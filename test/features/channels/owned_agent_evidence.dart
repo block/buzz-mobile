@@ -2,7 +2,10 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:buzz/shared/crypto/event_signing.dart';
+import 'package:buzz/shared/crypto/nip_oa.dart';
+import 'package:buzz/shared/profile/verified_profile_owner.dart';
 import 'package:buzz/shared/relay/nostr_models.dart';
+import 'package:hooks_riverpod/misc.dart' show Override;
 import 'package:nostr/nostr.dart' as nostr;
 import 'package:pointycastle/digests/sha256.dart';
 
@@ -36,3 +39,11 @@ List<String> _authTag(nostr.Keys owner, String agentPubkey) {
     nostr.Schnorr.sign(secretKey: owner.secret, message: message),
   ];
 }
+
+/// Checks owner attestations on the test isolate, which fake async can run,
+/// each batch once [gate]'s future completes, when one is given.
+Override checkOwnersInTest({Future<void> Function()? gate}) =>
+    ownerEvidenceVerifierProvider.overrideWithValue((batch) async {
+      await gate?.call();
+      return [for (final event in batch) verifiedProfileOaOwnerPubkey(event)];
+    });

@@ -1,5 +1,6 @@
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 
+import '../../shared/profile/user_cache_provider.dart';
 import '../../shared/profile/verified_profile_owner.dart';
 import 'channel_management_provider.dart';
 
@@ -35,21 +36,51 @@ ChannelMember? ownedAgentRemovable(
       : null;
 }
 
+/// The owner that [agent]'s signed profile attests, when it names [viewer]
+/// and the background check has confirmed it; null otherwise, including
+/// while that check is pending. Only a profile whose `auth` tag names
+/// [viewer] is queued, and nothing is verified on the UI isolate.
+final checkedAgentOwnerProvider = Provider.autoDispose
+    .family<String?, ({String agent, String viewer})>((ref, args) {
+      ref.watch(verifiedOwnersProvider);
+      final evidence = ref.watch(
+        userCacheProvider.select((cache) => cache[args.agent]?.ownerEvidence),
+      );
+      final namesViewer =
+          evidence?.tags.any(
+            (tag) =>
+                tag.length > 1 &&
+                tag[0] == 'auth' &&
+                tag[1].toLowerCase() == args.viewer,
+          ) ??
+          false;
+      if (!namesViewer) return null;
+      final checked = checkedEvidenceOwner(evidence!, args.agent);
+      if (checked == null) {
+        ref.read(verifiedOwnersProvider.notifier).verify([evidence]);
+      }
+      return checked?.owner;
+    });
+
 /// Rechecks [ownedAgentRemovable] against fresh state after the person
 /// confirms: the same signer, and [target] still removable in its role.
+/// [container] outlives the row that asked, which a roster reload may
+/// unmount while the confirmation is open.
 bool ownedAgentStillRemovable(
-  WidgetRef ref, {
+  ProviderContainer container, {
   required String channelId,
   required String viewer,
   required ChannelMember target,
 }) {
   final key = target.pubkey.toLowerCase();
-  return ref.read(currentPubkeyProvider)?.toLowerCase() == viewer &&
+  return container.read(currentPubkeyProvider)?.toLowerCase() == viewer &&
       ownedAgentRemovable(
-            ref.read(channelMembersProvider(channelId)),
+            container.read(channelMembersProvider(channelId)),
             viewer: viewer,
             target: key,
-            verifiedOwner: ref.read(verifiedProfileOwnerProvider(key)),
+            verifiedOwner: container.read(
+              checkedAgentOwnerProvider((agent: key, viewer: viewer)),
+            ),
           )?.role ==
           target.role;
 }
