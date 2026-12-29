@@ -6,7 +6,6 @@ import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:buzz/shared/theme/buzz_icons.dart';
 
 import '../../shared/identity_archives/identity_archives.dart';
-import '../../shared/relay/relay.dart';
 import '../../shared/identity_names/identity_names_provider.dart';
 import '../../shared/theme/theme.dart';
 import '../../shared/widgets/buzz_toast.dart';
@@ -134,11 +133,14 @@ class MembersSheet extends HookConsumerWidget {
             !member.isOwner &&
             hasVerifiedOwner(key),
         // Outside a DM, a person may remove an agent they own, even an owner.
-        mayRemoveOwnedAgent:
+        ownedAgentViewer:
             !channel.isDm &&
-            !channel.isArchived &&
-            currentMember != null &&
-            !currentMember.isBot,
+                !channel.isArchived &&
+                !membersAsync.isLoading &&
+                !membersAsync.hasError &&
+                currentMember?.isBot == false
+            ? currentMember
+            : null,
         isArchived: isArchived(member),
         isSelf: !member.isBot && key == currentPubkey?.toLowerCase(),
         channelId: channel.id,
@@ -232,7 +234,9 @@ class _MemberTile extends ConsumerWidget {
 
   /// Whether to check if this member is an agent the viewer owns and may
   /// remove (see [ownedAgentRemovable]).
-  final bool mayRemoveOwnedAgent;
+  /// The viewer's roster entry when they may remove an agent they own
+  /// from this row's channel; null otherwise.
+  final ChannelMember? ownedAgentViewer;
 
   /// Known-archived: the row says so, in text a screen reader reads too.
   final bool isArchived;
@@ -249,7 +253,7 @@ class _MemberTile extends ConsumerWidget {
     required this.profile,
     required this.canManage,
     this.canRemoveDmAgent = false,
-    this.mayRemoveOwnedAgent = false,
+    this.ownedAgentViewer,
     this.isArchived = false,
     required this.isSelf,
     required this.channelId,
@@ -275,21 +279,21 @@ class _MemberTile extends ConsumerWidget {
         : (member.pubkey.isNotEmpty ? member.pubkey[0].toUpperCase() : '?');
     final isAgent = member.isBot || profile?.isAgent == true;
     final showManagementActions = canManage && !isSelf && !member.isOwner;
-    final viewer = currentPubkey?.toLowerCase();
+    // A manager needs no ownership check.
+    final owner = ownedAgentViewer;
     final ownedAgent =
-        mayRemoveOwnedAgent &&
-        ownedAgentRemovable(
-              ref.watch(channelMembersProvider(channelId)),
-              viewer: viewer,
-              target: member.pubkey,
-              verifiedOwner: () => ref.watch(
-                checkedAgentOwnerProvider((
-                  agent: member.pubkey.toLowerCase(),
-                  viewer: viewer!,
-                )),
-              ),
-            ) !=
-            null;
+        !showManagementActions &&
+        owner != null &&
+        ownedAgentRolesAllow(
+          owner,
+          member,
+          verifiedOwner: () => ref.watch(
+            checkedAgentOwnerProvider((
+              agent: member.pubkey.toLowerCase(),
+              viewer: owner.pubkey.toLowerCase(),
+            )),
+          ),
+        );
     final showRemove = showManagementActions || canRemoveDmAgent || ownedAgent;
     final showMenu = showRemove || onViewActivity != null;
 
@@ -377,6 +381,8 @@ class _MemberTile extends ConsumerWidget {
     // Read after the confirmation through the container, not this row's
     // ref: a roster reload can unmount the row while the dialog is open.
     final container = ProviderScope.containerOf(context, listen: false);
+    // The confirmation opens from the root navigator, which outlives the row.
+    final navigator = Navigator.of(context, rootNavigator: true);
     Future<void> change(Future<void> Function() send) async {
       try {
         await send();
@@ -436,16 +442,16 @@ class _MemberTile extends ConsumerWidget {
                   ListTile(
                     leading: AppListRowIcon(
                       BuzzIcons.userMinus,
-                      color: context.colors.error,
+                      color: sheetContext.colors.error,
                     ),
                     title: Text(
                       'Remove from conversation',
-                      style: TextStyle(color: context.colors.error),
+                      style: TextStyle(color: sheetContext.colors.error),
                     ),
                     onTap: () async {
-                      Navigator.of(context).pop();
+                      Navigator.of(sheetContext).pop();
                       final confirmed = await showDestructiveConfirmation(
-                        context: context,
+                        context: navigator.context,
                         title: 'Remove member',
                         message: 'Remove $label from this conversation?',
                         confirmLabel: 'Remove',
@@ -476,7 +482,8 @@ class _MemberTile extends ConsumerWidget {
                               pubkey: member.pubkey,
                             ),
                           );
-                        } on RelayEventRejectedException {
+                        } catch (_) {
+                          // A refusal, a timeout or a lost connection.
                           if (!overlay.mounted) return;
                           showBuzzToastOn(
                             overlay,

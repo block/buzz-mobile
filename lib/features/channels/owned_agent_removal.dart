@@ -8,28 +8,41 @@ import 'channel_management_provider.dart';
 /// outside a DM, and the roles that person must hold to do it.
 const _eligibleRoles = {'owner', 'admin', 'member'};
 
-/// [target]'s roster entry when [viewer] may remove it as an agent they own
-/// outside a DM: both hold an eligible role in a loaded roster, and
-/// [verifiedOwner], from [target]'s signed profile, is [viewer]. It is read
-/// last, so no signature check is queued for a row these rule out.
+/// Whether [viewer] may remove [target] as an agent they own outside a DM:
+/// both hold an eligible role, and [verifiedOwner], from [target]'s signed
+/// profile, is [viewer]. It is read last, so no signature check is queued
+/// for a pair the roles rule out.
+bool ownedAgentRolesAllow(
+  ChannelMember? viewer,
+  ChannelMember? target, {
+  required String? Function() verifiedOwner,
+}) =>
+    viewer != null &&
+    target != null &&
+    viewer.pubkey.toLowerCase() != target.pubkey.toLowerCase() &&
+    _eligibleRoles.contains(viewer.role) &&
+    _eligibleRoles.contains(target.role) &&
+    verifiedOwner()?.toLowerCase() == viewer.pubkey.toLowerCase();
+
+/// [target]'s entry in a loaded [roster] when [ownedAgentRolesAllow] lets
+/// [viewer] remove it.
 ChannelMember? ownedAgentRemovable(
   AsyncValue<List<ChannelMember>> roster, {
   required String? viewer,
   required String target,
   required String? Function() verifiedOwner,
 }) {
-  final key = target.toLowerCase();
-  if (viewer == null || key == viewer || roster.isLoading || roster.hasError) {
-    return null;
-  }
+  if (viewer == null || roster.isLoading || roster.hasError) return null;
   final members = roster.asData?.value ?? const <ChannelMember>[];
-  ChannelMember? find(String pubkey) =>
-      members.where((m) => m.pubkey.toLowerCase() == pubkey).firstOrNull;
-  final viewerRole = find(viewer)?.role;
-  final member = find(key);
-  return _eligibleRoles.contains(viewerRole) &&
-          _eligibleRoles.contains(member?.role) &&
-          verifiedOwner()?.toLowerCase() == viewer
+  ChannelMember? find(String pubkey) => members
+      .where((m) => m.pubkey.toLowerCase() == pubkey.toLowerCase())
+      .firstOrNull;
+  final member = find(target);
+  return ownedAgentRolesAllow(
+        find(viewer),
+        member,
+        verifiedOwner: verifiedOwner,
+      )
       ? member
       : null;
 }

@@ -536,16 +536,88 @@ void main() {
       expect(removals.calls, ['channel:${mine.public}']);
     });
 
-    testWidgets('and a refused removal says so', (tester) async {
-      final removals = await confirmMine(tester)
-        ..refusal = const RelayEventRejectedException('restricted');
+    for (final (name, failure) in <(String, Object)>[
+      ('a refused', const RelayEventRejectedException('restricted')),
+      ('a timed-out', RelayAckTimeoutError('no answer')),
+      ('an offline', RelayNotConnectedError()),
+    ]) {
+      testWidgets('and $name removal says so', (tester) async {
+        final removals = await confirmMine(tester)
+          ..refusal = failure;
+        await tester.tap(find.text('Remove'));
+        await tester.pumpAndSettle();
+        expect(
+          find.text('Could not remove Mine. Please try again.'),
+          findsOneWidget,
+        );
+        expect(removals.calls, isEmpty);
+        await tester.pump(const Duration(seconds: 5));
+        await tester.pumpAndSettle();
+      });
+    }
+
+    testWidgets('a manager removes their own agent with no ownership check', (
+      tester,
+    ) async {
+      var checks = 0;
+      await _pump(
+        tester,
+        [
+          for (final (pubkey, role, name) in [
+            (me.public, 'admin', 'Me'),
+            (mine.public, 'member', 'Mine'),
+          ])
+            ChannelMember(
+              pubkey: pubkey,
+              role: role,
+              joinedAt: DateTime(2026),
+              displayName: name,
+            ),
+        ],
+        currentPubkey: me.public,
+        ownerCheck: () async => checks++,
+      );
+      container(tester)
+          .read(userCacheProvider.notifier)
+          .cacheProfileEvent(signedAgentProfile(mine, owner: me));
+      await tester.pumpAndSettle();
+      expect(menuFor('Mine'), findsOneWidget);
+      expect(checks, 0);
+    });
+
+    testWidgets('and a roster reload with the menu open neither throws '
+        'nor sends', (tester) async {
+      var loads = 0;
+      final removals = _Removals();
+      await _pump(
+        tester,
+        roster,
+        currentPubkey: me.public,
+        relay: [channelActionsProvider.overrideWithValue(removals)],
+        load: () async => loads++ == 0
+            ? roster
+            : [
+                for (final m in roster)
+                  if (m.pubkey == me.public) m,
+              ],
+      );
+      container(tester)
+          .read(userCacheProvider.notifier)
+          .cacheProfileEvent(signedAgentProfile(mine, owner: me));
+      await tester.pumpAndSettle();
+      await tester.tap(menuFor('Mine'));
+      await tester.pumpAndSettle();
+      // The reload unmounts Mine's row under the open menu.
+      container(tester).invalidate(channelMembersProvider('channel'));
+      await tester.pumpAndSettle();
+      expect(find.text('Mine'), findsOneWidget, reason: 'the menu title');
+      await tester.tap(find.text('Remove from conversation'));
+      await tester.pumpAndSettle();
       await tester.tap(find.text('Remove'));
       await tester.pumpAndSettle();
-      expect(
-        find.text('Could not remove Mine. Please try again.'),
-        findsOneWidget,
-      );
+      expect(tester.takeException(), isNull);
       expect(removals.calls, isEmpty);
+      expect(find.text('This agent can no longer be removed.'), findsOneWidget);
       await tester.pump(const Duration(seconds: 5));
       await tester.pumpAndSettle();
     });

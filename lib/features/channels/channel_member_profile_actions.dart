@@ -74,16 +74,14 @@ class ChannelMemberProfileActions extends HookConsumerWidget {
             ? member
             : null;
       }
+      if (viewer?.isElevated == true && !member.isOwner) return member;
       // The relay lets a person remove an agent they own, even an owner.
-      final owned = ownedAgentRemovable(
+      return ownedAgentRemovable(
         snapshot,
         viewer: currentActor,
         target: target,
         verifiedOwner: verifiedOwner,
       );
-      if (owned != null) return owned;
-      if (viewer?.isElevated != true || member.isOwner) return null;
-      return member;
     }
 
     final message = error.value;

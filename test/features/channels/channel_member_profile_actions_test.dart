@@ -318,6 +318,23 @@ void main() {
       });
     }
 
+    testWidgets('a manager removes their own agent with no ownership check', (
+      tester,
+    ) async {
+      var checks = 0;
+      await pumpOwned(
+        tester,
+        roster: () => [
+          _member(me.public, 'admin'),
+          _member(agent.public, 'member'),
+        ],
+        profile: mine(),
+        ownerCheck: () async => checks++,
+      );
+      expect(find.text('Remove from conversation'), findsOneWidget);
+      expect(checks, 0);
+    });
+
     testWidgets('Remove waits for the background ownership check', (
       tester,
     ) async {
