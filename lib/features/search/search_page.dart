@@ -453,10 +453,14 @@ class _SearchBody extends ConsumerWidget {
       retryLabel: 'Retry channels',
       onRetry: ref.read(searchProvider.notifier).retryChannels,
     );
-    final messagesFailed = showMessages && state.messageSearchFailed;
+    final messagesFailed =
+        showMessages && state.messageSearchFailure != MessageSearchFailure.none;
     final messagesNotice = _SearchFailed(
       key: const Key('search-messages-failed'),
-      message: "Message search couldn't finish.",
+      message:
+          state.messageSearchFailure == MessageSearchFailure.retryUnavailable
+          ? 'Try again in a moment or after reconnecting.'
+          : "Message search couldn't finish.",
       retryLabel: 'Retry messages',
       onRetry: ref.read(searchProvider.notifier).retryMessages,
     );

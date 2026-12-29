@@ -179,6 +179,19 @@ void main() {
     await tester.tap(find.text('All'));
     await tester.pump();
 
+    // A retry that cannot send stays actionable without entering the queue.
+    session.canSendHistoryNow = false;
+    await tester.tap(retry);
+    await tester.pump();
+    expect(
+      find.text('Try again in a moment or after reconnecting.'),
+      findsOneWidget,
+    );
+    expect(retry, findsOneWidget);
+    expect(spinner, findsNothing);
+    expect(session.searches, isEmpty);
+    session.canSendHistoryNow = true;
+
     // Retry can fail again, and searches only messages.
     await tester.tap(retry);
     await tester.pump();
@@ -848,6 +861,9 @@ class _Community extends RelayConfigNotifier {
 
 /// Holds every message search open until the test answers it.
 class _HeldSession extends RelaySessionNotifier {
+  @override
+  bool canSendHistoryNow = true;
+
   final searches = <Completer<List<NostrEvent>>>[];
 
   @override
