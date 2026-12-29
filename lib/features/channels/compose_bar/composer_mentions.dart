@@ -420,20 +420,28 @@ String _qualifiedMentionContent(
   required Map<int, int> nameEnds,
   List<_TypedMention> typed = const [],
 }) {
+  // Typed recipients count too: a typed `@Mary` for one key beside a chip
+  // for another needs both qualified, or neither link reads as its person.
   final keysByName = <String, Set<String>>{};
-  for (final mention in mentions) {
-    (keysByName[foldMentionLabel(mention.label(text))] ??= {}).add(
-      mention.pubkey,
+  for (final (start, end, key) in [
+    for (final m in mentions) (m.start, m.end, m.pubkey),
+    for (final name in typed) (name.start, name.end, name.pubkey),
+  ]) {
+    (keysByName[foldMentionLabel(text.substring(start + 1, end))] ??= {}).add(
+      key.toLowerCase(),
     );
   }
+  bool namesake(int start, int end) =>
+      keysByName[foldMentionLabel(text.substring(start + 1, end))]!.length > 1;
   bool swallowed(int start, int end) => (nameEnds[start] ?? 0) > end;
   final keyAt = <int, String>{
     for (final mention in mentions)
-      if (keysByName[foldMentionLabel(mention.label(text))]!.length > 1 ||
+      if (namesake(mention.start, mention.end) ||
           swallowed(mention.start, mention.end))
         mention.end: mention.pubkey,
     for (final name in typed)
-      if (swallowed(name.start, name.end)) name.end: name.pubkey,
+      if (namesake(name.start, name.end) || swallowed(name.start, name.end))
+        name.end: name.pubkey,
   };
   var content = text;
   for (final end in keyAt.keys.toList()..sort((a, b) => b - a)) {

@@ -23,6 +23,7 @@ const MentionChooserArgs _args = (
   channelId: _channelId,
   query: 'al',
   opening: 1,
+  quiet: false,
 );
 
 final _stream = Channel(
@@ -260,7 +261,12 @@ void main() {
     test(
       'a new opening of a searched query shows its people at once',
       () async {
-        const first = (channelId: _channelId, query: 'bo', opening: 2);
+        const first = (
+          channelId: _channelId,
+          query: 'bo',
+          opening: 2,
+          quiet: false,
+        );
         final close = open(first);
         await passTypingPause();
         session.searchFor('bo').complete([_profile(_bob, 'Bob')]);
@@ -269,7 +275,12 @@ void main() {
         close();
         await container.pump();
 
-        const again = (channelId: _channelId, query: 'bo', opening: 3);
+        const again = (
+          channelId: _channelId,
+          query: 'bo',
+          opening: 3,
+          quiet: false,
+        );
         open(again);
         expect(shownFor(again), [_bob]);
         // It still searches again in the background, which can add people,
@@ -291,7 +302,12 @@ void main() {
       /// recipient pickers (New DM, Add members) search through
       /// [recipientSearchPendingProvider].
       Future<void> searchesAndFindsNobody(String query) async {
-        final args = (channelId: _channelId, query: query, opening: opening++);
+        final args = (
+          channelId: _channelId,
+          query: query,
+          opening: opening++,
+          quiet: false,
+        );
         final close = open(args);
         final recipients = container.listen(
           recipientSearchPendingProvider(query),
@@ -342,7 +358,12 @@ void main() {
       ]);
       await container.pump();
 
-      const longer = (channelId: _channelId, query: 'ali', opening: 1);
+      const longer = (
+        channelId: _channelId,
+        query: 'ali',
+        opening: 1,
+        quiet: false,
+      );
       open(longer);
       expect(shownFor(longer), [_alice]);
       // Its own search can still add people, so it is pending.

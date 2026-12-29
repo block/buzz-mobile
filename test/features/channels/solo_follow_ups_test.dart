@@ -114,6 +114,8 @@ void main() {
       final origins = <Rect?>[];
       final sent = <String>[];
       final destinations = <String>[];
+      // The agent each edit composer was built for.
+      final editAgents = <String?>[];
       var number = 0;
       Future<void> showAgent(String agent) => tester.pumpWidget(
         UncontrolledProviderScope(
@@ -128,30 +130,39 @@ void main() {
                 connected: true,
                 busy: false,
                 composer:
-                    (submit, [text, queue, onEditChanged, removeEmptyEdit]) =>
-                        Column(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            ?queue,
-                            if (text == '' && removeEmptyEdit != null)
-                              TextButton(
-                                onPressed: removeEmptyEdit,
-                                child: const Text('Remove queued message'),
-                              ),
-                            if (text != null)
-                              TextFormField(
-                                initialValue: text,
-                                onChanged: onEditChanged,
-                                onFieldSubmitted: (v) => submit(v, []),
-                              )
-                            else
-                              TextButton(
-                                onPressed: () =>
-                                    submit('message ${++number}', []),
-                                child: const Text('Submit'),
-                              ),
-                          ],
-                        ),
+                    (
+                      submit, [
+                      text,
+                      queue,
+                      onEditChanged,
+                      removeEmptyEdit,
+                      editAgent,
+                    ]) {
+                      if (text != null) editAgents.add(editAgent);
+                      return Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          ?queue,
+                          if (text == '' && removeEmptyEdit != null)
+                            TextButton(
+                              onPressed: removeEmptyEdit,
+                              child: const Text('Remove queued message'),
+                            ),
+                          if (text != null)
+                            TextFormField(
+                              initialValue: text,
+                              onChanged: onEditChanged,
+                              onFieldSubmitted: (v) => submit(v, []),
+                            )
+                          else
+                            TextButton(
+                              onPressed: () =>
+                                  submit('message ${++number}', []),
+                              child: const Text('Submit'),
+                            ),
+                        ],
+                      );
+                    },
                 send: (text, mentions, {mediaTags = const []}) async {
                   origins.add(ComposerSendOrigin.current);
                   ComposerSendOrigin.didInsertLocalMessage();
@@ -290,6 +301,8 @@ void main() {
       expect(sent.last, 'message 9');
       await tester.tap(find.text('message 8'));
       await tester.pumpAndSettle();
+      // The second agent is shown, but the edit still goes to the first.
+      expect(editAgents.last, 'agent');
       await tester.enterText(
         find.byType(TextFormField),
         'edited for first agent',

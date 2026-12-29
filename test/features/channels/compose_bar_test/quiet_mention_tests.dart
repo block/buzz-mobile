@@ -335,6 +335,114 @@ void quietMentionTests() {
     ]);
   });
 
+  testWidgets('a typed name and a quiet namesake are both qualified', (
+    tester,
+  ) async {
+    final signer = nostr.Keys.generate();
+    final other = 'f' * 64;
+    // A typed `@Mary` for the member, and a quiet chip for another Mary
+    // outside the channel.
+    await saveDraft(
+      signer.public,
+      'hi @Mary, cc @Mary',
+      quiet: [
+        {'start': 13, 'end': 18, 'pubkey': other},
+      ],
+    );
+    String? sentContent;
+    List<String>? sentRecipients;
+    await tester.pumpWidget(
+      _buildComposeBar(
+        uploadService: _testUploadService(signer.nsec),
+        currentPubkey: signer.public,
+        relayConfig: () => _SwitchableRelayConfigNotifier(
+          RelayConfig(baseUrl: 'https://relay.example', nsec: signer.nsec),
+        ),
+        members: [member(signer.public, 'Viewer'), member(mary, 'Mary')],
+        channels: [_makeCurrentChannel()],
+        onSend: (content, recipients, {mediaTags = const []}) async {
+          sentContent = content;
+          sentRecipients = recipients;
+        },
+      ),
+    );
+    await tester.tap(_collapsedInput);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byIcon(BuzzIcons.arrowUp));
+    await tester.pumpAndSettle();
+    expect(sentRecipients, [mary]);
+    expect(sentContent, 'hi @Mary ($mary), cc @Mary ($other)');
+  });
+
+  testWidgets('a new Solo chat finds directory people for a quiet name', (
+    tester,
+  ) async {
+    final signer = nostr.Keys.generate();
+    final dana = UserProfile(pubkey: 'f' * 64, displayName: 'Dana');
+    await tester.pumpWidget(
+      _buildComposeBar(
+        uploadService: _testUploadService(signer.nsec),
+        currentPubkey: signer.public,
+        relayConfig: () => _SwitchableRelayConfigNotifier(
+          RelayConfig(baseUrl: 'https://relay.example', nsec: signer.nsec),
+        ),
+        draftMembers: [member(signer.public, 'Viewer'), member(mary, 'Mary')],
+        searchPeople: (query) async => query == 'Da' ? [dana] : const [],
+        soloAgent: mary,
+        onSend: (_, _, {mediaTags = const []}) async {},
+      ),
+    );
+    await _expandComposer(tester);
+    // As on desktop, anyone may be named quietly; a recipient may not.
+    await tester.enterText(find.byType(TextField), '@Da');
+    await tester.pump(mentionSearchDebounce * 2);
+    await tester.pumpAndSettle();
+    expect(rows('Dana'), findsNothing);
+    await type(tester, '');
+    await tester.enterText(find.byType(TextField), '@.Da');
+    await tester.pump(mentionSearchDebounce * 2);
+    await tester.pumpAndSettle();
+    expect(rows('Dana'), findsOneWidget);
+  });
+
+  testWidgets('a quiet pick past the limit is refused whole', (tester) async {
+    final signer = nostr.Keys.generate();
+    String key(int i) => '9${i.toRadixString(16).padLeft(63, '0')}';
+    final names = [for (var i = 0; i < maxQuietMentions; i++) 'P$i'];
+    final text = '${[for (final name in names) '@$name'].join(' ')} ';
+    final quiet = <Map<String, Object>>[];
+    var start = 0;
+    for (final (i, name) in names.indexed) {
+      final end = start + name.length + 1;
+      quiet.add({'start': start, 'end': end, 'pubkey': key(i)});
+      start = end + 1;
+    }
+    await saveDraft(signer.public, text, quiet: quiet);
+    await tester.pumpWidget(
+      _buildComposeBar(
+        uploadService: _testUploadService(signer.nsec),
+        currentPubkey: signer.public,
+        relayConfig: () => _SwitchableRelayConfigNotifier(
+          RelayConfig(baseUrl: 'https://relay.example', nsec: signer.nsec),
+        ),
+        members: [member(signer.public, 'Viewer'), member(mary, 'Mary')],
+        channels: [_makeCurrentChannel()],
+        onSend: (_, _, {mediaTags = const []}) async {},
+      ),
+    );
+    await tester.tap(_collapsedInput);
+    await tester.pumpAndSettle();
+    expect(chips(tester), hasLength(maxQuietMentions));
+    await type(tester, '$text@.Ma');
+    await tester.tap(rows('Mary'));
+    await tester.pumpAndSettle();
+    expect(find.text(quietMentionLimit), findsOneWidget);
+    expect(chips(tester), hasLength(maxQuietMentions));
+    expect(draftText(tester), '$text@.Ma');
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump(const Duration(seconds: 5));
+  });
+
   testWidgets('quiet chips read the notified keys once per binding change', (
     tester,
   ) async {

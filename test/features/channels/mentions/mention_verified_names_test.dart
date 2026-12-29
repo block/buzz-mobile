@@ -103,7 +103,12 @@ void main() {
       ],
     );
     addTearDown(container.dispose);
-    final args = (channelId: _channelId, query: query, opening: 1);
+    final args = (
+      channelId: _channelId,
+      query: query,
+      opening: 1,
+      quiet: false,
+    );
     final sub = container.listen(mentionCandidatesProvider(args), (_, _) {});
     addTearDown(sub.close);
     await container.read(channelsProvider.future);

@@ -39,7 +39,10 @@ class SoloFollowUps extends HookConsumerWidget {
     Widget? queue,
     ValueChanged<String>? onEditChanged,
     VoidCallback? removeEmptyEdit,
+    String? editAgent,
   ])
+  /// Builds the composer; an edit passes the agent its row was queued for,
+  /// whom the edited follow-up still goes to.
   composer;
 
   @override
@@ -507,6 +510,7 @@ class _QueueView {
                   store.changed();
                 }
               },
+              row['agent'] as String?,
             ),
           ),
       ],

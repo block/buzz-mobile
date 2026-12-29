@@ -30,7 +30,12 @@ _MentionRows _useMentionRows(
 }) {
   final args = query == null
       ? null
-      : (channelId: channelId, query: query, opening: opening);
+      : (
+          channelId: channelId,
+          query: query,
+          opening: opening,
+          quiet: quietExcluded != null,
+        );
   final ranked = args == null
       ? const <MentionCandidate>[]
       : ref.watch(mentionCandidatesProvider(args));
@@ -75,6 +80,7 @@ MentionCandidate? _spaceMention(
       channelId: channelId,
       query: query,
       opening: opening,
+      quiet: quietExcluded != null,
     )),
   );
   // A quiet name settles only on whom the chooser offers.
@@ -170,6 +176,7 @@ _MentionChooser _useMentionChooser(
   bool quietPicks = true,
   String? soloAgent,
 }) {
+  final context = useContext();
   final query = useState<String?>(null);
   final startIdx = useState(-1);
   // Counts chooser openings: a new `@` starts fresh rows and searches.
@@ -194,8 +201,22 @@ _MentionChooser _useMentionChooser(
   String? search(String? raw) =>
       raw == null ? null : quietMentionQuery(raw) ?? raw;
 
-  void insert(MentionCandidate candidate, {String separator = ' '}) {
+  bool insert(MentionCandidate candidate, {String separator = ' '}) {
     final quiet = quietExcluded(query.value) != null;
+    // As on desktop, a quiet pick past the limit is refused whole.
+    if (quiet &&
+        {
+              for (final m in controller.mentions)
+                if (m.quiet) m.pubkey.toLowerCase(),
+              candidate.pubkey.toLowerCase(),
+            }.length >
+            maxQuietMentions) {
+      ScaffoldMessenger.maybeOf(context)?.showFeedbackSnackBar(
+        const SnackBar(content: Text(quietMentionLimit)),
+        kind: ToastKind.error,
+      );
+      return false;
+    }
     // A quiet name is not a recipient, so it joins no mention history.
     if (!quiet) {
       ref
@@ -223,6 +244,7 @@ _MentionChooser _useMentionChooser(
     }
     focusNode.requestFocus();
     query.value = null;
+    return true;
   }
 
   bool track(TextEditingValue previous, TextEditingValue current) {
@@ -261,10 +283,7 @@ _MentionChooser _useMentionChooser(
               quietExcluded: quietExcluded(previousQuery),
             )
           : null;
-      if (chosen != null) {
-        insert(chosen, separator: typed);
-        return true;
-      }
+      if (chosen != null && insert(chosen, separator: typed)) return true;
     }
 
     if (open == null) {

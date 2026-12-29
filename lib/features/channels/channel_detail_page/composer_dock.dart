@@ -146,9 +146,11 @@ extension on _ResolvedChannelDetailPage {
       Widget? queue,
       ValueChanged<String>? onEditChanged,
       VoidCallback? removeEmptyEdit,
+      String? editAgent,
     ]) => ComposeBar(
       soloDestination: personalChat ? selectedAssistant ?? '' : null,
-      soloAgent: personalChat ? selectedAssistant : null,
+      // A queued edit still goes to the agent its row was queued for.
+      soloAgent: personalChat ? editAgent ?? selectedAssistant : null,
       focusOnOpen:
           focusComposer && (personalChat || initialThreadRootId == null),
       onMissingRecipient:
