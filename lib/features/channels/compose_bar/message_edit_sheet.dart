@@ -163,6 +163,8 @@ class _MessageEditSheet extends HookConsumerWidget {
       focusNode: focusNode,
       isModifyingText: isModifyingText,
       viewer: currentPubkey,
+      // An edit notifies nobody: `@.` picks a plain name, as on desktop.
+      quietPicks: false,
     );
     useEffect(() {
       lastObservedEditingValue.value = controller.value;
@@ -244,15 +246,9 @@ class _MessageEditSheet extends HookConsumerWidget {
                 child: _composerSuggestionPanel(
                   channelSuggestions: const [],
                   mentionSuggestions: suggestions,
-                  unavailableMentions: rows.unavailable,
+                  mentionRows: rows,
                   mentionSearchFailed: searchFailed,
-                  reserveMentionHeight: rows.reserveHeight,
-                  mentionSearching: rows.searching,
-                  onMentionSearchRetry: () {
-                    if (chooser.query case final query?) {
-                      ref.invalidate(mentionUserSearchProvider(query));
-                    }
-                  },
+                  onMentionSearchRetry: chooser.retrySearch,
                   userCache: userCache,
                   currentPubkey: currentPubkey,
                   onChannelSelect: (_) {},

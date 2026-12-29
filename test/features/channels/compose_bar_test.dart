@@ -94,6 +94,7 @@ part 'compose_bar_test/share_delivery_tests.dart';
 part 'compose_bar_test/mention_chip_tests.dart';
 part 'compose_bar_test/mention_search_tests.dart';
 part 'compose_bar_test/large_roster_tests.dart';
+part 'compose_bar_test/quiet_mention_tests.dart';
 
 /// A complete 1x1 PNG, for tests that need a frame to decode.
 final _decodablePngBytes = base64Decode(
@@ -280,6 +281,7 @@ Widget _buildComposeBar({
   bool prefillWholeLevel = false,
   List<Override> overrides = const [],
   Widget Function(Widget page)? wrapPage,
+  String? soloAgent,
 }) {
   final page = Scaffold(
     body: SafeArea(
@@ -304,6 +306,7 @@ Widget _buildComposeBar({
               prefillWholeLevel: prefillWholeLevel,
               onSend: onSend,
               onQueueText: onQueueText,
+              soloAgent: soloAgent,
             );
             if (viewPadding == null) return composeBar;
             return MediaQuery(
@@ -838,6 +841,7 @@ void main() {
   mentionChipTests();
   mentionSearchTests();
   largeRosterTests();
+  quietMentionTests();
   TestWidgetsFlutterBinding.ensureInitialized();
 
   setUp(() async {

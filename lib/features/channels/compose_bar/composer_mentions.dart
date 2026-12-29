@@ -15,11 +15,15 @@ class _ComposerMention {
   /// roster; see [_MarkdownEditingController.settleLegacyMentions].
   final bool legacy;
 
+  /// Picked with `@.`: the send names [candidate] without notifying them.
+  final bool quiet;
+
   const _ComposerMention({
     required this.start,
     required this.end,
     required this.candidate,
     this.legacy = false,
+    this.quiet = false,
   });
 
   /// The literal `@Label` saved with [draft] at `[start, end)` of [text]. A
@@ -40,6 +44,7 @@ class _ComposerMention {
           requiresRevalidation: true,
         ),
         legacy: draft.legacy,
+        quiet: draft.quiet,
       );
 
   MentionRange get range => (start: start, end: end);
@@ -54,6 +59,7 @@ class _ComposerMention {
     end: range.end,
     candidate: candidate,
     legacy: legacy,
+    quiet: quiet,
   );
 
   ComposeDraftMention toDraft() => ComposeDraftMention(
@@ -61,6 +67,7 @@ class _ComposerMention {
     end: end,
     pubkey: pubkey,
     legacy: legacy,
+    quiet: quiet,
   );
 }
 
@@ -179,6 +186,46 @@ extension _LegacyMentions on _MarkdownEditingController {
   }
 }
 
+/// Lets bindings migrated from a label-keyed draft give way to longer member
+/// names as the [roster] arrives; they are ordinary once its members have
+/// loaded.
+void _useLegacyMentionSettling(
+  BuildContext context,
+  _MarkdownEditingController controller,
+  _MemberMentions Function() memberMentions, {
+  required bool hasLegacyMentions,
+  required ({
+    AsyncValue<List<ChannelMember>> members,
+    List<ChannelMember> cached,
+    Map<String, UserProfile> users,
+  })
+  roster,
+}) {
+  final membersLoaded = roster.members.hasValue;
+  useEffect(
+    () {
+      if (!hasLegacyMentions) return null;
+      // After the frame: the change is saved, which a build must not do.
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!context.mounted) return;
+        controller.settleLegacyMentions(
+          memberMentions,
+          complete: membersLoaded,
+        );
+      });
+      return null;
+    },
+    [
+      controller,
+      hasLegacyMentions,
+      membersLoaded,
+      roster.members.asData?.value,
+      roster.cached,
+      roster.users,
+    ],
+  );
+}
+
 /// Whether a mention is bound at [start]. Its `@` opens no query, wherever
 /// the caret is: the prose typed after a chip is never a name search. A
 /// name character typed against the chip unbinds it first, so the `@` of
@@ -187,7 +234,10 @@ bool _startsSelectedMention(List<_ComposerMention> mentions, int start) =>
     mentions.any((m) => m.start == start);
 
 /// The recipients a send notifies, in text order: every bound mention, then
-/// typed names outside a chip. A typed name notifies when it is exact and
+/// typed names outside a chip, and the keys it names without notifying them,
+/// its quiet chips. A quiet chip is no recipient and lends its key to no
+/// typed name; [quietRefusal] says why the send can't name them, which is
+/// thrown. A typed name notifies when it is exact and
 /// unique among the chips and [members], ends as [typedMentionNotifies]
 /// requires and is not a Markdown link's label, so `@Alice@example.org` and
 /// a pasted `[@Alice](url)` notify nobody; a name several identities share is
@@ -209,7 +259,11 @@ bool _startsSelectedMention(List<_ComposerMention> mentions, int start) =>
 /// [_qualifiedMentionContent] reads to see a chip that would draw as someone
 /// else. A name known only as a chip recipient's current name notifies
 /// nobody by being typed, and no shorter name inside it does either.
-({List<MentionCandidate> recipients, Map<int, int> nameEnds})
+({
+  List<MentionCandidate> recipients,
+  List<String> quiet,
+  Map<int, int> nameEnds,
+})
 _resolveComposerMentions(
   String text,
   List<_ComposerMention> mentions, {
@@ -217,6 +271,7 @@ _resolveComposerMentions(
   required _MemberMentions members,
   required List<MentionCandidate> restoredCandidates,
   required List<TextRange> code,
+  required String? Function(List<QuietMention>) quietRefusal,
 }) {
   // A broken record cannot fall back to a same-name roster entry.
   if (mentionsInvalid || mentions.any((m) => m.candidate.pubkey.isEmpty)) {
@@ -238,11 +293,21 @@ _resolveComposerMentions(
     return current;
   }
 
+  final quiet = [
+    for (final mention in mentions)
+      if (mention.quiet) (pubkey: mention.pubkey, name: mention.label(text)),
+  ];
+  if (quietRefusal(quiet) case final reason?) throw FormatException(reason);
+  final notifying = [
+    for (final mention in mentions)
+      if (!mention.quiet) mention,
+  ];
   final found = <(int, MentionCandidate)>[
-    for (final mention in mentions) (mention.start, resolve(mention.candidate)),
+    for (final mention in notifying)
+      (mention.start, resolve(mention.candidate)),
   ];
   final byName = <String, Map<String, MentionCandidate>>{};
-  for (final mention in mentions) {
+  for (final mention in notifying) {
     (byName[foldMentionLabel(mention.label(text))] ??= {})[mention.pubkey] =
         mention.candidate;
   }
@@ -251,6 +316,7 @@ _resolveComposerMentions(
   for (final range in mentionOccurrences(text, {
     ...byName.keys,
     for (final (_, candidate) in found) candidate.label.toLowerCase(),
+    for (final person in quiet) foldMentionLabel(person.name),
   }, known: members.labels)) {
     nameEnds[range.start] = range.end;
     if (mentions.any((m) => m.start == range.start)) continue;
@@ -279,7 +345,11 @@ _resolveComposerMentions(
   for (final (_, candidate) in found) {
     winners[candidate.pubkey.toLowerCase()] ??= candidate;
   }
-  return (recipients: winners.values.toList(), nameEnds: nameEnds);
+  return (
+    recipients: winners.values.toList(),
+    quiet: {for (final person in quiet) person.pubkey}.toList(),
+    nameEnds: nameEnds,
+  );
 }
 
 /// The content sent for [text]. A bound mention is written `@Name (<key>)`

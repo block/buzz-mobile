@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:buzz/shared/mentions/mention_rules.dart';
 import 'package:buzz/shared/mentions/mention_tags.dart';
 import 'package:buzz/shared/mentions/name_match.dart';
+import 'package:buzz/shared/mentions/quiet_mentions.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 // Portable fixtures, copied unchanged from buzz-app
@@ -99,7 +100,8 @@ void main() {
               'error': switch (error.error) {
                 MentionTagError.notMember => 'not_member',
                 MentionTagError.invalid => 'invalid',
-                MentionTagError.tooMany => 'too_many',
+                MentionTagError.tooMany ||
+                MentionTagError.tooManyReferences => 'too_many',
               },
             };
           }
@@ -107,6 +109,74 @@ void main() {
 
         expect(written(), expected);
       });
+    }
+  });
+
+  test('a key both notified and named quietly is only notified', () {
+    final mary = 'a' * 64;
+    final ned = 'b' * 64;
+    expect(
+      writeMentionTags(
+        recipients: [mary],
+        references: [ned, mary],
+        members: {mary, ned},
+      ),
+      [
+        ['p', mary],
+        ['mention', ned],
+      ],
+    );
+    expect(
+      () => writeMentionTags(
+        recipients: const [],
+        references: [
+          for (var i = 0; i < 33; i++) i.toRadixString(16).padLeft(64, '0'),
+        ],
+        members: const {},
+      ),
+      throwsA(
+        isA<MentionTagException>().having(
+          (error) => '$error',
+          'message',
+          quietMentionLimit,
+        ),
+      ),
+    );
+  });
+
+  test('quiet mention refusals', () {
+    QuietMention person(String key, String name) => (pubkey: key, name: name);
+    final pat = person('a' * 64, 'Pat');
+    final sol = person('b' * 64, 'Sol');
+    final many = [
+      for (var i = 0; i < 33; i++)
+        person(i.toRadixString(16).padLeft(64, '0'), 'P$i'),
+    ];
+    for (final (quiet, partner, agent, refusal) in [
+      (<QuietMention>[], pat.pubkey, null, null),
+      ([pat], null, null, null),
+      (
+        [pat, pat],
+        pat.pubkey,
+        null,
+        "Pat already gets every message in this DM, so you can't name them without notifying them.",
+      ),
+      (
+        [sol, pat],
+        null,
+        sol.pubkey,
+        "Sol is already the agent you're sending to, so you can't name them without notifying them. Choose another agent in the chat header first.",
+      ),
+      // People, not chips: one person named 33 times is under the limit.
+      ([for (var i = 0; i < 33; i++) pat], null, null, null),
+      (many.sublist(0, 32), null, null, null),
+      (many, null, null, quietMentionLimit),
+    ]) {
+      expect(
+        quietMentionRefusal(quiet, partner: partner, soloAgent: agent),
+        refusal,
+        reason: '${quiet.length} $partner $agent',
+      );
     }
   });
 

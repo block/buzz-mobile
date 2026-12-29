@@ -33,11 +33,15 @@ class ComposeDraftMention {
   /// known where drafts are read.
   final bool legacy;
 
+  /// Picked with `@.`: the message names this key without notifying it.
+  final bool quiet;
+
   const ComposeDraftMention({
     required this.start,
     required this.end,
     required this.pubkey,
     this.legacy = false,
+    this.quiet = false,
   });
 
   Map<String, dynamic> toJson() => {
@@ -45,11 +49,16 @@ class ComposeDraftMention {
     'end': end,
     'pubkey': pubkey,
     if (legacy) 'legacy': true,
+    if (quiet) 'quiet': true,
   };
 
   /// The mention [raw] describes inside [text], or null when it is not a
   /// well-formed, bound `@Label` ending at a name boundary.
-  static ComposeDraftMention? fromJson(Object? raw, String text) {
+  static ComposeDraftMention? fromJson(
+    Object? raw,
+    String text, {
+    bool quiet = false,
+  }) {
     if (raw is! Map<String, dynamic>) return null;
     final start = raw['start'];
     final end = raw['end'];
@@ -70,6 +79,7 @@ class ComposeDraftMention {
       end: end,
       pubkey: pubkey.toLowerCase(),
       legacy: raw['legacy'] == true,
+      quiet: quiet || raw['quiet'] == true,
     );
   }
 
@@ -79,14 +89,16 @@ class ComposeDraftMention {
       other.start == start &&
       other.end == end &&
       other.pubkey == pubkey &&
-      other.legacy == legacy;
+      other.legacy == legacy &&
+      other.quiet == quiet;
 
   @override
-  int get hashCode => Object.hash(start, end, pubkey, legacy);
+  int get hashCode => Object.hash(start, end, pubkey, legacy, quiet);
 
   @override
   String toString() =>
-      'ComposeDraftMention($start, $end, $pubkey${legacy ? ', legacy' : ''})';
+      'ComposeDraftMention($start, $end, $pubkey'
+      '${legacy ? ', legacy' : ''}${quiet ? ', quiet' : ''})';
 }
 
 /// A locally persisted, unsent composer draft.
@@ -185,7 +197,17 @@ class ComposeDraft {
     // A null list is the unreadable-record tombstone.
     'mentions': mentionsInvalid
         ? null
-        : [for (final mention in mentions) mention.toJson()],
+        : [
+            for (final mention in mentions)
+              if (!mention.quiet) mention.toJson(),
+          ],
+    // Kept apart so a build that predates quiet names drops them instead of
+    // notifying them.
+    if (!mentionsInvalid && mentions.any((mention) => mention.quiet))
+      'quiet_mentions': [
+        for (final mention in mentions)
+          if (mention.quiet) mention.toJson(),
+      ],
     if (transcriptionId != null) 'transcription_id': transcriptionId,
     'updated_at': updatedAt,
     if (outboxId != null) 'outbox_id': outboxId,
@@ -240,20 +262,29 @@ class ComposeDraft {
   /// goes, and one after a backtick that closes no code is dropped. Member
   /// names competed in the old pass too; each migrated binding is marked
   /// [ComposeDraftMention.legacy] until the composer has checked it against
-  /// the roster.
+  /// the roster. Names picked with `@.` are saved apart, in `quiet_mentions`.
   static (List<ComposeDraftMention>, bool) _readMentions(
     Map<String, dynamic> raw,
     String text,
   ) {
     final found = <ComposeDraftMention>[];
-    if (raw.containsKey('mentions')) {
-      final list = raw['mentions'];
-      if (list is! List) return (const [], true);
+    bool read(String field, {bool quiet = false}) {
+      final list = raw[field];
+      if (list is! List) return false;
       for (final item in list) {
-        final mention = ComposeDraftMention.fromJson(item, text);
-        if (mention == null) return (const [], true);
+        final mention = ComposeDraftMention.fromJson(item, text, quiet: quiet);
+        if (mention == null) return false;
         found.add(mention);
       }
+      return true;
+    }
+
+    if (raw.containsKey('quiet_mentions') &&
+        !read('quiet_mentions', quiet: true)) {
+      return (const [], true);
+    }
+    if (raw.containsKey('mentions')) {
+      if (!read('mentions')) return (const [], true);
     } else if (raw.containsKey('mention_keys')) {
       final bindings = raw['mention_keys'];
       if (bindings is! Map<String, dynamic>) return (const [], true);

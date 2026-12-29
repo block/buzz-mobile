@@ -22,6 +22,9 @@ class _MentionSuggestions extends StatelessWidget {
   /// The directory search is still running: show a thin progress bar on the
   /// top edge. It overlays the rows, so it never changes the height.
   final bool searching;
+
+  /// The rows answer an `@.name` query: each says it won't be notified.
+  final bool quiet;
   final VoidCallback? onRetry;
   final Map<String, UserProfile> userCache;
   final String? currentPubkey;
@@ -33,6 +36,7 @@ class _MentionSuggestions extends StatelessWidget {
     this.searchFailed = false,
     this.reserveHeight = false,
     this.searching = false,
+    this.quiet = false,
     this.onRetry,
     required this.userCache,
     required this.currentPubkey,
@@ -147,6 +151,7 @@ class _MentionSuggestions extends StatelessWidget {
               candidate: candidate,
               currentPubkey: currentPubkey,
               userCache: userCache,
+              quiet: quiet,
             ),
             onTap: available
                 ? () => _runComposerAction(() => onSelect(candidate))
@@ -161,13 +166,15 @@ class _MentionSuggestions extends StatelessWidget {
 /// The secondary info line under a mention suggestion — mirrors desktop's
 /// `MentionAutocomplete` subtitle: bot icon + "agent" (or an "admin" badge
 /// for human admins), then "not in conversation" / "managed by …". The
-/// membership hint leads so the ellipsis clips the owner name, not the hint.
+/// membership hint leads so the ellipsis clips the owner name, not the hint;
+/// a [quiet] row's "won't be notified" leads them both.
 abstract final class _MentionSuggestionInfo {
   static Widget? build(
     BuildContext context, {
     required MentionCandidate candidate,
     required String? currentPubkey,
     required Map<String, UserProfile> userCache,
+    bool quiet = false,
   }) {
     final ownerLabel = candidate.isAgent
         ? formatOwnerLabel(candidate.ownerPubkey, currentPubkey, userCache)
@@ -176,16 +183,12 @@ abstract final class _MentionSuggestionInfo {
     const outside = 'not in conversation';
     final isAdmin = !candidate.isAgent && candidate.role == 'admin';
 
-    final String? detail;
-    if (ownerLabel != null && notInChannel) {
-      detail = '$outside \u00b7 managed by $ownerLabel';
-    } else if (ownerLabel != null) {
-      detail = 'managed by $ownerLabel';
-    } else if (notInChannel) {
-      detail = outside;
-    } else {
-      detail = null;
-    }
+    final parts = [
+      if (quiet) "won't be notified",
+      if (notInChannel) outside,
+      if (ownerLabel != null) 'managed by $ownerLabel',
+    ];
+    final detail = parts.isEmpty ? null : parts.join(' \u00b7 ');
 
     if (!candidate.isAgent && !isAdmin && detail == null) return null;
 

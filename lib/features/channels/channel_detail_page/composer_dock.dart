@@ -148,6 +148,7 @@ extension on _ResolvedChannelDetailPage {
       VoidCallback? removeEmptyEdit,
     ]) => ComposeBar(
       soloDestination: personalChat ? selectedAssistant ?? '' : null,
+      soloAgent: personalChat ? selectedAssistant : null,
       focusOnOpen:
           focusComposer && (personalChat || initialThreadRootId == null),
       onMissingRecipient:

@@ -1,0 +1,196 @@
+part of '../compose_bar_test.dart';
+
+/// `@.name` names someone without notifying them (buzz-app
+/// `quiet-mentions.ts`): a dashed chip, a two-field `mention` tag, no `p`.
+void quietMentionTests() {
+  final mary = 'a' * 64;
+  final ned = 'b' * 64;
+  ChannelMember member(String pubkey, String name) => ChannelMember(
+    pubkey: pubkey,
+    displayName: name,
+    role: 'member',
+    joinedAt: DateTime(2025),
+  );
+  Finder rows(String name) => find.descendant(
+    of: find.byKey(const ValueKey('mention-suggestions-popover')),
+    matching: find.text(name),
+  );
+  // Each chip in the draft: its label, and whether it is dashed.
+  List<(String, bool)> chips(WidgetTester tester) => [
+    for (final pill in tester.widgetList<MessageMentionPill>(
+      find.byType(MessageMentionPill),
+    ))
+      (pill.label, pill.quiet),
+  ];
+  String draftText(WidgetTester tester) =>
+      tester.widget<TextField>(find.byType(TextField)).controller!.text;
+  Future<void> type(WidgetTester tester, String text) async {
+    await tester.enterText(find.byType(TextField), text);
+    await tester.pumpAndSettle();
+  }
+
+  testWidgets('a quiet name is a dashed chip that is sent without a p tag', (
+    tester,
+  ) async {
+    final signer = nostr.Keys.generate();
+    String? sentContent;
+    List<String>? sentRecipients;
+    List<List<String>>? sentTags;
+    await tester.pumpWidget(
+      _buildComposeBar(
+        uploadService: _testUploadService(signer.nsec),
+        currentPubkey: signer.public,
+        relayConfig: () => _SwitchableRelayConfigNotifier(
+          RelayConfig(baseUrl: 'https://relay.example', nsec: signer.nsec),
+        ),
+        members: [
+          member(signer.public, 'Viewer'),
+          member(mary, 'Mary'),
+          member(ned, 'Ned'),
+        ],
+        channels: [_makeCurrentChannel()],
+        onSend: (content, recipients, {mediaTags = const []}) async {
+          sentContent = content;
+          sentRecipients = recipients;
+          sentTags = mediaTags;
+        },
+      ),
+    );
+    await _expandComposer(tester);
+
+    // The chooser leaves out the viewer, and every row says it won't notify.
+    await type(tester, 'hi @.');
+    expect(rows('Mary'), findsOneWidget);
+    expect(rows('Viewer'), findsNothing);
+    expect(
+      find.descendant(
+        of: find.byKey(const ValueKey('mention-suggestions-popover')),
+        matching: find.textContaining("won't be notified"),
+      ),
+      findsNWidgets(2),
+    );
+    await type(tester, 'hi @.Ma');
+    await tester.tap(rows('Mary'));
+    await tester.pumpAndSettle();
+    expect(draftText(tester), 'hi @Mary ');
+    expect(chips(tester), [('Mary', true)]);
+    expect(
+      find.bySemanticsLabel(RegExp("Mention: Mary, won't be notified")),
+      findsOneWidget,
+    );
+
+    // Ned is named both ways: the normal mention wins, so his quiet chip,
+    // settled by Space after his exact name, draws as an ordinary one.
+    await type(tester, 'hi @Mary and @Ne');
+    await tester.tap(rows('Ned'));
+    await tester.pumpAndSettle();
+    await type(tester, 'hi @Mary and @Ned @.Ned');
+    await type(tester, 'hi @Mary and @Ned @.Ned ');
+    expect(draftText(tester), 'hi @Mary and @Ned @Ned ');
+    expect(chips(tester), [('Mary', true), ('Ned', false), ('Ned', false)]);
+
+    // An unpicked `@.name` stays text, dot and all.
+    await type(tester, 'hi @Mary and @Ned @Ned @.nobody');
+
+    // The draft keeps quiet names apart, so an older build drops them
+    // rather than notify them.
+    final saved =
+        (jsonDecode(
+                  _testPrefs.getString(
+                    'compose_drafts_v1:https://relay.example:${signer.public}',
+                  )!,
+                )
+                as List)
+            .single;
+    expect(saved['mentions'], [
+      {'start': 13, 'end': 17, 'pubkey': ned},
+    ]);
+    expect(saved['quiet_mentions'], [
+      {'start': 3, 'end': 8, 'pubkey': mary, 'quiet': true},
+      {'start': 18, 'end': 22, 'pubkey': ned, 'quiet': true},
+    ]);
+
+    await tester.tap(find.byIcon(BuzzIcons.arrowUp));
+    await tester.pumpAndSettle();
+    expect(sentContent, 'hi @Mary and @Ned @Ned @.nobody');
+    expect(sentRecipients, [ned]);
+    expect(sentTags, [
+      ['mention', mary],
+    ]);
+  });
+
+  for (final where in ['dm', 'solo']) {
+    testWidgets('$where: whoever the send notifies anyway is never quiet', (
+      tester,
+    ) async {
+      final signer = nostr.Keys.generate();
+      final partner = 'c' * 64;
+      final prefsKey =
+          'compose_drafts_v1:https://relay.example:${signer.public}';
+      // A draft from before the partner or agent could be refused.
+      await _testPrefs.setString(
+        prefsKey,
+        jsonEncode([
+          {
+            'key': 'channel-1',
+            'channel_id': 'channel-1',
+            'text': '@Pat ',
+            'mentions': <Object>[],
+            'quiet_mentions': [
+              {'start': 0, 'end': 4, 'pubkey': partner},
+            ],
+            'updated_at': 1,
+          },
+        ]),
+      );
+      var sent = false;
+      await tester.pumpWidget(
+        _buildComposeBar(
+          uploadService: _testUploadService(signer.nsec),
+          currentPubkey: signer.public,
+          relayConfig: () => _SwitchableRelayConfigNotifier(
+            RelayConfig(baseUrl: 'https://relay.example', nsec: signer.nsec),
+          ),
+          members: [
+            member(signer.public, 'Viewer'),
+            member(partner, 'Pat'),
+            if (where == 'solo') member(mary, 'Mary'),
+          ],
+          channels: [
+            _makeCurrentChannel(
+              channelType: where == 'dm' ? 'dm' : 'stream',
+              participantPubkeys: [signer.public, partner],
+            ),
+          ],
+          soloAgent: where == 'solo' ? partner : null,
+          onSend: (_, _, {mediaTags = const []}) async => sent = true,
+        ),
+      );
+      await tester.tap(_collapsedInput);
+      await tester.pumpAndSettle();
+      expect(chips(tester), [('Pat', true)]);
+
+      await tester.tap(find.byIcon(BuzzIcons.arrowUp));
+      await tester.pumpAndSettle();
+      expect(sent, isFalse);
+      expect(
+        find.text(
+          where == 'dm'
+              ? "Pat already gets every message in this DM, so you can't name them without notifying them."
+              : "Pat is already the agent you're sending to, so you can't name them without notifying them. Choose another agent in the chat header first.",
+        ),
+        findsOneWidget,
+      );
+      expect(draftText(tester), '@Pat ');
+
+      // Nor does the chooser offer them, by a pick or by their exact name.
+      await type(tester, '@.');
+      expect(rows('Pat'), findsNothing);
+      await type(tester, '@.Pat');
+      await type(tester, '@.Pat ');
+      expect(chips(tester), isEmpty);
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump(const Duration(seconds: 5));
+    });
+  }
+}

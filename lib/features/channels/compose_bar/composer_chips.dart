@@ -49,12 +49,14 @@ class _ComposerBuzzLinkChip extends StatelessWidget {
 
 /// One selected mention: a person (`@` prefix) or an agent (bot icon).
 /// Semantics name the chip once, so a screen reader has one stop per
-/// mention rather than its hidden source characters.
+/// mention rather than its hidden source characters. A [quiet] chip, a name
+/// picked with `@.`, is dashed and says it won't be notified.
 class _ComposerMentionChip extends StatelessWidget {
   final String pubkey;
   final String? avatar;
   final String label;
   final bool isAgent;
+  final bool quiet;
   final TextStyle textStyle;
 
   const _ComposerMentionChip({
@@ -62,13 +64,15 @@ class _ComposerMentionChip extends StatelessWidget {
     required this.avatar,
     required this.label,
     required this.isAgent,
+    this.quiet = false,
     required this.textStyle,
   });
 
   @override
   Widget build(BuildContext context) {
+    final mention = isAgent ? 'Agent mention: $label' : 'Mention: $label';
     return Semantics(
-      label: isAgent ? 'Agent mention: $label' : 'Mention: $label',
+      label: quiet ? "$mention, won't be notified" : mention,
       excludeSemantics: true,
       child: MessageMentionPill(
         key: ValueKey(
@@ -81,6 +85,7 @@ class _ComposerMentionChip extends StatelessWidget {
         composer: true,
         label: label,
         isAgent: isAgent,
+        quiet: quiet,
         textStyle: textStyle,
       ),
     );

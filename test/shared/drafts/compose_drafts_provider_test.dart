@@ -217,6 +217,50 @@ void main() {
     }
   });
 
+  test('quiet names are saved apart from the recipients', () {
+    final mary = 'a' * 64;
+    final ned = 'b' * 64;
+    ComposeDraft? read(Map<String, Object?> mentions) => ComposeDraft.fromJson({
+      'key': 'ch1',
+      'channel_id': 'ch1',
+      'text': '@Mary @Ned',
+      'updated_at': 1,
+      ...mentions,
+    });
+    final draft = ComposeDraft(
+      key: 'ch1',
+      channelId: 'ch1',
+      threadHeadId: null,
+      text: '@Mary @Ned',
+      updatedAt: 1,
+      mentions: [
+        ComposeDraftMention(start: 0, end: 5, pubkey: mary, quiet: true),
+        ComposeDraftMention(start: 6, end: 10, pubkey: ned),
+      ],
+    );
+    final json = draft.toJson();
+    // A build that predates quiet names reads only `mentions`, so it drops
+    // Mary instead of notifying her.
+    expect(json['mentions'], [
+      {'start': 6, 'end': 10, 'pubkey': ned},
+    ]);
+    expect(json['quiet_mentions'], [
+      {'start': 0, 'end': 5, 'pubkey': mary, 'quiet': true},
+    ]);
+    expect(ComposeDraft.fromJson(json)!.mentions, draft.mentions);
+
+    for (final broken in <Object?>[
+      'Mary',
+      [
+        {'start': 0, 'end': 3, 'pubkey': mary},
+      ],
+    ]) {
+      final restored = read({'mentions': <Object>[], 'quiet_mentions': broken});
+      expect(restored!.mentionsInvalid, isTrue, reason: '$broken');
+      expect(restored.mentions, isEmpty);
+    }
+  });
+
   test('composeDraftKey separates channel and thread composers', () {
     expect(composeDraftKey('ch1'), 'ch1');
     expect(composeDraftKey('ch1', threadHeadId: 't1'), 'ch1:t1');

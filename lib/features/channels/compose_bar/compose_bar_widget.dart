@@ -13,6 +13,9 @@ class ComposeBar extends HookConsumerWidget {
   final ComposeBarOnSend onSend;
   final ComposeBarOnQueueText? onQueueText;
   final String? soloDestination;
+
+  /// The agent a Solo chat sends to, which no quiet name can name.
+  final String? soloAgent;
   final Future<void> Function()? onMissingRecipient;
 
   /// Temporarily freezes composition while its destination is being changed.
@@ -80,6 +83,7 @@ class ComposeBar extends HookConsumerWidget {
     required this.onSend,
     this.onQueueText,
     this.soloDestination,
+    this.soloAgent,
     this.onMissingRecipient,
   });
   @override
@@ -299,31 +303,12 @@ class ComposeBar extends HookConsumerWidget {
       userCache: userCache,
       agentOwners: agentOwners,
     );
-    // Bindings migrated from a label-keyed draft give way to longer member
-    // names as the roster arrives, and are ordinary once it has loaded.
-    final hasLegacyMentions = mentions.any((mention) => mention.legacy);
-    final membersLoaded = membersAsync.hasValue;
-    useEffect(
-      () {
-        if (!hasLegacyMentions) return null;
-        // After the frame: the change is saved, which a build must not do.
-        WidgetsBinding.instance.addPostFrameCallback((_) {
-          if (!context.mounted) return;
-          controller.settleLegacyMentions(
-            memberMentions,
-            complete: membersLoaded,
-          );
-        });
-        return null;
-      },
-      [
-        controller,
-        hasLegacyMentions,
-        membersLoaded,
-        membersAsync.asData?.value,
-        cachedMembers,
-        userCache,
-      ],
+    _useLegacyMentionSettling(
+      context,
+      controller,
+      memberMentions,
+      hasLegacyMentions: mentions.any((mention) => mention.legacy),
+      roster: (members: membersAsync, cached: cachedMembers, users: userCache),
     );
     useEffect(
       () {
@@ -369,6 +354,7 @@ class ComposeBar extends HookConsumerWidget {
       focusNode: focusNode,
       isModifyingText: isModifyingText,
       viewer: currentPubkey,
+      soloAgent: soloAgent,
     );
 
     _useAgentMentionPrefill(
@@ -563,14 +549,20 @@ class ComposeBar extends HookConsumerWidget {
 
       // The recipients: every chip, then typed names the fallback resolves.
       final List<MentionCandidate> selectedMentions;
+      final List<String> quiet;
       final Map<int, int> nameEnds;
       try {
-        (recipients: selectedMentions, :nameEnds) = _resolveComposerMentions(
+        (
+          recipients: selectedMentions,
+          :quiet,
+          :nameEnds,
+        ) = _resolveComposerMentions(
           draft,
           mentions,
           mentionsInvalid: invalid,
           members: memberMentions(),
           code: code,
+          quietRefusal: mentionChooser.quietRefusal,
           restoredCandidates: buildMentionCandidates(
             members: membersAsync.asData?.value ?? const [],
             relayAgents: relayAgents ?? const [],
@@ -611,7 +603,7 @@ class ComposeBar extends HookConsumerWidget {
         text,
         fingerprint,
       );
-      final outgoing = _OutgoingMentions(selectedMentions);
+      final outgoing = _OutgoingMentions(selectedMentions, quiet: quiet);
       // Read before any await. These actions belong to this community and
       // refuse to run after a switch, so an Invite answered after a switch
       // cannot add people in the new community.
@@ -970,15 +962,9 @@ class ComposeBar extends HookConsumerWidget {
         : _composerSuggestionPanel(
             channelSuggestions: chooserOpen ? channelSuggestions : const [],
             mentionSuggestions: chooserOpen ? suggestions : const [],
-            unavailableMentions: mentionRows.unavailable,
+            mentionRows: mentionRows,
             mentionSearchFailed: chooserOpen && mentionRows.searchFailed,
-            reserveMentionHeight: mentionRows.reserveHeight,
-            mentionSearching: mentionRows.searching,
-            onMentionSearchRetry: () {
-              if (mentionChooser.query case final query?) {
-                ref.invalidate(mentionUserSearchProvider(query));
-              }
-            },
+            onMentionSearchRetry: mentionChooser.retrySearch,
             userCache: userCache,
             currentPubkey: currentPubkey,
             onChannelSelect: insertChannel,

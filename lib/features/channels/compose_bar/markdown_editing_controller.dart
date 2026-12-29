@@ -234,12 +234,14 @@ class _MarkdownEditingController extends TextEditingController {
   /// Replaces the `@query` at `[start, end)` with `@Label` and [separator]
   /// (a space, or the closing punctuation that selected the name) bound to
   /// [candidate], caret after the separator. Mentions after it move with
-  /// the text in the same notification.
+  /// the text in the same notification. A [quiet] chip names [candidate]
+  /// without notifying them.
   void insertMention({
     required int start,
     required int end,
     required MentionCandidate candidate,
     String separator = ' ',
+    bool quiet = false,
   }) {
     final label = candidate.label;
     final replacement = '@$label$separator';
@@ -252,6 +254,7 @@ class _MarkdownEditingController extends TextEditingController {
         start: start,
         end: start + 1 + label.length,
         candidate: candidate,
+        quiet: quiet,
       ),
     );
   }
@@ -959,6 +962,10 @@ class _MarkdownEditingController extends TextEditingController {
             label:
                 _mentionQualifiers[mention.pubkey] ?? mention.candidate.label,
             isAgent: mention.candidate.isAgent,
+            // Dashed unless the draft also notifies the same key.
+            quiet:
+                mention.quiet &&
+                !_live.any((m) => !m.quiet && m.pubkey == mention.pubkey),
             textStyle: style,
           ),
         ),
