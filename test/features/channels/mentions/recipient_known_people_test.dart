@@ -68,6 +68,7 @@ class _Session extends RelaySessionNotifier {
     String query, {
     int limit = 50,
     Duration timeout = const Duration(seconds: 8),
+    bool Function()? eligible,
   }) async => const [];
 
   @override

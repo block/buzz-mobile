@@ -28,6 +28,7 @@ class RecipientDirectorySession extends RelaySessionNotifier {
     String query, {
     int limit = 50,
     Duration timeout = const Duration(seconds: 8),
+    bool Function()? eligible,
   }) async {
     searches.add(query);
     final needle = query.trim().toLowerCase();

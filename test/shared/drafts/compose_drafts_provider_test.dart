@@ -253,33 +253,69 @@ void main() {
     expect(restored.text, draft.text);
     expect(restored.mentions, draft.mentions);
 
-    for (final (text, broken) in <(String, Object?)>[
-      ('cc @.Mary @Ned', 'Mary'),
+    // Many quiet names round-trip, each dot placed and removed in turn.
+    final many = ComposeDraft(
+      key: 'ch1',
+      channelId: 'ch1',
+      threadHeadId: null,
+      text: List.filled(512, '@Mary').join(' '),
+      updatedAt: 1,
+      mentions: [
+        for (var i = 0; i < 512; i++)
+          ComposeDraftMention(
+            start: i * 6,
+            end: i * 6 + 5,
+            pubkey: mary,
+            quiet: true,
+          ),
+      ],
+    );
+    final manyJson = many.toJson();
+    expect(manyJson['text'], List.filled(512, '@.Mary').join(' '));
+    expect(ComposeDraft.fromJson(manyJson)!.mentions, many.mentions);
+
+    final undotted = {'start': 3, 'end': 8, 'pubkey': mary};
+    for (final (text, bindings) in <(String, Map<String, Object?>)>[
+      ('cc @.Mary @Ned', {'mentions': <Object>[], 'quiet_mentions': 'Mary'}),
       (
         'cc @.Mary @Ned',
-        [
-          {'start': 3, 'end': 6, 'pubkey': mary},
-        ],
+        {
+          'mentions': <Object>[],
+          'quiet_mentions': [
+            {'start': 3, 'end': 6, 'pubkey': mary},
+          ],
+        },
       ),
       // Saved without its dot, as an older build of this change wrote it.
       (
         'cc @Mary @Ned',
-        [
-          {'start': 3, 'end': 8, 'pubkey': mary},
-        ],
+        {
+          'mentions': <Object>[],
+          'quiet_mentions': [undotted],
+        },
+      ),
+      // Marked quiet among the recipients: still no dot to drop, so `@Mary`
+      // never reads `@ary`.
+      (
+        'cc @Mary @Ned',
+        {
+          'mentions': [
+            {...undotted, 'quiet': true},
+          ],
+        },
       ),
       (
         'cc @. @Ned',
-        [
-          {'start': 3, 'end': 5, 'pubkey': mary},
-        ],
+        {
+          'mentions': <Object>[],
+          'quiet_mentions': [
+            {'start': 3, 'end': 5, 'pubkey': mary},
+          ],
+        },
       ),
     ]) {
-      final restored = read(text, {
-        'mentions': <Object>[],
-        'quiet_mentions': broken,
-      });
-      expect(restored!.mentionsInvalid, isTrue, reason: '$broken');
+      final restored = read(text, bindings);
+      expect(restored!.mentionsInvalid, isTrue, reason: '$bindings');
       expect(restored.mentions, isEmpty);
       // The dot stays, so the text still notifies nobody.
       expect(restored.text, text);

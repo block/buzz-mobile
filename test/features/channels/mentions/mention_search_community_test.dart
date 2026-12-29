@@ -53,6 +53,13 @@ class _HeldSearchSession extends RelaySessionNotifier {
   final searches = <Completer<List<NostrEvent>>>[];
   final queries = <String>[];
 
+  /// Whether each search is still wanted, as the relay requests check it.
+  final wanted = <bool Function()?>[];
+
+  /// Whether the latest search for [query] is still wanted.
+  bool Function() wantedFor(String query) =>
+      wanted[queries.lastIndexOf(query)]!;
+
   /// The open search for [query].
   Completer<List<NostrEvent>> searchFor(String query) =>
       searches[queries.lastIndexOf(query)];
@@ -71,10 +78,12 @@ class _HeldSearchSession extends RelaySessionNotifier {
     String query, {
     int limit = 50,
     Duration timeout = const Duration(seconds: 8),
+    bool Function()? eligible,
   }) {
     final search = Completer<List<NostrEvent>>();
     searches.add(search);
     queries.add(query);
+    wanted.add(eligible);
     return search.future;
   }
 
@@ -256,6 +265,27 @@ void main() {
       await container.pump();
       expect(container.read(mentionSearchPendingProvider(_args)), isFalse);
       expect(shownPubkeys(), [_alice]);
+    });
+
+    test('a chooser that closes mid-search stops wanting it', () async {
+      const args = (
+        channelId: _channelId,
+        query: 'bo',
+        opening: 2,
+        quiet: true,
+      );
+      final close = open(args);
+      await passTypingPause();
+      expect(session.wantedFor('bo')(), isTrue);
+      close();
+      await passTypingPause();
+      // A late 404 or 405 therefore starts no NIP-50 search, and a late
+      // answer is not kept.
+      expect(session.wantedFor('bo')(), isFalse);
+      session.searchFor('bo').complete([_profile(_bob, 'Bob')]);
+      await container.pump();
+      open(args);
+      expect(shownFor(args), isEmpty);
     });
 
     test(

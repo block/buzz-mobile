@@ -449,51 +449,111 @@ void quietMentionTests() {
     await tester.pump(const Duration(seconds: 5));
   });
 
-  testWidgets('a long paste of names to qualify is refused, keeping it', (
+  /// Chips for each of [keys] in turn, one per `@[name]` of [text] from
+  /// [from].
+  List<Map<String, Object>> chipsFor(
+    String text,
+    String name,
+    List<String> keys, {
+    int from = 0,
+  }) => [
+    for (
+      var at = text.indexOf('@$name', from), i = 0;
+      at >= 0 && i < keys.length;
+      at = text.indexOf('@$name', at + 1), i++
+    )
+      {'start': at, 'end': at + name.length + 1, 'pubkey': keys[i]},
+  ];
+
+  testWidgets('names that add too many qualifiers are refused, keeping them', (
     tester,
   ) async {
-    final signer = nostr.Keys.generate();
     final ann = 'd' * 64;
     final annMarie = 'e' * 64;
+    final mary = 'f' * 64;
+    final outsideMary = '9' * 64;
+    final samA = '7' * 64;
+    final samB = '8' * 64;
+    const over = maxAddedQualifications + 1;
     // Each typed `@Ann Marie` is Ann, and needs her key beside a quiet pick
     // of Ann Marie, who is not in the channel.
-    final pasted = List.filled(maxQualifiedTypedMentions + 1, '@Ann Marie');
-    final text = '@Ann Marie ${pasted.join(' ')}';
-    await saveDraft(
-      signer.public,
-      text,
-      quiet: [
-        {'start': 0, 'end': 10, 'pubkey': annMarie},
-      ],
-    );
-    var sent = false;
-    await tester.pumpWidget(
-      _buildComposeBar(
-        uploadService: _testUploadService(signer.nsec),
-        currentPubkey: signer.public,
-        relayConfig: () => _SwitchableRelayConfigNotifier(
-          RelayConfig(baseUrl: 'https://relay.example', nsec: signer.nsec),
+    final pasted = '@Ann Marie ${List.filled(over, '@Ann Marie').join(' ')}';
+    // Each quiet pick of an outside Mary needs her key beside one typed
+    // `@Mary` for the member Mary.
+    final picked = '${List.filled(over, '@Mary').join(' ')} cc @Mary';
+    // Chips alone qualify with no limit, as on desktop: ordinary namesakes,
+    // and quiet picks of an outside Mary beside a picked member Mary.
+    final ordinary = List.filled(over + 1, '@Sam').join(' ');
+    final chips = '${List.filled(over, '@Mary').join(' ')} cc @Mary';
+    for (final (text, mentions, quiet, refused) in [
+      (
+        pasted,
+        const <Map<String, Object>>[],
+        [
+          {'start': 0, 'end': 10, 'pubkey': annMarie},
+        ],
+        true,
+      ),
+      (
+        picked,
+        const <Map<String, Object>>[],
+        chipsFor(picked, 'Mary', List.filled(over, outsideMary)),
+        true,
+      ),
+      (
+        ordinary,
+        chipsFor(ordinary, 'Sam', [
+          for (var i = 0; i <= over; i++) i.isEven ? samA : samB,
+        ]),
+        const <Map<String, Object>>[],
+        false,
+      ),
+      (
+        chips,
+        [
+          {'start': chips.length - 5, 'end': chips.length, 'pubkey': mary},
+        ],
+        chipsFor(chips, 'Mary', List.filled(over, outsideMary)),
+        false,
+      ),
+    ]) {
+      final signer = nostr.Keys.generate();
+      await saveDraft(signer.public, text, mentions: mentions, quiet: quiet);
+      var sent = false;
+      await tester.pumpWidget(
+        _buildComposeBar(
+          uploadService: _testUploadService(signer.nsec),
+          currentPubkey: signer.public,
+          relayConfig: () => _SwitchableRelayConfigNotifier(
+            RelayConfig(baseUrl: 'https://relay.example', nsec: signer.nsec),
+          ),
+          members: [
+            member(signer.public, 'Viewer'),
+            member(ann, 'Ann'),
+            member(mary, 'Mary'),
+            member(samA, 'Sam'),
+            member(samB, 'Sam'),
+          ],
+          channels: [_makeCurrentChannel()],
+          onSend: (_, _, {mediaTags = const []}) async => sent = true,
         ),
-        members: [member(signer.public, 'Viewer'), member(ann, 'Ann')],
-        channels: [_makeCurrentChannel()],
-        onSend: (_, _, {mediaTags = const []}) async => sent = true,
-      ),
-    );
-    await tester.tap(_collapsedInput);
-    await tester.pumpAndSettle();
-    await tester.tap(find.byIcon(BuzzIcons.arrowUp));
-    await tester.pumpAndSettle();
-    expect(sent, isFalse);
-    expect(
-      find.text(
-        'Too many typed names could read as someone else. Pick them from the '
-        'mention picker instead.',
-      ),
-      findsOneWidget,
-    );
-    expect(draftText(tester), text);
-    await tester.pumpWidget(const SizedBox.shrink());
-    await tester.pump(const Duration(seconds: 5));
+      );
+      await tester.tap(_collapsedInput);
+      await tester.pumpAndSettle();
+      await tester.tap(find.byIcon(BuzzIcons.arrowUp));
+      await tester.pumpAndSettle();
+      expect(sent, !refused, reason: text);
+      expect(
+        find.text(
+          'Too many names in this message could read as someone else. Split '
+          'it into shorter messages.',
+        ),
+        refused ? findsOneWidget : findsNothing,
+      );
+      if (refused) expect(draftText(tester), text);
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump(const Duration(seconds: 5));
+    }
   });
 
   testWidgets("a name inside a quiet chip's label notifies nobody", (

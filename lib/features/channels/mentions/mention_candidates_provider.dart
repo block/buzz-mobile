@@ -46,7 +46,12 @@ final mentionUserSearchProvider = FutureProvider.autoDispose
       if (disposed) return const [];
 
       final session = ref.read(relaySessionProvider.notifier);
-      final events = await session.searchProfiles(trimmed);
+      final events = await session.searchProfiles(
+        trimmed,
+        eligible: () => !disposed,
+      );
+      // A chooser that closed meanwhile wants nothing more.
+      if (disposed) return const [];
 
       // Each person once, by their newest kind:0; someone with none, by
       // their verified head.

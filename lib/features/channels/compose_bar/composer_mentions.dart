@@ -277,8 +277,8 @@ bool _startsSelectedMention(List<_ComposerMention> mentions, int start) =>
 /// recipients go by now and the [members] index, and, when the draft has
 /// quiet chips, once more with their names for display. `qualify` is where
 /// the content names a key ([_mentionQualifications]); more than
-/// [maxQualifiedTypedMentions] typed names needing one is refused, keeping
-/// the draft. A match overlapping any chip is that chip's text. A name known
+/// [maxAddedQualifications] beyond those the chips alone need is refused,
+/// keeping the draft. A match overlapping any chip is that chip's text. A name known
 /// only as a chip recipient's current name notifies nobody by being typed,
 /// and no shorter name inside it does either.
 ({
@@ -410,16 +410,24 @@ _resolveComposerMentions(
     typed: resolvedTyped,
     nameEnds: nameEnds,
   );
-  // Each qualified typed name grows the message and the bubble's scan, so a
-  // long paste of one is refused before the rewrite, keeping the draft.
-  final qualifiedTyped = resolvedTyped
-      .where((name) => qualify.containsKey(name.end))
-      .length;
-  if (qualifiedTyped > maxQualifiedTypedMentions) {
-    throw const FormatException(
-      'Too many typed names could read as someone else. Pick them from the '
-      'mention picker instead.',
+  // Each qualifier grows the message and the bubble's scan. Chips alone
+  // qualify with no limit, as on desktop; every qualifier that typed names
+  // add, a chip's included, counts toward a limit checked before the
+  // rewrite, so the draft is kept.
+  if (resolvedTyped.isNotEmpty) {
+    final picked = _mentionQualifications(
+      text,
+      mentions,
+      typed: const [],
+      nameEnds: nameEnds,
     );
+    final added = qualify.keys.where((end) => !picked.containsKey(end));
+    if (added.length > maxAddedQualifications) {
+      throw const FormatException(
+        'Too many names in this message could read as someone else. Split it '
+        'into shorter messages.',
+      );
+    }
   }
   return (
     recipients: winners.values.toList(),
@@ -428,9 +436,9 @@ _resolveComposerMentions(
   );
 }
 
-/// The most typed names one send qualifies with their key; see
+/// The most qualifiers typed names may add to one send; see
 /// [_mentionQualifications].
-const maxQualifiedTypedMentions = 32;
+const maxAddedQualifications = 32;
 
 /// A name the send resolved to a key: its range and the key.
 typedef _TypedMention = ({int start, int end, String pubkey});

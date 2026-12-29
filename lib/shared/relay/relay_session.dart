@@ -240,10 +240,15 @@ class RelaySessionNotifier extends Notifier<SessionState> {
   /// A query or limit the endpoint does not accept also uses NIP-50. The
   /// endpoint's verified heads (kind:30382) are kept: [searchedPeople] finds
   /// people with no kind:0 by them.
+  ///
+  /// While [eligible] says no, such as once the chooser that asked has
+  /// closed, neither request is sent and a 404 or 405 starts no NIP-50
+  /// search: the answer is empty.
   Future<List<NostrEvent>> searchProfiles(
     String query, {
     int limit = 50,
     Duration timeout = const Duration(seconds: 8),
+    bool Function()? eligible,
   }) async {
     final text = query.trim();
     final relay = ref.read(relayConfigProvider).baseUrl;
@@ -256,10 +261,12 @@ class RelaySessionNotifier extends Notifier<SessionState> {
             fallback.relay != relay ||
             !_now().isBefore(fallback.until))) {
       try {
-        final events = await _postForEvents('/profiles/search', {
-          'query': text,
-          'limit': limit,
-        }, timeout: timeout);
+        final events = await _postForEvents(
+          '/profiles/search',
+          {'query': text, 'limit': limit},
+          timeout: timeout,
+          eligible: eligible,
+        );
         return [
           for (final event in events)
             if (event.kind == 0 || event.kind == verifiedProfileKind) event,
@@ -270,11 +277,15 @@ class RelaySessionNotifier extends Notifier<SessionState> {
           relay: relay,
           until: _now().add(profileSearchRetry),
         );
+        if (eligible != null && !eligible()) return const [];
       }
     }
-    return queryRelay([
-      NostrFilters.searchUsers(text, limit: limit),
-    ], timeout: timeout);
+    return _postForEvents(
+      '/query',
+      [NostrFilters.searchUsers(text, limit: limit).toJson()],
+      timeout: timeout,
+      eligible: eligible,
+    );
   }
 
   /// How long a relay's 404 or 405 keeps [searchProfiles] on NIP-50.

@@ -204,7 +204,7 @@ class ComposeDraft {
         for (final mention in mentions)
           if (mention.quiet) mention.start + 1,
     ]..sort();
-    int saved(int offset) => offset + dots.where((dot) => dot <= offset).length;
+    int saved(int offset) => offset + _dotsBefore(dots, offset);
     return {
       'key': key,
       'channel_id': channelId,
@@ -295,7 +295,9 @@ class ComposeDraft {
       if (list is! List) return false;
       for (final item in list) {
         final mention = ComposeDraftMention.fromJson(item, text, quiet: quiet);
-        if (mention == null || quiet && !_dotted(text, mention)) return false;
+        if (mention == null || mention.quiet && !_dotted(text, mention)) {
+          return false;
+        }
         found.add(mention);
       }
       return true;
@@ -348,7 +350,7 @@ class ComposeDraft {
       for (final mention in mentions)
         if (mention.quiet) mention.start + 1,
     ];
-    int editor(int offset) => offset - dots.where((dot) => dot < offset).length;
+    int editor(int offset) => offset - _dotsBefore(dots, offset);
     return (
       List.unmodifiable([
         for (final mention in mentions) mention._moved(editor),
@@ -357,6 +359,24 @@ class ComposeDraft {
       _withoutDots(text, dots),
     );
   }
+}
+
+/// How many of the ascending [dots] come before [offset]. No binding starts
+/// or ends on a dot, so this maps offsets both ways. A binary search, so a
+/// save of many quiet names stays near-linear in them.
+int _dotsBefore(List<int> dots, int offset) {
+  var low = 0;
+  var high = dots.length;
+  while (low < high) {
+    final mid = (low + high) >> 1;
+    final dot = dots[mid];
+    if (dot < offset) {
+      low = mid + 1;
+    } else {
+      high = mid;
+    }
+  }
+  return low;
 }
 
 /// Whether the saved quiet [mention] reads `@.` and a name.
