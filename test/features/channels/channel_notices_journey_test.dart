@@ -135,6 +135,55 @@ void main() {
     });
   }
 
+  test('reads reactions only for notices the timeline shows', () {
+    fakeAsync((clock) {
+      final relay = FakeRelay();
+      final messages = [for (var i = 1; i <= 151; i++) _message(relay, i)];
+      // A full page of notices the timeline hides, newer than one it shows.
+      final hidden = [
+        for (var i = 0; i < NostrFilters.channelNoticePageSize; i++)
+          NostrEvent(
+            id: sha256.convert(utf8.encode('hidden:$i')).toString(),
+            pubkey: relay.pubkey,
+            kind: EventKind.systemMessage,
+            content: jsonEncode(
+              i.isEven
+                  ? {'type': 'purpose_changed', 'purpose': 'Purpose $i'}
+                  : {'type': 'not_yet_known'},
+            ),
+            createdAt: 140,
+            sig: '0' * 128,
+            tags: const [
+              ['h', _channelId],
+            ],
+          ),
+      ];
+      final visible = _notice(relay, 120, 'Shown');
+      relay.seed([...messages, ...hidden, visible]);
+      final container = ProviderContainer(overrides: relay.overrides);
+      addTearDown(container.dispose);
+      final subscription = container.listen(
+        channelMessagesProvider(_channelId),
+        (_, _) {},
+      );
+      addTearDown(subscription.close);
+      clock.elapse(const Duration(milliseconds: 50));
+
+      expect(_noticeReads(relay), hasLength(2));
+      final targets = relay.queries
+          .expand((filters) => filters)
+          .where((filter) => filter.containsKey('#e'))
+          .expand((filter) => filter['#e'] as List)
+          .toSet();
+      expect(targets, contains(visible.id));
+      expect(targets.intersection(hidden.map((e) => e.id).toSet()), isEmpty);
+      expect(
+        subscription.read().requireValue.map((event) => event.id),
+        contains(visible.id),
+      );
+    });
+  });
+
   test('same-second message pages reveal cached notices without a gap', () {
     fakeAsync((clock) {
       final relay = FakeRelay();

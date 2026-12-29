@@ -75,20 +75,29 @@ class MembersSheet extends HookConsumerWidget {
         currentMember.isElevated &&
         !channel.isDm &&
         !channel.isArchived;
-    // A DM has no admins, but any person in it may remove any agent. Agent
+    // A DM has no admins, but any person in it may remove any agent; in a
+    // channel, a person may remove an agent they own, even an owner. Agent
     // status comes from verified owner facts, as in the profile sheet, so an
-    // unverified bot row offers no remove the relay would refuse. Only an
-    // active DM reads those facts, so no other sheet rebuilds when they change.
+    // unverified bot row offers no remove the relay would refuse.
     final names =
-        currentMember != null &&
-            !currentMember.isBot &&
-            channel.isDm &&
-            !channel.isArchived
+        currentMember != null && !currentMember.isBot && !channel.isArchived
         ? ref.watch(identityNameSourcesProvider)
         : null;
-    bool hasVerifiedOwner(String? pubkey) =>
-        pubkey != null && names?.factFor(pubkey)?.ownerPubkey != null;
-    final canRemoveDmAgents = names != null && !hasVerifiedOwner(currentPubkey);
+    String? verifiedOwner(String? pubkey) => pubkey == null
+        ? null
+        : names?.factFor(pubkey)?.ownerPubkey?.toLowerCase();
+    final viewerKey = currentPubkey?.toLowerCase();
+    final canRemoveAgents =
+        names != null && channel.isDm && verifiedOwner(currentPubkey) == null;
+    bool canRemoveAgent(ChannelMember member) {
+      final key = member.pubkey.toLowerCase();
+      if (names == null || key == viewerKey || isArchived(member)) return false;
+      if (channel.isDm) {
+        return canRemoveAgents && !member.isOwner && verifiedOwner(key) != null;
+      }
+      return verifiedOwner(key) == viewerKey &&
+          const {'owner', 'admin', 'member'}.contains(member.role);
+    }
 
     void openActivity(ChannelMember bot) {
       final navigator = Navigator.of(context);
@@ -126,11 +135,25 @@ class MembersSheet extends HookConsumerWidget {
         currentPubkey: currentPubkey,
         profile: userCache[key],
         canManage: canManage,
-        canRemoveDmAgent:
-            canRemoveDmAgents &&
-            key != currentPubkey?.toLowerCase() &&
-            !member.isOwner &&
-            hasVerifiedOwner(key),
+        canRemoveAgent: canRemoveAgent(member),
+        removeStillAllowed: channel.isDm || !canRemoveAgent(member)
+            ? null
+            : () {
+                // Recheck the owned-agent exception against fresh state.
+                final latest = ref
+                    .read(channelMembersProvider(channel.id))
+                    .asData
+                    ?.value
+                    .where((m) => m.pubkey.toLowerCase() == key)
+                    .firstOrNull;
+                return latest?.role == member.role &&
+                    ref
+                            .read(identityNameSourcesProvider)
+                            .factFor(key)
+                            ?.ownerPubkey
+                            ?.toLowerCase() ==
+                        viewerKey;
+              },
         isArchived: isArchived(member),
         isSelf: !member.isBot && key == currentPubkey?.toLowerCase(),
         channelId: channel.id,
@@ -220,7 +243,10 @@ class _MemberTile extends ConsumerWidget {
 
   /// This member is a verified agent the viewer, a person in this DM, may
   /// remove.
-  final bool canRemoveDmAgent;
+  final bool canRemoveAgent;
+
+  /// Rechecked after the person confirms a removal; null needs no recheck.
+  final bool Function()? removeStillAllowed;
 
   /// Known-archived: the row says so, in text a screen reader reads too.
   final bool isArchived;
@@ -236,7 +262,8 @@ class _MemberTile extends ConsumerWidget {
     required this.currentPubkey,
     required this.profile,
     required this.canManage,
-    this.canRemoveDmAgent = false,
+    this.canRemoveAgent = false,
+    this.removeStillAllowed,
     this.isArchived = false,
     required this.isSelf,
     required this.channelId,
@@ -262,7 +289,7 @@ class _MemberTile extends ConsumerWidget {
         : (member.pubkey.isNotEmpty ? member.pubkey[0].toUpperCase() : '?');
     final isAgent = member.isBot || profile?.isAgent == true;
     final showManagementActions = canManage && !isSelf && !member.isOwner;
-    final showRemove = showManagementActions || canRemoveDmAgent;
+    final showRemove = showManagementActions || canRemoveAgent;
     final showMenu = showRemove || onViewActivity != null;
 
     return ListTile(
@@ -417,7 +444,18 @@ class _MemberTile extends ConsumerWidget {
                         message: 'Remove $label from this conversation?',
                         confirmLabel: 'Remove',
                       );
-                      if (confirmed == true) {
+                      if (confirmed != true) return;
+                      if (removeStillAllowed?.call() == false) {
+                        if (overlay.mounted) {
+                          showBuzzToastOn(
+                            overlay,
+                            'This member can no longer be removed.',
+                            kind: ToastKind.generic,
+                          );
+                        }
+                        return;
+                      }
+                      {
                         final actions = ref.read(channelActionsProvider);
                         await change(
                           () => actions.removeMember(

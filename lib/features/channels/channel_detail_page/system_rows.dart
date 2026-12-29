@@ -79,6 +79,14 @@ class _SystemMessageRow extends HookConsumerWidget {
       SystemEventType.channelUnarchived => [
         const TextSpan(text: 'unarchived this conversation'),
       ],
+      SystemEventType.ownerGranted => [
+        const TextSpan(text: 'made '),
+        if (target == null || target.isEmpty)
+          TextSpan(text: resolveLabel(target))
+        else
+          _systemNameSpan(context, target, channelId, resolveLabel),
+        const TextSpan(text: ' an owner'),
+      ],
       SystemEventType.channelCreated => [
         const TextSpan(text: 'created this conversation'),
       ],

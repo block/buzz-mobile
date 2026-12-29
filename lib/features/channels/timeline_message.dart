@@ -22,6 +22,7 @@ enum SystemEventType {
   channelCreated,
   channelArchived,
   channelUnarchived,
+  ownerGranted,
   huddleStarted,
   huddleEnded,
 }
@@ -67,6 +68,7 @@ class SystemEvent {
       'channel_created' => SystemEventType.channelCreated,
       'channel_archived' => SystemEventType.channelArchived,
       'channel_unarchived' => SystemEventType.channelUnarchived,
+      'owner_granted' => SystemEventType.ownerGranted,
       _ => null,
     };
 
@@ -134,10 +136,23 @@ class SystemEvent {
       SystemEventType.channelArchived => '$actor archived this conversation',
       SystemEventType.channelUnarchived =>
         '$actor unarchived this conversation',
+      SystemEventType.ownerGranted =>
+        '$actor made ${resolveLabel(targetPubkey)} an owner',
       SystemEventType.huddleStarted => '$actor started a huddle',
       SystemEventType.huddleEnded => '$actor ended the huddle',
     };
   }
+}
+
+/// The system event a kind-40099 notice shows in the timeline, or null when
+/// it shows nothing: an unrecognised payload, or purpose, which is legacy
+/// metadata with no mobile surface. Omitted before grouping so it cannot
+/// leave blank rows or split sender groups.
+SystemEvent? shownSystemEvent(NostrEvent event) {
+  final systemEvent = SystemEvent.fromContent(event.content);
+  return systemEvent?.type == SystemEventType.purposeChanged
+      ? null
+      : systemEvent;
 }
 
 /// Caption fragment for a channel topic or purpose change, e.g.
@@ -482,10 +497,7 @@ List<TimelineMessage> _formatTimeline(
         nextById![event.id] = previous;
         continue;
       }
-      final systemEvent = SystemEvent.fromContent(event.content);
-      // Purpose is legacy metadata with no mobile surface. Omit its activity
-      // before grouping so it cannot leave blank rows or split sender groups.
-      if (systemEvent?.type == SystemEventType.purposeChanged) continue;
+      final systemEvent = shownSystemEvent(event);
       if (systemEvent != null) {
         final message = TimelineMessage(
           id: event.id,

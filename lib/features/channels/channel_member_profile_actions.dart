@@ -14,6 +14,8 @@ import 'channel_identity_names_provider.dart';
 import 'channel_management_provider.dart';
 import 'channels_provider.dart';
 
+const _ownedAgentRemovableRoles = {'owner', 'admin', 'member'};
+
 /// Channel-scoped management rows embedded below a member's profile actions.
 class ChannelMemberProfileActions extends HookConsumerWidget {
   const ChannelMemberProfileActions({
@@ -72,6 +74,12 @@ class ChannelMemberProfileActions extends HookConsumerWidget {
             ? member
             : null;
       }
+      // The relay lets a person remove an agent they own, even an owner.
+      if (viewer != null &&
+          sources.factFor(target)?.ownerPubkey?.toLowerCase() == currentActor &&
+          _ownedAgentRemovableRoles.contains(member.role)) {
+        return member;
+      }
       if (viewer?.isElevated != true || member.isOwner) return null;
       return member;
     }
@@ -94,6 +102,12 @@ class ChannelMemberProfileActions extends HookConsumerWidget {
     final member = manageableMember(roster, actor, currentChannel, names);
     // A failure stays visible even while the rows wait on a reload.
     if (member == null) return errorText ?? const SizedBox.shrink();
+    final canEditRoles =
+        !isDm &&
+        !member.isOwner &&
+        roster.asData!.value.any(
+          (m) => m.pubkey.toLowerCase() == actor && m.isElevated,
+        );
 
     bool stillAllowed() {
       final latest =
@@ -169,13 +183,14 @@ class ChannelMemberProfileActions extends HookConsumerWidget {
           profileGlass: true,
           horizontalPadding: 0,
           children: [
-            if (!isDm && member.role != 'admin')
+            if (canEditRoles && member.role != 'admin')
               AppListRow(
                 icon: BuzzIcons.shieldCheck,
                 title: 'Make conversation admin',
                 onTap: busy.value ? null : () => perform(role: 'admin'),
               ),
-            if (!isDm && (member.role == 'admin' || member.role == 'guest'))
+            if (canEditRoles &&
+                (member.role == 'admin' || member.role == 'guest'))
               AppListRow(
                 icon: BuzzIcons.user,
                 title: member.role == 'guest'

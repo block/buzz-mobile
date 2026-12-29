@@ -260,6 +260,74 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Make conversation admin'), findsOneWidget);
   });
+  group('an owned agent outside a DM', () {
+    final me = 'e' * 64, agent = 'c' * 64;
+    for (final role in ['owner', 'admin', 'member']) {
+      testWidgets('its person may only remove it as $role', (tester) async {
+        final actions = _Actions();
+        await _pump(
+          tester,
+          actor: me,
+          target: agent,
+          actorRole: 'member',
+          targetRole: role,
+          owners: {agent: me},
+          actions: actions,
+          load: () async => [_member(me, 'member'), _member(agent, role)],
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('Make conversation admin'), findsNothing);
+        expect(find.text('Change to member'), findsNothing);
+        await tester.tap(find.text('Remove from conversation'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Remove'));
+        await tester.pumpAndSettle();
+        expect(actions.calls, ['test:$agent:remove']);
+      });
+    }
+
+    testWidgets('another person sees no Remove on its owner row', (
+      tester,
+    ) async {
+      await _pump(
+        tester,
+        actor: me,
+        target: agent,
+        actorRole: 'admin',
+        targetRole: 'owner',
+        owners: {agent: 'd' * 64},
+        load: () async => [_member(me, 'admin'), _member(agent, 'owner')],
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Remove from conversation'), findsNothing);
+    });
+
+    testWidgets('a role change while confirming stops the removal', (
+      tester,
+    ) async {
+      final actions = _Actions();
+      var role = 'owner';
+      final container = await _pump(
+        tester,
+        actor: me,
+        target: agent,
+        actorRole: 'member',
+        targetRole: role,
+        owners: {agent: me},
+        actions: actions,
+        load: () async => [_member(me, 'member'), _member(agent, role)],
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Remove from conversation'));
+      await tester.pumpAndSettle();
+      role = 'guest';
+      container.invalidate(channelMembersProvider('test'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Remove'));
+      await tester.pumpAndSettle();
+      expect(actions.calls, isEmpty);
+    });
+  });
   group('in a DM', () {
     // Ownership comes from verified naming facts, which need hex keys.
     final me = 'e' * 64, agent = 'c' * 64;

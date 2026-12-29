@@ -441,12 +441,40 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets("a stream's members sheet does not watch identity name sources", (
+  testWidgets('in a stream, a person may remove an owner agent they own', (
     tester,
   ) async {
-    var reads = 0;
-    await _pump(tester, _roster(2, 1), onNamesRead: () => reads++);
-    expect(reads, 0);
+    final roster = [
+      for (final (i, role, name) in [
+        (0, 'owner', 'Person 0'),
+        (1, 'member', 'Person 1'),
+        (2, 'owner', 'Agent 2'),
+        (3, 'owner', 'Agent 3'),
+      ])
+        ChannelMember(
+          pubkey: _key(i),
+          role: role,
+          joinedAt: DateTime(2026),
+          displayName: name,
+        ),
+    ];
+    // Person 1 owns Agent 2; Agent 3 belongs to Person 0.
+    await _pump(
+      tester,
+      roster,
+      currentPubkey: _key(1),
+      owners: {_key(2): _key(1), _key(3): _key(0)},
+    );
+    Finder menuFor(String name) => find.descendant(
+      of: find.ancestor(of: find.text(name), matching: find.byType(ListTile)),
+      matching: find.byTooltip('Member actions'),
+    );
+    expect(menuFor('Agent 3'), findsNothing);
+    await tester.tap(menuFor('Agent 2'));
+    await tester.pumpAndSettle();
+    expect(find.text('Remove from conversation'), findsOneWidget);
+    expect(find.text('Role'), findsNothing);
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('empty roster retains empty message', (tester) async {
