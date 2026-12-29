@@ -8,12 +8,16 @@ import 'package:buzz/features/channels/channels_provider.dart';
 import 'package:buzz/shared/mentions/agent_identity_provider.dart';
 import 'package:buzz/shared/profile/user_cache_provider.dart';
 import 'package:buzz/shared/profile/user_profile.dart';
+import 'package:buzz/shared/relay/nostr_models.dart';
 import 'package:buzz/shared/theme/theme.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
+import 'package:nostr/nostr.dart' as nostr;
+
+import 'owned_agent_evidence.dart';
 
 class _Channels extends ChannelsNotifier {
   _Channels(this.channel);
@@ -261,72 +265,130 @@ void main() {
     expect(find.text('Make conversation admin'), findsOneWidget);
   });
   group('an owned agent outside a DM', () {
-    final me = 'e' * 64, agent = 'c' * 64;
+    // Ownership must come from the agent's signed profile.
+    final me = nostr.Keys.generate(), agent = nostr.Keys.generate();
+    final mine = signedAgentProfile(agent, owner: me);
+    Future<ProviderContainer> pumpOwned(
+      WidgetTester tester, {
+      required List<ChannelMember> Function() roster,
+      NostrEvent? profile,
+      Map<String, String> owners = const {},
+      _Actions? actions,
+    }) async {
+      final container = await _pump(
+        tester,
+        actor: me.public,
+        target: agent.public,
+        owners: owners,
+        actions: actions,
+        load: () async => roster(),
+      );
+      if (profile != null) {
+        container.read(userCacheProvider.notifier).cacheProfileEvent(profile);
+      }
+      await tester.pumpAndSettle();
+      return container;
+    }
+
     for (final role in ['owner', 'admin', 'member']) {
       testWidgets('its person may only remove it as $role', (tester) async {
         final actions = _Actions();
-        await _pump(
+        await pumpOwned(
           tester,
-          actor: me,
-          target: agent,
-          actorRole: 'member',
-          targetRole: role,
-          owners: {agent: me},
+          roster: () => [
+            _member(me.public, 'member'),
+            _member(agent.public, role),
+          ],
+          profile: mine,
           actions: actions,
-          load: () async => [_member(me, 'member'), _member(agent, role)],
         );
-        await tester.pumpAndSettle();
         expect(find.text('Make conversation admin'), findsNothing);
         expect(find.text('Change to member'), findsNothing);
         await tester.tap(find.text('Remove from conversation'));
         await tester.pumpAndSettle();
         await tester.tap(find.text('Remove'));
         await tester.pumpAndSettle();
-        expect(actions.calls, ['test:$agent:remove']);
+        expect(actions.calls, ['test:${agent.public}:remove']);
       });
     }
+
+    testWidgets('an owner hint without a signed profile offers no Remove', (
+      tester,
+    ) async {
+      await pumpOwned(
+        tester,
+        roster: () => [
+          _member(me.public, 'member'),
+          _member(agent.public, 'owner'),
+        ],
+        owners: {agent.public: me.public},
+      );
+      expect(find.text('Remove from conversation'), findsNothing);
+    });
+
+    testWidgets('a guest or writer sees no Remove on its own agent', (
+      tester,
+    ) async {
+      for (final role in ['guest', 'writer']) {
+        await pumpOwned(
+          tester,
+          roster: () => [
+            _member(me.public, role),
+            _member(agent.public, 'owner'),
+          ],
+          profile: mine,
+        );
+        expect(find.text('Remove from conversation'), findsNothing);
+      }
+    });
 
     testWidgets('another person sees no Remove on its owner row', (
       tester,
     ) async {
-      await _pump(
+      await pumpOwned(
         tester,
-        actor: me,
-        target: agent,
-        actorRole: 'admin',
-        targetRole: 'owner',
-        owners: {agent: 'd' * 64},
-        load: () async => [_member(me, 'admin'), _member(agent, 'owner')],
+        roster: () => [
+          _member(me.public, 'admin'),
+          _member(agent.public, 'owner'),
+        ],
+        profile: signedAgentProfile(agent, owner: nostr.Keys.generate()),
       );
-      await tester.pumpAndSettle();
       expect(find.text('Remove from conversation'), findsNothing);
     });
 
-    testWidgets('a role change while confirming stops the removal', (
-      tester,
-    ) async {
-      final actions = _Actions();
-      var role = 'owner';
-      final container = await _pump(
-        tester,
-        actor: me,
-        target: agent,
-        actorRole: 'member',
-        targetRole: role,
-        owners: {agent: me},
-        actions: actions,
-        load: () async => [_member(me, 'member'), _member(agent, role)],
-      );
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('Remove from conversation'));
-      await tester.pumpAndSettle();
-      role = 'guest';
-      container.invalidate(channelMembersProvider('test'));
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('Remove'));
-      await tester.pumpAndSettle();
-      expect(actions.calls, isEmpty);
-    });
+    for (final (change, viewerRole, withdraw) in [
+      ('its signed owner is withdrawn', 'member', true),
+      ('its person is made a guest', 'guest', false),
+      ('its person leaves', null, false),
+    ]) {
+      testWidgets('confirming after $change removes nothing', (tester) async {
+        final actions = _Actions();
+        String? role = 'member';
+        final container = await pumpOwned(
+          tester,
+          roster: () => [
+            if (role != null) _member(me.public, role),
+            _member(agent.public, 'owner'),
+          ],
+          profile: mine,
+          actions: actions,
+        );
+        await tester.tap(find.text('Remove from conversation'));
+        await tester.pumpAndSettle();
+        role = viewerRole;
+        if (withdraw) {
+          container
+              .read(userCacheProvider.notifier)
+              .cacheProfileEvent(signedAgentProfile(agent, createdAt: 2));
+        } else {
+          container.invalidate(channelMembersProvider('test'));
+        }
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Remove'));
+        await tester.pumpAndSettle();
+        expect(actions.calls, isEmpty);
+      });
+    }
   });
   group('in a DM', () {
     // Ownership comes from verified naming facts, which need hex keys.

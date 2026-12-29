@@ -5,6 +5,7 @@ import 'package:buzz/shared/theme/buzz_icons.dart';
 
 import '../../shared/identity_names/identity_names.dart';
 import '../../shared/identity_names/identity_names_provider.dart';
+import '../../shared/profile/verified_profile_owner.dart';
 import '../../shared/theme/theme.dart';
 import '../../shared/widgets/app_list.dart';
 import '../../shared/widgets/app_list_card.dart';
@@ -13,8 +14,7 @@ import 'channel.dart';
 import 'channel_identity_names_provider.dart';
 import 'channel_management_provider.dart';
 import 'channels_provider.dart';
-
-const _ownedAgentRemovableRoles = {'owner', 'admin', 'member'};
+import 'owned_agent_removal.dart';
 
 /// Channel-scoped management rows embedded below a member's profile actions.
 class ChannelMemberProfileActions extends HookConsumerWidget {
@@ -50,6 +50,7 @@ class ChannelMemberProfileActions extends HookConsumerWidget {
       String? currentActor,
       Channel current,
       IdentityNameSources sources,
+      String? verifiedOwner,
     ) {
       if (current.isArchived ||
           snapshot.isLoading ||
@@ -75,11 +76,13 @@ class ChannelMemberProfileActions extends HookConsumerWidget {
             : null;
       }
       // The relay lets a person remove an agent they own, even an owner.
-      if (viewer != null &&
-          sources.factFor(target)?.ownerPubkey?.toLowerCase() == currentActor &&
-          _ownedAgentRemovableRoles.contains(member.role)) {
-        return member;
-      }
+      final owned = ownedAgentRemovable(
+        snapshot,
+        viewer: currentActor,
+        target: target,
+        verifiedOwner: verifiedOwner,
+      );
+      if (owned != null) return owned;
       if (viewer?.isElevated != true || member.isOwner) return null;
       return member;
     }
@@ -99,7 +102,13 @@ class ChannelMemberProfileActions extends HookConsumerWidget {
               ),
             ),
           );
-    final member = manageableMember(roster, actor, currentChannel, names);
+    final member = manageableMember(
+      roster,
+      actor,
+      currentChannel,
+      names,
+      ref.watch(verifiedProfileOwnerProvider(target)),
+    );
     // A failure stays visible even while the rows wait on a reload.
     if (member == null) return errorText ?? const SizedBox.shrink();
     final canEditRoles =
@@ -124,6 +133,7 @@ class ChannelMemberProfileActions extends HookConsumerWidget {
                 actor,
                 latest,
                 ref.read(identityNameSourcesProvider),
+                ref.read(verifiedProfileOwnerProvider(target)),
               )?.role ==
               member.role;
     }

@@ -20,8 +20,10 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:hooks_riverpod/misc.dart' show Override;
+import 'package:nostr/nostr.dart' as nostr;
 
 import '../../helpers/fake_relay.dart';
+import 'owned_agent_evidence.dart';
 
 class _Cache extends UserCacheNotifier {
   @override
@@ -441,39 +443,64 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('in a stream, a person may remove an owner agent they own', (
+  testWidgets("a stream's members sheet does not watch identity name sources", (
     tester,
   ) async {
+    var reads = 0;
+    await _pump(tester, _roster(2, 1), onNamesRead: () => reads++);
+    expect(reads, 0);
+  });
+
+  testWidgets('in a stream, a person may remove an agent they verifiably own', (
+    tester,
+  ) async {
+    final me = nostr.Keys.generate();
+    final mine = nostr.Keys.generate(), hinted = nostr.Keys.generate();
     final roster = [
-      for (final (i, role, name) in [
-        (0, 'owner', 'Person 0'),
-        (1, 'member', 'Person 1'),
-        (2, 'owner', 'Agent 2'),
-        (3, 'owner', 'Agent 3'),
+      for (final (pubkey, role, name) in [
+        (me.public, 'member', 'Me'),
+        (mine.public, 'owner', 'Mine'),
+        (hinted.public, 'owner', 'Hinted'),
       ])
         ChannelMember(
-          pubkey: _key(i),
+          pubkey: pubkey,
           role: role,
           joinedAt: DateTime(2026),
           displayName: name,
         ),
     ];
-    // Person 1 owns Agent 2; Agent 3 belongs to Person 0.
+    // Hinted names its owner only in the display-only directory.
     await _pump(
       tester,
       roster,
-      currentPubkey: _key(1),
-      owners: {_key(2): _key(1), _key(3): _key(0)},
+      currentPubkey: me.public,
+      owners: {hinted.public: me.public},
     );
+    ProviderScope.containerOf(tester.element(find.byType(MembersSheet)))
+        .read(userCacheProvider.notifier)
+        .cacheProfileEvent(signedAgentProfile(mine, owner: me));
+    await tester.pumpAndSettle();
     Finder menuFor(String name) => find.descendant(
       of: find.ancestor(of: find.text(name), matching: find.byType(ListTile)),
       matching: find.byTooltip('Member actions'),
     );
-    expect(menuFor('Agent 3'), findsNothing);
-    await tester.tap(menuFor('Agent 2'));
+    expect(menuFor('Hinted'), findsNothing);
+    await tester.tap(menuFor('Mine'));
     await tester.pumpAndSettle();
     expect(find.text('Remove from conversation'), findsOneWidget);
     expect(find.text('Role'), findsNothing);
+
+    // A newer profile drops the attestation while the person confirms.
+    await tester.tap(find.text('Remove from conversation'));
+    await tester.pumpAndSettle();
+    ProviderScope.containerOf(tester.element(find.byType(MembersSheet)))
+        .read(userCacheProvider.notifier)
+        .cacheProfileEvent(signedAgentProfile(mine, createdAt: 2));
+    await tester.tap(find.text('Remove'));
+    await tester.pumpAndSettle();
+    expect(find.text('This agent can no longer be removed.'), findsOneWidget);
+    await tester.pump(const Duration(seconds: 5));
+    await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);
   });
 
