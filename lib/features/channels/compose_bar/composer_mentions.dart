@@ -226,6 +226,26 @@ void _useLegacyMentionSettling(
   );
 }
 
+/// How many times [_notifiedKeys] collected a list's notifying keys, for
+/// tests that check drawing chips does not rescan them.
+@visibleForTesting
+int notifiedKeyScans = 0;
+
+final _notifiedByBindings = Expando<Set<String>>();
+
+/// The keys [live]'s ordinary chips notify, which draw a quiet chip of the
+/// same key as notified. Collected once per list: the controller replaces
+/// its live bindings whenever they change, so drawing every chip reads one
+/// set rather than rescanning the chips for each.
+Set<String> _notifiedKeys(List<_ComposerMention> live) {
+  if (_notifiedByBindings[live] case final keys?) return keys;
+  notifiedKeyScans++;
+  return _notifiedByBindings[live] = {
+    for (final mention in live)
+      if (!mention.quiet) mention.pubkey,
+  };
+}
+
 /// Whether a mention is bound at [start]. Its `@` opens no query, wherever
 /// the caret is: the prose typed after a chip is never a name search. A
 /// name character typed against the chip unbinds it first, so the `@` of
@@ -263,6 +283,7 @@ bool _startsSelectedMention(List<_ComposerMention> mentions, int start) =>
   List<MentionCandidate> recipients,
   List<String> quiet,
   Map<int, int> nameEnds,
+  List<_TypedMention> typed,
 })
 _resolveComposerMentions(
   String text,
@@ -312,14 +333,27 @@ _resolveComposerMentions(
     (byName[foldMentionLabel(mention.label(text))] ??= {})[mention.pubkey] =
         mention.candidate;
   }
-  final nameEnds = <int, int>{};
-  final typed = <({int start, int end, String label})>[];
-  for (final range in mentionOccurrences(text, {
+  final notifyingLabels = {
     ...byName.keys,
     for (final (_, candidate) in found) candidate.label.toLowerCase(),
-    for (final person in quiet) foldMentionLabel(person.name),
-  }, known: members.labels)) {
-    nameEnds[range.start] = range.end;
+  };
+  // Display reads every label, quiet ones too, so a chip or typed name that
+  // a longer quiet name would swallow in the bubble is qualified. Typed
+  // names resolve against the notifying labels and the roster alone, so a
+  // quiet `@Ann Marie` never hides a typed `@Ann`.
+  final nameEnds = <int, int>{
+    for (final range in mentionOccurrences(text, {
+      ...notifyingLabels,
+      for (final person in quiet) foldMentionLabel(person.name),
+    }, known: members.labels))
+      range.start: range.end,
+  };
+  final typed = <({int start, int end, String label})>[];
+  for (final range in mentionOccurrences(
+    text,
+    notifyingLabels,
+    known: members.labels,
+  )) {
     if (mentions.any((m) => m.start == range.start)) continue;
     if (!typedMentionNotifies(text, range.start, range.end)) continue;
     if (code.any((c) => c.start < range.start && range.end < c.end)) continue;
@@ -329,6 +363,7 @@ _resolveComposerMentions(
   final literal = mentionsInsideMarkdownLinks(text, [
     for (final range in typed) (start: range.start, end: range.end),
   ]);
+  final resolvedTyped = <_TypedMention>[];
   for (final (i, range) in typed.indexed) {
     if (literal.contains(i)) continue;
     final folded = foldMentionLabel(range.label);
@@ -344,6 +379,11 @@ _resolveComposerMentions(
     // draft names quietly: the dashed chip says what the send does.
     if (quietKeys.contains(identity.pubkey.toLowerCase())) continue;
     found.add((range.start, resolve(identity)));
+    resolvedTyped.add((
+      start: range.start,
+      end: range.end,
+      pubkey: identity.pubkey,
+    ));
   }
   found.sort((a, b) => a.$1.compareTo(b.$1));
   final winners = <String, MentionCandidate>{};
@@ -354,8 +394,12 @@ _resolveComposerMentions(
     recipients: winners.values.toList(),
     quiet: {for (final person in quiet) person.pubkey}.toList(),
     nameEnds: nameEnds,
+    typed: resolvedTyped,
   );
 }
+
+/// A typed name the send resolved to a recipient: its range and key.
+typedef _TypedMention = ({int start, int end, String pubkey});
 
 /// The content sent for [text]. A bound mention is written `@Name (<key>)`
 /// when its plain text would read as someone else in the bubble: when bound
@@ -365,14 +409,16 @@ _resolveComposerMentions(
 /// `Bob-bot`), which the bubble's longest-name match would otherwise draw
 /// as that other person. [nameEnds] says where the longest name at each `@`
 /// ends, among the chips, the recipients and the channel's members; it is
-/// the send's one scan, from [_resolveComposerMentions]. One key under a
-/// name stays bare. No live mention sits inside code, where the controller
+/// the send's display scan, from [_resolveComposerMentions]. A [typed] name
+/// is qualified the same way when a longer name would swallow it. One key
+/// under a name stays bare. No live mention sits inside code, where the controller
 /// keeps a binding dormant, so code is sent as typed. The composer itself
 /// never showed the key.
 String _qualifiedMentionContent(
   String text,
   List<_ComposerMention> mentions, {
   required Map<int, int> nameEnds,
+  List<_TypedMention> typed = const [],
 }) {
   final keysByName = <String, Set<String>>{};
   for (final mention in mentions) {
@@ -380,17 +426,18 @@ String _qualifiedMentionContent(
       mention.pubkey,
     );
   }
+  bool swallowed(int start, int end) => (nameEnds[start] ?? 0) > end;
+  final keyAt = <int, String>{
+    for (final mention in mentions)
+      if (keysByName[foldMentionLabel(mention.label(text))]!.length > 1 ||
+          swallowed(mention.start, mention.end))
+        mention.end: mention.pubkey,
+    for (final name in typed)
+      if (swallowed(name.start, name.end)) name.end: name.pubkey,
+  };
   var content = text;
-  for (final mention in mentions.reversed) {
-    if (keysByName[foldMentionLabel(mention.label(text))]!.length < 2 &&
-        (nameEnds[mention.start] ?? 0) <= mention.end) {
-      continue;
-    }
-    content = content.replaceRange(
-      mention.end,
-      mention.end,
-      ' (${mention.pubkey})',
-    );
+  for (final end in keyAt.keys.toList()..sort((a, b) => b - a)) {
+    content = content.replaceRange(end, end, ' (${keyAt[end]})');
   }
   return content;
 }

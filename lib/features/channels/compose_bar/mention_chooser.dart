@@ -99,12 +99,15 @@ const _noMentionRows = (
 /// A one-to-one DM's other member, who gets every message there, or null.
 String? _oneToOnePartner(
   Channel? channel,
-  List<ChannelMember>? members,
+  List<ChannelMember>? Function() members,
   String? viewer,
 ) {
+  // Only a known DM reads its members: a New Solo draft's local key or a
+  // stream must not ask the relay for a roster.
   if (channel == null || !channel.isDm) return null;
   final others = {
-    for (final key in dmParticipantPubkeys(channel, members)) key.toLowerCase(),
+    for (final key in dmParticipantPubkeys(channel, members()))
+      key.toLowerCase(),
   }..remove(viewer?.toLowerCase());
   return others.length == 1 ? others.single : null;
 }
@@ -179,7 +182,7 @@ _MentionChooser _useMentionChooser(
   String? soloAgentKey() => soloAgentRef.value?.toLowerCase();
   String? partner() => _oneToOnePartner(
     ref.read(channelByIdProvider(channelId)),
-    ref.read(channelMembersProvider(channelId)).asData?.value,
+    () => ref.read(channelMembersProvider(channelId)).asData?.value,
     viewerRef.value,
   );
   // Whom an `@.` query leaves out: the viewer, and whoever the send

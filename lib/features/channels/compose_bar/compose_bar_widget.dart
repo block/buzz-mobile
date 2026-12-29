@@ -551,11 +551,13 @@ class ComposeBar extends HookConsumerWidget {
       final List<MentionCandidate> selectedMentions;
       final List<String> quiet;
       final Map<int, int> nameEnds;
+      final List<_TypedMention> typed;
       try {
         (
           recipients: selectedMentions,
           :quiet,
           :nameEnds,
+          :typed,
         ) = _resolveComposerMentions(
           draft,
           mentions,
@@ -594,6 +596,7 @@ class ComposeBar extends HookConsumerWidget {
         draft,
         mentions,
         nameEnds: nameEnds,
+        typed: typed,
       ).trim();
       final sendWithOrigin = _withSubmittedDraft(
         onSend,

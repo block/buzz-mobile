@@ -235,4 +235,147 @@ void quietMentionTests() {
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pump(const Duration(seconds: 5));
   });
+
+  // Restores one saved draft for channel-1, as reopening the composer does.
+  Future<void> saveDraft(
+    String viewer,
+    String text, {
+    List<Map<String, Object>> mentions = const [],
+    required List<Map<String, Object>> quiet,
+  }) => _testPrefs.setString(
+    'compose_drafts_v1:https://relay.example:$viewer',
+    jsonEncode([
+      {
+        'key': 'channel-1',
+        'channel_id': 'channel-1',
+        'text': text,
+        'mentions': mentions,
+        'quiet_mentions': quiet,
+        'updated_at': 1,
+      },
+    ]),
+  );
+
+  testWidgets("a new Solo chat's plain send reads no channel roster", (
+    tester,
+  ) async {
+    final signer = nostr.Keys.generate();
+    var rosterReads = 0;
+    var sent = false;
+    await tester.pumpWidget(
+      _buildComposeBar(
+        uploadService: _testUploadService(signer.nsec),
+        currentPubkey: signer.public,
+        relayConfig: () => _SwitchableRelayConfigNotifier(
+          RelayConfig(baseUrl: 'https://relay.example', nsec: signer.nsec),
+        ),
+        // A new Solo chat has only its local draft key, no channel yet.
+        draftMembers: [member(signer.public, 'Viewer'), member(mary, 'Mary')],
+        loadMembers: () async {
+          rosterReads++;
+          return const [];
+        },
+        soloAgent: mary,
+        onSend: (_, _, {mediaTags = const []}) async => sent = true,
+      ),
+    );
+    await _expandComposer(tester);
+    await type(tester, 'hi');
+    await tester.tap(find.byIcon(BuzzIcons.arrowUp));
+    await tester.pumpAndSettle();
+    expect(sent, isTrue);
+    expect(rosterReads, 0);
+  });
+
+  testWidgets('a longer quiet name never hides a typed name that notifies', (
+    tester,
+  ) async {
+    final signer = nostr.Keys.generate();
+    final ann = 'd' * 64;
+    final annMarie = 'e' * 64;
+    // A pasted `@Ann Marie can review` for Ann, the only member it can be,
+    // and a quiet pick of Ann Marie, who is not in the channel.
+    await saveDraft(
+      signer.public,
+      '@Ann Marie can review, cc @Ann Marie',
+      quiet: [
+        {'start': 26, 'end': 36, 'pubkey': annMarie},
+      ],
+    );
+    String? sentContent;
+    List<String>? sentRecipients;
+    List<List<String>>? sentTags;
+    await tester.pumpWidget(
+      _buildComposeBar(
+        uploadService: _testUploadService(signer.nsec),
+        currentPubkey: signer.public,
+        relayConfig: () => _SwitchableRelayConfigNotifier(
+          RelayConfig(baseUrl: 'https://relay.example', nsec: signer.nsec),
+        ),
+        members: [member(signer.public, 'Viewer'), member(ann, 'Ann')],
+        channels: [_makeCurrentChannel()],
+        onSend: (content, recipients, {mediaTags = const []}) async {
+          sentContent = content;
+          sentRecipients = recipients;
+          sentTags = mediaTags;
+        },
+      ),
+    );
+    await tester.tap(_collapsedInput);
+    await tester.pumpAndSettle();
+    expect(chips(tester), [('Ann Marie', true)]);
+
+    await tester.tap(find.byIcon(BuzzIcons.arrowUp));
+    await tester.pumpAndSettle();
+    expect(sentRecipients, [ann]);
+    // Qualified, or the bubble's longest-name match draws Ann Marie there.
+    expect(sentContent, '@Ann ($ann) Marie can review, cc @Ann Marie');
+    expect(sentTags, [
+      ['mention', annMarie],
+    ]);
+  });
+
+  testWidgets('quiet chips read the notified keys once per binding change', (
+    tester,
+  ) async {
+    final signer = nostr.Keys.generate();
+    // Repeated picks of one person are not bounded by the 32 distinct names.
+    await saveDraft(
+      signer.public,
+      '@Mary @Mary @Mary @Ned',
+      mentions: [
+        {'start': 18, 'end': 22, 'pubkey': ned},
+      ],
+      quiet: [
+        for (final start in [0, 6, 12])
+          {'start': start, 'end': start + 5, 'pubkey': mary},
+      ],
+    );
+    final before = notifiedKeyScans;
+    await tester.pumpWidget(
+      _buildComposeBar(
+        uploadService: _testUploadService(signer.nsec),
+        currentPubkey: signer.public,
+        relayConfig: () => _SwitchableRelayConfigNotifier(
+          RelayConfig(baseUrl: 'https://relay.example', nsec: signer.nsec),
+        ),
+        members: [
+          member(signer.public, 'Viewer'),
+          member(mary, 'Mary'),
+          member(ned, 'Ned'),
+        ],
+        channels: [_makeCurrentChannel()],
+        onSend: (_, _, {mediaTags = const []}) async {},
+      ),
+    );
+    await tester.tap(_collapsedInput);
+    await tester.pumpAndSettle();
+    expect(chips(tester), [
+      ('Mary', true),
+      ('Mary', true),
+      ('Mary', true),
+      ('Ned', false),
+    ]);
+    expect(notifiedKeyScans - before, 1);
+  });
 }

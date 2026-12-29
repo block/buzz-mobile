@@ -964,8 +964,7 @@ class _MarkdownEditingController extends TextEditingController {
             isAgent: mention.candidate.isAgent,
             // Dashed unless the draft also notifies the same key.
             quiet:
-                mention.quiet &&
-                !_live.any((m) => !m.quiet && m.pubkey == mention.pubkey),
+                mention.quiet && !_notifiedKeys(_live).contains(mention.pubkey),
             textStyle: style,
           ),
         ),
