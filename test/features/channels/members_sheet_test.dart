@@ -556,6 +556,49 @@ void main() {
       });
     }
 
+    testWidgets('a member removes a bot they own, not one they do not', (
+      tester,
+    ) async {
+      final removals = _Removals();
+      final other = nostr.Keys.generate();
+      await _pump(
+        tester,
+        [
+          for (final (pubkey, role, name) in [
+            (me.public, 'member', 'Me'),
+            (mine.public, 'bot', 'Mine'),
+            (hinted.public, 'bot', 'Hinted'),
+          ])
+            ChannelMember(
+              pubkey: pubkey,
+              role: role,
+              joinedAt: DateTime(2026),
+              displayName: name,
+            ),
+        ],
+        currentPubkey: me.public,
+        relay: [channelActionsProvider.overrideWithValue(removals)],
+      );
+      final users = container(tester).read(userCacheProvider.notifier);
+      users.cacheProfileEvent(signedAgentProfile(mine, owner: me));
+      users.cacheProfileEvent(signedAgentProfile(hinted, owner: other));
+      await tester.pumpAndSettle();
+      // Every bot row has a menu for its activity.
+      await tester.tap(menuFor('Hinted'));
+      await tester.pumpAndSettle();
+      expect(find.text('View activity'), findsOneWidget);
+      expect(find.text('Remove from conversation'), findsNothing);
+      await tester.tapAt(const Offset(10, 10));
+      await tester.pumpAndSettle();
+      await tester.tap(menuFor('Mine'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Remove from conversation'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Remove'));
+      await tester.pumpAndSettle();
+      expect(removals.calls, ['channel:${mine.public}']);
+    });
+
     testWidgets('a manager removes their own agent with no ownership check', (
       tester,
     ) async {

@@ -296,7 +296,7 @@ void main() {
       return container;
     }
 
-    for (final role in ['owner', 'admin', 'member']) {
+    for (final role in ['owner', 'admin', 'member', 'bot']) {
       testWidgets('its person may only remove it as $role', (tester) async {
         final actions = _Actions();
         await pumpOwned(
@@ -430,6 +430,20 @@ void main() {
         roster: () => [
           _member(me.public, 'admin'),
           _member(agent.public, 'owner'),
+        ],
+        profile: signedAgentProfile(agent, owner: nostr.Keys.generate()),
+      );
+      expect(find.text('Remove from conversation'), findsNothing);
+    });
+
+    testWidgets('a member sees no Remove on a bot they do not own', (
+      tester,
+    ) async {
+      await pumpOwned(
+        tester,
+        roster: () => [
+          _member(me.public, 'member'),
+          _member(agent.public, 'bot'),
         ],
         profile: signedAgentProfile(agent, owner: nostr.Keys.generate()),
       );

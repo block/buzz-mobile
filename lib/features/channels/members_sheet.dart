@@ -232,8 +232,6 @@ class _MemberTile extends ConsumerWidget {
   /// remove.
   final bool canRemoveDmAgent;
 
-  /// Whether to check if this member is an agent the viewer owns and may
-  /// remove (see [ownedAgentRemovable]).
   /// The viewer's roster entry when they may remove an agent they own
   /// from this row's channel; null otherwise.
   final ChannelMember? ownedAgentViewer;

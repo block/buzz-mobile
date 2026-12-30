@@ -4,12 +4,12 @@ import '../../shared/profile/user_cache_provider.dart';
 import '../../shared/profile/verified_profile_owner.dart';
 import 'channel_management_provider.dart';
 
-/// The roles from which the relay lets a person remove an agent they own,
-/// outside a DM, and the roles that person must hold to do it.
+/// The roles a person must hold for the relay to let them remove an agent
+/// they own outside a DM, whatever the agent's own role.
 const _eligibleRoles = {'owner', 'admin', 'member'};
 
 /// Whether [viewer] may remove [target] as an agent they own outside a DM:
-/// both hold an eligible role, and [verifiedOwner], from [target]'s signed
+/// [viewer] holds an eligible role, and [verifiedOwner], from [target]'s signed
 /// profile, is [viewer]. It is read last, so no signature check is queued
 /// for a pair the roles rule out.
 bool ownedAgentRolesAllow(
@@ -21,7 +21,6 @@ bool ownedAgentRolesAllow(
     target != null &&
     viewer.pubkey.toLowerCase() != target.pubkey.toLowerCase() &&
     _eligibleRoles.contains(viewer.role) &&
-    _eligibleRoles.contains(target.role) &&
     verifiedOwner()?.toLowerCase() == viewer.pubkey.toLowerCase();
 
 /// [target]'s entry in a loaded [roster] when [ownedAgentRolesAllow] lets
