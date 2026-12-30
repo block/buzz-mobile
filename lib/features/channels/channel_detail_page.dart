@@ -652,14 +652,14 @@ class _ResolvedChannelDetailPage extends HookConsumerWidget {
       resolvedChannel,
       personalChat,
       currentPubkey,
+      historyReady: timeline.relayHistoryReady,
     );
-    final openReadTimestamp =
-        !resolvedChannel.isForum && (deferOpen || !messagesState.hasValue)
+    final openReadTimestamp = deferOpen
         ? null
         : _openReadTimestamp(
             channel: resolvedChannel,
             personalChat: personalChat,
-            messagesState: messagesState,
+            messagesState: relayMessagesState,
           );
 
     // A page covered by another route is paused, so it isn't shown.

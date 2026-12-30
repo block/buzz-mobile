@@ -85,6 +85,7 @@ class _Chat {
     int? through,
     bool solo = false,
     bool dm = false,
+    int? lastActivity,
   }) async {
     tester.view.physicalSize = const Size(390, 820);
     tester.view.devicePixelRatio = 1;
@@ -157,6 +158,10 @@ class _Chat {
                 ? Channel.fromJson({
                     ..._channel.toJson(),
                     'channel_type': 'dm',
+                    if (lastActivity != null)
+                      'last_message_at': DateTime.fromMillisecondsSinceEpoch(
+                        lastActivity * 1000,
+                      ).toIso8601String(),
                     'participant_pubkeys': [relay.pubkey, _author.public],
                   })
                 : _channel,
@@ -166,7 +171,12 @@ class _Chat {
         ),
       ),
     );
-    await tester.pumpAndSettle(const Duration(milliseconds: 10));
+    if (lastActivity != null) {
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 100));
+    } else {
+      await tester.pumpAndSettle(const Duration(milliseconds: 10));
+    }
   }
 
   int? read(String id) => scope.read(readStateProvider).contexts[id];
@@ -345,6 +355,23 @@ void main() {
         expect(bounds.contains(rect.center), isTrue);
         expect(rect.right, lessThanOrEqualTo(bounds.right));
       }
+      await chat.close();
+    },
+  );
+
+  testWidgets(
+    'DM directory activity cannot read a group before history loads',
+    (tester) async {
+      final chat = _Chat(tester);
+      final auth = chat.relay.holdAuth();
+      final run = List.generate(5, (i) => chat.post(i + 1));
+      await chat.open(run, dm: true, lastActivity: run.last.createdAt);
+      expect(chat.read(_id), isNull);
+      auth.complete();
+      await tester.pumpAndSettle(const Duration(milliseconds: 10));
+      expect(tester.getSemantics(_mark(run.first)).label, contains('5 new'));
+      await tester.pump(const Duration(milliseconds: 350));
+      expect(chat.read(_id), run.last.createdAt);
       await chat.close();
     },
   );

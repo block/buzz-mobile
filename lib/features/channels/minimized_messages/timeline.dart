@@ -278,8 +278,9 @@ bool _useDeferOpenRead(
   List<MainTimelineEntry> entries,
   Channel channel,
   bool personal,
-  String? me,
-) {
+  String? me, {
+  required bool historyReady,
+}) {
   final gutter =
       (channel.isDm || personal) &&
       ref.watch(
@@ -311,6 +312,9 @@ bool _useDeferOpenRead(
     }
     return ids;
   }, [entries, gutter]);
+  // Before the initial history window arrives, the directory timestamp
+  // or a live post can be newer than an entire missing run.
+  if (gutter && !historyReady) return true;
   return candidates.isNotEmpty &&
       ref.watch(
         readStateProvider.select(
