@@ -376,27 +376,10 @@ class _MessageBubble extends HookConsumerWidget {
                                                 messageBubbleHorizontalInset,
                                             vertical: Grid.quarter,
                                           ),
-                                          child: Text.rich(
-                                            TextSpan(
-                                              text: 'Sent from ',
-                                              children: [
-                                                TextSpan(
-                                                  text:
-                                                      excerpt == null ||
-                                                          excerpt.isEmpty
-                                                      ? 'Thread'
-                                                      : 'Thread — $excerpt',
-                                                  style: TextStyle(
-                                                    color:
-                                                        context.colors.primary,
-                                                    fontWeight: FontWeight.w500,
-                                                  ),
-                                                ),
-                                              ],
-                                            ),
-                                            style: authorStyle,
-                                            maxLines: 1,
-                                            overflow: TextOverflow.ellipsis,
+                                          child: _threadSourceLabel(
+                                            context,
+                                            authorStyle,
+                                            excerpt,
                                           ),
                                         ),
                                       ),
@@ -621,4 +604,48 @@ IconData channelIcon(Channel channel) {
   if (channel.isPrivate) return BuzzIcons.lock;
   if (channel.isForum) return BuzzIcons.messageSquareText;
   return BuzzIcons.hash;
+}
+
+Widget _threadSourceLabel(
+  BuildContext context,
+  TextStyle style,
+  String? excerpt,
+) {
+  final link = excerpt == null || excerpt.isEmpty
+      ? 'Thread'
+      : 'Thread — $excerpt';
+  final color = context.colors.tertiary;
+  final size = style.fontSize!;
+  return Text.rich(
+    TextSpan(
+      text: 'Sent from ',
+      children: [
+        WidgetSpan(
+          alignment: PlaceholderAlignment.middle,
+          child: Padding(
+            padding: const EdgeInsetsDirectional.only(end: Grid.quarter),
+            child: SvgPicture.asset(
+              'ios/Runner/Assets.xcassets/thread-spool.imageset/icon.svg',
+              width: size,
+              height: size,
+              excludeFromSemantics: true,
+              colorFilter: ColorFilter.mode(color, BlendMode.srcIn),
+            ),
+          ),
+        ),
+        TextSpan(
+          text: link,
+          style: TextStyle(
+            color: color,
+            decoration: TextDecoration.underline,
+            decorationColor: color,
+          ),
+        ),
+      ],
+    ),
+    semanticsLabel: 'Sent from $link',
+    style: style,
+    maxLines: 1,
+    overflow: TextOverflow.ellipsis,
+  );
 }

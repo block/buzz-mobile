@@ -28,7 +28,8 @@ void main() {
     const label = 'Sent from Thread — Review the icons';
     app.expectSees(['Shared update', label]);
     expect(app.sees('Thread only'), isFalse);
-    await app.tapText(label);
+    await tester.tap(find.bySemanticsLabel(label));
+    await app.settle();
     app.expectSees(['Thread only', 'Shared update']);
     await app.back();
     app.expectSees([label, 'Shared update']);
