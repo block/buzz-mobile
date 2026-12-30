@@ -479,6 +479,95 @@ void main() {
     );
   });
 
+  for (final limit in ['max_plaintext_len', 'max_content_len']) {
+    test('a lease that only `groups` takes past $limit goes without them, '
+        'and one that fits keeps them', () async {
+      final information = _descriptorJson(relay.public);
+      information['supported_extensions'] = [
+        'buzz-push-v1',
+        buzzPushGroupsExtension,
+        'buzz-v1-push-eligible',
+      ];
+      final plain = [
+        for (var i = 0; i < 16; i++)
+          BuzzPushSubscription(
+            filter: BuzzPushFilter(kinds: const [9], pTags: [signer.public]),
+            notificationClass: 'default',
+          ),
+      ];
+      final sent = <String>[];
+      Future<BuzzPushLeasePublication> publish(
+        List<BuzzPushSubscription> subscriptions,
+        BuzzPushLeaseDescriptor descriptor,
+      ) => publishBuzzDevPushLease(
+        grant: grant,
+        descriptor: descriptor,
+        nsec: signer.nsec,
+        memberPubkey: signer.public,
+        subscriptions: subscriptions,
+        now: () => now,
+        submit:
+            ({
+              required kind,
+              required content,
+              required tags,
+              createdAt,
+            }) async {
+              sent.add(content);
+              return NostrEvent(
+                id: 'e' * 64,
+                pubkey: signer.public,
+                createdAt: createdAt!,
+                kind: kind,
+                tags: tags,
+                content: content,
+                sig: 'f' * 128,
+              );
+            },
+      );
+      Future<int> size(List<BuzzPushSubscription> subscriptions) async {
+        final lease = await publish(
+          subscriptions,
+          BuzzPushLeaseDescriptor.fromRelayInformation(information),
+        );
+        return limit == 'max_plaintext_len'
+            ? utf8.encode(lease.plaintext).length
+            : sent.last.length;
+      }
+
+      final opted = [for (final s in plain) s.withGroups()];
+      final optedSize = await size(opted);
+      final plainSize = await size(plain);
+      expect(optedSize, greaterThan(plainSize));
+      sent.clear();
+      BuzzPushLeaseDescriptor limited(int value) {
+        ((information['push'] as Map)['limitation'] as Map)[limit] = value;
+        return BuzzPushLeaseDescriptor.fromRelayInformation(information);
+      }
+
+      expect((await publish(opted, limited(optedSize))).groups, isTrue);
+      expect(sent, hasLength(1));
+
+      final over = limited(optedSize - 1);
+      final fallback = await publish(opted, over);
+      expect(sent, hasLength(2));
+      expect(fallback.groups, isFalse);
+      expect(
+        (jsonDecode(fallback.plaintext) as Map)['subscriptions'],
+        jsonDecode(jsonEncode([for (final s in plain) s.toJson()])),
+      );
+      // The relay refused nothing, so a smaller lease still opts in.
+      expect(buzzPushLeaseWantsGroups(over), isTrue);
+
+      // Too large without them too, as on main.
+      await expectLater(
+        publish(opted, limited(plainSize - 1)),
+        throwsFormatException,
+      );
+      expect(sent, hasLength(2));
+    });
+  }
+
   test('publishes a minimal higher-generation inactive tombstone', () async {
     Map<String, dynamic>? submitted;
     final publication = await publishBuzzPushLeaseTombstone(

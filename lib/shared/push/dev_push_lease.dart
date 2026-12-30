@@ -437,7 +437,7 @@ Future<BuzzPushLeasePublication> publishBuzzDevPushLease({
     };
     final plaintext = jsonEncode(plaintextMap);
     if (utf8.encode(plaintext).length > descriptor.maxPlaintextLength) {
-      throw const FormatException(
+      throw const _LeaseTooLarge(
         'lease plaintext exceeds the advertised limit',
       );
     }
@@ -447,7 +447,7 @@ Future<BuzzPushLeasePublication> publishBuzzDevPushLease({
     );
     final content = nip44Encrypt(conversationKey, plaintext);
     if (utf8.encode(content).length > descriptor.maxContentLength) {
-      throw const FormatException(
+      throw const _LeaseTooLarge(
         'lease ciphertext exceeds the advertised limit',
       );
     }
@@ -503,11 +503,19 @@ Future<BuzzPushLeasePublication> publishBuzzDevPushLease({
     // buzz-push-groups"). Whatever it names, the same lease without them is
     // what main sends, and this relay isn't asked for groups again this run.
     _groupsRefused.add(_groupsRelay(descriptor));
-    return versioned([
-      for (final subscription in subscriptions)
-        BuzzPushSubscription.fromJson(subscription.toJson()..remove('groups')),
-    ]);
+  } on _LeaseTooLarge {
+    // The flags alone can take a lease past the relay's limit. Nothing was
+    // sent, so a later, smaller lease may still opt in.
   }
+  return versioned([
+    for (final subscription in subscriptions)
+      BuzzPushSubscription.fromJson(subscription.toJson()..remove('groups')),
+  ]);
+}
+
+/// A lease over a size the relay advertises.
+class _LeaseTooLarge extends FormatException {
+  const _LeaseTooLarge(super.message);
 }
 
 Future<BuzzPushLeasePublication> publishBuzzDevPushLeaseThroughRelay({
