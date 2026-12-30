@@ -1,6 +1,7 @@
 part of '../compose_bar.dart';
 
 const _composerRowGap = 4.0;
+const _composerRowHeight = Grid.md;
 
 /// Actions share the composer surface with the message field: iOS glass,
 /// or Android's solid fill with its Flutter send button.
@@ -47,7 +48,7 @@ class _ComposerControls extends StatelessWidget {
         final transitionDuration = reducedMotion
             ? Duration.zero
             : const Duration(milliseconds: 160);
-        const buttonWidth = 32.0;
+        const buttonWidth = _composerRowHeight;
         // The smile outline sits 6 pt inside its button. Send fills its circle.
         const leadingStep = buttonWidth + Grid.xxs;
         const trailingStep = leadingStep + 6;

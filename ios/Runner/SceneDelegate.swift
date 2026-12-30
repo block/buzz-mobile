@@ -107,8 +107,68 @@ final class BuzzRootController: UIViewController {
   }
 }
 
-/// Owns scanner visibility without replacing Flutter's normal status-bar policy.
+/// Handles composer image paste and scanner status-bar visibility.
 class BuzzFlutterViewController: FlutterViewController {
+  private var imagePasteChannel: FlutterMethodChannel?
+  private var pasteSession: Int?
+
+  func configureImagePaste(_ messenger: FlutterBinaryMessenger) {
+    let channel = FlutterMethodChannel(name: "buzz/composerPaste", binaryMessenger: messenger)
+    _ = BuzzFlutterViewController.installKeyboardPasteOnce
+    imagePasteChannel = channel
+    channel.setMethodCallHandler { [weak self] call, result in
+      guard call.method == "focus" else {
+        result(FlutterMethodNotImplemented)
+        return
+      }
+      self?.pasteSession = call.arguments as? Int
+      result(nil)
+    }
+  }
+
+  // The keyboard asks Flutter's first responder directly. Its string-only
+  // check stops image paste before UIKit can walk the responder chain.
+  private static let installKeyboardPasteOnce: Void = {
+    guard let type = NSClassFromString("FlutterTextInputView") as? UIView.Type,
+      let canPerform = class_getInstanceMethod(type, #selector(UIResponder.canPerformAction(_:withSender:))),
+      let paste = class_getInstanceMethod(type, #selector(UIResponder.paste(_:))),
+      canPerform != class_getInstanceMethod(UIView.self, method_getName(canPerform)),
+      paste != class_getInstanceMethod(UIView.self, method_getName(paste))
+    else { return }
+
+    typealias CanPerform = @convention(c) (UIView, Selector, Selector, AnyObject?) -> Bool
+    typealias Paste = @convention(c) (UIView, Selector, AnyObject?) -> Void
+    let originalCanPerform = unsafeBitCast(method_getImplementation(canPerform), to: CanPerform.self)
+    let originalPaste = unsafeBitCast(method_getImplementation(paste), to: Paste.self)
+    let canSelector = method_getName(canPerform)
+    let pasteSelector = method_getName(paste)
+    let canBlock: @convention(block) (UIView, Selector, AnyObject?) -> Bool = { view, action, sender in
+      originalCanPerform(view, canSelector, action, sender)
+        || (action == pasteSelector && imageTarget(for: view) != nil)
+    }
+    let pasteBlock: @convention(block) (UIView, AnyObject?) -> Void = { view, sender in
+      guard let target = imageTarget(for: view), let session = target.pasteSession else {
+        originalPaste(view, pasteSelector, sender)
+        return
+      }
+      let data = AppDelegate.clipboardImageData(from: .general) ?? Data()
+      target.imagePasteChannel?.invokeMethod("image", arguments: [
+        "session": session, "bytes": FlutterStandardTypedData(bytes: data),
+      ])
+    }
+    method_setImplementation(paste, imp_implementationWithBlock(pasteBlock))
+    method_setImplementation(canPerform, imp_implementationWithBlock(canBlock))
+  }()
+
+  private static func imageTarget(for view: UIView) -> BuzzFlutterViewController? {
+    guard view.isFirstResponder,
+      let root = view.window?.rootViewController as? BuzzRootController,
+      root.surface.pasteSession != nil,
+      !UIPasteboard.general.hasStrings, UIPasteboard.general.hasImages
+    else { return nil }
+    return root.surface
+  }
+
   private var scannerHidesStatusBar = false
 
   override var prefersStatusBarHidden: Bool {

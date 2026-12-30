@@ -142,6 +142,16 @@ class _DraftAttachments extends ValueNotifier<List<_PendingAttachment>> {
 
   Future<void> get ready => _tail;
 
+  // Consume once per new preview, even if the strip moves or recycles a row.
+  final _entering = <int>{};
+  bool takeEntrance(int id) => _entering.remove(id);
+
+  void _append(List<_PendingAttachment> batch) {
+    _entering.retainAll(value.map((item) => item.id));
+    _entering.addAll(batch.map((item) => item.id));
+    value = [...value, ...batch];
+  }
+
   void add(List<_PendingAttachment> batch) {
     if (!current) {
       unawaited(_deleteOwnedAttachments(batch));
@@ -153,7 +163,7 @@ class _DraftAttachments extends ValueNotifier<List<_PendingAttachment>> {
     }
     _stagedHere = true;
     if (queuedEdit) {
-      value = [...value, ...batch];
+      _append(batch);
       return;
     }
     final staged = <_PendingAttachment>[];
@@ -203,7 +213,7 @@ class _DraftAttachments extends ValueNotifier<List<_PendingAttachment>> {
         attachments: [...saved, for (final item in staged) item.saved!],
       );
     } else {
-      value = [...value, ...staged];
+      _append(staged);
     }
     for (final pending in staged) {
       final item = pending.saved!;
