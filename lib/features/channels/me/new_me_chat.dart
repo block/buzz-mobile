@@ -144,9 +144,22 @@ Future<Channel> _createMeChat(
   );
   await intent.save(sync);
   final actions = ref.read(channelActionsProvider);
+  // The relay's buzz.solo label discovers the chat even when the legacy
+  // index cannot grow. Never replace an oversized record with an empty one.
+  var full = false;
+  Future<MeGroups?> readGroups() async {
+    try {
+      final head = await sync.head();
+      return head == null ? const MeGroups() : sync.decode(head);
+    } on MeGroupsFull {
+      full = true;
+      return null;
+    }
+  }
+
   final preflight = await Future.wait<Object?>([
     isOwnedMeAssistant(sync, assistant),
-    sync.head(),
+    readGroups(),
     actions.findJoinedChannel(channelId),
   ]);
   final owned = preflight[0] as bool;
@@ -154,10 +167,12 @@ Future<Channel> _createMeChat(
   if (!owned) {
     throw StateError('This agent is no longer available.');
   }
-  final head = preflight[1] as NostrEvent?;
-  (head == null ? const MeGroups() : sync.decode(head))
-      .place(channelId, group: filing())
-      .encode(sync.community);
+  final groups = preflight[1] as MeGroups?;
+  try {
+    groups?.place(channelId, group: filing()).encode(sync.community);
+  } on MeGroupsFull {
+    full = true;
+  }
   var filedInLegacy = false;
   MeGroups placeChat(MeGroups current) {
     final group = filing();
@@ -168,6 +183,21 @@ Future<Channel> _createMeChat(
   return intent.complete<Channel>(
     sync,
     rememberWorkspace: () async {
+      if (full &&
+          project != null &&
+          container.read(channelSectionsProvider).editable) {
+        if (messenger?.mounted == true) {
+          messenger!.showFeedbackSnackBar(
+            const SnackBar(
+              content: Text(
+                'Chat created in Solo. There’s no room to save its workspace.',
+              ),
+            ),
+            kind: ToastKind.error,
+          );
+        }
+        return;
+      }
       if (project != null &&
           !filedInLegacy &&
           !container.read(channelSectionsProvider).editable) {
@@ -206,9 +236,9 @@ Future<Channel> _createMeChat(
     addAgent: () =>
         actions.addMembers(channelId: channelId, pubkeys: [assistant]),
     isPlaced: () async {
-      final latest = await sync.head();
-      if (latest == null) return false;
-      final groups = sync.decode(latest);
+      if (full) return true;
+      final groups = await readGroups();
+      if (groups == null) return true;
       final group = filing();
       filedInLegacy =
           project != null && groups.assignments[channelId] == project;
@@ -218,11 +248,18 @@ Future<Channel> _createMeChat(
     // The chat is still created; only a filing desktop now owns is dropped.
     place: () async {
       bool mayFile() => ref.read(channelSectionsProvider).editable;
+      if (full) return;
       try {
-        await sync.update(placeChat, mayFile: mayFile);
-      } on MeFilingClosed {
-        // The lock landed mid-send. Place the chat without the filing.
-        await sync.update(placeChat, mayFile: mayFile);
+        try {
+          await sync.update(placeChat, mayFile: mayFile);
+        } on MeFilingClosed {
+          // The lock landed mid-send. Place the chat without the filing.
+          await sync.update(placeChat, mayFile: mayFile);
+        }
+      } on MeGroupsFull {
+        // Another device filled the record after preflight.
+        full = true;
+        filedInLegacy = false;
       }
     },
   );

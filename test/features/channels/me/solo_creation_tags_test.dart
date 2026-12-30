@@ -236,13 +236,19 @@ void main() {
               relaySessionProvider.overrideWith(() => relay),
               // The relay's Solo record no longer holds this project.
               meGroupsProvider.overrideWith(
-                (ref) => Stream.value(
-                  const MeGroups(
-                    groups: [
-                      {'id': 'gone', 'name': 'Gone', 'defaultTemplateId': ''},
-                    ],
-                  ),
-                ),
+                (ref) => recoverExisting
+                    ? Stream.error(const MeGroupsFull())
+                    : Stream.value(
+                        const MeGroups(
+                          groups: [
+                            {
+                              'id': 'gone',
+                              'name': 'Gone',
+                              'defaultTemplateId': '',
+                            },
+                          ],
+                        ),
+                      ),
               ),
               channelSectionsProvider.overrideWith(() => sections),
               meAssistantsProvider.overrideWith((ref) => directory.future),
@@ -310,6 +316,33 @@ void main() {
               .firstWhere((action) => action.label == 'Gone')
               .onPressed!();
           await tester.pumpAndSettle();
+          // The existing record fits, but adding one more UUID would not.
+          final full = MeGroups(
+            channels: [
+              for (var i = 0; i < 416; i++)
+                "11111111-1111-4111-8111-${i.toString().padLeft(12, '0')}",
+            ],
+          );
+          final encoded = full.encode(sync.community);
+          expect(
+            () => full.place(channelId).encode(sync.community),
+            throwsFormatException,
+          );
+          relay.groups = [
+            NostrEvent.fromJson(
+              nostr.Event.from(
+                kind: 30078,
+                content: nip44Encrypt(sync.key, encoded),
+                secretKey: sync.privateHex,
+                createdAt: 1,
+                tags: [
+                  ['d', MeGroups.coordinate(sync.community)],
+                  ['t', MeGroups.tag],
+                ],
+                verify: false,
+              ).toMap(),
+            ),
+          ];
           sections.lock();
           await tester.pumpAndSettle();
           final composer = tester.widget<ComposeBar>(find.byType(ComposeBar));
