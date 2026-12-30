@@ -384,10 +384,11 @@ Future<PushWakeResult> resolvePushWake({
           run.notifications.isEmpty;
       if (nothingToReport) {
         await Future.any([
+          // Covers their names too: what is claimed by then goes with short
+          // keys for titles.
           Future.wait([
-            for (final step in run.groups)
-              step.showWithin(run.groupWait(timeouts)),
-          ]),
+            for (final step in run.groups) step.tryShow(),
+          ]).timeout(run.groupWait(timeouts), onTimeout: () => const []),
           ?timeouts.joined,
           deadline.future,
         ]);
@@ -459,10 +460,10 @@ class _GroupStep {
 
   Future<void> show() async => _show(await _found);
 
-  /// Shows them if they are found within [wait]. A failure costs only them.
-  Future<void> showWithin(Duration wait) async {
+  /// Shows them once found. A failure costs only them.
+  Future<void> tryShow() async {
     try {
-      final found = await _found.timeout(wait);
+      final found = await _found;
       pending = false;
       await _show(found);
     } on Object {
@@ -507,12 +508,12 @@ class _WakeRun {
   }
 
   /// How long the wake may wait for group mentions now: at most
-  /// [pushWakeGroupWait], ending [pushWakeAnswerMargin] before the advertised
-  /// generic notification, which must not sound for a wake with nothing else.
+  /// [pushWakeGroupWait], ending early enough for the grace and the answer to
+  /// beat the advertised generic notification, which would sound for nothing.
   Duration groupWait(PushWakeTimeouts timeouts) {
     final generic = timeouts.untilGeneric;
     if (generic == null) return pushWakeGroupWait;
-    final left = generic - _clock.elapsed - pushWakeAnswerMargin;
+    final left = generic - _clock.elapsed - pushWakeAnswerMargin - _claimGrace;
     if (left.isNegative) return Duration.zero;
     return left < pushWakeGroupWait ? left : pushWakeGroupWait;
   }

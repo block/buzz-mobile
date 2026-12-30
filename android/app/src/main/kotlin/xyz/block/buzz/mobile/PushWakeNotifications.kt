@@ -173,7 +173,6 @@ internal class WakeNotifier(private val context: Context) {
         notifications: List<WakeNotification>,
         avatars: Map<String, ByteArray>,
         silent: Boolean,
-        late: Boolean = false,
     ) {
         // Each sender's avatar is decoded once per post, however many messages
         // they sent.
@@ -201,10 +200,11 @@ internal class WakeNotifier(private val context: Context) {
                 NotificationCompat.MessagingStyle.Message(message.body, message.createdAtMillis, sender(message))
                     .also { it.extras.putString(EVENT_ID_EXTRA, message.eventId) }
             }
-            // A late message goes in its place in the conversation, which keeps
-            // its time and opens its newest message as before.
-            val behind = late && retained.any { it.timestamp > newest.createdAtMillis }
-            val messages = if (behind) (retained + added).sortedBy { it.timestamp } else retained + added
+            // A wake can find a message older than one already showing. Each goes
+            // in its place, and the conversation keeps the time and the tap
+            // target of its newest.
+            val behind = retained.any { it.timestamp > newest.createdAtMillis }
+            val messages = (retained + added).sortedBy { it.timestamp }
             for (message in withRunIcons(messages, ::icon)) style.addMessage(message)
             val tap = active?.contentIntent?.takeIf { behind } ?: PendingIntent.getActivity(
                 context,

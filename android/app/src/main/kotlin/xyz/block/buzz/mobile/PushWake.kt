@@ -131,6 +131,7 @@ internal object PushWake {
             // Only group mentions are left to find, so this wake is a new one,
             // with its own time and its own generic notification.
             if (ready && answered) {
+                main.removeCallbacks(genericCheck)
                 main.removeCallbacks(watchdog)
                 answered = false
                 genericShown = false
@@ -271,7 +272,7 @@ internal object PushWake {
         private fun handleGroups(result: Any?) {
             val map = result as? Map<*, *> ?: throw IllegalArgumentException("Not a wake result")
             log("dart_groups")
-            val notifications = post(map, late = true)
+            val notifications = post(map)
             // A generic notification the answer left stays: it stands for a
             // community no group mention says anything about.
             if (map["unreported"] == true) {
@@ -280,17 +281,14 @@ internal object PushWake {
             }
         }
 
-        /**
-         * Posts the notifications of an answer and returns them. [late] ones
-         * may be older than what their conversation already shows.
-         */
-        private fun post(map: Map<*, *>, late: Boolean = false): List<WakeNotification> {
+        /** Posts the notifications of an answer and returns them. */
+        private fun post(map: Map<*, *>): List<WakeNotification> {
             val notifications = (map["notifications"] as List<*>).map { WakeNotification.fromDart(it) }
             if (notifications.isEmpty()) return notifications
             val avatars = (map["avatars"] as? Map<*, *>).orEmpty().entries.mapNotNull { (key, png) ->
                 if (key is String && png is ByteArray) key to png else null
             }.toMap()
-            notifier.postConversations(notifications, avatars, silent = genericShown, late = late)
+            notifier.postConversations(notifications, avatars, silent = genericShown)
             log("posted count=${notifications.size}")
             return notifications
         }

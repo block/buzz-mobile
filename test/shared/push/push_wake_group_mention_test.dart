@@ -7,6 +7,7 @@ import 'package:buzz/shared/push/push_wake_resolver.dart';
 import 'package:buzz/shared/push/push_wake_runner.dart';
 import 'package:buzz/shared/push/shown_message_store.dart';
 import 'package:buzz/shared/relay/nostr_models.dart';
+import 'package:buzz/shared/utils/string_utils.dart';
 import 'package:clock/clock.dart';
 import 'package:fake_async/fake_async.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -715,6 +716,37 @@ void main() {
       expect(result.groupsPending, !groupsFirst);
     });
   }
+
+  test('slow names never hold a group mention into the generic '
+      'notification', () {
+    fakeAsync((async) {
+      final relay = fixture.addCommunity()
+        ..groupsOptIn = true
+        ..slowProfiles = true;
+      final friend = relay.person('Friend');
+      final group = relay.groupMention(relay.channel(), friend, 'the team');
+      final read = relay.mentionsHold = Completer<void>();
+      PushWakeResult? result;
+      unawaited(
+        fixture
+            .wake(
+              store: _MemoryShownStore(),
+              timeouts: const PushWakeTimeouts(
+                untilGeneric: Duration(seconds: 1),
+              ),
+              stopwatch: clock.stopwatch,
+            )
+            .then((r) => result = r),
+      );
+      async.elapse(const Duration(milliseconds: 600));
+      read.complete();
+      async.elapse(const Duration(milliseconds: 300));
+
+      expect(result!.notifications.map((n) => n.eventId), [group.id]);
+      expect(result!.notifications.single.title, shortPubkey(friend.pubkey));
+      expect(result!.groupsPending, isFalse);
+    });
+  });
 
   test('a wake that joins ends the wait for a group mention', () {
     fakeAsync((async) {

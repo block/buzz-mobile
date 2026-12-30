@@ -35,7 +35,7 @@ class PushWakeConversationTest {
 
     @After fun tearDown() = manager.cancelAll()
 
-    private fun post(id: String, at: Long, late: Boolean) = notifier.postConversations(
+    private fun post(id: String, at: Long) = notifier.postConversations(
         listOf(
             WakeNotification(
                 eventId = id.padEnd(64, '0'),
@@ -51,7 +51,6 @@ class PushWakeConversationTest {
         ),
         emptyMap(),
         silent = false,
-        late = late,
     )
 
     private fun texts(notification: Notification) =
@@ -69,21 +68,21 @@ class PushWakeConversationTest {
         fail("The conversation shows $seen")
     }
 
-    @Test fun aLateOlderMessageLeavesTheConversationOnItsNewest() {
-        post("newer", now, late = false)
+    @Test fun anOlderMessageLeavesTheConversationOnItsNewest() {
+        post("newer", now)
         val before = showing("newer")
 
-        post("older", now - 60_000, late = true)
+        post("older", now - 60_000)
 
         val after = showing("older", "newer")
         assertEquals(before.`when`, after.`when`)
     }
 
-    @Test fun aLateNewerMessageMovesTheConversationToIt() {
-        post("older", now - 60_000, late = false)
+    @Test fun aNewerMessageMovesTheConversationToIt() {
+        post("older", now - 60_000)
         val before = showing("older")
 
-        post("newer", now, late = true)
+        post("newer", now)
 
         assertNotEquals(before.`when`, showing("older", "newer").`when`)
     }
