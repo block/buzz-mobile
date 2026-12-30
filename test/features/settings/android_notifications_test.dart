@@ -576,6 +576,13 @@ class _MemoryShownStore implements ShownMessageStore {
   }
 
   @override
+  Future<bool> wasShown(
+    String community,
+    String eventId,
+    DateTime createdAt,
+  ) async => false;
+
+  @override
   Future<bool> claim(
     String community,
     String eventId,

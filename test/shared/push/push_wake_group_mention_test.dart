@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:buzz/shared/push/android_push_wake.dart';
 import 'package:buzz/shared/push/push_wake_resolver.dart';
 import 'package:buzz/shared/push/push_wake_runner.dart';
 import 'package:buzz/shared/push/shown_message_store.dart';
@@ -81,9 +82,16 @@ void main() {
 
     final result = await fixture.wake(timeouts: _timeouts);
 
+    // The mention by name never waits for the group's, which the handler then
+    // asks for apart.
     expect(result.incomplete, isFalse);
-    expect(result.notifications.map((n) => n.eventId), [group.id, mention.id]);
-    final shown = result.notifications.first;
+    expect(result.notifications.map((n) => n.eventId), [mention.id]);
+    expect(result.groupsPending, isTrue);
+    final groups = await fixture.wake(timeouts: _timeouts, groupsOnly: true);
+    expect(groups.incomplete, isFalse);
+    expect(groups.groupsPending, isFalse);
+    final shown = groups.notifications.single;
+    expect(shown.eventId, group.id);
     expect(shown.category, PushWakeCategory.mention);
     expect(shown.title, 'Friend');
     expect(shown.body, 'the team');
@@ -97,23 +105,29 @@ void main() {
     final since =
         pushWakeClock.millisecondsSinceEpoch ~/ 1000 -
         shownGroupMentionReorderWindow.inSeconds;
-    expect(mentionReads(relay), [
-      [
-        {
-          'kinds': [9, 40002, 45001, 45003],
-          '#t': ['buzz:mentions', 'buzz:mentions-groups'],
-          '#p': [relay.me.pubkey],
-          'since': since,
-          'limit': pushWakeMessagePageSize,
-          'consistency': 'strong',
-        },
-      ],
+    expect(mentionReads(relay), hasLength(2));
+    expect(mentionReads(relay).first, [
+      {
+        'kinds': [9, 40002, 45001, 45003],
+        '#t': ['buzz:mentions', 'buzz:mentions-groups'],
+        '#p': [relay.me.pubkey],
+        'since': since,
+        'limit': pushWakeMessagePageSize,
+        'consistency': 'strong',
+      },
     ]);
 
-    // The next wake reads again and shows nothing twice.
+    // The next wake reads again, shows nothing twice, and doesn't ask the
+    // relay again about what it has shown.
+    final asked = relay.eligibilityRequests.length;
     final again = await fixture.wake(timeouts: _timeouts);
     expect(again.notifications, isEmpty);
-    expect(mentionReads(relay), hasLength(2));
+    expect(mentionReads(relay), hasLength(3));
+    expect(relay.eligibilityRequests, hasLength(asked));
+    // Nor does it leave an alert's wake with anything pending.
+    final direct = relay.message(room, friend, 'you two', mention: relay.me);
+    final next = await fixture.wake(timeouts: _timeouts);
+    expect(next.notifications.map((n) => n.eventId), [direct.id]);
   });
 
   test('the mentions read reaches further back than ordinary messages do, and '
@@ -269,7 +283,15 @@ void main() {
     final before = await store.newestShown(relay.community.id);
     final cut = await fixture.wake(store: store, timeouts: _timeouts);
     expect(cut.failedCommunityIds, [relay.communityId]);
-    expect(cut.notifications.map((n) => n.eventId), {group.id, beside.id});
+    expect(cut.notifications, isEmpty);
+    expect(cut.groupsPending, isTrue);
+    final groups = await fixture.wake(
+      store: store,
+      timeouts: _timeouts,
+      groupsOnly: true,
+    );
+    expect(groups.incomplete, isFalse);
+    expect(groups.notifications.map((n) => n.eventId), {group.id, beside.id});
     expect(await store.newestShown(relay.community.id), before);
 
     relay.laterPagesFail = false;
@@ -411,59 +433,113 @@ void main() {
     }
   });
 
-  test('a mentions read that hangs never holds the messages past the '
-      'generic notification', () {
-    fakeAsync((async) {
-      final relay = fixture.addCommunity()..groupsOptIn = true;
-      final room = relay.channel();
-      final friend = relay.person('Friend');
-      final mention = relay.message(room, friend, 'you', mention: relay.me);
-      relay.groupMention(room, friend, 'the team');
-      relay.mentionsHold = Completer<void>();
-      const untilGeneric = Duration(seconds: 2);
+  // Neither step of finding a group mention may cost the other messages
+  // anything, however long it takes.
+  for (final (name, hang)
+      in <(String, Completer<void> Function(FakePushRelay))>[
+        ('mentions read', (relay) => relay.mentionsHold = Completer<void>()),
+        (
+          'eligibility check',
+          (relay) => relay.eligibleHold = Completer<void>(),
+        ),
+      ]) {
+    test('a $name that hangs never holds up the other messages', () {
+      fakeAsync((async) {
+        final store = _MemoryShownStore();
+        final relay = fixture.addCommunity()..groupsOptIn = true;
+        final room = relay.channel();
+        final friend = relay.person('Friend');
+        final mention = relay.message(room, friend, 'you', mention: relay.me);
+        final group = relay.groupMention(room, friend, 'the team');
+        final held = hang(relay);
+        PushWakeResult? result;
+        void wake({bool groupsOnly = false}) {
+          result = null;
+          fixture
+              .wake(
+                store: store,
+                groupsOnly: groupsOnly,
+                // The wake's budget follows fake time.
+                stopwatch: clock.stopwatch,
+              )
+              .then((r) => result = r);
+          // Everything but the hung step answers at once.
+          async.elapse(Duration.zero);
+        }
 
-      PushWakeResult? result;
-      fixture
-          .wake(
-            store: _MemoryShownStore(),
-            timeouts: const PushWakeTimeouts(untilGeneric: untilGeneric),
-          )
-          .then((r) => result = r);
-      async.elapse(untilGeneric - const Duration(milliseconds: 1));
+        wake();
+        expect(result, isNotNull, reason: 'answered with no wait at all');
+        expect(result!.notifications.map((n) => n.eventId), [mention.id]);
+        expect(result!.notifications.single.title, 'Friend');
+        expect(result!.incomplete, isFalse);
+        expect(result!.groupsPending, isTrue);
 
-      expect(result, isNotNull);
-      expect(result!.notifications.map((n) => n.eventId), [mention.id]);
-      expect(result!.incomplete, isFalse);
+        // With nothing else to show it waits, but not for long.
+        wake();
+        expect(result, isNull);
+        async.elapse(pushWakeGroupWait);
+        expect(result!.notifications, isEmpty);
+        expect(result!.incomplete, isFalse);
+        expect(result!.groupsPending, isFalse);
+
+        // Nothing was claimed for it, so a later wake shows it.
+        held.complete();
+        async.elapse(Duration.zero);
+        wake();
+        expect(result!.notifications.map((n) => n.eventId), [group.id]);
+      });
     });
+  }
+
+  test('a group mention shows though another community cannot be read, and '
+      'the lookup for it reports only what it shows', () async {
+    final down = fixture.addCommunity()..groupsOptIn = true;
+    final up = fixture.addCommunity()..groupsOptIn = true;
+    final group = up.groupMention(up.channel(), up.person('Friend'), 'team');
+    down.unreachable = true;
+
+    final result = await fixture.wake(timeouts: _timeouts);
+    expect(result.notifications, isEmpty);
+    expect(result.failedCommunityIds, [down.communityId]);
+    expect(result.groupsPending, isTrue);
+
+    // An ordinary message is left for its own wake.
+    final direct = up.message(up.dmChannel(), up.person('Other'), 'hi');
+    final groups = await fixture.wake(timeouts: _timeouts, groupsOnly: true);
+    expect(groups.notifications.map((n) => n.eventId), [group.id]);
+    expect(groups.incomplete, isFalse);
+    expect(groups.relayBusy, isFalse);
+    final next = await fixture.wake(timeouts: _timeouts);
+    expect(next.notifications.map((n) => n.eventId), [direct.id]);
   });
 
-  test('messages fetched just before the generic notification answer before '
-      'it, whatever the mentions read is doing', () {
-    fakeAsync((async) {
-      final relay = fixture.addCommunity()..groupsOptIn = true;
-      final room = relay.channel();
-      final friend = relay.person('Friend');
-      final mention = relay.message(room, friend, 'you', mention: relay.me);
-      relay.mentionsHold = Completer<void>();
-      final fetch = relay.hold = Completer<void>();
-      const untilGeneric = Duration(seconds: 2);
-      // The fetch answers inside the margin before the generic notification.
-      Timer(const Duration(milliseconds: 1950), fetch.complete);
+  test('the handler is told a group mention is pending, and asks for it '
+      'apart', () async {
+    final relay = fixture.addCommunity()..groupsOptIn = true;
+    final room = relay.channel();
+    final friend = relay.person('Friend');
+    relay.message(room, friend, 'you', mention: relay.me);
+    relay.groupMention(room, friend, 'the team');
+    final budgets = <Duration>[];
+    final handler = PushWakeChannelHandler(
+      PushWakeRunner((_) => fixture.wake(timeouts: _timeouts)),
+      resolveGroups: (timeouts) {
+        budgets.add(timeouts.total);
+        return fixture.wake(timeouts: _timeouts, groupsOnly: true);
+      },
+    );
+    List<Object?> bodies(Map<String, Object?> payload) => [
+      for (final n in payload['notifications']! as List) (n as Map)['body'],
+    ];
 
-      PushWakeResult? result;
-      fixture
-          .wake(
-            store: _MemoryShownStore(),
-            timeouts: const PushWakeTimeouts(untilGeneric: untilGeneric),
-            // The wake's budget follows fake time.
-            stopwatch: clock.stopwatch,
-          )
-          .then((r) => result = r);
-      async.elapse(untilGeneric - const Duration(milliseconds: 1));
-
-      expect(result, isNotNull);
-      expect(result!.notifications.map((n) => n.eventId), [mention.id]);
-    });
+    final first = await handler.wake();
+    expect(bodies(first), ['you']);
+    expect(first['groupsPending'], isTrue);
+    final groups = await handler.wakeGroups();
+    expect(bodies(groups), ['the team']);
+    expect(groups['groupsPending'], isNull);
+    await handler.wakeGroups(remaining: const Duration(seconds: 1));
+    expect(budgets, [wakeGroupsBudget, const Duration(seconds: 1)]);
   });
 
   test('only the mentions the relay woke this phone for are shown', () async {
@@ -599,6 +675,13 @@ class _MemoryShownStore implements ShownMessageStore {
     DateTime at, {
     bool restart = false,
   }) async {}
+
+  @override
+  Future<bool> wasShown(
+    String community,
+    String eventId,
+    DateTime createdAt,
+  ) async => _shown.contains('$community:$eventId');
 
   @override
   Future<bool> claim(

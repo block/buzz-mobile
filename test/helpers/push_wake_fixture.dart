@@ -84,6 +84,7 @@ class PushWakeFixture {
     Stopwatch Function() stopwatch = Stopwatch.new,
     Future<List<Community>> Function()? loadCommunities,
     Future<String?> Function(Community community)? relayMetadataKey,
+    bool groupsOnly = false,
   }) => resolvePushWake(
     store: store ?? openStore(at: at),
     loadCommunities:
@@ -100,6 +101,7 @@ class PushWakeFixture {
     timeouts: timeouts,
     now: () => at ?? pushWakeClock,
     stopwatch: stopwatch,
+    groupsOnly: groupsOnly,
   );
 }
 
@@ -152,6 +154,9 @@ class FakePushRelay {
   /// The events the relay queued a wake for on this installation, which
   /// preview eligibility returns; null for every event.
   Set<String>? queued;
+
+  /// Withholds preview eligibility answers, already chosen, until completed.
+  Completer<void>? eligibleHold;
 
   /// Answers preview eligibility with this instead.
   http.Response Function()? eligibleResponse;
@@ -333,7 +338,11 @@ class FakePushRelay {
     if (request.method == 'POST' &&
         request.url.path == '/buzz/v1/push/eligible' &&
         request.headers['Authorization'] != null) {
-      return _eligible(jsonDecode(request.body) as Map<String, dynamic>);
+      final answer = _eligible(
+        jsonDecode(request.body) as Map<String, dynamic>,
+      );
+      await eligibleHold?.future;
+      return answer;
     }
     if (request.method != 'POST' ||
         request.url.path != '/query' ||
@@ -511,6 +520,10 @@ class SlowShownMessageStore implements ShownMessageStore {
   }) => _inner.recordBaseline(community, at, restart: restart);
 
   @override
+  Future<bool> wasShown(String community, String eventId, DateTime createdAt) =>
+      _inner.wasShown(community, eventId, createdAt);
+
+  @override
   Future<bool> claim(
     String community,
     String eventId,
@@ -562,6 +575,10 @@ class HeldClaimShownMessageStore implements ShownMessageStore {
     DateTime at, {
     bool restart = false,
   }) => _inner.recordBaseline(community, at, restart: restart);
+
+  @override
+  Future<bool> wasShown(String community, String eventId, DateTime createdAt) =>
+      _inner.wasShown(community, eventId, createdAt);
 
   @override
   Future<bool> claim(
@@ -623,6 +640,10 @@ class FailingShownMessageStore implements ShownMessageStore {
   }) => _inner.recordBaseline(community, at, restart: restart);
 
   @override
+  Future<bool> wasShown(String community, String eventId, DateTime createdAt) =>
+      _inner.wasShown(community, eventId, createdAt);
+
+  @override
   Future<bool> claim(
     String community,
     String eventId,
@@ -669,6 +690,10 @@ class StalledShownMessageStore implements ShownMessageStore {
     DateTime at, {
     bool restart = false,
   }) => _inner.recordBaseline(community, at, restart: restart);
+
+  @override
+  Future<bool> wasShown(String community, String eventId, DateTime createdAt) =>
+      _inner.wasShown(community, eventId, createdAt);
 
   @override
   Future<bool> claim(

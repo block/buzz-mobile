@@ -32,6 +32,10 @@ import java.util.concurrent.TimeUnit
  * at [WATCHDOG_MS] whatever Dart does, inside the time FCM gives a handler, and
  * leaves the generic notification when no result came.
  *
+ * An answer never waits for a group mention that is still being looked for. It
+ * says one may be pending, and the handler asks for those apart, so a slow group
+ * lookup costs only the group mention.
+ *
  * One run exists per process. A wake that arrives while it runs is passed to
  * the Dart code, which folds it into the run in progress.
  */
@@ -47,6 +51,9 @@ internal object PushWake {
      * shown but before they were posted.
      */
     const val RESULT_RESERVE_MS = 1_000L
+
+    /** The least lookup time worth asking for pending group mentions with. */
+    private const val MIN_GROUPS_MS = 1_000L
     private const val ENTRYPOINT = "androidPushWakeMain"
     private const val CHANNEL = "buzz/push_wake"
 
@@ -104,6 +111,9 @@ internal object PushWake {
         private var outstanding = 0
         private var answered = false
         private var genericShown = false
+        // Whether the generic notification shows only because a community
+        // couldn't be read, so any named one replaces it.
+        private var genericReplaceable = false
         private var finished = false
         // Uptime the generic notification is scheduled for; Dart is told the
         // time left until this same instant.
@@ -162,11 +172,12 @@ internal object PushWake {
             }
         }
 
+        private fun remaining() =
+            WATCHDOG_MS - RESULT_RESERVE_MS - (SystemClock.elapsedRealtime() - startedAt)
+
         private fun requestWake() {
             outstanding++
-            val elapsed = SystemClock.elapsedRealtime() - startedAt
-            val remaining = WATCHDOG_MS - RESULT_RESERVE_MS - elapsed
-            val arguments = mutableMapOf<String, Any>("remainingMillis" to remaining.coerceAtLeast(0))
+            val arguments = mutableMapOf<String, Any>("remainingMillis" to remaining().coerceAtLeast(0))
             // Dart keeps its avatar read inside the time before the generic
             // notification, while one is still to come.
             if (!answered && !genericShown) {
@@ -183,6 +194,27 @@ internal object PushWake {
                             answered = true
                             showGeneric()
                         }
+                    override fun notImplemented() = error("not_implemented", null, null)
+                },
+            )
+        }
+
+        /**
+         * Asks for the group mentions the last answer left pending. Without
+         * them, or if this fails, everything stays as that answer left it, and
+         * a later wake finds them.
+         */
+        private fun requestGroups() {
+            val remaining = remaining()
+            if (remaining < MIN_GROUPS_MS) return
+            outstanding++
+            channel!!.invokeMethod(
+                "wakeGroups",
+                mapOf("remainingMillis" to remaining),
+                object : MethodChannel.Result {
+                    override fun success(result: Any?) = answer { handleGroups(result) }
+                    override fun error(code: String, message: String?, details: Any?) =
+                        answer { Log.w(TAG, "dart group wake failed: $code $message") }
                     override fun notImplemented() = error("not_implemented", null, null)
                 },
             )
@@ -206,15 +238,9 @@ internal object PushWake {
             val map = result as? Map<*, *> ?: throw IllegalArgumentException("Not a wake result")
             if (map["joined"] == true) return
             log("dart_result")
-            val notifications = (map["notifications"] as List<*>).map { WakeNotification.fromDart(it) }
+            val notifications = post(map)
             answered = true
-            if (notifications.isNotEmpty()) {
-                val avatars = (map["avatars"] as? Map<*, *>).orEmpty().entries.mapNotNull { (key, png) ->
-                    if (key is String && png is ByteArray) key to png else null
-                }.toMap()
-                notifier.postConversations(notifications, avatars, silent = genericShown)
-                log("posted count=${notifications.size}")
-            }
+            genericReplaceable = false
             when {
                 // A message claimed but never returned can't be named, and no
                 // later wake finds it, so the generic notification stands in
@@ -223,13 +249,41 @@ internal object PushWake {
                     val silent = genericShown || notifications.isNotEmpty()
                     if (notifier.keepGeneric(genericShown, silent)) genericShown = true
                 }
-                notifications.isEmpty() && map["incomplete"] == true -> showGeneric()
+                notifications.isEmpty() && map["incomplete"] == true -> {
+                    showGeneric()
+                    genericReplaceable = map["relayBusy"] != true
+                }
                 // A busy relay turned a community away, so it may have a
                 // message no named notification covers. The generic stays,
                 // silently, until a later wake reads that community.
                 map["relayBusy"] == true -> showGeneric(silent = true)
                 else -> removeGeneric()
             }
+            if (map["groupsPending"] == true) requestGroups()
+        }
+
+        private fun handleGroups(result: Any?) {
+            val map = result as? Map<*, *> ?: throw IllegalArgumentException("Not a wake result")
+            log("dart_groups")
+            val notifications = post(map)
+            if (map["unreported"] == true) {
+                val silent = genericShown || notifications.isNotEmpty()
+                if (notifier.keepGeneric(genericShown, silent)) genericShown = true
+            } else if (notifications.isNotEmpty() && genericReplaceable) {
+                removeGeneric()
+            }
+        }
+
+        /** Posts the notifications of an answer and returns them. */
+        private fun post(map: Map<*, *>): List<WakeNotification> {
+            val notifications = (map["notifications"] as List<*>).map { WakeNotification.fromDart(it) }
+            if (notifications.isEmpty()) return notifications
+            val avatars = (map["avatars"] as? Map<*, *>).orEmpty().entries.mapNotNull { (key, png) ->
+                if (key is String && png is ByteArray) key to png else null
+            }.toMap()
+            notifier.postConversations(notifications, avatars, silent = genericShown)
+            log("posted count=${notifications.size}")
+            return notifications
         }
 
         private fun showGeneric(silent: Boolean = false) {

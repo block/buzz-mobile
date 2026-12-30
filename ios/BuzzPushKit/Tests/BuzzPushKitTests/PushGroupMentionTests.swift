@@ -65,15 +65,19 @@ extension BuzzPushNotificationResolverTests {
     }
   }
 
-  private func pushes(_ community: PushLeaseCommunity) throws -> () -> String? {
+  private func pushes(
+    _ community: PushLeaseCommunity, groupMentionsBudget: TimeInterval = 4
+  ) throws -> () -> String? {
     let snapshot = try snapshotData([community])
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     addTeardownBlock { try? FileManager.default.removeItem(at: root) }
     let now = Date(timeIntervalSince1970: TimeInterval(Self.now))
     let cache = BuzzNotificationCache(directory: root, now: { now }, isCurrent: { _ in true })
     return {
-      self.resolve(self.makeResolver(communitiesData: snapshot, cacheOverride: cache, now: now))?
-        .body
+      let resolver = self.makeResolver(
+        communitiesData: snapshot, cacheOverride: cache, now: now)
+      resolver.groupMentionsBudget = groupMentionsBudget
+      return self.resolve(resolver)?.body
     }
   }
 
@@ -95,8 +99,9 @@ extension BuzzPushNotificationResolverTests {
     let reads = serve(policies: [mention]) { (200, [own, group, mention]) }
     let push = try pushes(groupCommunity(groups: true))
 
-    XCTAssertEqual(push(), "The team")
+    // The mention by name never waits for the group's, which the next push shows.
     XCTAssertEqual(push(), "You")
+    XCTAssertEqual(push(), "The team")
     XCTAssertNil(push(), "neither is shown twice")
     XCTAssertEqual(reads().count, 3, "every push reads mentions")
     let read = try XCTUnwrap(reads().first)
@@ -170,6 +175,46 @@ extension BuzzPushNotificationResolverTests {
     XCTAssertNil(push())
     status = 200
     XCTAssertEqual(push(), "The team")
+  }
+
+  func testAHungMentionsReadNeverHoldsUpOtherMessages() throws {
+    try assertHangingNeverHoldsUpOtherMessages { request in
+      request.url?.path == "/query"
+        && String(decoding: Self.body(of: request), as: UTF8.self).contains("buzz:mentions")
+    }
+  }
+
+  func testAHungEligibilityCheckNeverHoldsUpOtherMessages() throws {
+    try assertHangingNeverHoldsUpOtherMessages { $0.url?.path == "/buzz/v1/push/eligible" }
+  }
+
+  /// Requests that `hangs` picks never finish until the end. The other alert shows
+  /// meanwhile, and the group mention once they answer.
+  private func assertHangingNeverHoldsUpOtherMessages(
+    _ hangs: @escaping (URLRequest) -> Bool
+  ) throws {
+    let mention = try message("You", secondsAgo: 20, tags: [["p", Self.ownPubkey]])
+    let group = try message("The team", secondsAgo: 10, tags: [["g", "team"]])
+    _ = serve(policies: [mention]) { (200, [group, mention]) }
+    let lock = NSLock()
+    var hanging = true
+    URLProtocolStub.finishLoading = { request in
+      lock.lock()
+      defer { lock.unlock() }
+      return !(hanging && hangs(request))
+    }
+    // Far longer than the test waits, so only not waiting passes.
+    let push = try pushes(groupCommunity(groups: true), groupMentionsBudget: 60)
+    XCTAssertEqual(push(), "You")
+
+    // With nothing else to show, a push waits for the group mention, but not for long.
+    let short = try pushes(groupCommunity(groups: true), groupMentionsBudget: 0.25)
+    XCTAssertEqual(short(), "You")
+    XCTAssertNil(short())
+    lock.lock()
+    hanging = false
+    lock.unlock()
+    XCTAssertEqual(short(), "The team", "it stayed unclaimed")
   }
 
   func testLeaseThatDidNotOptInMakesNoMentionsRead() throws {

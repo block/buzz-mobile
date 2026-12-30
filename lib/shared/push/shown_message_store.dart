@@ -111,6 +111,11 @@ abstract interface class ShownMessageStore {
     bool movesNewest = true,
   });
 
+  /// Whether [eventId] is already recorded, so no [claim] for it can win.
+  /// Records nothing. A caller uses it to ask a relay about fewer messages;
+  /// only [claim] decides whether to notify.
+  Future<bool> wasShown(String community, String eventId, DateTime createdAt);
+
   /// Records [eventId] as shown, so no later [claim] for it wins, and touches
   /// nothing else. The app calls it for each message it receives live, which
   /// says nothing about the messages before it, so unlike [claim] it never
@@ -515,6 +520,17 @@ class DirectoryShownMessageStore implements ShownMessageStore {
     } on Object {
       return true;
     }
+  }
+
+  @override
+  Future<bool> wasShown(String community, String eventId, DateTime createdAt) {
+    _checkEventId(eventId);
+    return _file(
+      _directory(community),
+      'c',
+      _seconds(createdAt),
+      eventId,
+    ).exists();
   }
 
   @override

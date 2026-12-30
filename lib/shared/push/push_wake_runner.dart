@@ -65,6 +65,7 @@ class PushWakeRunner {
     var lastInterrupted = false;
     var unreported = false;
     var relayBusy = false;
+    var groupsPending = false;
     do {
       _rerun = false;
       final PushWakeResult result;
@@ -103,6 +104,8 @@ class PushWakeRunner {
       // not have reached the busy community again, so an earlier pass's
       // report stands.
       relayBusy = result.relayBusy || (relayBusy && result.incomplete);
+      // The last pass looked for every group mention again.
+      groupsPending = result.groupsPending;
       failed
         ..clear()
         ..addAll(result.failedCommunityIds);
@@ -115,6 +118,7 @@ class PushWakeRunner {
       interrupted: interrupted || lastInterrupted || _rerun,
       unreported: unreported,
       relayBusy: relayBusy,
+      groupsPending: groupsPending,
     );
   }
 }

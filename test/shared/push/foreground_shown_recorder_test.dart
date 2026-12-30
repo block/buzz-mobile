@@ -427,6 +427,10 @@ class _RecordingStore implements ShownMessageStore {
   }) => throw UnimplementedError('the app records no baseline here');
 
   @override
+  Future<bool> wasShown(String community, String eventId, DateTime createdAt) =>
+      throw UnimplementedError('the app never asks');
+
+  @override
   Future<bool> claim(
     String community,
     String eventId,
@@ -461,6 +465,10 @@ class _CommunityStore implements ShownMessageStore {
     DateTime at, {
     bool restart = false,
   }) => throw UnimplementedError('the app records no baseline here');
+
+  @override
+  Future<bool> wasShown(String community, String eventId, DateTime createdAt) =>
+      throw UnimplementedError('the app never asks');
 
   @override
   Future<bool> claim(

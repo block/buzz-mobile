@@ -26,6 +26,14 @@ const androidPushWakeChannel = MethodChannel('buzz/push_wake');
 const wakeReadyMethod = 'ready';
 const wakeMethod = 'wake';
 
+/// Asks, after a [wakeMethod] answer with `groupsPending`, for the group
+/// mentions that answer didn't wait for.
+const wakeGroupsMethod = 'wakeGroups';
+
+/// The longest that lookup may take, since the handler can't take the next
+/// wake while it runs.
+const wakeGroupsBudget = Duration(seconds: 3);
+
 /// The time the native handler has left for a wake's lookup, which it sends
 /// as `remainingMillis`, or null when it sends none.
 Duration? wakeRemaining(Object? arguments) {
@@ -83,14 +91,20 @@ Map<String, Object?> pushWakeChannelPayload(PushWakeResult result) {
     'incomplete': result.incomplete,
     'unreported': result.unreported,
     'relayBusy': result.relayBusy,
+    if (result.groupsPending) 'groupsPending': true,
   };
 }
 
 /// Answers the native handler's wake requests from a [PushWakeRunner].
 class PushWakeChannelHandler {
-  PushWakeChannelHandler(this._runner);
+  PushWakeChannelHandler(
+    this._runner, {
+    Future<PushWakeResult> Function(PushWakeTimeouts timeouts)? resolveGroups,
+  }) : _resolveGroups = resolveGroups;
 
   final PushWakeRunner _runner;
+  final Future<PushWakeResult> Function(PushWakeTimeouts timeouts)?
+  _resolveGroups;
   Future<PushWakeResult>? _latest;
 
   /// Runs a wake, or joins the one in progress, within [remaining] when the
@@ -105,6 +119,18 @@ class PushWakeChannelHandler {
     _latest = run;
     return run.then(pushWakeChannelPayload);
   }
+
+  /// The group mentions an earlier answer left pending, within [remaining].
+  Future<Map<String, Object?>> wakeGroups({Duration? remaining}) async =>
+      pushWakeChannelPayload(
+        await _resolveGroups!(
+          PushWakeTimeouts(
+            total: remaining != null && remaining < wakeGroupsBudget
+                ? remaining
+                : wakeGroupsBudget,
+          ),
+        ),
+      );
 }
 
 /// Entry point of the background engine the native wake handler starts.
@@ -120,22 +146,29 @@ Future<void> runAndroidPushWake() async {
   useDartIoHttpOnly();
   final store = await openShownMessageStore();
   final relayHeaders = _headlessRelayHeaders();
+  Future<PushWakeResult> resolve(
+    PushWakeTimeouts timeouts, {
+    bool groupsOnly = false,
+  }) => resolvePushWake(
+    store: store,
+    relayHeaders: relayHeaders,
+    relayMetadataKey: _enrolledRelayMetadataKey(),
+    avatars: _savedAvatars(),
+    timeouts: timeouts,
+    groupsOnly: groupsOnly,
+  );
   final handler = PushWakeChannelHandler(
-    PushWakeRunner(
-      (timeouts) => resolvePushWake(
-        store: store,
-        relayHeaders: relayHeaders,
-        relayMetadataKey: _enrolledRelayMetadataKey(),
-        avatars: _savedAvatars(),
-        timeouts: timeouts,
-      ),
-    ),
+    PushWakeRunner(resolve),
+    resolveGroups: (timeouts) => resolve(timeouts, groupsOnly: true),
   );
   androidPushWakeChannel.setMethodCallHandler(
     (call) => switch (call.method) {
       wakeMethod => handler.wake(
         remaining: wakeRemaining(call.arguments),
         untilGeneric: wakeUntilGeneric(call.arguments),
+      ),
+      wakeGroupsMethod => handler.wakeGroups(
+        remaining: wakeRemaining(call.arguments),
       ),
       _ => throw MissingPluginException('Unknown ${call.method}'),
     },
