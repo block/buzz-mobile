@@ -60,47 +60,6 @@ public protocol BuzzPushNotificationResolving {
   func isStillAuthorized() -> Bool
 }
 
-/// Data that arrives once, and the one caller that wants it when it does.
-private final class PendingData: @unchecked Sendable {
-  private let lock = NSLock()
-  private var result: Data??
-  private var waiter: ((Data?) -> Void)?
-
-  func finish(_ data: Data?) {
-    lock.lock()
-    result = .some(data)
-    let waiter = self.waiter
-    self.waiter = nil
-    lock.unlock()
-    waiter?(data)
-  }
-
-  func whenFinished(_ body: @escaping (Data?) -> Void) {
-    lock.lock()
-    guard let result else {
-      waiter = body
-      lock.unlock()
-      return
-    }
-    lock.unlock()
-    body(result)
-  }
-}
-
-/// Lets exactly one caller through.
-private final class Once: @unchecked Sendable {
-  private let lock = NSLock()
-  private var claimed = false
-
-  func claim() -> Bool {
-    lock.lock()
-    defer { lock.unlock() }
-    if claimed { return false }
-    claimed = true
-    return true
-  }
-}
-
 /// Reads configured Buzz communities and resolves their newest message not yet shown.
 public final class BuzzPushNotificationResolver: BuzzPushNotificationResolving {
   // Each independent refresh has a hard transfer limit, allowing bounded
@@ -426,19 +385,6 @@ public final class BuzzPushNotificationResolver: BuzzPushNotificationResolving {
           completion: groupMentions)
       }
     }
-  }
-
-  /// The read for a lease that opted into group push: mentions of `reader` that tag it
-  /// with `p` or a group it is in with `g` (NIP-LM, `buzz:mentions-groups`), alone in a
-  /// request. The relay refuses it without `kinds`: they are those a lease wakes for, on all of
-  /// which a `g` tag mentions a group. It looks back the hour the relay keeps a wake deliverable, so the message
-  /// that caused this push is in it, and takes the policies' query limit.
-  static func mentionsFilter(reader: String, since now: Int) -> [String: Any] {
-    [
-      "kinds": [9, 40002, 45001, 45003],
-      "#t": ["buzz:mentions", "buzz:mentions-groups"], "#p": [reader],
-      "since": now - 3_600, "limit": 10,
-    ]
   }
 
   /// Runs `attempt` with the relay's NIP-FI assertion, if any. A hosted relay is tried without
