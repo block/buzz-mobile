@@ -11,6 +11,7 @@ import '../../shared/relay/channel_event_order.dart';
 import '../../shared/relay/channel_window.dart';
 import '../../shared/relay/thread_summary.dart';
 import 'message_media.dart';
+import 'minimized_messages/claims.dart';
 import 'message_content/bubble_segments.dart';
 
 export '../../shared/relay/thread_summary.dart';
@@ -267,6 +268,7 @@ class TimelineMessage {
   final List<List<String>> recipientTags;
   final bool isSystem;
   final bool edited;
+  final MinimizedContent? minimized;
   final SystemEvent? systemEvent;
 
   /// Pubkeys mentioned in this message (from p-tags).
@@ -291,6 +293,7 @@ class TimelineMessage {
     List<List<String>>? recipientTags,
     this.isSystem = false,
     this.edited = false,
+    this.minimized,
     this.systemEvent,
     this.mentionPubkeys = const [],
     this.reactions = const [],
@@ -414,6 +417,7 @@ VoidCallback? debugOnGroupMembershipEntries;
 typedef _FormattedTimelineEntry = ({
   NostrEvent event,
   NostrEvent? editEvent,
+  (bool?, NostrEvent?, String)? claims,
   TimelineMessage message,
 });
 
@@ -489,6 +493,8 @@ List<TimelineMessage> _formatTimeline(
   // 2. Build edit map: targetId → latest edit event.
   Map<String, NostrEvent>? targets;
   final edits = <String, NostrEvent>{};
+  final titleEdits = <String, NostrEvent>{};
+  final attachmentEdits = <String, NostrEvent>{};
   for (final event in events) {
     if (event.kind != EventKind.streamMessageEdit) continue;
     if (deletedIds.contains(event.id)) continue;
@@ -504,12 +510,26 @@ List<TimelineMessage> _formatTimeline(
 
     // Greatest (created_at, id) wins, as the relay resolves effective edits
     // (docs/effective-message-edits.md), whatever order [events] is in.
-    final existing = edits[targetId];
-    if (existing == null ||
-        event.createdAt > existing.createdAt ||
-        (event.createdAt == existing.createdAt &&
-            event.id.compareTo(existing.id) > 0)) {
-      edits[targetId] = event;
+    void keepLatest(Map<String, NostrEvent> map) {
+      final existing = map[targetId];
+      if (existing == null ||
+          event.createdAt > existing.createdAt ||
+          (event.createdAt == existing.createdAt &&
+              event.id.compareTo(existing.id) > 0)) {
+        map[targetId] = event;
+      }
+    }
+
+    keepLatest(edits);
+    // Text, attachment metadata and the signer's title decision can come
+    // from three different live edits. Resolve each independently.
+    if (target.kind == EventKind.streamMessage) {
+      if (event.pubkey == target.pubkey && titleDecision(event) != null) {
+        keepLatest(titleEdits);
+      }
+      if (event.tags.any((tag) => tag.firstOrNull == 'imeta')) {
+        keepLatest(attachmentEdits);
+      }
     }
   }
 
@@ -567,6 +587,7 @@ List<TimelineMessage> _formatTimeline(
           nextById[event.id] = (
             event: event,
             editEvent: null,
+            claims: null,
             message: message,
           );
         }
@@ -607,6 +628,7 @@ List<TimelineMessage> _formatTimeline(
           nextById[event.id] = (
             event: event,
             editEvent: null,
+            claims: null,
             message: message,
           );
         }
@@ -617,11 +639,20 @@ List<TimelineMessage> _formatTimeline(
     if (event.kind == EventKind.streamMessage ||
         event.kind == EventKind.streamMessageV2 ||
         event.kind == EventKind.streamMessageDiff) {
-      final edit = edits.isEmpty ? null : edits[event.id.toLowerCase()];
+      final key = edits.isEmpty ? event.id : event.id.toLowerCase();
+      final edit = edits[key];
+      final titleEdit = titleEdits[key];
+      final editedTitle = titleEdit == null ? null : titleDecision(titleEdit);
+      final attachmentEdit = attachmentEdits[key];
+      final author = relayPubkey == null
+          ? event.pubkey
+          : _effectiveEditAuthor(event, relayPubkey);
+      final claims = (editedTitle, attachmentEdit, author);
       final previous = previousById?[event.id];
       if (previous != null &&
           identical(previous.event, event) &&
           _sameAppliedEdit(previous, edit) &&
+          previous.claims == claims &&
           _sameReactions(
             previous.message.reactions,
             reactionMap[event.id],
@@ -632,6 +663,7 @@ List<TimelineMessage> _formatTimeline(
         nextById![event.id] = (
           event: event,
           editEvent: edit,
+          claims: claims,
           message: previous.message,
         );
         continue;
@@ -653,6 +685,13 @@ List<TimelineMessage> _formatTimeline(
         tags: effectiveTags,
         recipientTags: event.tags,
         edited: edit != null,
+        minimized: minimizedContent(
+          event,
+          editedTitle: editedTitle,
+          edit: edit,
+          author: author,
+          attachmentEdit: attachmentEdit,
+        ),
         mentionPubkeys: mentions,
         reactions: reactionsFor(event.id),
         parentId: threadRef.parentId,
@@ -660,7 +699,12 @@ List<TimelineMessage> _formatTimeline(
       );
       result.add(message);
       if (nextById != null) {
-        nextById[event.id] = (event: event, editEvent: edit, message: message);
+        nextById[event.id] = (
+          event: event,
+          editEvent: edit,
+          claims: claims,
+          message: message,
+        );
       }
     }
   }

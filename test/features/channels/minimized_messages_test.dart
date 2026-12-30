@@ -1,0 +1,398 @@
+import 'package:buzz/features/channels/huddle_timeline.dart';
+import 'package:buzz/features/channels/minimized_messages/claims.dart';
+import 'package:buzz/features/channels/minimized_messages/grouping.dart';
+import 'package:buzz/features/channels/minimized_messages/preference.dart';
+import 'package:buzz/features/channels/timeline_message.dart';
+import 'package:buzz/shared/relay/channel_event_order.dart';
+import 'package:buzz/shared/relay/relay.dart';
+import 'package:buzz/shared/theme/theme_provider.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:hooks_riverpod/hooks_riverpod.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+final _owner = 'a' * 64;
+final _agent = 'b' * 64;
+final _relay = ['relayed-from', _agent, 'trails'];
+const _title = ['thread-title', '1'];
+final _start = DateTime(2026, 5, 12, 12).millisecondsSinceEpoch ~/ 1000;
+String _id(int n) => n.toRadixString(16).padLeft(64, '0');
+
+NostrEvent _post(
+  int n, {
+  String? signer,
+  int kind = 9,
+  String? body,
+  List<List<String>> tags = const [_title],
+  int? time,
+}) => NostrEvent(
+  id: _id(n),
+  pubkey: signer ?? _owner,
+  kind: kind,
+  createdAt: time ?? _start + n,
+  content: body ?? 'Post $n',
+  sig: '',
+  tags: [
+    ['h', 'trail'],
+    ...tags,
+  ],
+);
+
+FoldedTimeline _fold(
+  List<NostrEvent> events, {
+  MinimizedMode mode = MinimizedMode.gutter,
+  Map<String, String> owners = const {},
+  Set<String> unconfirmed = const {},
+  TimelineFormatter? formatter,
+  String? relayKey,
+}) {
+  final messages = (formatter ?? TimelineFormatter()).format(
+    [...events]..sort(compareChannelTimelineEventsChronologically),
+    agentOwners: owners,
+    relayPubkey: relayKey,
+  );
+  return foldMinimizedRuns(
+    groupMembershipTimelineEntries(buildVisibleMainTimelineEntries(messages)),
+    verifiedOwners: owners,
+    mode: mode,
+    unconfirmed: unconfirmed,
+  );
+}
+
+class _Relay extends RelayConfigNotifier {
+  _Relay(this.url);
+  final String url;
+  @override
+  RelayConfig build() => RelayConfig(baseUrl: url);
+}
+
+void main() {
+  test(
+    'older pages, late notices, deletes and midnight preserve order and member lookup',
+    () {
+      final a = _post(1), b = _post(3, signer: _agent);
+      final single = _fold([b]);
+      expect(single.marks, {b.id});
+      final unread = {b.id};
+      final older = _fold([b, a]);
+      expect(older.rows.single.map((e) => e.message.id), [a.id, b.id]);
+      expect(older.slotById[unread.single], older.slotById[a.id]);
+      expect(markKind(older.rows.single), MarkKind.title);
+      for (final split in [
+        _post(2, tags: []),
+        _post(
+          2,
+          kind: 40099,
+          body: '{"type":"member_joined","actor":"atlas","target":"fern"}',
+        ),
+      ]) {
+        final late = _fold([a, b, split]);
+        expect(late.rows.length, 3);
+        expect(late.marks, {a.id, b.id});
+        final removed = _fold([
+          a,
+          b,
+          split,
+          _post(
+            4,
+            kind: 5,
+            tags: [
+              ['e', split.id],
+            ],
+          ),
+        ]);
+        expect(removed.rows.single.length, 2);
+      }
+      final hidden = _post(
+        2,
+        kind: 40099,
+        body: '{"type":"member_joined","actor":"fern","target":"fern"}',
+      );
+      expect(_fold([a, hidden, b]).rows.single.length, 2);
+      final midnight = DateTime(2026, 5, 13).millisecondsSinceEpoch ~/ 1000;
+      expect(
+        _fold([
+          _post(4, time: midnight - 1),
+          _post(5, time: midnight),
+        ]).rows.length,
+        2,
+      );
+    },
+  );
+
+  test(
+    'only signed top-level claims with usable content fold, controls remain available',
+    () {
+      for (final post in [
+        _post(1, tags: []),
+        _post(1, kind: 40002),
+        _post(1, kind: 40008),
+        _post(1, body: ' \n '),
+        _post(
+          1,
+          tags: [
+            ['thread-title', '0'],
+          ],
+        ),
+        _post(
+          1,
+          tags: [
+            ['thread-title', '1', 'extra'],
+          ],
+        ),
+        for (final other in [
+          _title,
+          ['audience', 'details'],
+          ['plugin-request', 'card'],
+          ['message-data', '{}'],
+          ['buzz:sent-from-thread', _id(4)],
+          ['buzz:forward', '1', '{}'],
+          ['buzz:workflow', 'true'],
+          ['e', _id(8), '', 'reply'],
+        ])
+          _post(1, tags: [_title, other]),
+      ]) {
+        expect(_fold([post]).marks, isEmpty, reason: post.tags.toString());
+      }
+      final image = _post(
+        2,
+        body: '',
+        tags: [
+          _title,
+          [
+            'imeta',
+            'url https://example.org/map',
+            'filename Map.png',
+            'm image/png',
+          ],
+        ],
+      );
+      expect(
+        _fold([image]).rows.single.single.message.minimized!.title,
+        'Map.png',
+      );
+      final rich = _post(1, body: '**North**\ntrail ||closed||');
+      expect(
+        _fold([rich]).rows.single.single.message.minimized!.title,
+        'North trail [Spoiler]',
+      );
+      final failed = _post(3), unknown = _post(4);
+      final result = _fold(
+        [rich, failed, unknown, image],
+        unconfirmed: {failed.id, unknown.id},
+      );
+      expect(result.marks, {rich.id});
+      expect(result.rows.map((g) => g.length), [2, 1, 1]);
+    },
+  );
+
+  test(
+    'only the newest live signer decision wins independently of later text and owner edits',
+    () {
+      final formatter = TimelineFormatter();
+      final original = _post(1, tags: [], signer: _agent);
+      NostrEvent edit(int n, List<List<String>> tags, {String? signer}) =>
+          _post(
+            n,
+            kind: 40003,
+            signer: signer ?? _agent,
+            tags: [
+              ['e', original.id],
+              ...tags,
+            ],
+          );
+      final on = edit(2, [_title]),
+          off = edit(3, [
+            ['thread-title', '0'],
+          ]);
+      final text = edit(4, []), malformed = edit(5, [_title, _title]);
+      final owner = edit(6, [
+        ['thread-title', '0'],
+      ], signer: _owner);
+      FoldedTimeline run(List<NostrEvent> edits) => _fold(
+        [original, ...edits],
+        formatter: formatter,
+        owners: {_agent: _owner},
+      );
+      expect(run([text]).marks, isEmpty);
+      expect(
+        run([text, on]).rows.single.single.message.minimized!.title,
+        'Post 4',
+      );
+      expect(run([on, text, off]).marks, isEmpty);
+      expect(
+        run([on, malformed, owner]).rows.single.single.message.minimized!.title,
+        'Post 6',
+      );
+      expect(
+        run([
+          on,
+          off,
+          text,
+          _post(
+            7,
+            kind: 5,
+            tags: [
+              ['e', off.id],
+            ],
+          ),
+        ]).marks,
+        {original.id},
+      );
+      expect(
+        _fold([
+          _post(1),
+          _post(
+            2,
+            kind: 40003,
+            tags: [
+              ['e', original.id],
+              ['thread-title', '0'],
+            ],
+          ),
+        ]).marks,
+        isEmpty,
+      );
+    },
+  );
+
+  test(
+    'public relays require checked ownership, preserve replies and only strip the unchanged notice',
+    () {
+      final owners = {_agent: _owner};
+      final relay = _post(2, tags: [_relay], body: 'Through Fern\n\nRoute');
+      expect(_fold([relay]).marks, isEmpty);
+      expect(_fold([relay], owners: {_agent: 'c' * 64}).marks, isEmpty);
+      for (final tags in [
+        [_relay, _relay],
+        [
+          ['relayed-from', 'bad'],
+        ],
+        [
+          ['relayed-from', _owner],
+        ],
+        [
+          ['relayed-from', _agent.toUpperCase()],
+        ],
+        [
+          _relay,
+          ['audience', 'agents'],
+        ],
+        [
+          _relay,
+          ['message-data', '{}'],
+        ],
+        [
+          _relay,
+          ['e', _id(5), '', 'reply'],
+        ],
+      ]) {
+        expect(_fold([_post(2, tags: tags)], owners: owners).marks, isEmpty);
+      }
+      expect(
+        _fold(
+          [
+            _post(
+              2,
+              tags: [
+                _relay,
+                ['actor', _agent],
+              ],
+            ),
+          ],
+          owners: owners,
+          relayKey: _owner,
+        ).marks,
+        isEmpty,
+      );
+      final reply = _post(
+        3,
+        tags: [
+          ['e', relay.id, '', 'reply'],
+        ],
+      );
+      expect(_fold([relay, reply], owners: owners).marks, isEmpty);
+      expect(_fold([_post(2), reply], owners: owners).marks, {relay.id});
+      final mixed = _fold([_post(1), relay], owners: owners);
+      expect(markKind(mixed.rows.single), MarkKind.mixed);
+      expect(mixed.rows.single.last.message.minimized!.relay?.source, 'trails');
+      for (final (body, expected) in [
+        ('Through [Fern](nostr:key)\n\nNew', 'New'),
+        ('Through Fern\n\n\n  New', '  New'),
+        ('Different\n\nNew', 'Different\n\nNew'),
+        ('Through Fern today', 'Through Fern today'),
+      ]) {
+        final edit = _post(
+          4,
+          kind: 40003,
+          tags: [
+            ['e', relay.id],
+          ],
+          body: body,
+        );
+        final result = _fold([relay, edit], owners: owners);
+        expect(markKind(result.rows.single), MarkKind.relay);
+        expect(result.rows.single.single.message.minimized!.body, expected);
+      }
+      expect(
+        withoutRelayNotice('No notice', relayNotice('No notice')),
+        'No notice',
+      );
+    },
+  );
+
+  test(
+    'count caps only the label and compact rows retain every unique message',
+    () {
+      final events = List.generate(104, _post);
+      final mark = _fold([...events, events.first]);
+      expect(markCount(99), '99');
+      expect(markCount(mark.rows.single.length), '99+');
+      expect(mark.slotById.length, 104);
+      final rows = _fold([...events, events.first], mode: MinimizedMode.rows);
+      expect(
+        rows.rows.map((r) => r.single.message.id),
+        events.map((e) => e.id),
+      );
+      expect(rows.marks.length, 104);
+    },
+  );
+
+  test(
+    'local defaults and persisted choices partition by community, identity and conversation',
+    () async {
+      SharedPreferences.setMockInitialValues({});
+      final prefs = await SharedPreferences.getInstance();
+      ProviderContainer scope({
+        String? me,
+        String url = 'https://example.org',
+      }) {
+        final container = ProviderContainer(
+          overrides: [
+            savedPrefsProvider.overrideWithValue(prefs),
+            myPubkeyProvider.overrideWithValue(me ?? _owner),
+            relayConfigProvider.overrideWith(() => _Relay(url)),
+          ],
+        );
+        addTearDown(container.dispose);
+        return container;
+      }
+
+      final chat = minimizedModeProvider((channelId: 'a', solo: false));
+      final solo = minimizedModeProvider((channelId: 'b', solo: true));
+      final first = scope();
+      expect(first.read(chat), MinimizedMode.gutter);
+      expect(first.read(solo), MinimizedMode.rows);
+      expect(await first.read(chat.notifier).save(MinimizedMode.rows), isTrue);
+      expect(scope().read(chat), MinimizedMode.rows);
+      expect(scope(me: _agent).read(chat), MinimizedMode.gutter);
+      expect(
+        scope(url: 'https://other.example.org').read(chat),
+        MinimizedMode.gutter,
+      );
+      expect(
+        scope().read(minimizedModeProvider((channelId: 'c', solo: false))),
+        MinimizedMode.gutter,
+      );
+    },
+  );
+}
