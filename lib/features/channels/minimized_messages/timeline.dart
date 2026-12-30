@@ -208,8 +208,8 @@ _Marks _useMarks(BuildContext context, WidgetRef ref, _MessageList list) {
   return marks;
 }
 
-// Composer focus is another way of leaving a link before verification
-// completes. Release both the scroll anchor and any pending sheet.
+// Composer focus cancels only the pending sheet. Keep the scroll anchor
+// so an ordinary linked message comes into view when history arrives.
 void _useReleaseOnComposerFocus(_Marks marks, VoidCallback release) {
   final list = marks.list;
   final node = list.composerFocusNode;

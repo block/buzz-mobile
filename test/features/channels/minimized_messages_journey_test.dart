@@ -747,6 +747,33 @@ void main() {
     },
   );
 
+  testWidgets('composer focus preserves an ordinary link while history loads', (
+    tester,
+  ) async {
+    final chat = _Chat(tester);
+    final history = List.generate(40, (i) => chat.post(i, title: false));
+    final target = history[3];
+    final auth = chat.relay.holdAuth();
+    await chat.open(history, saved: history.sublist(30), target: target.id);
+    Finder row(NostrEvent event) =>
+        find.byKey(ValueKey('message-row-${event.id}'));
+    expect(row(history.last).hitTestable(), findsOneWidget);
+    expect(row(target), findsNothing);
+    await tester.tap(find.byKey(const ValueKey('collapsed-composer-input')));
+    await tester.pumpAndSettle();
+    expect(
+      tester
+          .widget<EditableText>(find.byType(EditableText).first)
+          .focusNode
+          .hasFocus,
+      isTrue,
+    );
+    auth.complete();
+    await tester.pumpAndSettle();
+    expect(row(target).hitTestable(), findsOneWidget);
+    await chat.close();
+  });
+
   for (final action in ['scroll', 'compose', 'wait']) {
     testWidgets('delayed relay link respects the reader after $action', (
       tester,
