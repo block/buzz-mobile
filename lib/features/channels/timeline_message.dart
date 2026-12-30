@@ -785,10 +785,17 @@ List<MainTimelineEntry> buildMainTimelineEntries(
     return true;
   }());
   if (flat) {
+    // Solo cannot start a thread, but existing threads can still open.
+    final stats = messages.any((m) => m.minimized != null)
+        ? _buildDescendantStats(messages)
+        : const <String, _DescendantStats>{};
     return [
       for (final message in messages)
         MainTimelineEntry(
           message: message,
+          summary: message.minimized == null
+              ? null
+              : _buildSummary(message.id, stats, relaySummaries?[message.id]),
           huddleEndedAt: huddleEndedAtByStartId[message.id],
         ),
     ];
@@ -1047,6 +1054,12 @@ EditAuthorityNeeds editAuthorityNeeds(List<NostrEvent> events) {
   final owners = <String>{};
   var relayKey = false;
   for (final edit in events) {
+    if (!relayKey &&
+        edit.kind == EventKind.streamMessage &&
+        edit.getTagValue('relayed-from') != null &&
+        _attributedAuthor(edit) != null) {
+      relayKey = true;
+    }
     if (edit.kind != EventKind.streamMessageEdit) continue;
     final targetId = _firstEditTarget(edit.tags);
     if (targetId == null) continue;

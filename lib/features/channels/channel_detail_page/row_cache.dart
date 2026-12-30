@@ -27,6 +27,7 @@ typedef _RowDisplayFlags = ({
 _RowDisplayFlags _rowDisplayFlags(
   List<List<MainTimelineEntry>> displayEntries,
   int chronIdx,
+  Set<String> marks,
 ) {
   final message = displayEntries[chronIdx].first.message;
   final prevMessage = chronIdx > 0
@@ -40,7 +41,8 @@ _RowDisplayFlags _rowDisplayFlags(
       !isSameDay(prevMessage.createdAt, message.createdAt);
   final showAuthor =
       !message.isSystem &&
-      (message.hasAttachments ||
+      (marks.contains(prevMessage?.id) ||
+          message.hasAttachments ||
           prevMessage?.hasAttachments == true ||
           prevMessage == null ||
           prevMessage.isSystem ||
@@ -48,6 +50,7 @@ _RowDisplayFlags _rowDisplayFlags(
           prevMessage.pubkey.toLowerCase() != message.pubkey.toLowerCase() ||
           (message.createdAt - prevMessage.createdAt) > 300);
   final showAvatar =
+      marks.contains(nextMessage?.id) ||
       message.hasAttachments ||
       nextMessage == null ||
       nextMessage.isSystem ||

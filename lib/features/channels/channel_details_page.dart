@@ -633,6 +633,11 @@ class ChannelDetailsPage extends HookConsumerWidget {
             onTap: openManageChannel,
           ),
         if (!regularChannel && canFile) moveRow,
+        if (!resolvedChannel.isForum)
+          minimizedSetting(context, ref, (
+            channelId: resolvedChannel.id,
+            solo: solo,
+          )),
         AppListRow(
           icon: BuzzIcons.copy,
           title: 'Copy conversation name',

@@ -68,6 +68,8 @@ import '../../shared/widgets/covered_route_keyboard_insets.dart';
 
 import '../../shared/widgets/bottom_up_page_route.dart';
 
+import 'minimized_messages/setting.dart';
+
 part 'conversation_popover.dart';
 part 'channel_details_page.dart';
 part 'channel_details_rows.dart';

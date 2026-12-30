@@ -59,6 +59,7 @@ class ScrollablePositionedList extends StatefulWidget {
     this.minCacheExtent,
     this.itemKeyBuilder,
     this.findItemIndex,
+    this.preserveVisibleItem = false,
   })  : assert(itemCount != null),
         assert(itemBuilder != null),
         itemPositionsNotifier = itemPositionsListener as ItemPositionsNotifier?,
@@ -94,6 +95,7 @@ class ScrollablePositionedList extends StatefulWidget {
         assert(separatorBuilder != null),
         itemKeyBuilder = null,
         findItemIndex = null,
+        preserveVisibleItem = false,
         itemPositionsNotifier = itemPositionsListener as ItemPositionsNotifier?,
         scrollOffsetNotifier = scrollOffsetListener as ScrollOffsetNotifier?,
         super(key: key);
@@ -104,6 +106,9 @@ class ScrollablePositionedList extends StatefulWidget {
 
   /// Current index of the item [itemKeyBuilder] gave this key, or null.
   final int? Function(Key key)? findItemIndex;
+
+  /// Keep a visible keyed item stationary when items are inserted before it.
+  final bool preserveVisibleItem;
 
   /// Number of items the [itemBuilder] can produce.
   final int itemCount;
@@ -384,9 +389,44 @@ class _ScrollablePositionedListState extends State<ScrollablePositionedList>
     super.dispose();
   }
 
+  // Move the center sliver before layout. Preserve the scroll offset so
+  // that this works during a drag without a second corrective frame.
+  void _preserveVisibleItem(ScrollablePositionedList old) {
+    final keyAt = old.itemKeyBuilder;
+    final find = widget.findItemIndex;
+    final controller = primary.scrollController;
+    if (_isTransitioning ||
+        keyAt == null ||
+        find == null ||
+        !controller.hasClients ||
+        !controller.position.hasViewportDimension ||
+        controller.position.viewportDimension <= 0) return;
+    ItemPosition? anchor;
+    int? target;
+    for (final item in primary.itemPositionsNotifier.itemPositions.value) {
+      if (item.index >= old.itemCount ||
+          item.itemTrailingEdge <= 0 ||
+          item.itemLeadingEdge >= 1) continue;
+      final key = keyAt(item.index);
+      final index = key == null ? null : find(key);
+      if (index == null || index == 0 || index >= widget.itemCount) continue;
+      if (anchor == null ||
+          (item.itemLeadingEdge - 0.5).abs() <
+              (anchor.itemLeadingEdge - 0.5).abs()) {
+        anchor = item;
+        target = index;
+      }
+    }
+    if (anchor == null || target == null || target == anchor.index) return;
+    primary.target = target;
+    primary.alignment = anchor.itemLeadingEdge +
+        controller.offset / controller.position.viewportDimension;
+  }
+
   @override
   void didUpdateWidget(ScrollablePositionedList oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (widget.preserveVisibleItem) _preserveVisibleItem(oldWidget);
     if (oldWidget.itemScrollController?._scrollableListState == this) {
       oldWidget.itemScrollController?._detach();
     }

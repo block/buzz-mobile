@@ -4,6 +4,7 @@ class _MessageList extends HookConsumerWidget {
   final DateHeaderScrollActivity dateScrollActivity;
   final ValueNotifier<StickyDateHeaderState> stickyDateHeaderState;
   final List<MainTimelineEntry> entries;
+  final FoldedTimeline? folded;
   final List<TypingEntry> inlineTyping;
 
   /// Agents typing in each thread, by lowercase root message ID.
@@ -30,6 +31,7 @@ class _MessageList extends HookConsumerWidget {
   final SavedPageCoverage savedPage;
   final bool isDm;
   final bool flat;
+  final bool solo;
   final String? currentPubkey;
   final bool isMember;
   final bool isArchived;
@@ -47,6 +49,7 @@ class _MessageList extends HookConsumerWidget {
   const _MessageList({
     required this.dateScrollActivity,
     required this.entries,
+    this.folded,
     this.inlineTyping = const [],
     this.threadWorking = const {},
     required this.stickyDateHeaderState,
@@ -69,6 +72,7 @@ class _MessageList extends HookConsumerWidget {
     this.savedPage = (gapless: true, revision: null),
     required this.isDm,
     required this.flat,
+    this.solo = false,
     required this.currentPubkey,
     required this.isMember,
     required this.isArchived,
@@ -87,18 +91,17 @@ class _MessageList extends HookConsumerWidget {
     final localSendAnimations = ref.watch(
       localMessageSendAnimationProvider(channelId),
     );
-    final displayEntries = useMemoized(
-      () => groupMembershipTimelineEntries(entries),
-      [entries],
+    final marks = _useMarks(context, ref, this);
+    final displayEntries = marks.folded.rows;
+    final markIds = marks.folded.marks;
+    final typingRow = _useTypingRow(
+      this,
+      markIds.contains(displayEntries.lastOrNull?.first.message.id)
+          ? const []
+          : displayEntries,
+      displayedTyping,
     );
-    final typingRow = _useTypingRow(this, displayEntries, displayedTyping);
-    final slotIndexById = useMemoized(
-      () => <String, int>{
-        for (var i = 0; i < displayEntries.length; i++)
-          displayEntries[i].first.message.id: i,
-      },
-      [displayEntries],
-    );
+    final slotIndexById = marks.folded.slotById;
     final readAllMessages = useLatestMessagesReader(allMessages);
     final itemScrollController = useMemoized(ItemScrollController.new);
     final itemPositionsListener = useMemoized(ItemPositionsListener.create);
@@ -316,10 +319,8 @@ class _MessageList extends HookConsumerWidget {
 
     int? reversedIndexOf(String? messageId) {
       if (messageId == null) return null;
-      final chronologicalIndex = displayEntries.indexWhere(
-        (group) => group.any((entry) => entry.message.id == messageId),
-      );
-      return chronologicalIndex < 0
+      final chronologicalIndex = slotIndexById[messageId];
+      return chronologicalIndex == null
           ? null
           : displayEntries.length - 1 - chronologicalIndex;
     }
@@ -489,12 +490,19 @@ class _MessageList extends HookConsumerWidget {
       isAtLatest.value = false;
       isAutoScrolling.value = true;
       try {
-        await itemScrollController.scrollTo(
-          index: targetIndex,
-          alignment: 0.35,
-          duration: const Duration(milliseconds: 220),
-          curve: Curves.easeOutCubic,
-        );
+        if (reduceMotionOf(context)) {
+          itemScrollController.jumpTo(index: targetIndex, alignment: 0.35);
+        } else {
+          await itemScrollController.scrollTo(
+            index: targetIndex,
+            alignment: 0.35,
+            duration: const Duration(milliseconds: 220),
+            curve: Curves.easeOutCubic,
+          );
+        }
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          marks.focusMember(oldestUnreadMessageId.value);
+        });
       } finally {
         isAutoScrolling.value = false;
       }
@@ -695,6 +703,9 @@ class _MessageList extends HookConsumerWidget {
       for (final position in itemPositionsListener.itemPositions.value) {
         if (position.index >= displayEntries.length) continue;
         final group = displayEntries.reversed.elementAt(position.index);
+        if (markIds.contains(group.first.message.id) && group.length > 1) {
+          continue;
+        }
         if (isReadableRow(
           position,
           start: bottomEdge,
@@ -948,28 +959,14 @@ class _MessageList extends HookConsumerWidget {
             child: withTimelineInset(
               (bottom) => ScrollablePositionedList.builder(
                 key: const ValueKey('channel-message-list'),
-                // Rows are keyed by message id; no id can equal the loader's key.
-                itemKeyBuilder: (index) {
-                  final chron = displayEntries.length - 1 - index;
-                  return chron < 0
-                      ? const ValueKey<int>(0)
-                      : ValueKey<String>(
-                          displayEntries[chron].first.message.id,
-                        );
-                },
-                findItemIndex: (key) {
-                  if (key == const ValueKey<int>(0)) {
-                    return isLoadingOlder.value || showLoadEarlier.value
-                        ? displayEntries.length
-                        : null;
-                  }
-                  final chron = key is ValueKey<String>
-                      ? slotIndexById[key.value]
-                      : null;
-                  return chron == null
-                      ? null
-                      : displayEntries.length - 1 - chron;
-                },
+                preserveVisibleItem:
+                    markIds.isNotEmpty &&
+                    !isAutoScrolling.value &&
+                    (!mayFollowLatest() || marks.held.value != null),
+                itemKeyBuilder: marks.folded.keyForIndex,
+                findItemIndex: marks.folded.indexForKey(
+                  isLoadingOlder.value || showLoadEarlier.value,
+                ),
                 itemScrollController: itemScrollController,
                 itemPositionsListener: itemPositionsListener,
                 reverse: true,
@@ -1021,7 +1018,13 @@ class _MessageList extends HookConsumerWidget {
                   // Day boundary for all messages, against the change that
                   // dates the previous group (see the day index above).
                   final (:showDayDivider, :showAuthor, :showAvatar, :endsDay) =
-                      _rowDisplayFlags(displayEntries, chronIdx);
+                      _rowDisplayFlags(displayEntries, chronIdx, markIds);
+                  final isMark = markIds.contains(message.id);
+                  final afterMark =
+                      chronIdx > 0 &&
+                      markIds.contains(
+                        displayEntries[chronIdx - 1].first.message.id,
+                      );
                   final joinsTyping = index == 0 && typingRow.joined;
                   final animate = isRecentLocalMessageSendAnimation(
                     localSendAnimations,
@@ -1032,6 +1035,8 @@ class _MessageList extends HookConsumerWidget {
                     message.id,
                   );
                   final inputs = _rowInputs(entryGroup, [
+                    if (isMark) marks,
+                    afterMark,
                     chronIdx == 0,
                     index == 0,
                     showDayDivider,
@@ -1079,7 +1084,9 @@ class _MessageList extends HookConsumerWidget {
                               stickyDayTimestamp: stickyDayTimestamp,
                               scrollVisible: dateScrollActivity,
                             ),
-                          if (message.isSystem)
+                          if (isMark)
+                            _MarkRow(marks: marks, group: entryGroup)
+                          else if (message.isSystem)
                             _SystemMessageRow(
                               message: message,
                               startsDay: showDayDivider,
@@ -1098,7 +1105,7 @@ class _MessageList extends HookConsumerWidget {
                           else ...[
                             _MessageBubble(
                               message: message,
-                              startsDay: showDayDivider,
+                              startsDay: showDayDivider || afterMark,
                               endsDay: endsDay,
                               showAuthor: showAuthor,
                               typingHandoff: isHandoff,

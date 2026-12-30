@@ -1,0 +1,489 @@
+part of '../channel_detail_page.dart';
+
+class _MarkSheet extends HookConsumerWidget {
+  const _MarkSheet({
+    required this.marks,
+    required this.id,
+    required this.linked,
+  });
+  final _Marks marks;
+  final String id;
+  final bool linked;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    useListenable(marks.changes);
+    final current = ModalRoute.isCurrentOf(context) ?? true;
+    final group = marks.run(id);
+    if (group == null || marks.disposed) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (context.mounted && ModalRoute.isCurrentOf(context) == true) {
+          Navigator.pop(context);
+        }
+      });
+      return const SizedBox.shrink();
+    }
+    final single = group.length == 1;
+    final state = ref.read(readStateProvider);
+    final firstNew = useMemoized(
+      () => group
+          .where((e) => marks.unread(state, e.message))
+          .firstOrNull
+          ?.message
+          .id,
+    );
+    final target = useMemoized(
+      () => linked ? id : firstNew ?? group.last.message.id,
+    );
+    final initial = max(0, group.indexWhere((e) => e.message.id == target));
+    final openedSingle = useRef(single);
+    final listener = useMemoized(ItemPositionsListener.create);
+    final active =
+        isAppInUse(useAppLifecycleState()) &&
+        current &&
+        ref.watch(readStateProvider.select((s) => s.isReady));
+    final clear = useClearsCoveredUnread(ref, active: active);
+    useReadingDwell(
+      positions: listener.itemPositions,
+      active: active,
+      keys: [group.length, group.first.message.id, group.last.message.id],
+      onDwell: () {
+        if (marks.disposed || marks.run(id) != group) return;
+        final shown = <TimelineMessage>[];
+        for (final p in listener.itemPositions.value) {
+          if (p.index >= group.length) continue;
+          final message = group[p.index].message;
+          if (isReadableRow(
+            p,
+            start: -0.01,
+            end: 1.01,
+            linked: linked && message.id == id,
+          )) {
+            shown.add(message);
+          }
+        }
+        if (shown.isNotEmpty) marks.list._readReached(ref, shown, false, clear);
+      },
+    );
+    final colors = context.colors;
+    return SafeArea(
+      top: false,
+      minimum: const EdgeInsets.all(Grid.xxs),
+      child: Material(
+        color: colors.surface,
+        borderRadius: BorderRadius.circular(Radii.extraLarge),
+        clipBehavior: Clip.antiAlias,
+        child: ConstrainedBox(
+          constraints: BoxConstraints(
+            maxHeight: min(640.0, MediaQuery.sizeOf(context).height * .78),
+          ),
+          child: LayoutBuilder(
+            builder: (context, size) => Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Container(
+                  margin: const EdgeInsets.symmetric(vertical: Grid.xxs),
+                  width: 36,
+                  height: 5,
+                  decoration: BoxDecoration(
+                    color: colors.outlineVariant,
+                    borderRadius: BorderRadius.circular(Radii.full),
+                  ),
+                ),
+                Padding(
+                  padding: const EdgeInsets.only(
+                    left: Grid.gutter,
+                    right: Grid.xxs,
+                    bottom: Grid.xxs,
+                  ),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: ConstrainedBox(
+                          constraints: BoxConstraints(
+                            maxHeight: size.maxHeight * .36,
+                          ),
+                          child: SingleChildScrollView(
+                            child: _MarkHeader(marks: marks, group: group),
+                          ),
+                        ),
+                      ),
+                      IconButton(
+                        tooltip: 'Minimized messages',
+                        icon: const Icon(BuzzIcons.ellipsis),
+                        onPressed: () async {
+                          if (await chooseMinimizedMode(
+                                context,
+                                ref,
+                                marks.conversation,
+                              ) &&
+                              context.mounted &&
+                              ModalRoute.isCurrentOf(context) == true) {
+                            Navigator.pop(context);
+                          }
+                        },
+                      ),
+                      IconButton(
+                        tooltip: 'Close',
+                        onPressed: () => Navigator.pop(context),
+                        icon: const Icon(BuzzIcons.x),
+                      ),
+                    ],
+                  ),
+                ),
+                Flexible(
+                  child: ScrollablePositionedList.builder(
+                    key: const ValueKey('minimized-sheet-list'),
+                    shrinkWrap: true,
+                    itemCount: group.length,
+                    initialScrollIndex: initial,
+                    initialAlignment: initial == 0 ? 0 : 0.24,
+                    itemPositionsListener: listener,
+                    itemKeyBuilder: (i) => ValueKey(group[i].message.id),
+                    padding: const EdgeInsets.only(
+                      bottom: Grid.sm,
+                      left: Grid.xxs,
+                      right: Grid.xxs,
+                    ),
+                    itemBuilder: (context, i) {
+                      final entry = group[i];
+                      final key = entry.message.id;
+                      return Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          if (i > 0 && key == firstNew)
+                            Padding(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: Grid.twelve,
+                                vertical: Grid.half,
+                              ),
+                              child: Row(
+                                children: [
+                                  Expanded(
+                                    child: Divider(color: colors.primary),
+                                  ),
+                                  const SizedBox(width: Grid.xxs),
+                                  Text(
+                                    'New',
+                                    style: context.textTheme.labelMedium
+                                        ?.copyWith(color: colors.primary),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          _MarkItem(
+                            marks: marks,
+                            entry: entry,
+                            single: single,
+                            initiallyExpanded: openedSingle.value && key == id,
+                            highlight: linked && key == id,
+                          ),
+                        ],
+                      );
+                    },
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _MarkHeader extends ConsumerWidget {
+  const _MarkHeader({required this.marks, required this.group});
+  final _Marks marks;
+  final List<MainTimelineEntry> group;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final first = group.first.message;
+    final start = formatMessageTime(first.createdAt);
+    final count = group.length;
+    final single = count == 1;
+    final unread = ref.watch(
+      readStateProvider.select(
+        (state) => group.where((e) => marks.unread(state, e.message)).length,
+      ),
+    );
+    final source = single ? _source(ref, first) : null;
+    final name = single
+        ? _sender(ref, marks, _author(first))
+        : '$count minimized messages';
+    final detail = single
+        ? [
+            if (source != null) 'From #${source.name}',
+            if (first.minimized!.relay != null)
+              '${source == null ? "Sent" : "sent"} through ${watchChannelIdentityLabel(ref, marks.list.channelId, first.pubkey)}',
+            start,
+          ]
+        : [
+            '$start – ${formatMessageTime(group.last.message.createdAt)}',
+            if (unread > 0) '$unread new',
+          ];
+    return Row(
+      children: [
+        if (single) ...[
+          _MarkAvatar(message: first, badge: false),
+          const SizedBox(width: Grid.twelve),
+        ],
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Semantics(
+                headingLevel: 2,
+                child: Text(
+                  name,
+                  style: context.textTheme.titleMedium?.copyWith(
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ),
+              Text(
+                detail.join(' · '),
+                style: context.textTheme.bodySmall?.copyWith(
+                  fontSize: 13,
+                  color: context.colors.onSurfaceVariant,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+Channel? _source(WidgetRef ref, TimelineMessage message) {
+  final source = message.minimized!.relay?.source;
+  if (source == null) return null;
+  final channel = ref.watch(channelByIdProvider(source));
+  if (channel == null ||
+      channel.name.isEmpty ||
+      (!channel.isMember && (channel.isPrivate || channel.isDm))) {
+    return null;
+  }
+  return channel;
+}
+
+class _MarkAvatar extends ConsumerWidget {
+  const _MarkAvatar({required this.message, required this.badge});
+  final TimelineMessage message;
+  final bool badge;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final author = _author(message);
+    final profile = ref.watch(
+      userCacheProvider.select((cache) => cache[author]),
+    );
+    final relay = message.minimized!.relay != null;
+    final agent =
+        relay ||
+        profile?.isAgent == true ||
+        ref.watch(
+          knownAgentPubkeysProvider.select((agents) => agents.contains(author)),
+        );
+    return ExcludeSemantics(
+      child: Stack(
+        clipBehavior: Clip.none,
+        children: [
+          _UserAvatar(profile: profile, pubkey: author, isAgent: agent),
+          if (badge)
+            Positioned(
+              right: -Grid.half,
+              bottom: -Grid.half,
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  color: context.colors.surface,
+                  shape: BoxShape.circle,
+                ),
+                child: Padding(
+                  padding: const EdgeInsets.all(Grid.quarter),
+                  child: Icon(
+                    relay ? BuzzIcons.bot : BuzzIcons.messageSquareText,
+                    size: 15,
+                    color: context.colors.onSurfaceVariant,
+                  ),
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+class _MarkItem extends HookConsumerWidget {
+  const _MarkItem({
+    required this.marks,
+    required this.entry,
+    required this.single,
+    required this.initiallyExpanded,
+    required this.highlight,
+  });
+  final _Marks marks;
+  final MainTimelineEntry entry;
+  final bool single;
+  final bool initiallyExpanded;
+  final bool highlight;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final message = entry.message;
+    final content = message.minimized!;
+    final id = message.id;
+    final thread = marks.opensThread(entry);
+    final expanded = useState(initiallyExpanded);
+    final source = _source(ref, message);
+    final unread = ref.watch(
+      readStateProvider.select((state) => marks.unread(state, message)),
+    );
+    final name = _sender(ref, marks, _author(message));
+    final replies = entry.summary?.replyCount ?? 0;
+    final info = [
+      source == null ? name : '$name from #${source.name}',
+      formatMessageTime(message.createdAt),
+      if (replies > 0 && !(entry.summary?.isCountPending ?? false))
+        replies == 1 ? '1 reply' : '$replies replies',
+    ].join(' · ');
+    final colors = context.colors;
+    void tap() {
+      if (thread) {
+        marks.thread(context, message);
+      } else {
+        expanded.value = !expanded.value;
+      }
+    }
+
+    return Material(
+      key: ValueKey('minimized-item-$id'),
+      color: highlight
+          ? colors.primary.withValues(alpha: 0.14)
+          : Colors.transparent,
+      borderRadius: BorderRadius.circular(Radii.row),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          if (!single)
+            Semantics(
+              button: true,
+              expanded: thread ? null : expanded.value,
+              child: InkWell(
+                onTap: tap,
+                onLongPress: () => marks.actions(context, ref, message),
+                autofocus: highlight,
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: Grid.twelve,
+                    vertical: Grid.xxs,
+                  ),
+                  child: Row(
+                    children: [
+                      _MarkAvatar(message: message, badge: true),
+                      const SizedBox(width: Grid.twelve),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              content.title,
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                              style: context.textTheme.bodyLarge?.copyWith(
+                                fontSize: 16,
+                                height: 1.28,
+                                fontWeight: unread
+                                    ? FontWeight.w600
+                                    : FontWeight.w400,
+                              ),
+                            ),
+                            Text(
+                              info,
+                              style: context.textTheme.bodySmall?.copyWith(
+                                fontSize: 13,
+                                color: colors.onSurfaceVariant,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(width: Grid.xxs),
+                      Icon(
+                        thread
+                            ? BuzzIcons.chevronRight
+                            : expanded.value
+                            ? BuzzIcons.chevronUp
+                            : BuzzIcons.chevronDown,
+                        color: colors.onSurfaceVariant,
+                        size: 18,
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          if (single || expanded.value)
+            Padding(
+              padding: EdgeInsets.only(
+                left: single
+                    ? Grid.twelve
+                    : Grid.twelve + messageAvatarSize + Grid.twelve,
+                right: Grid.twelve,
+                bottom: Grid.xxs,
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  MessageContent(
+                    content: _bodyWithFiles(message),
+                    tags: content.tags,
+                    channelNames: ref.watch(channelIdsByNameProvider),
+                    onChannelTap: (channel) => openChannelLink(
+                      context: context,
+                      ref: ref,
+                      channelId: channel,
+                      currentChannelId: marks.list.channelId,
+                    ),
+                  ),
+                  if (source != null)
+                    TextButton.icon(
+                      icon: const Icon(BuzzIcons.externalLink, size: 17),
+                      label: Text('Open #${source.name}'),
+                      onPressed: () => openChannelLink(
+                        context: context,
+                        ref: ref,
+                        channelId: source.id,
+                        currentChannelId: marks.list.channelId,
+                      ),
+                    ),
+                ],
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+/// A file-only message or an edit can leave the attachment solely in imeta.
+/// Feed it to the same renderer as an inline file.
+String _bodyWithFiles(TimelineMessage message) {
+  final content = message.minimized!;
+  final body = content.body;
+  return [
+    if (body.isNotEmpty) body,
+    for (final file in parseImetaTags(content.tags).values)
+      if (!body.contains(file.url) && _safeFileLink(file.url))
+        '[${(file.filename ?? "Attachment").replaceAll(RegExp(r'[\[\]\\\r\n]'), ' ')}](${file.url})',
+  ].join('\n\n');
+}
+
+bool _safeFileLink(String url) {
+  if (RegExp(r'[\s()<>\[\]\\]').hasMatch(url)) return false;
+  final uri = Uri.tryParse(url);
+  return uri != null && uri.isScheme('https') && uri.host.isNotEmpty;
+}
