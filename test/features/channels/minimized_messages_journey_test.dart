@@ -1,3 +1,5 @@
+import 'dart:math' show max;
+
 import 'package:buzz/shared/relay/channel_window.dart';
 import 'package:buzz/features/channels/saved_channel_page.dart';
 import 'package:buzz_extension_api/buzz_extension_api.dart';
@@ -1067,11 +1069,11 @@ void main() {
             return tester.getRect(text);
           }
 
-          expect(
-            tester.getTopLeft(bubble).dx,
-            messageListHorizontalGutter +
-                (dm ? 0 : messageAvatarSize + messageAvatarContentGap),
-          );
+          final gutter = messageListHorizontalGutter;
+          final avatarCenter = gutter + messageAvatarSize / 2;
+          final bubbleLeft =
+              gutter + messageAvatarSize + messageAvatarContentGap;
+          expect(tester.getTopLeft(bubble).dx, dm ? gutter : bubbleLeft);
           var sent = 1;
           for (final count in [1, 9, 33, 100, 106]) {
             for (final event in run.getRange(sent, count)) {
@@ -1080,27 +1082,66 @@ void main() {
             sent = count;
             await tester.pump(const Duration(milliseconds: 100));
             await tester.pumpAndSettle();
+            final reason = 'dm=$dm scale=$scale count=$count';
+            void check(Object? actual, Object? matcher) =>
+                expect(actual, matcher, reason: reason);
+
             final bounds = tester.getRect(row);
-            final icon = tester.getRect(
-              inside(find.byIcon(BuzzIcons.messageSquareText)),
-            );
+            final markIcon = inside(find.byIcon(BuzzIcons.messageSquareText));
+            final material = inside(find.byType(Material));
+            final held = !dm && count == 106;
+            if (held) {
+              final edge =
+                  tester.getRect(markIcon).centerLeft + const Offset(1, 0);
+              check(edge.dx, lessThan(gutter));
+              check(tester.getSemantics(row).label, contains('6 new'));
+              await tester.tapAt(edge);
+              await tester.pump();
+              await tester.pump();
+              check(find.byKey(_sheet), findsOneWidget);
+              check(
+                tester.widget<Material>(material).color,
+                tester.element(row).colors.surfaceContainer,
+              );
+            }
+            final icon = tester.getRect(markIcon);
             final text = label('Atlas · Map');
             final number = count == 1
                 ? null
                 : label(count >= 100 ? '99+' : '$count');
-            final reason = 'dm=$dm scale=$scale count=$count';
+            final background = tester.getRect(material);
+            check(background, bounds);
+            check(background.left, dm ? gutter : gutter - Grid.xxs);
+            check(background.left, greaterThan(0));
+            check(background.right, 390 - gutter);
+            final right = number?.right ?? icon.right;
+            final center = (icon.left + right) / 2;
             if (scale == 1) {
-              expect(
+              check(
                 bounds.height,
                 Theme.of(tester.element(row)).platform == TargetPlatform.iOS
                     ? 44
                     : 48,
               );
-              if (!dm) {
-                expect(text.left, tester.getTopLeft(bubble).dx, reason: reason);
+              if (dm) {
+                check(text.left, gutter + (count == 1 ? 32 : 48));
+              } else {
+                check(center, closeTo(avatarCenter, .5));
+                check(text.left, bubbleLeft);
               }
             }
-            expect(icon.left, messageListHorizontalGutter, reason: reason);
+            if (dm) {
+              check(icon.left, gutter);
+            } else {
+              final width = right - icon.left;
+              final left = max(
+                avatarCenter - width / 2,
+                background.left + Grid.half,
+              );
+              check(icon.left, closeTo(left, .01));
+              check(text.left, max(bubbleLeft, right + Grid.half));
+            }
+            check(text.left - right, greaterThanOrEqualTo(Grid.half));
             final parts = [
               icon,
               ?number,
@@ -1117,23 +1158,21 @@ void main() {
               ],
             ];
             if (number != null) {
-              expect(number.left - icon.right, Grid.quarter, reason: reason);
-              expect(
-                text.left - number.right,
-                greaterThanOrEqualTo(Grid.half),
-                reason: reason,
-              );
+              check(number.left - icon.right, Grid.quarter);
             }
             for (final (i, part) in parts.indexed) {
-              expect(part.isEmpty, isFalse, reason: reason);
-              expect(part.intersect(bounds), part, reason: reason);
+              check(part.isEmpty, isFalse);
+              check(part.intersect(background), part);
+              if (!dm) check(part.left, greaterThan(background.left));
+              check(part.right, lessThan(background.right));
               if (i > 0) {
-                expect(
-                  parts[i - 1].right,
-                  lessThanOrEqualTo(part.left),
-                  reason: reason,
-                );
+                check(parts[i - 1].right, lessThanOrEqualTo(part.left));
               }
+            }
+            if (held) {
+              await tester.tap(find.byTooltip('Close'));
+              await tester.pumpAndSettle();
+              check(tester.getRect(row), bounds);
             }
           }
           await chat.close();

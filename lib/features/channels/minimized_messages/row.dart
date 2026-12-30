@@ -16,6 +16,28 @@ String _sender(WidgetRef ref, _Marks marks, String key) {
 String _author(TimelineMessage message) =>
     message.minimized!.relay?.agent ?? message.pubkey;
 
+// Sliver padding is outside the list items' hit-test bounds. Reserve this
+// much gutter inside each item so even the widest mark is fully tappable.
+const _markInset = Grid.xxs;
+
+Widget _insetMessage(Widget child) => Padding(
+  padding: const EdgeInsets.only(left: _markInset),
+  child: child,
+);
+
+// Ordinary groups get the inset on their existing outer padding. In a group
+// with a mark, keep the day divider, welcome and typing row at that same inset.
+Widget _messageColumn({required bool isMark, required List<Widget> children}) =>
+    Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: isMark
+          ? [
+              for (final child in children)
+                if (child is _MarkRow) child else _insetMessage(child),
+            ]
+          : children,
+    );
+
 class _MarkRow extends HookConsumerWidget {
   const _MarkRow({required this.marks, required this.group});
   final _Marks marks;
@@ -81,7 +103,61 @@ class _MarkRow extends HookConsumerWidget {
       letterSpacing: -0.2,
       fontWeight: fresh ? FontWeight.w600 : FontWeight.w400,
     );
-    return Semantics(
+    final badge = Row(
+      mainAxisSize: MainAxisSize.min,
+      mainAxisAlignment: direct
+          ? MainAxisAlignment.start
+          : MainAxisAlignment.center,
+      children: [
+        Icon(
+          _markIcon(markKind(group)),
+          color: colors.onSurfaceVariant,
+          size: min(scale.scale(17), 23),
+        ),
+        if (many)
+          Padding(
+            padding: EdgeInsets.only(
+              left: Grid.quarter,
+              right: direct ? Grid.half : 0,
+            ),
+            child: Text(
+              markCount(group.length),
+              textScaler: scale.clamp(maxScaleFactor: 1.2),
+              style: style.copyWith(
+                fontSize: 13,
+                fontWeight: FontWeight.w600,
+                fontFeatures: const [FontFeature.tabularFigures()],
+              ),
+            ),
+          ),
+      ],
+    );
+    // Center the whole badge in a slot extending equally beyond the avatar
+    // on both sides. A wider count expands the slot from its fixed left edge.
+    const center = _markInset + messageAvatarSize / 2;
+    final lead = ConstrainedBox(
+      constraints: BoxConstraints(
+        minWidth: direct
+            ? (many ? Grid.xl : Grid.md)
+            : _markInset + messageAvatarSize + messageAvatarContentGap,
+      ),
+      child: direct
+          ? badge
+          : Align(
+              alignment: Alignment.centerLeft,
+              widthFactor: 1,
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: Grid.half),
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(
+                    minWidth: 2 * (center - Grid.half),
+                  ),
+                  child: badge,
+                ),
+              ),
+            ),
+    );
+    final row = Semantics(
       key: ValueKey('minimized-$id'),
       container: true,
       button: true,
@@ -113,41 +189,7 @@ class _MarkRow extends HookConsumerWidget {
               ),
               child: Row(
                 children: [
-                  ConstrainedBox(
-                    constraints: BoxConstraints(
-                      minWidth: direct
-                          ? (many ? Grid.xl : Grid.md)
-                          : messageAvatarSize + messageAvatarContentGap,
-                    ),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Icon(
-                          _markIcon(markKind(group)),
-                          color: colors.onSurfaceVariant,
-                          size: min(scale.scale(17), 23),
-                        ),
-                        if (many)
-                          Padding(
-                            padding: const EdgeInsets.only(
-                              left: Grid.quarter,
-                              right: Grid.half,
-                            ),
-                            child: Text(
-                              markCount(group.length),
-                              textScaler: scale.clamp(maxScaleFactor: 1.2),
-                              style: style.copyWith(
-                                fontSize: 13,
-                                fontWeight: FontWeight.w600,
-                                fontFeatures: const [
-                                  FontFeature.tabularFigures(),
-                                ],
-                              ),
-                            ),
-                          ),
-                      ],
-                    ),
-                  ),
+                  lead,
                   Flexible(
                     child: Text.rich(
                       TextSpan(
@@ -205,5 +247,6 @@ class _MarkRow extends HookConsumerWidget {
         ),
       ),
     );
+    return direct ? _insetMessage(row) : row;
   }
 }

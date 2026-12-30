@@ -974,7 +974,7 @@ class _MessageList extends HookConsumerWidget {
                 itemPositionsListener: itemPositionsListener,
                 reverse: true,
                 padding: EdgeInsets.only(
-                  left: messageListHorizontalGutter,
+                  left: messageListHorizontalGutter - _markInset,
                   right: messageListHorizontalGutter,
                   top: _conversationHeaderHeight(
                     context,
@@ -987,7 +987,7 @@ class _MessageList extends HookConsumerWidget {
                     (isLoadingOlder.value || showLoadEarlier.value ? 1 : 0),
                 itemBuilder: (context, index) {
                   if (index >= displayEntries.length && !isLoadingOlder.value) {
-                    return _LoadEarlierButton(
+                    final button = _LoadEarlierButton(
                       onPressed: () {
                         showLoadEarlier.value = false;
                         viewportFillPages.value = 0;
@@ -999,10 +999,15 @@ class _MessageList extends HookConsumerWidget {
                         );
                       },
                     );
+                    return _insetMessage(button);
                   }
                   if (index >= displayEntries.length) {
                     return const Padding(
-                      padding: EdgeInsets.symmetric(vertical: Grid.xs),
+                      padding: EdgeInsets.only(
+                        left: _markInset,
+                        top: Grid.xs,
+                        bottom: Grid.xs,
+                      ),
                       child: Center(
                         child: BuzzLoadingIndicator(
                           size: 24,
@@ -1069,10 +1074,11 @@ class _MessageList extends HookConsumerWidget {
                     child: Padding(
                       key: ValueKey('channel-message-group-${message.id}'),
                       padding: EdgeInsets.only(
+                        left: isMark ? 0 : _markInset,
                         bottom: index == 0 ? Grid.xs : 0,
                       ),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
+                      child: _messageColumn(
+                        isMark: isMark,
                         children: [
                           if (chronIdx == 0 &&
                               notifier.reachedOldest &&
