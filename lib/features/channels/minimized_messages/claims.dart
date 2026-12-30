@@ -71,13 +71,15 @@ class MinimizedContent {
     this.body,
     this.tags,
     this.relay,
-    this.quiet,
+    this.original,
   );
   final String title;
   final String body;
   final List<List<String>> tags;
   final RelayClaim? relay;
-  final bool quiet;
+  // Quiet conversation rules use the signed sender, audience and relay
+  // claim even when a later edit supplies the displayed text.
+  final NostrEvent original;
 }
 
 MinimizedContent? minimizedContent(
@@ -135,7 +137,7 @@ MinimizedContent? minimizedContent(
         ];
   final title = _title(body, tags);
   if (title.isEmpty) return null;
-  return MinimizedContent(title, body, tags, relay, agents);
+  return MinimizedContent(title, body, tags, relay, original);
 }
 
 String _short(String value) {

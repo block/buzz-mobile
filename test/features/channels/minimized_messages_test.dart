@@ -190,8 +190,8 @@ void main() {
         ],
       );
       expect(
-        _fold([quiet, edit]).rows.single.single.message.minimized!.quiet,
-        isTrue,
+        _fold([quiet, edit]).rows.single.single.message.minimized!.original,
+        same(quiet),
       );
       final failed = _post(3), unknown = _post(4);
       final result = _fold(

@@ -36,7 +36,7 @@ class _MarkRow extends HookConsumerWidget {
     final title = latest.minimized!.title;
     final many = group.length > 1;
     final unread = ref.watch(
-      readStateProvider.select(
+      _markReadStateProvider.select(
         (state) =>
             group.where((entry) => marks.unread(state, entry.message)).length,
       ),
@@ -58,6 +58,10 @@ class _MarkRow extends HookConsumerWidget {
     final held = useListenableSelector(
       marks.held,
       () => marks.run(marks.held.value)?.first.message.id == id,
+    );
+    final highlighted = useListenableSelector(
+      marks.highlight,
+      () => marks.highlight.value == id,
     );
     final scale = MediaQuery.textScalerOf(context);
     final large = scale.scale(14) > 18.2;
@@ -87,7 +91,11 @@ class _MarkRow extends HookConsumerWidget {
       onLongPress: hold,
       excludeSemantics: true,
       child: Material(
-        color: held ? colors.surfaceContainer : Colors.transparent,
+        color: highlighted && thread
+            ? colors.primary.withValues(alpha: 0.14)
+            : held
+            ? colors.surfaceContainer
+            : Colors.transparent,
         borderRadius: BorderRadius.circular(Radii.chip),
         child: InkWell(
           focusNode: node,

@@ -448,10 +448,13 @@ class _MessageList extends HookConsumerWidget {
     }
 
     void releaseInitialMessage() {
+      marks.releaseLink();
       didJumpToInitialMessage.value = true;
       initialMessageAnchor.value = null;
       markTargetPlaced();
     }
+
+    _useReleaseOnComposerFocus(marks, releaseInitialMessage);
 
     bool mayFollowLatest() => followsLatest.value && !hasUserScrolled.value;
 

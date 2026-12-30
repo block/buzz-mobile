@@ -659,7 +659,16 @@ class _ResolvedChannelDetailPage extends HookConsumerWidget {
       currentPubkey,
       isDm: resolvedChannel.isDm,
       personal: personalChat,
-      historyReady: timeline.relayHistoryReady,
+      // A complete saved page can cover the directory timestamp offline.
+      // A newer live post alone cannot establish that coverage.
+      historyReady:
+          timeline.relayHistoryReady ||
+          (timeline.isShowingPreview &&
+              timeline.savedPage.gapless &&
+              relayMessagesState.value?.isNotEmpty != true &&
+              timelineMessages.isNotEmpty &&
+              timelineMessages.last.createdAt >=
+                  (dateTimeToUnixSeconds(resolvedChannel.lastMessageAt) ?? 0)),
     );
     final openReadTimestamp = deferOpen
         ? null

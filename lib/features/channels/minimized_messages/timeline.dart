@@ -10,11 +10,31 @@ class _Marks {
   final held = ValueNotifier<String?>(null);
   final changes = ValueNotifier<int>(0);
   bool disposed = false;
-  String? link;
+  String? pendingLink;
+  final highlight = ValueNotifier<String?>(null);
+  List<MainTimelineEntry>? openGroup;
+
+  void releaseLink() {
+    pendingLink = null;
+    highlight.value = null;
+  }
+
+  void refreshSheet() {
+    if (disposed || openGroup == null) return;
+    if (run(held.value) == null) {
+      held.value = openGroup!
+          .map((e) => e.message.id)
+          .where((id) => run(id) != null)
+          .firstOrNull;
+    }
+    openGroup = run(held.value);
+    changes.value++;
+  }
 
   void dispose() {
     disposed = true;
     held.dispose();
+    highlight.dispose();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       changes.value++;
       changes.dispose();
@@ -28,7 +48,7 @@ class _Marks {
     return folded.marks.contains(group.first.message.id) ? group : null;
   }
 
-  bool unread(ReadStateState state, TimelineMessage message) =>
+  bool unread(_MarkReadState state, TimelineMessage message) =>
       _unread(state, message, list.channelId, list.currentPubkey, list.isDm);
 
   bool opensThread(MainTimelineEntry entry) =>
@@ -86,6 +106,7 @@ class _Marks {
   }) async {
     if (disposed || held.value != null || run(id) == null) return;
     final restoreComposer = list.composerFocusNode?.hasFocus == true;
+    openGroup = run(id);
     held.value = id;
     try {
       await showModalBottomSheet<void>(
@@ -100,11 +121,13 @@ class _Marks {
       );
     } finally {
       if (!disposed) {
+        final restore = held.value;
+        openGroup = null;
         held.value = null;
         if (restoreComposer) {
           list.restoreComposerFocus?.call();
         } else {
-          focusMember(id);
+          focusMember(restore);
         }
       }
     }
@@ -141,7 +164,7 @@ _Marks _useMarks(BuildContext context, WidgetRef ref, _MessageList list) {
   useEffect(() {
     if (marks.held.value != null) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (!marks.disposed) marks.changes.value++;
+        marks.refreshSheet();
       });
     }
     return null;
@@ -153,25 +176,65 @@ _Marks _useMarks(BuildContext context, WidgetRef ref, _MessageList list) {
       marks.run(target) != null;
   final current = ModalRoute.isCurrentOf(context) ?? true;
   useEffect(() {
-    marks.link = null;
+    marks.pendingLink = target;
+    if (marks.highlight.value != null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!marks.disposed) marks.highlight.value = null;
+      });
+    }
     return null;
   }, [marks, list.messageTarget, target]);
   useEffect(() {
-    if (!linked || !current || target == marks.link) return null;
+    if (!linked || !current || target != marks.pendingLink) return null;
     var cancelled = false;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (cancelled ||
           !context.mounted ||
           marks.disposed ||
-          marks.run(target) == null) {
+          target != marks.pendingLink) {
         return;
       }
-      marks.link = target;
+      final run = marks.run(target);
+      if (run == null) return;
+      marks.pendingLink = null;
+      if (run.length == 1 && marks.opensThread(run.single)) {
+        marks.highlight.value = target;
+        return;
+      }
       unawaited(marks.open(context, target, linked: true));
     });
     return () => cancelled = true;
   }, [marks, linked, current, list.messageTarget, target]);
   return marks;
+}
+
+// Composer focus is another way of leaving a link before verification
+// completes. Release both the scroll anchor and any pending sheet.
+void _useReleaseOnComposerFocus(_Marks marks, VoidCallback release) {
+  final list = marks.list;
+  final node = list.composerFocusNode;
+  useEffect(
+    () {
+      if (node == null ||
+          list.initialMessageId == null ||
+          list.initialThreadRootId != null) {
+        return null;
+      }
+      void onFocus() {
+        if (node.hasFocus) release();
+      }
+
+      node.addListener(onFocus);
+      return () => node.removeListener(onFocus);
+    },
+    [
+      marks,
+      node,
+      list.messageTarget,
+      list.initialMessageId,
+      list.initialThreadRootId,
+    ],
+  );
 }
 
 FoldedTimeline _useFoldedTimeline(
@@ -245,18 +308,35 @@ extension on FoldedTimeline {
   };
 }
 
+typedef _MarkReadState = ({ReadStateState reads, QuietAgentMessages quiet});
+
+// Project the two sources together so rows only rebuild on a change to
+// their own unread count, including a newly verified agent or quiet scope.
+final _markReadStateProvider = Provider.autoDispose<_MarkReadState>(
+  (ref) => (
+    reads: ref.watch(readStateProvider),
+    quiet: ref.watch(quietAgentMessagesProvider),
+  ),
+);
+
 bool _unread(
-  ReadStateState state,
+  _MarkReadState state,
   TimelineMessage message,
   String channelId,
   String? me,
   bool isDm,
 ) {
-  if (!state.isReady || me == message.pubkey || message.minimized!.quiet) {
+  if (!state.reads.isReady ||
+      me == message.pubkey ||
+      state.quiet.isQuiet(
+        message.minimized!.original,
+        channelType: isDm ? 'dm' : 'stream',
+        channelId: channelId,
+      )) {
     return false;
   }
   return isMessageUnread(
-    state,
+    state.reads,
     channelId: channelId,
     messageId: message.id,
     createdAt: message.createdAt,
@@ -312,7 +392,7 @@ bool _useDeferOpenRead(
   if (gutter && !historyReady) return true;
   return candidates.isNotEmpty &&
       ref.watch(
-        readStateProvider.select(
+        _markReadStateProvider.select(
           (state) => candidates.any(
             (message) =>
                 _unread(state, message, conversation.channelId, me, isDm),

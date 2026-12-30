@@ -12,12 +12,11 @@ BSD-3-Clause license in `LICENSE`).
      `itemKeyBuilder` and `findItemIndex` and pass `findChildIndexCallback` to
      the leading and trailing `SliverList` delegates so prepended items keep
      existing row elements mounted when their indices shift.
+2. **Opt-in scroll anchoring**: preserveVisibleItem repositions the center
+   sliver on keyed insertions before layout while a reader is scrolled up.
 
 Upstream's default 2-viewport cache extent and `_startScroll` fade behavior are
 kept unchanged. Smaller cache extents and clamped fade legs were intentionally
 not retained here: clamping both fade legs can produce zero-travel no-op jumps
 at list edges, and a smaller cache sends nearby jumps (0.5–2 viewports) through
 the cross-fade path instead of direct scrolling.
-
-2. **Opt-in scroll anchoring**: preserveVisibleItem repositions the center
-   sliver on keyed insertions before layout while a reader is scrolled up.

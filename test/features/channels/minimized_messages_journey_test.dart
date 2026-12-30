@@ -1,3 +1,6 @@
+import 'package:buzz/shared/relay/channel_window.dart';
+import 'package:buzz/features/channels/saved_channel_page.dart';
+import 'package:buzz_extension_api/buzz_extension_api.dart';
 import 'package:buzz/features/channels/channel.dart';
 import 'package:buzz/features/channels/channel_detail_page.dart';
 import 'package:buzz/features/channels/channel_actions_sheet.dart';
@@ -9,6 +12,7 @@ import 'package:buzz/shared/identity_names/identity_names_provider.dart';
 import 'package:buzz/shared/read_state/read_state_provider.dart';
 import 'package:buzz/shared/relay/relay.dart';
 import 'package:buzz/shared/profile/verified_profile_owner.dart';
+import 'package:buzz/shared/profile/user_cache_provider.dart';
 import 'package:buzz/shared/theme/theme.dart';
 import 'package:buzz/shared/theme/buzz_icons.dart';
 import 'package:shared_preferences_platform_interface/shared_preferences_platform_interface.dart';
@@ -49,7 +53,8 @@ class _Foreground extends AppLifecycleNotifier {
   AppLifecycleState build() => AppLifecycleState.resumed;
 }
 
-Finder _mark(NostrEvent event) => find.byKey(ValueKey('minimized-${event.id}'));
+Finder _mark(NostrEvent event, {bool skipOffstage = true}) =>
+    find.byKey(ValueKey('minimized-${event.id}'), skipOffstage: skipOffstage);
 Finder _item(NostrEvent event) =>
     find.byKey(ValueKey('minimized-item-${event.id}'));
 const _sheet = ValueKey('minimized-sheet-list');
@@ -58,6 +63,7 @@ class _Chat {
   _Chat(this.tester);
   final WidgetTester tester;
   final relay = FakeRelay();
+  final extension = QuietTestExtension();
   final animations = ValueNotifier(false);
   late final ProviderContainer scope;
   final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
@@ -86,6 +92,7 @@ class _Chat {
     bool solo = false,
     bool dm = false,
     int? lastActivity,
+    List<NostrEvent>? saved,
   }) async {
     tester.view.physicalSize = const Size(390, 820);
     tester.view.devicePixelRatio = 1;
@@ -119,7 +126,16 @@ class _Chat {
     scope = ProviderContainer(
       overrides: [
         ...relay.overrides,
-        ...quietAgentOverrides(QuietTestExtension()),
+        ...quietAgentOverrides(extension),
+        if (saved != null)
+          savedChannelPreviewProvider(_id).overrideWith(
+            (ref) async => (
+              events: saved,
+              summaries: const <String, ChannelWindowThreadSummary>{},
+              gapless: true,
+              revision: null,
+            ),
+          ),
         savedPrefsProvider.overrideWithValue(prefs),
         appLifecycleProvider.overrideWith(_Foreground.new),
         identityNameSourcesProvider.overrideWithValue(
@@ -705,5 +721,270 @@ void main() {
       }
       await chat.close();
     },
+  );
+  testWidgets(
+    'linked single title stays highlighted on the timeline and opens its thread',
+    (tester) async {
+      final chat = _Chat(tester);
+      final title = chat.post(3);
+      await chat.open([
+        title,
+        ...List.generate(24, (i) => chat.post(i + 4, title: false)),
+      ], target: title.id);
+      expect(find.byKey(_sheet), findsNothing);
+      expect(_mark(title).hitTestable(), findsOneWidget);
+      final material = find
+          .descendant(of: _mark(title), matching: find.byType(Material))
+          .first;
+      expect(
+        tester.widget<Material>(material).color,
+        isNot(Colors.transparent),
+      );
+      await tester.tap(_mark(title));
+      await tester.pumpAndSettle();
+      expect(find.byType(ThreadDetailPage), findsOneWidget);
+      await chat.close();
+    },
+  );
+
+  for (final action in ['scroll', 'compose', 'wait']) {
+    testWidgets('delayed relay link respects the reader after $action', (
+      tester,
+    ) async {
+      final chat = _Chat(tester);
+      final profile = chat.relay.sign(
+        kind: 0,
+        author: _agent,
+        createdAt: chat.now - 20,
+        tags: [agentAuthTag(_author, _agent.public)],
+        content: '{"name":"Fern"}',
+      );
+      final target = chat.post(
+        12,
+        title: false,
+        text: 'Through Atlas\n\nReady for hikers',
+        extra: [
+          ['relayed-from', _agent.public],
+        ],
+      );
+      await chat.open([
+        ...List.generate(
+          30,
+          (i) => i == 12 ? target : chat.post(i, title: false),
+        ),
+      ], target: target.id);
+      expect(find.byKey(_sheet), findsNothing);
+      expect(_mark(target), findsNothing);
+      if (action == 'scroll') {
+        await tester.drag(
+          find.byKey(const ValueKey('channel-message-list')),
+          const Offset(0, 450),
+        );
+      } else if (action == 'compose') {
+        await tester.tap(
+          find.byKey(const ValueKey('collapsed-composer-input')),
+        );
+        await tester.pumpAndSettle();
+        expect(
+          tester
+              .widget<EditableText>(find.byType(EditableText).first)
+              .focusNode
+              .hasFocus,
+          isTrue,
+        );
+      }
+      await tester.pumpAndSettle(const Duration(milliseconds: 10));
+      chat.scope.read(userCacheProvider.notifier).cacheProfileEvent(profile);
+      await tester.pumpAndSettle(const Duration(milliseconds: 10));
+      expect(_mark(target, skipOffstage: false), findsOneWidget);
+      expect(
+        find.byKey(_sheet),
+        action == 'wait' ? findsOneWidget : findsNothing,
+      );
+      await chat.close();
+    });
+  }
+
+  testWidgets(
+    'a quiet conversation suppresses agent counts on the mark and in the sheet',
+    (tester) async {
+      final chat = _Chat(tester);
+      final profile = chat.relay.sign(
+        kind: 0,
+        author: _agent,
+        createdAt: chat.now - 20,
+        tags: [agentAuthTag(_author, _agent.public)],
+        content: '{"name":"Fern"}',
+      );
+      final relay = chat.post(
+        2,
+        title: false,
+        text: 'Through Atlas\n\nOpen',
+        extra: [
+          ['relayed-from', _agent.public],
+        ],
+      );
+      final agentTitle = chat.relay.sign(
+        kind: 9,
+        author: _agent,
+        createdAt: relay.createdAt + 1,
+        content: 'Maps',
+        tags: [
+          ['h', _id],
+          ['thread-title', '1'],
+        ],
+      );
+      await chat.open([profile, relay, agentTitle]);
+      expect(tester.getSemantics(_mark(relay)).label, contains('2 new'));
+      chat.extension.name([const QuietAgentConversation.channel(_id)]);
+      await tester.pumpAndSettle(const Duration(milliseconds: 10));
+      expect(tester.getSemantics(_mark(relay)).label, isNot(contains('new')));
+      expect(
+        find.byKey(ValueKey('minimized-unread-${relay.id}')),
+        findsNothing,
+      );
+      await tester.tap(_mark(relay));
+      await tester.pumpAndSettle(const Duration(milliseconds: 10));
+      expect(find.textContaining(' new'), findsNothing);
+      expect(find.text('New'), findsNothing);
+      await chat.close();
+    },
+  );
+
+  testWidgets('ordinary saved DM opens read while the relay is offline', (
+    tester,
+  ) async {
+    for (final withReply in [false, true]) {
+      final chat = _Chat(tester);
+      final saved = chat.post(2, title: false);
+      final events = [
+        saved,
+        if (withReply)
+          chat.post(
+            3,
+            title: false,
+            extra: [
+              ['e', saved.id, '', 'reply'],
+            ],
+          ),
+      ];
+      final auth = chat.relay.holdAuth();
+      await chat.open(
+        events,
+        dm: true,
+        lastActivity: events.last.createdAt,
+        saved: events,
+      );
+      expect(find.byKey(ValueKey('message-row-${saved.id}')), findsOneWidget);
+      expect(chat.read(_id), events.last.createdAt);
+      auth.complete();
+      await tester.pumpAndSettle();
+      await chat.close();
+    }
+  });
+
+  testWidgets('deleting the tapped first member keeps the surviving run open', (
+    tester,
+  ) async {
+    final chat = _Chat(tester);
+    final run = List.generate(5, (i) => chat.post(i + 1));
+    await chat.open(run, through: run.last.createdAt);
+    await tester.tap(_mark(run.first));
+    await tester.pumpAndSettle();
+    expect(find.text('5 minimized messages'), findsOneWidget);
+    chat.relay.deliver(
+      chat.relay.sign(
+        kind: EventKind.deletion,
+        author: _author,
+        createdAt: chat.now + 1,
+        tags: [
+          ['h', _id],
+          ['e', run.first.id],
+        ],
+      ),
+    );
+    await tester.pump(const Duration(milliseconds: 100));
+    await tester.pumpAndSettle();
+    expect(find.text('4 minimized messages'), findsOneWidget);
+    expect(_item(run.first), findsNothing);
+    for (final event in run.skip(1)) {
+      expect(_item(event).hitTestable(), findsOneWidget);
+    }
+    await chat.close();
+  });
+
+  testWidgets(
+    'sheet fits short runs and scrolls long runs to unread or newest with Inter',
+    (tester) async {
+      await tester.runAsync(() async {
+        await (FontLoader(
+          'Inter',
+        )..addFont(rootBundle.load('assets/fonts/InterVariable.ttf'))).load();
+      });
+      for (final count in [2, 3, 4, 23]) {
+        for (final read in [
+          count,
+          count ~/ 2,
+          0,
+          if (count == 23) ...[1, 22],
+        ]) {
+          final chat = _Chat(tester);
+          final run = List.generate(count, (i) => chat.post(i + 1));
+          await chat.open(run, through: run.first.createdAt + read - 1);
+          await tester.tap(_mark(run.first));
+          await tester.pumpAndSettle(const Duration(milliseconds: 10));
+          final viewport = tester.getRect(find.byKey(_sheet));
+          final reason = '$count messages, $read read';
+          final target = read == count ? run.last : run[read];
+          for (final event in count == 23 ? [target] : run) {
+            final item = _item(event);
+            expect(item.hitTestable(), findsOneWidget, reason: reason);
+            final rect = tester.getRect(item);
+            expect(
+              rect.top,
+              greaterThanOrEqualTo(viewport.top - 1),
+              reason: reason,
+            );
+            expect(
+              rect.bottom,
+              lessThanOrEqualTo(viewport.bottom + 1),
+              reason: reason,
+            );
+          }
+          if (count < 23 || read == 0) {
+            expect(
+              tester.getTopLeft(_item(run.first)).dy,
+              closeTo(viewport.top, 1),
+              reason: reason,
+            );
+          }
+          if (count < 23 || read == count) {
+            expect(
+              viewport.bottom - tester.getBottomLeft(_item(run.last)).dy,
+              closeTo(Grid.sm, 1),
+              reason: reason,
+            );
+          }
+          if (read > 0 && read < count) {
+            final divider = tester.getRect(find.text('New'));
+            expect(
+              divider.top,
+              greaterThanOrEqualTo(viewport.top - 1),
+              reason: reason,
+            );
+            expect(
+              divider.bottom,
+              lessThanOrEqualTo(tester.getTopLeft(_item(target)).dy),
+              reason: reason,
+            );
+          }
+          await chat.close();
+        }
+      }
+    },
+    variant: TargetPlatformVariant(<TargetPlatform>{
+      TargetPlatform.iOS,
+      TargetPlatform.android,
+    }),
   );
 }

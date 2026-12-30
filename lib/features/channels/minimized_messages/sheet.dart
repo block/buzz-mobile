@@ -14,7 +14,7 @@ class _MarkSheet extends HookConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     useListenable(marks.changes);
     final current = ModalRoute.isCurrentOf(context) ?? true;
-    final group = marks.run(id);
+    final group = marks.openGroup;
     if (group == null || marks.disposed) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (context.mounted && ModalRoute.isCurrentOf(context) == true) {
@@ -23,8 +23,8 @@ class _MarkSheet extends HookConsumerWidget {
       });
       return const SizedBox.shrink();
     }
-    final single = group.length == 1;
-    final state = ref.read(readStateProvider);
+    final single = group.length == 1 && !marks.opensThread(group.single);
+    final state = ref.read(_markReadStateProvider);
     final divider = useRef<String?>(null);
     final firstNew = divider.value ??= group
         .where((e) => marks.unread(state, e.message))
@@ -34,9 +34,31 @@ class _MarkSheet extends HookConsumerWidget {
     final target = useMemoized(
       () => linked ? id : firstNew ?? group.last.message.id,
     );
-    final initial = max(0, group.indexWhere((e) => e.message.id == target));
+    final indices = useMemoized(
+      () => {
+        for (final (index, entry) in group.indexed) entry.message.id: index,
+      },
+      [group],
+    );
     final openedSingle = useRef(single);
     final listener = useMemoized(ItemPositionsListener.create);
+    final controller = useMemoized(ItemScrollController.new);
+    // Lay out from the start. A shrink-wrapped list positions an initial
+    // anchor against its height limit, even when the rows need much less.
+    useEffect(() {
+      void place() {
+        listener.itemPositions.removeListener(place);
+        final index = indices[target] ?? 0;
+        if (index == 0 || !controller.isAttached) return;
+        final fits = listener.itemPositions.value.any(
+          (p) => p.index == group.length - 1 && p.itemTrailingEdge <= 1,
+        );
+        if (!fits) controller.jumpTo(index: index, alignment: .24);
+      }
+
+      listener.itemPositions.addListener(place);
+      return () => listener.itemPositions.removeListener(place);
+    }, [listener]);
     final active =
         isAppInUse(useAppLifecycleState()) &&
         current &&
@@ -50,7 +72,7 @@ class _MarkSheet extends HookConsumerWidget {
       active: active,
       keys: [group.length, group.first.message.id, group.last.message.id],
       onDwell: () {
-        if (marks.disposed || marks.run(id) != group) return;
+        if (marks.disposed || marks.run(marks.held.value) != group) return;
         final shown = <TimelineMessage>[];
         for (final p in listener.itemPositions.value) {
           if (p.index >= group.length) continue;
@@ -138,8 +160,9 @@ class _MarkSheet extends HookConsumerWidget {
                     key: const ValueKey('minimized-sheet-list'),
                     shrinkWrap: true,
                     itemCount: group.length,
-                    initialScrollIndex: initial,
-                    initialAlignment: initial == 0 ? 0 : 0.24,
+                    itemScrollController: controller,
+                    findItemIndex: (key) =>
+                        key is ValueKey<String> ? indices[key.value] : null,
                     itemPositionsListener: listener,
                     itemKeyBuilder: (i) => ValueKey(group[i].message.id),
                     padding: const EdgeInsets.only(
@@ -206,7 +229,7 @@ class _MarkHeader extends ConsumerWidget {
     final count = group.length;
     final single = count == 1;
     final unread = ref.watch(
-      readStateProvider.select(
+      _markReadStateProvider.select(
         (state) => group.where((e) => marks.unread(state, e.message)).length,
       ),
     );
@@ -342,7 +365,7 @@ class _MarkItem extends HookConsumerWidget {
     final expanded = useState(initiallyExpanded);
     final source = _source(ref, message);
     final unread = ref.watch(
-      readStateProvider.select((state) => marks.unread(state, message)),
+      _markReadStateProvider.select((state) => marks.unread(state, message)),
     );
     final name = _sender(ref, marks, _author(message));
     final replies = entry.summary?.replyCount ?? 0;
