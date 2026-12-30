@@ -188,7 +188,7 @@ class _ThreadDetailView extends HookConsumerWidget {
       ready: initialTargetReadyForHighlight.value,
     );
 
-    final childrenByParent = _useThreadChildren(allMsgs);
+    final childrenByParent = _useThreadChildren(allMsgs, queryRootId);
 
     final replies = childrenByParent[threadHead.id] ?? const [];
     final showingSavedReplies = replies.any(

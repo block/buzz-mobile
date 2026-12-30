@@ -1178,8 +1178,7 @@ void main() {
         author: relay.keys,
       ),
     ]);
-    // A forced unread outside the thread gives the initial boundary search
-    // a candidate that cannot match a reply.
+    // A forced unread outside the thread is never an entry candidate.
     expect(
       container
           .read(readStateProvider.notifier)
@@ -1233,7 +1232,7 @@ void main() {
     );
     expect(observed(), isNot(contains(delayedEvidence.id)));
     expect(find.byType(UnreadMessagesDivider), findsNothing);
-    expect(debugThreadUnreadBoundaryScans, greaterThan(scansBeforeOpen));
+    expect(debugThreadUnreadBoundaryScans, scansBeforeOpen);
 
     threadViewBuilds = 0;
     final unrelatedThreadBurst = [
@@ -1263,18 +1262,34 @@ void main() {
 
     final evidenceChecks = debugThreadUnreadEvidenceChecks;
     final boundaryScans = debugThreadUnreadBoundaryScans;
-    final revision = channels.observedUnreadRevision(_channelId);
-    final otherConversation = post(
-      'same-channel traffic',
-      liveTs++,
-      author: bob,
-    );
-    relay.deliver(otherConversation);
-    await tester.pump(const Duration(milliseconds: 20));
-    await tester.pumpAndSettle();
-    expect(channels.observedUnreadRevision(_channelId), greaterThan(revision));
-    expect(debugThreadUnreadEvidenceChecks - evidenceChecks, observed().length);
-    expect(debugThreadUnreadBoundaryScans, boundaryScans);
+    for (final event in [
+      post('same-channel traffic', liveTs++, author: bob),
+      post(
+        'reply to another thread',
+        liveTs++,
+        author: bob,
+        extraTags: [
+          ['e', untouchedRoot.id, '', 'root'],
+          ['e', untouchedRoot.id, '', 'reply'],
+          ['p', relay.pubkey],
+        ],
+      ),
+    ]) {
+      relay.deliver(event);
+      await tester.pump(const Duration(milliseconds: 20));
+      await tester.pumpAndSettle();
+      expect(observed(), contains(event.id));
+      expect(
+        debugThreadUnreadEvidenceChecks,
+        evidenceChecks,
+        reason: 'unrelated event must not inspect the opening history',
+      );
+      expect(
+        debugThreadUnreadBoundaryScans,
+        boundaryScans,
+        reason: 'unrelated event must not search for a thread divider',
+      );
+    }
 
     // The directory catches up with history after the thread has painted.
     // Its late evidence can establish the entry divider; the live reply that

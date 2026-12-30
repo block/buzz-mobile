@@ -581,11 +581,13 @@ extension _ObservedUnreadRecording on ChannelsNotifier {
       }
       _loadUnknownSender(event, channel, classifier);
     }
+    String? evictedId;
     final inserted = recordObservedUnreadEvent(
       _observedUnreadEventsByChannel,
       channel.id,
       _observedEvent(channel, event, myPk, countQuiet: countQuiet),
       _unreadCatchUpLimit,
+      onEvict: (id) => evictedId = id,
     );
 
     // Refresh and reconnect replay history the registry already holds. Only
@@ -596,7 +598,11 @@ extension _ObservedUnreadRecording on ChannelsNotifier {
       if (markers != null && markers.isEmpty) {
         _restoredMarkers.remove(channel.id);
       }
-      _observedUnreadRevisions.touch(channel.id);
+      _observedUnreadRevisions.touch(
+        channel.id,
+        changedId: event.id,
+        evictedId: evictedId,
+      );
       if (_observedUnreadEventsByChannel[channel.id]!.length >=
           _unreadCatchUpLimit) {
         _completeWindows.remove(channel.id);

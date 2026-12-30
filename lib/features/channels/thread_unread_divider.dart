@@ -42,64 +42,78 @@ class _ThreadUnreadEntry {
   );
   final channels = ref.read(channelsProvider.notifier);
   final observedAtEntry = useMemoized(
-    () =>
-        channels.observedUnreadEventsByChannel[args.channelId]?.values
-            .toList() ??
-        const <ObservedUnreadEvent>[],
+    () => Map<String, ObservedUnreadEvent>.of(
+      channels.observedUnreadEventsByChannel[args.channelId] ?? const {},
+    ),
     [entry],
   );
-  final entryUnreadIds = useMemoized(() {
-    if (readState == null) return const <String>{};
-    return {
-      for (final event in observedAtEntry)
-        if (_wasUnread(event, args, readState)) event.id,
-      for (final entry in readState.forcedUnreadContexts.entries)
-        if (entry.value == args.channelId &&
-            entry.key.startsWith(msgContextPrefix))
-          entry.key.substring(msgContextPrefix.length),
-    };
-  }, [entry, readState]);
-  // The first relay history result can contain unread replies before the
-  // directory records their evidence. A reply delivered live during that
-  // scan can also appear in its result, so exclude those live arrivals.
+  // A reply delivered live while the opening history is fetched can also
+  // appear in that response. It did not belong to the entry boundary.
   final liveAtEntry = useMemoized(() => replySources.live, [entry]);
   final history = replySources.relay.value;
   final historyIds = useMemoized(() {
-    if (history == null) return null;
+    if (history == null || confirmedChildren == null) return null;
     final liveArrivalIds = {for (final event in replySources.live) event.id}
       ..removeAll(liveAtEntry.map((event) => event.id));
+    final relayIds = {for (final event in history) event.id}
+      ..removeAll(liveArrivalIds);
+    return _historyIdsInBranch(
+      thread.headId,
+      confirmedChildren,
+      relayIds,
+      savedOnlyIds,
+    );
+  }, [entry, history != null, confirmedChildren != null]);
+  final entryUnreadIds = useMemoized(() {
+    if (readState == null || historyIds == null) return const <String>{};
     return {
-      for (final event in history)
-        if (!liveArrivalIds.contains(event.id)) event.id,
+      for (final id in historyIds)
+        if (readState.forcedUnreadContexts[msgContextKey(id)] == args.channelId)
+          id
+        else if (observedAtEntry[id] case final event?)
+          if (_wasUnread(event, args, readState)) id,
     };
-  }, [entry, history != null]);
-  final unreadRevision =
-      entry.boundary != null || readState == null || historyIds == null
-      ? null
-      : ref.watch(
-          channelsProvider.select(
-            (_) => channels.observedUnreadRevision(args.channelId),
-          ),
-        );
+  }, [entry, historyIds, readState]);
+
+  final changes = useMemoized(
+    () => historyIds == null || historyIds.isEmpty
+        ? null
+        : ObservedUnreadChanges(historyIds),
+    [channels, historyIds],
+  );
+  final watching =
+      changes != null && readState != null && entry.boundary == null;
+  useEffect(
+    () => watching
+        ? channels.watchThreadUnreadEvidence(args.channelId, changes)
+        : null,
+    [channels, args.channelId, changes, watching],
+  );
+  final unreadRevision = watching
+      ? ref.watch(channelsProvider.select((_) => changes.revision))
+      : null;
+  final lateUnreadIds = useMemoized(() => <String>{}, [changes, readState]);
   final unreadIds = useMemoized(() {
-    if (unreadRevision == null || readState == null || historyIds == null) {
-      return entryUnreadIds;
-    }
-    final observed = channels.observedUnreadEventsByChannel[args.channelId];
-    final unread = {...entryUnreadIds};
-    for (final event in observed?.values ?? const <ObservedUnreadEvent>[]) {
+    if (!watching) return entryUnreadIds;
+    final changedIds = changes.takeChangedIds();
+    if (changedIds.isEmpty) return entry.unreadIds ?? entryUnreadIds;
+    final observed = channels.threadUnreadEvidence(args.channelId, changedIds);
+    for (final id in changedIds) {
       assert(() {
         debugThreadUnreadEvidenceChecks++;
         return true;
       }());
-      if (historyIds.contains(event.id) && _wasUnread(event, args, readState)) {
-        unread.add(event.id);
+      final event = observed[id];
+      if (event != null && _wasUnread(event, args, readState)) {
+        lateUnreadIds.add(id);
+      } else {
+        lateUnreadIds.remove(id);
       }
     }
-    // Revisions for other messages in this channel can leave this set intact.
+    final unread = {...entryUnreadIds, ...lateUnreadIds};
     final previous = entry.unreadIds ?? entryUnreadIds;
     return entry.unreadIds = setEquals(previous, unread) ? previous : unread;
-  }, [entry, entryUnreadIds, historyIds, unreadRevision, readState]);
+  }, [entry, changes, readState, entryUnreadIds, unreadRevision]);
   // Wait for the first confirmed match, then keep it through read updates.
   final boundary = useMemoized(() {
     if (entry.boundary case final matched?) return matched;
@@ -114,6 +128,24 @@ class _ThreadUnreadEntry {
     );
   }, [entry, confirmedChildren, unreadIds, savedOnlyIds]);
   return (readStateReady, boundary);
+}
+
+Set<String> _historyIdsInBranch(
+  String headId,
+  Map<String, List<TimelineMessage>> childrenByParent,
+  Set<String> relayIds,
+  Set<String> savedOnlyIds,
+) {
+  final visited = {headId};
+  final pending = [...?childrenByParent[headId]];
+  final ids = <String>{};
+  while (pending.isNotEmpty) {
+    final reply = pending.removeLast();
+    if (savedOnlyIds.contains(reply.id) || !visited.add(reply.id)) continue;
+    if (relayIds.contains(reply.id)) ids.add(reply.id);
+    pending.addAll(childrenByParent[reply.id] ?? const []);
+  }
+  return ids;
 }
 
 bool _wasUnread(

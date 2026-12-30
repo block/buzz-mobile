@@ -3,6 +3,7 @@ part of 'thread_detail_page.dart';
 /// Indexes direct replies for the open thread and nested thread summaries.
 Map<String, List<TimelineMessage>> _useThreadChildren(
   List<TimelineMessage> messages,
+  String rootId,
 ) {
   final previous = useRef((const <String, List<TimelineMessage>>{}, 0));
   return useMemoized(() {
@@ -12,7 +13,7 @@ Map<String, List<TimelineMessage>> _useThreadChildren(
     var count = 0;
     for (final message in messages) {
       final parentId = message.parentId;
-      if (parentId == null) continue;
+      if (parentId == null || message.rootId != rootId) continue;
       final siblings = byParent.putIfAbsent(parentId, () => []);
       if (!changed) {
         final oldSiblings = oldChildren[parentId];
@@ -29,7 +30,7 @@ Map<String, List<TimelineMessage>> _useThreadChildren(
     if (!changed && count == oldCount) return oldChildren;
     previous.value = (byParent, count);
     return byParent;
-  }, [messages]);
+  }, [messages, rootId]);
 }
 
 const _landingHighlightDuration = Duration(seconds: 3);

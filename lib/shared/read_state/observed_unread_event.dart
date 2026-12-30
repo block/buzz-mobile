@@ -43,6 +43,35 @@ class ObservedUnreadEvent {
   });
 }
 
+/// Changes to the opening history of one mounted thread. A null pending
+/// set requests a fresh read of that history after an admission-rule change.
+class ObservedUnreadChanges {
+  ObservedUnreadChanges(this._ids);
+
+  final Set<String> _ids;
+  Set<String>? _pending;
+  int _revision = 0;
+
+  int get revision => _revision;
+
+  Set<String> takeChangedIds() {
+    final changed = _pending ?? _ids;
+    _pending = {};
+    return changed;
+  }
+
+  void _note(String? id) {
+    if (id == null) {
+      _pending = null;
+    } else if (_ids.contains(id)) {
+      _pending?.add(id);
+    } else {
+      return;
+    }
+    _revision++;
+  }
+}
+
 /// Per-channel change stamps for the observed unread registry. Every add,
 /// eviction, deletion or clear of a channel's events must [touch] it, so
 /// readers can reuse work derived from an unchanged channel.
@@ -51,6 +80,16 @@ class ObservedUnreadRevisions {
   void Function(String)? onTouch;
   int _floor = 0;
   final Map<String, int> _byChannel = {};
+  final _watches = <String, Set<ObservedUnreadChanges>>{};
+
+  void Function() watch(String channelId, ObservedUnreadChanges changes) {
+    final watchers = _watches.putIfAbsent(channelId, () => {});
+    watchers.add(changes);
+    return () {
+      watchers.remove(changes);
+      if (watchers.isEmpty) _watches.remove(channelId);
+    };
+  }
 
   /// Values worked out from a channel's events, dropped whenever those
   /// events change or are cleared, so nothing outlives its evidence.
@@ -59,9 +98,14 @@ class ObservedUnreadRevisions {
   /// Changes whenever [channelId]'s observed events may have changed.
   int of(String channelId) => _byChannel[channelId] ?? _floor;
 
-  void touch(String channelId) {
+  void touch(String channelId, {String? changedId, String? evictedId}) {
     _byChannel[channelId] = ++_next;
     derived.remove(channelId);
+    for (final watch
+        in _watches[channelId] ?? const <ObservedUnreadChanges>{}) {
+      watch._note(changedId);
+      if (evictedId != null) watch._note(evictedId);
+    }
     onTouch?.call(channelId);
   }
 
@@ -69,6 +113,11 @@ class ObservedUnreadRevisions {
     _byChannel.clear();
     derived.clear();
     _floor = ++_next;
+    for (final watchers in _watches.values) {
+      for (final watch in watchers) {
+        watch._note(null);
+      }
+    }
   }
 }
 
@@ -163,8 +212,9 @@ bool recordObservedUnreadEvent(
   Map<String, Map<String, ObservedUnreadEvent>> eventsByChannel,
   String channelId,
   ObservedUnreadEvent event,
-  int limit,
-) {
+  int limit, {
+  void Function(String)? onEvict,
+}) {
   final eventsById = eventsByChannel.putIfAbsent(channelId, () => {});
   if (eventsById.containsKey(event.id)) return false;
 
@@ -181,6 +231,7 @@ bool recordObservedUnreadEvent(
   }
   if (oldestId != null) {
     eventsById.remove(oldestId);
+    onEvict?.call(oldestId);
   }
   return true;
 }
