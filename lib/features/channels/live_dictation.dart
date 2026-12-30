@@ -17,6 +17,8 @@ class LiveDictationBackend
   final _levels = StreamController<Amplitude>.broadcast();
   @override
   String? finalTranscript;
+  @override
+  bool partialRecording = false;
   bool _started = false;
 
   @override
@@ -32,6 +34,7 @@ class LiveDictationBackend
   @override
   Future<void> start(RecordConfig config, {required String path}) async {
     finalTranscript = null;
+    partialRecording = false;
     await _channel.invokeMethod<void>('beginLive', {'id': _id, 'path': path});
     _active = this;
     _started = true;
@@ -57,13 +60,15 @@ class LiveDictationBackend
       _active = null;
       _channel.setMethodCallHandler(null);
     }
-    final result = await _channel.invokeMapMethod<String, String>('endLive', {
+    final result = await _channel.invokeMapMethod<String, Object?>('endLive', {
       'id': _id,
       'discard': discard,
     });
-    final text = result?['text']?.trim();
+    partialRecording = !discard && result?['partial'] == true;
+    if (partialRecording) return result?['path'] as String?;
+    final text = (result?['text'] as String?)?.trim();
     if (!discard && text != null && text.isNotEmpty) finalTranscript = text;
-    return result?['path'];
+    return result?['path'] as String?;
   }
 
   @override

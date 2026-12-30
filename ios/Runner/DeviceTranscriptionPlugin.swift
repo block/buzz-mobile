@@ -74,10 +74,11 @@ final class DeviceTranscriptionPlugin {
         }
         capture = nil
         live.end(discard: args["discard"] as? Bool == true)
-        if live.failed {
-          reply(FlutterError(code: "write", message: "Recording failed", details: nil))
-        } else if args["discard"] as? Bool == true {
+        if args["discard"] as? Bool == true {
           reply(nil)
+        } else if live.failed {
+          // Hand the readable prefix to the recovery journal, never to direct Send.
+          reply(["path": live.url.path, "partial": true])
         } else {
           Task {
             var result = ["path": live.url.path]
@@ -324,6 +325,6 @@ private final class LiveCapture: @unchecked Sendable {
     finishAudio = nil
     if discard || failed || incomplete { preview?.cancel() }
     try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
-    if discard || failed { try? FileManager.default.removeItem(at: url) }
+    if discard { try? FileManager.default.removeItem(at: url) }
   }
 }

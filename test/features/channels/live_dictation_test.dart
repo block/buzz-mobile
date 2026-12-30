@@ -4,6 +4,24 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:record/record.dart';
 
 void main() {
+  testWidgets(
+    'a write failure returns the audio path without a sendable transcript',
+    (tester) async {
+      const channel = MethodChannel('buzz/transcription');
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        channel,
+        (call) async => call.method == 'endLive'
+            ? {'path': 'partial.m4a', 'partial': true, 'text': 'Incomplete'}
+            : null,
+      );
+      final backend = LiveDictationBackend((_) {});
+      await backend.start(const RecordConfig(), path: 'partial.m4a');
+      expect(await backend.stop(), 'partial.m4a');
+      expect(backend.partialRecording, isTrue);
+      expect(backend.finalTranscript, isNull);
+      await backend.dispose();
+    },
+  );
   testWidgets('live text and waveform belong to the current capture only', (
     tester,
   ) async {

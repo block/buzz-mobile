@@ -394,6 +394,11 @@ ComposerTranscription useComposerTranscription({
       // The recording is in recovery now; recognition no longer holds Stop.
       handedOff?.call();
       if (!current(ticket)) return;
+      if (recording?.partialRecording == true) {
+        // Retry runs without the original Send intent and opens an editable draft.
+        error.value = 'Recording incomplete. Retry to recover available audio.';
+        return;
+      }
       final drafts = ref.read(composeDraftsProvider.notifier);
       Future<void> Function()? afterSave;
       if (drafts.draftFor(draftKey)?.transcriptionId != path) {

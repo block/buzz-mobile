@@ -170,7 +170,57 @@ class _ComposerSpeech implements DeviceTranscription {
   }
 }
 
+class _PartialRecorder extends _FakeVoiceNoteRecorder {
+  @override
+  Future<VoiceNoteRecording> stop() async {
+    final source = await super.stop();
+    return VoiceNoteRecording(
+      file: source.file,
+      duration: source.duration,
+      waveform: source.waveform,
+      partialRecording: true,
+    );
+  }
+}
+
 void dictationControlsTests() {
+  for (final action in ['Stop recording', 'Send']) {
+    testWidgets(
+      'write failure on $action keeps partial audio for manual recovery',
+      (tester) async {
+        final files = _ComposerSpeechFiles();
+        final speech = _ComposerSpeech();
+        final sent = <String>[];
+        await tester.pumpWidget(
+          _buildComposeBar(
+            uploadService: _FakeVoiceNoteUploadService(),
+            voiceNoteRecorderFactory: () => _PartialRecorder(),
+            overrides: [
+              composerTranscriptionFilesProvider.overrideWithValue(files),
+              deviceTranscriptionProvider.overrideWithValue(() => speech),
+            ],
+            onSend: (text, _, {mediaTags = const []}) async => sent.add(text),
+          ),
+        );
+        await tester.pumpAndSettle();
+        await _tapComposerControl(tester, 'Dictate');
+        await tester.pumpAndSettle();
+        await _tapComposerControl(tester, action);
+        await tester.pumpAndSettle();
+        expect(files.retainCalls, 1);
+        expect(find.textContaining('Recording incomplete'), findsOneWidget);
+        expect(speech.started.isCompleted, isFalse);
+        expect(sent, isEmpty);
+        speech.result.complete('Recovered words.');
+        await tester.tap(find.text('Retry'));
+        await tester.pumpAndSettle();
+        expect(find.text('Recovered words.'), findsOneWidget);
+        expect(sent, isEmpty);
+      },
+      variant: TargetPlatformVariant.only(TargetPlatform.iOS),
+    );
+  }
+
   testWidgets('collapsed empty composer keeps Send bright during mic startup', (
     tester,
   ) async {

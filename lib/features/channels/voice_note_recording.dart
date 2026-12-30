@@ -47,8 +47,10 @@ class VoiceNoteRecording {
     required this.duration,
     required this.waveform,
     this.finalTranscript,
+    this.partialRecording = false,
   });
 
+  final bool partialRecording;
   final String? finalTranscript;
   final XFile file;
   final Duration duration;
@@ -56,6 +58,7 @@ class VoiceNoteRecording {
 }
 
 abstract interface class FinalizedDictation {
+  bool get partialRecording;
   String? get finalTranscript;
 }
 
@@ -236,6 +239,9 @@ class DeviceVoiceNoteRecorder implements VoiceNoteRecorder {
         ? Duration.zero
         : endedAt.difference(startedAt);
     return VoiceNoteRecording(
+      partialRecording:
+          _recorder is FinalizedDictation &&
+          (_recorder as FinalizedDictation).partialRecording,
       finalTranscript: switch (_recorder) {
         FinalizedDictation(:final finalTranscript) => finalTranscript,
         _ => null,
