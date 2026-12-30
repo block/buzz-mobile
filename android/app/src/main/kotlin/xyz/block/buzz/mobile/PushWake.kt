@@ -34,7 +34,8 @@ import java.util.concurrent.TimeUnit
  *
  * An answer never waits for a group mention that is still being looked for. It
  * says one may be pending, and the handler asks for those apart, so a slow group
- * lookup costs only the group mention.
+ * lookup costs only the group mention. When neither names a message and the
+ * group lookup failed, the wake ends with the generic notification.
  *
  * One run exists per process. A wake that arrives while it runs is passed to
  * the Dart code, which folds it into the run in progress.
@@ -103,22 +104,21 @@ internal object PushWake {
     private class Run(private val context: Context) {
         private var startedAt = SystemClock.elapsedRealtime()
         private val notifier = WakeNotifier(context)
+        private val outcome = PushWakeOutcome(notifier)
         private val waiting = mutableListOf<CountDownLatch>()
         private var engine: FlutterEngine? = null
         private var channel: MethodChannel? = null
         private var ready = false
         private var wakeQueued = true
         private var outstanding = 0
-        private var answered = false
-        private var genericShown = false
         private var finished = false
         // Uptime the generic notification is scheduled for; Dart is told the
         // time left until this same instant.
         private var genericAt = 0L
         private val genericCheck = Runnable {
-            if (!answered) {
+            if (!outcome.answered) {
                 log("generic_after_${GENERIC_AFTER_MS}ms")
-                showGeneric()
+                outcome.showGeneric()
             }
         }
         private val watchdog = Runnable { finish("watchdog") }
@@ -130,11 +130,10 @@ internal object PushWake {
             waiting += latch
             // Only group mentions are left to find, so this wake is a new one,
             // with its own time and its own generic notification.
-            if (ready && answered) {
+            if (ready && outcome.answered) {
                 main.removeCallbacks(genericCheck)
                 main.removeCallbacks(watchdog)
-                answered = false
-                genericShown = false
+                outcome.restart()
                 startedAt = SystemClock.elapsedRealtime()
                 schedule()
             }
@@ -191,7 +190,7 @@ internal object PushWake {
             val arguments = mutableMapOf<String, Any>("remainingMillis" to remaining().coerceAtLeast(0))
             // Dart keeps its avatar read inside the time before the generic
             // notification, while one is still to come.
-            if (!answered && !genericShown) {
+            if (!outcome.answered && !outcome.genericShown) {
                 arguments["genericMillis"] = (genericAt - SystemClock.uptimeMillis()).coerceAtLeast(0)
             }
             channel!!.invokeMethod(
@@ -202,8 +201,7 @@ internal object PushWake {
                     override fun error(code: String, message: String?, details: Any?) =
                         answer {
                             Log.w(TAG, "dart wake failed: $code $message")
-                            answered = true
-                            showGeneric()
+                            outcome.failed()
                         }
                     override fun notImplemented() = error("not_implemented", null, null)
                 },
@@ -211,19 +209,20 @@ internal object PushWake {
         }
 
         /**
-         * Asks for the group mentions the last answer left pending. Without
-         * them, or if this fails, everything stays as that answer left it, and
-         * a later wake finds them.
+         * Asks for the group mentions the last answer left pending. If this
+         * fails, a later wake finds them, and [PushWakeOutcome.finish] shows
+         * the generic notification when that answer named nothing either.
          */
         private fun requestGroups() {
             val remaining = remaining()
             if (remaining < MIN_GROUPS_MS) return
             outstanding++
+            val follows = outcome.answers
             channel!!.invokeMethod(
                 "wakeGroups",
                 mapOf("remainingMillis" to remaining),
                 object : MethodChannel.Result {
-                    override fun success(result: Any?) = answer { handleGroups(result) }
+                    override fun success(result: Any?) = answer { handleGroups(result, follows) }
                     override fun error(code: String, message: String?, details: Any?) =
                         answer { Log.w(TAG, "dart group wake failed: $code $message") }
                     override fun notImplemented() = error("not_implemented", null, null)
@@ -239,8 +238,7 @@ internal object PushWake {
             } catch (error: Exception) {
                 // A result the handler can't read is a failed fetch, not a crash.
                 Log.e(TAG, "unreadable wake result", error)
-                answered = true
-                if (!genericShown) showGeneric()
+                outcome.failed()
             }
             if (outstanding == 0) finish("done")
         }
@@ -249,60 +247,26 @@ internal object PushWake {
             val map = result as? Map<*, *> ?: throw IllegalArgumentException("Not a wake result")
             if (map["joined"] == true) return
             log("dart_result")
-            val notifications = post(map)
-            answered = true
-            when {
-                // A message claimed but never returned can't be named, and no
-                // later wake finds it, so the generic notification stands in
-                // for it, beside any named ones, until the user clears it.
-                map["unreported"] == true -> {
-                    val silent = genericShown || notifications.isNotEmpty()
-                    if (notifier.keepGeneric(genericShown, silent)) genericShown = true
-                }
-                notifications.isEmpty() && map["incomplete"] == true -> showGeneric()
-                // A busy relay turned a community away, so it may have a
-                // message no named notification covers. The generic stays,
-                // silently, until a later wake reads that community.
-                map["relayBusy"] == true -> showGeneric(silent = true)
-                else -> removeGeneric()
-            }
+            outcome.answer(map, named = post(map))
             if (map["groupsPending"] == true) requestGroups()
         }
 
-        private fun handleGroups(result: Any?) {
+        private fun handleGroups(result: Any?, follows: Int) {
             val map = result as? Map<*, *> ?: throw IllegalArgumentException("Not a wake result")
             log("dart_groups")
-            val notifications = post(map)
-            // A generic notification the answer left stays: it stands for a
-            // community no group mention says anything about.
-            if (map["unreported"] == true) {
-                val silent = genericShown || notifications.isNotEmpty()
-                if (notifier.keepGeneric(genericShown, silent)) genericShown = true
-            }
+            outcome.groups(map, named = post(map), follows)
         }
 
-        /** Posts the notifications of an answer and returns them. */
-        private fun post(map: Map<*, *>): List<WakeNotification> {
+        /** Posts the notifications of an answer and returns whether it had any. */
+        private fun post(map: Map<*, *>): Boolean {
             val notifications = (map["notifications"] as List<*>).map { WakeNotification.fromDart(it) }
-            if (notifications.isEmpty()) return notifications
+            if (notifications.isEmpty()) return false
             val avatars = (map["avatars"] as? Map<*, *>).orEmpty().entries.mapNotNull { (key, png) ->
                 if (key is String && png is ByteArray) key to png else null
             }.toMap()
-            notifier.postConversations(notifications, avatars, silent = genericShown)
+            notifier.postConversations(notifications, avatars, silent = outcome.genericShown)
             log("posted count=${notifications.size}")
-            return notifications
-        }
-
-        private fun showGeneric(silent: Boolean = false) {
-            if (genericShown) return
-            genericShown = true
-            notifier.postGeneric(silent)
-        }
-
-        /** Also clears the generic notification an earlier run left behind. */
-        private fun removeGeneric() {
-            genericShown = false
-            notifier.cancelGeneric()
+            return true
         }
 
         private fun finish(why: String) {
@@ -310,8 +274,7 @@ internal object PushWake {
             finished = true
             main.removeCallbacks(genericCheck)
             main.removeCallbacks(watchdog)
-            // No result at all (watchdog, failed engine): the wake must not be silent.
-            if (!answered) showGeneric()
+            outcome.finish()
             engine?.destroy()
             engine = null
             run = null

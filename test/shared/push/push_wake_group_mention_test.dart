@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:buzz/shared/push/android_push_wake.dart';
+import 'package:buzz/shared/push/push_wake_eligibility.dart';
 import 'package:buzz/shared/push/push_wake_resolver.dart';
 import 'package:buzz/shared/push/push_wake_runner.dart';
 import 'package:buzz/shared/push/shown_message_store.dart';
@@ -499,26 +500,135 @@ void main() {
     });
   }
 
-  test('a group mention shows though another community cannot be read, and '
-      'the lookup for it reports only what it shows', () async {
-    final down = fixture.addCommunity()..groupsOptIn = true;
-    final up = fixture.addCommunity()..groupsOptIn = true;
-    final group = up.groupMention(up.channel(), up.person('Friend'), 'team');
-    down.unreachable = true;
+  test(
+    'a group mention shows though another community cannot be read',
+    () async {
+      final down = fixture.addCommunity()..groupsOptIn = true;
+      final up = fixture.addCommunity()..groupsOptIn = true;
+      final group = up.groupMention(up.channel(), up.person('Friend'), 'team');
+      down.unreachable = true;
 
-    final result = await fixture.wake(timeouts: _timeouts);
-    expect(result.notifications, isEmpty);
-    expect(result.failedCommunityIds, [down.communityId]);
-    expect(result.groupsPending, isTrue);
+      final result = await fixture.wake(timeouts: _timeouts);
+      expect(result.notifications, isEmpty);
+      expect(result.failedCommunityIds, [down.communityId]);
+      expect(result.groupsPending, isTrue);
 
-    // An ordinary message is left for its own wake.
-    final direct = up.message(up.dmChannel(), up.person('Other'), 'hi');
-    final groups = await fixture.wake(timeouts: _timeouts, groupsOnly: true);
-    expect(groups.notifications.map((n) => n.eventId), [group.id]);
-    expect(groups.incomplete, isFalse);
-    expect(groups.relayBusy, isFalse);
-    final next = await fixture.wake(timeouts: _timeouts);
-    expect(next.notifications.map((n) => n.eventId), [direct.id]);
+      // An ordinary message is left for its own wake.
+      final direct = up.message(up.dmChannel(), up.person('Other'), 'hi');
+      final groups = await fixture.wake(timeouts: _timeouts, groupsOnly: true);
+      expect(groups.notifications.map((n) => n.eventId), [group.id]);
+      expect(groups.relayBusy, isFalse);
+      final next = await fixture.wake(timeouts: _timeouts);
+      expect(next.notifications.map((n) => n.eventId), [direct.id]);
+    },
+  );
+
+  test('the lookup for group mentions asks only communities that opted in, so '
+      'a slow relay without them never holds one up', () {
+    fakeAsync((async) {
+      final store = _MemoryShownStore();
+      final slow = fixture.addCommunity();
+      final relay = fixture.addCommunity()..groupsOptIn = true;
+      final group = relay.groupMention(
+        relay.channel(),
+        relay.person('Friend'),
+        'the team',
+      );
+      slow.channel();
+      slow.hold = Completer<void>();
+      PushWakeResult? result;
+      fixture
+          .wake(store: store, stopwatch: clock.stopwatch, groupsOnly: true)
+          .then((r) => result = r);
+      async.elapse(Duration.zero);
+
+      expect(result!.notifications.map((n) => n.eventId), [group.id]);
+      expect(result!.incomplete, isFalse);
+      expect(slow.queries, isEmpty);
+    });
+  });
+
+  for (final (name, fail) in <(String, void Function(FakePushRelay))>[
+    (
+      'mentions read',
+      (relay) => relay.mentionsResponse = () => http.Response('busy', 503),
+    ),
+    (
+      'eligibility check',
+      (relay) => relay.eligibleResponse = () => http.Response('busy', 503),
+    ),
+  ]) {
+    test('a wake that names nothing says when its $name failed', () async {
+      final relay = fixture.addCommunity()..groupsOptIn = true;
+      final room = relay.channel();
+      final friend = relay.person('Friend');
+      final group = relay.groupMention(room, friend, 'the team');
+      fail(relay);
+
+      // Nobody knows what woke the phone, in either lookup.
+      for (final groupsOnly in [false, true]) {
+        final result = await fixture.wake(
+          timeouts: _timeouts,
+          groupsOnly: groupsOnly,
+        );
+        expect(result.notifications, isEmpty);
+        expect(result.incomplete, isTrue, reason: 'groupsOnly $groupsOnly');
+        expect(result.groupsPending, isFalse);
+      }
+
+      // Unlike an answer with no mention in it.
+      relay
+        ..mentionsResponse = null
+        ..eligibleResponse = null
+        ..queued = {};
+      for (final groupsOnly in [false, true]) {
+        final result = await fixture.wake(
+          timeouts: _timeouts,
+          groupsOnly: groupsOnly,
+        );
+        expect(result.notifications, isEmpty);
+        expect(result.incomplete, isFalse, reason: 'groupsOnly $groupsOnly');
+      }
+
+      relay.queued = null;
+      final next = await fixture.wake(timeouts: _timeouts);
+      expect(next.notifications.map((n) => n.eventId), [group.id]);
+    });
+  }
+
+  test('a wake whose group mention could not be claimed says so', () async {
+    final relay = fixture.addCommunity()..groupsOptIn = true;
+    relay.groupMention(relay.channel(), relay.person('Friend'), 'the team');
+    for (final groupsOnly in [false, true]) {
+      final result = await fixture.wake(
+        store: _FullShownStore(),
+        timeouts: _timeouts,
+        groupsOnly: groupsOnly,
+      );
+      expect(result.notifications, isEmpty);
+      expect(result.incomplete, isTrue, reason: 'groupsOnly $groupsOnly');
+    }
+  });
+
+  test('a lookup that times out says so', () {
+    fakeAsync((async) {
+      final relay = fixture.addCommunity()..groupsOptIn = true;
+      relay.groupMention(relay.channel(), relay.person('Friend'), 'the team');
+      relay.mentionsHold = Completer<void>();
+      PushWakeResult? result;
+      fixture
+          .wake(
+            store: _MemoryShownStore(),
+            timeouts: const PushWakeTimeouts(total: wakeGroupsBudget),
+            stopwatch: clock.stopwatch,
+            groupsOnly: true,
+          )
+          .then((r) => result = r);
+      async.elapse(wakeGroupsBudget + const Duration(milliseconds: 250));
+
+      expect(result!.notifications, isEmpty);
+      expect(result!.incomplete, isTrue);
+    });
   });
 
   test('the handler is told a group mention is pending, and asks for it '
@@ -633,7 +743,12 @@ void main() {
         key == 'busy' ? [mention.id] : isEmpty,
         reason: key,
       );
-      expect(result.failedCommunityIds, isEmpty, reason: key);
+      // Only an answer that names nothing says so.
+      expect(
+        result.failedCommunityIds,
+        key == 'busy' ? isEmpty : [relay.communityId],
+        reason: key,
+      );
     }
     // Nothing was claimed for it, so the next wake shows it.
     relay.eligibleResponse = null;
@@ -825,4 +940,16 @@ class _MemoryShownStore implements ShownMessageStore {
     String eventId,
     DateTime createdAt,
   ) async => _shown.add('$community:$eventId');
+}
+
+/// Storage that can't record anything, so no claim succeeds.
+class _FullShownStore extends _MemoryShownStore {
+  @override
+  Future<bool> claim(
+    String community,
+    String eventId,
+    DateTime createdAt, {
+    Duration window = shownMessageReorderWindow,
+    bool movesNewest = true,
+  }) => throw const FileSystemException('No space left on device');
 }

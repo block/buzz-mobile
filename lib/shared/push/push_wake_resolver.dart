@@ -18,8 +18,7 @@ import '../relay/relay_session.dart' show buildNip98AuthHeader;
 import '../relay/thread_reference.dart' show isBroadcastReply;
 import '../utils/string_utils.dart';
 import 'notification_body.dart';
-import 'push_subscription.dart'
-    show buzzPushEligibleKinds, buzzPushRecoversGroupMentions;
+import 'push_subscription.dart' show buzzPushRecoversGroupMentions;
 import 'push_wake_avatars.dart';
 import 'push_wake_eligibility.dart';
 import 'shown_message_store.dart';
@@ -170,8 +169,9 @@ class PushWakeResult {
   /// Every eligible unshown message, newest first, within the caps.
   final List<PushWakeNotification> notifications;
 
-  /// Communities whose messages could not be read in time. Their messages are
-  /// not recorded as shown, so the next wake retries them.
+  /// Communities whose messages could not be read in time, or, when there is
+  /// nothing to show, whose group mentions could not. Nothing of theirs is
+  /// recorded as shown, so the next wake retries them.
   final List<String> failedCommunityIds;
 
   /// Whether a pass failed before it could look anywhere, so the wake can't
@@ -312,9 +312,9 @@ const pushWakeGroupWait = Duration(milliseconds: 1500);
 /// other messages as if there were none, and says [PushWakeResult.groupsPending]
 /// when one may still come. Only a wake with nothing else to report waits for
 /// them, at most [pushWakeGroupWait], ending before the generic notification.
-/// A [groupsOnly] pass follows an answer that left some pending: it shows group
-/// mentions and nothing else, and what it can't read is not reported, since
-/// the wake before it answered for that.
+/// A [groupsOnly] pass follows an answer that left some pending: it asks only
+/// the communities that opted into group push, and shows group mentions and
+/// nothing else.
 ///
 /// It runs headless, with no UI and no Riverpod state, so it is safe to run
 /// in a background engine. Callers run it one at a time per process; see
@@ -351,7 +351,9 @@ Future<PushWakeResult> resolvePushWake({
       for (final community in communities)
         if (community.pushNotificationsEnabled &&
             (community.nsec?.isNotEmpty ?? false) &&
-            community.pushSubscriptionState.authoritative.isNotEmpty)
+            community.pushSubscriptionState.authoritative.isNotEmpty &&
+            (!groupsOnly ||
+                buzzPushRecoversGroupMentions(community.pushSubscriptionState)))
           community,
     ];
     final tasks = [
@@ -413,12 +415,15 @@ Future<PushWakeResult> resolvePushWake({
     for (final community in eligible) {
       if (!run.done.contains(community.id)) run.failed.add(community.id);
     }
-    // The wake before this pass already answered for what it couldn't read.
-    if (groupsOnly) run.failed.clear();
     // A community still working was cut short. What it claimed is already
     // recorded as shown, so it is returned, with short keys for titles.
     for (final claimed in run.claimed.values) {
       run.notifications.addAll(claimed);
+    }
+    // A lookup that is still to come speaks for all of them.
+    if (run.notifications.isEmpty && !groupsPending) {
+      final failed = run.groups.where((step) => step.failed);
+      run.failed.addAll(failed.map((step) => step.communityId));
     }
     return PushWakeResult(
       notifications: capPushWakeNotifications(run.notifications),
@@ -448,25 +453,39 @@ typedef _Selected = ({
 
 /// One community's group mentions, looked for beside its other messages.
 class _GroupStep {
-  _GroupStep(this._found, this._show) {
-    unawaited(_found.then((found) => pending = found.isNotEmpty));
+  _GroupStep(this.communityId, this._found, this._show) {
+    unawaited(
+      _found.then((found) {
+        pending = found?.isNotEmpty ?? false;
+        failed = found == null;
+      }),
+    );
   }
 
-  /// The group mentions the relay woke this phone for. Never fails.
-  final Future<List<_Selected>> _found;
-  final Future<void> Function(List<_Selected> found) _show;
+  final String communityId;
+
+  /// The group mentions the relay woke this phone for, or null when it could
+  /// not be asked. Never throws.
+  final Future<List<_Selected>?> _found;
+  final Future<bool> Function(List<_Selected> found) _show;
 
   /// Whether it may still have a group mention to show.
   bool pending = true;
 
-  Future<void> show() async => _show(await _found);
+  /// Whether the relay could not be asked, or one it named not claimed.
+  bool failed = false;
+
+  Future<void> show() async {
+    final found = await _found;
+    if (found != null) failed = !await _show(found);
+  }
 
   /// Shows them once found. A failure costs only them.
   Future<void> tryShow() async {
     try {
-      final found = await _found;
+      await _found;
       pending = false;
-      await _show(found);
+      await show();
     } on Object {
       // Not claimed, so a later look finds them.
     }
@@ -542,23 +561,6 @@ class _WakeRun {
     return left;
   }
 }
-
-/// The read a wake makes for a lease that opted into group push: mentions of
-/// [reader] since [since], those that tag it with `p` and those that tag a
-/// group it is in with `g` (NIP-LM, `buzz:mentions-groups`). The relay takes
-/// it only alone in a request, and refuses it without `kinds`. A `g` tag
-/// mentions a group on every kind a lease wakes for, so the relay takes them
-/// all.
-Map<String, dynamic> pushWakeMentionsFilter(String reader, int since) => {
-  'kinds': buzzPushEligibleKinds,
-  '#t': const ['buzz:mentions', 'buzz:mentions-groups'],
-  '#p': [reader],
-  'since': since,
-  'limit': pushWakeMessagePageSize,
-  // As the message fetch: the mention that caused the wake has just arrived,
-  // and a lagging replica may not have it yet.
-  'consistency': 'strong',
-};
 
 Future<void> _resolveCommunity(
   Community community, {
@@ -766,9 +768,8 @@ Future<void> _resolveCommunity(
   // A lease that opted into group push is woken for mentions of a group I'm
   // in, which name no `p`, so no subscription's fetch finds them. They come
   // from a read of mentions of me, made alongside the fetch and reaching
-  // further back, and preview eligibility below keeps only those the
-  // relay woke this phone for. A read that fails, is refused or is slow is no
-  // events, so the wake goes on as it would without it.
+  // further back, and preview eligibility below keeps only those the relay
+  // woke this phone for. One that fails (null) or is slow never stops the wake.
   //
   // The read always covers every message that can still cause a wake, so
   // nothing shown meanwhile moves it past a group mention an earlier read
@@ -776,7 +777,7 @@ Future<void> _resolveCommunity(
   // it could go back, to messages too old to show, or past ones a failed page
   // left unread.
   final groups = buzzPushRecoversGroupMentions(community.pushSubscriptionState);
-  Future<List<NostrEvent>> fetchMentions() async {
+  Future<List<NostrEvent>?> fetchMentions() async {
     if (!groups) return const [];
     try {
       return await query([
@@ -787,7 +788,7 @@ Future<void> _resolveCommunity(
         ),
       ], timeout: timeouts.request);
     } on Object {
-      return const [];
+      return null;
     }
   }
 
@@ -881,18 +882,18 @@ Future<void> _resolveCommunity(
 
   // Claims [selected] and records what it won for the wake to return.
   // [group] says they are group mentions, which never move where the next
-  // message fetch starts, nor say whether the community was read.
-  Future<void> show(List<_Selected> selected, {required bool group}) async {
-    if (run.closed) return;
+  // message fetch starts. Returns whether every claim answered.
+  Future<bool> show(List<_Selected> selected, {required bool group}) async {
+    if (run.closed) return false;
     // A community's group mentions are recorded beside its other messages.
     final key = group ? 'groups:${community.id}' : community.id;
+    var complete = groupsOnly || fetch.complete;
     final work = () async {
       // Claim first, so a message already shown costs no further requests: the
       // fetch overlaps the last shown messages by the reorder window, so most
       // wakes see messages they have already shown.
       final claimed = run.claimed[key] = <PushWakeNotification>[];
       final senders = <String, String>{};
-      var complete = fetch.complete;
       for (final (:event, :category, :window) in selected) {
         // Stop at the deadline. Messages not yet claimed stay unclaimed, so the
         // next wake gets them, and the ones already claimed are still returned.
@@ -1029,7 +1030,7 @@ Future<void> _resolveCommunity(
       // avatars: a wake that ends during the read returns them with letters,
       // and reports the community complete.
       run.claimed[key] = [for (final n in kept) named(n, null)];
-      if (complete && !group) run.done.add(community.id);
+      if (complete && group == groupsOnly) run.done.add(community.id);
       // Avatars are only read from the cache, newest sender first, and for at
       // most [PushWakeTimeouts.avatars], so a picture never holds a
       // notification up.
@@ -1063,14 +1064,16 @@ Future<void> _resolveCommunity(
     // others' notifications.
     run.claims.add(work.then((_) {}, onError: (Object _) {}));
     await work;
+    return complete;
   }
 
   if (groups) {
     // Only group candidates need the relay's word, and without it they alone
     // are dropped. Those already shown are not asked about again.
-    Future<List<_Selected>> findGroupMentions() async {
+    Future<List<_Selected>?> findGroupMentions() async {
       try {
         final mentions = await mentionsFetch;
+        if (mentions == null) return null;
         final found = select([
           for (final event in mentions)
             if (!fetched.contains(event.id)) event,
@@ -1094,11 +1097,12 @@ Future<void> _resolveCommunity(
             if (allowed.contains(e.event.id)) e,
         ];
       } on Object {
-        return const [];
+        return null;
       }
     }
 
     final step = _GroupStep(
+      community.id,
       findGroupMentions(),
       // Verified only here, so checking them never competes with showing the
       // other messages.
@@ -1108,13 +1112,9 @@ Future<void> _resolveCommunity(
       ], group: true),
     );
     if (groupsOnly) {
-      await step.show();
-      run.done.add(community.id);
-      return;
+      return step.show();
     }
     run.groups.add(step);
-  } else if (groupsOnly) {
-    return;
   }
 
   final selected = [

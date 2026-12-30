@@ -1,5 +1,6 @@
 import '../relay/nostr_models.dart';
 import 'push_subscription.dart';
+import 'push_wake_resolver.dart' show pushWakeMessagePageSize;
 
 /// Whether a subscription filter matches [event]. This is a port of
 /// `PushLeaseFilter.matches` in `BuzzPushKit`: change the two together.
@@ -99,3 +100,20 @@ bool _hasAnyTag(NostrEvent event, String name, List<String> values) {
         expected.contains(tag[1].toLowerCase()),
   );
 }
+
+/// The read a wake makes for a lease that opted into group push: mentions of
+/// [reader] since [since], those that tag it with `p` and those that tag a
+/// group it is in with `g` (NIP-LM, `buzz:mentions-groups`). The relay takes
+/// it only alone in a request, and refuses it without `kinds`. A `g` tag
+/// mentions a group on every kind a lease wakes for, so the relay takes them
+/// all.
+Map<String, dynamic> pushWakeMentionsFilter(String reader, int since) => {
+  'kinds': buzzPushEligibleKinds,
+  '#t': const ['buzz:mentions', 'buzz:mentions-groups'],
+  '#p': [reader],
+  'since': since,
+  'limit': pushWakeMessagePageSize,
+  // As the message fetch: the mention that caused the wake has just arrived,
+  // and a lagging replica may not have it yet.
+  'consistency': 'strong',
+};

@@ -119,18 +119,67 @@ void main() {
     expect(parse(self).executorPubkey, relay.public);
   });
 
-  test('reads whether the relay takes group push', () {
-    BuzzPushLeaseDescriptor parse(List<String> extra) {
+  test('opts into group push only on a relay that also serves the read of my '
+      "groups' mentions", () {
+    bool optsIn({
+      Object? liveMentions = _liveMentions,
+      List<String> extensions = const [
+        buzzPushGroupsExtension,
+        buzzLiveMentionsExtension,
+        'buzz-v1-push-eligible',
+      ],
+    }) {
       final information = _descriptorJson(relay.public);
       information['supported_extensions'] = [
         ...information['supported_extensions'] as List,
-        ...extra,
+        ...extensions,
       ];
-      return BuzzPushLeaseDescriptor.fromRelayInformation(information);
+      information['live_mentions'] = liveMentions;
+      return buzzPushLeaseWantsGroups(
+        BuzzPushLeaseDescriptor.fromRelayInformation(information),
+      );
     }
 
-    expect(parse([buzzPushGroupsExtension]).pushGroups, isTrue);
-    expect(parse(const []).pushGroups, isFalse);
+    Map<String, Object?> readerGroups(Map<String, Object?> change) => {
+      ..._liveMentions,
+      'reader_groups': {..._liveMentions['reader_groups']! as Map, ...change},
+    };
+
+    expect(optsIn(), isTrue);
+    expect(optsIn(extensions: const []), isFalse);
+    // The relay pushes group mentions and says which it pushed, but reads
+    // only direct ones, or none.
+    expect(
+      optsIn(liveMentions: {..._liveMentions}..remove('reader_groups')),
+      isFalse,
+    );
+    expect(optsIn(liveMentions: null), isFalse);
+    expect(optsIn(liveMentions: 'yes'), isFalse);
+    expect(
+      optsIn(
+        extensions: const [buzzPushGroupsExtension, 'buzz-v1-push-eligible'],
+      ),
+      isFalse,
+    );
+    // Every kind a lease wakes for must be readable, by the same markers.
+    expect(
+      optsIn(
+        liveMentions: readerGroups({
+          'kinds': [9, 40002, 45001],
+        }),
+      ),
+      isFalse,
+    );
+    expect(optsIn(liveMentions: readerGroups({'kinds': null})), isFalse);
+    expect(
+      optsIn(
+        liveMentions: readerGroups({
+          'marker': {'tag': 't', 'value': 'other'},
+        }),
+      ),
+      isFalse,
+    );
+    expect(optsIn(liveMentions: readerGroups({'marker': null})), isTrue);
   });
 
   test('legacy capability does not enable Buzz push', () {
@@ -486,8 +535,10 @@ void main() {
       information['supported_extensions'] = [
         'buzz-push-v1',
         buzzPushGroupsExtension,
+        buzzLiveMentionsExtension,
         'buzz-v1-push-eligible',
       ];
+      information['live_mentions'] = _liveMentions;
       final plain = [
         for (var i = 0; i < 16; i++)
           BuzzPushSubscription(
@@ -870,6 +921,17 @@ Future<void> _deliverAcknowledgement(
 
 BuzzPushLeaseDescriptor _descriptor(String relayPubkey) =>
     BuzzPushLeaseDescriptor.fromRelayInformation(_descriptorJson(relayPubkey));
+
+/// The NIP-11 `live_mentions` of a relay with group mentions on.
+const _liveMentions = <String, Object?>{
+  'version': 1,
+  'marker': {'tag': 't', 'value': 'buzz:mentions'},
+  'kinds': [9, 40002, 40003, 45001, 45003],
+  'reader_groups': {
+    'marker': {'tag': 't', 'value': 'buzz:mentions-groups'},
+    'kinds': [9, 40002, 40003, 45001, 45003],
+  },
+};
 
 Map<String, dynamic> _descriptorJson(String relayPubkey) => {
   'supported_extensions': ['nip-er', 'buzz-push-v1'],

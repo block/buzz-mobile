@@ -21,6 +21,32 @@ const buzzPushTransport = 'apns';
 /// The NIP-11 extension of a relay that accepts `"groups": true` on lease
 /// subscriptions, so members of a group an event mentions are woken.
 const buzzPushGroupsExtension = 'buzz-push-groups';
+
+/// The NIP-11 extension of a relay that serves reads of my mentions (NIP-LM).
+const buzzLiveMentionsExtension = 'buzz-live-mentions';
+
+/// Whether the relay answers the read a wake finds group mentions with
+/// (`pushWakeMentionsFilter`): NIP-LM with `reader_groups`, for every kind a
+/// lease wakes for. A relay can push group mentions without it, and would take
+/// the read's markers as ordinary tags and return nothing. The markers are
+/// fixed, so any other means it isn't this read; one left out means the fixed
+/// one.
+bool _servesGroupMentionsRead(List<String> extensions, Object? descriptor) {
+  if (!extensions.contains(buzzLiveMentionsExtension) || descriptor is! Map) {
+    return false;
+  }
+  final groups = descriptor['reader_groups'];
+  if (groups is! Map) return false;
+  bool marked(Object? marker, String value) =>
+      marker == null ||
+      (marker is Map && marker['tag'] == 't' && marker['value'] == value);
+  final kinds = groups['kinds'];
+  return marked(descriptor['marker'], 'buzz:mentions') &&
+      marked(groups['marker'], 'buzz:mentions-groups') &&
+      kinds is List &&
+      buzzPushEligibleKinds.every(kinds.contains);
+}
+
 const _maxSafeJsonInteger = 9007199254740991;
 const _maxLeaseLifetimeSeconds = 2592000;
 const _lowercaseHex64Pattern = r'^[0-9a-f]{64}$';
@@ -49,7 +75,8 @@ class BuzzPushLeaseDescriptor {
   /// Whether the relay serves preview eligibility (`buzz-v1-push-eligible`).
   final bool pushEligible;
 
-  /// Whether the relay advertises [buzzPushGroupsExtension].
+  /// Whether the relay advertises [buzzPushGroupsExtension] and serves the
+  /// read a wake finds those group mentions with.
   final bool pushGroups;
   final String transport;
   final int maxLeaseTtlSeconds;
@@ -231,7 +258,9 @@ class BuzzPushLeaseDescriptor {
       executorPubkey: currentKey['pubkey'] as String,
       relayMetadataPubkey: _relaySelf(information['self']),
       pushEligible: extensions.contains('buzz-v1-push-eligible'),
-      pushGroups: extensions.contains(buzzPushGroupsExtension),
+      pushGroups:
+          extensions.contains(buzzPushGroupsExtension) &&
+          _servesGroupMentionsRead(extensions, information['live_mentions']),
       transport: transport,
       maxLeaseTtlSeconds: maxLeaseTtl,
       maxContentLength: limitation['max_content_len'] as int,
@@ -339,7 +368,9 @@ class BuzzPushLeasePublication {
 /// Whether a lease for [descriptor]'s relay opts into group push. The phone
 /// checks a group wake's candidates with preview eligibility, so it opts in
 /// only where the relay advertises both. The lease is otherwise main's: it
-/// never turns on `skip_aware` for this.
+/// never turns on `skip_aware` for this. On an opted-in lease the relay counts
+/// a tagged group's members toward the hellthread limit, so it no longer
+/// pushes a direct mention that also tags a group of more than that.
 bool buzzPushLeaseWantsGroups(BuzzPushLeaseDescriptor descriptor) =>
     buzzPushLeaseAdvertisesGroups(descriptor) &&
     !_groupsRefused.contains(_groupsRelay(descriptor));

@@ -106,7 +106,7 @@ internal data class WakeNotification(
  * Posts what a push wake found: one `MessagingStyle` notification per
  * conversation, and the generic one for a wake that found nothing in time.
  */
-internal class WakeNotifier(private val context: Context) {
+internal class WakeNotifier(private val context: Context) : GenericNotifier {
     private val manager = NotificationManagerCompat.from(context)
 
     companion object {
@@ -283,7 +283,7 @@ internal class WakeNotifier(private val context: Context) {
      * [lost] marks it as standing in for a message no wake can name, so
      * [cancelGeneric] leaves it. Re-posting a marked one keeps the mark.
      */
-    fun postGeneric(silent: Boolean = false, lost: Boolean = false) {
+    override fun postGeneric(silent: Boolean, lost: Boolean) {
         val tap = PendingIntent.getActivity(
             context,
             GENERIC_ID,
@@ -305,7 +305,7 @@ internal class WakeNotifier(private val context: Context) {
     }
 
     /** Leaves a generic notification that stands in for a lost message. */
-    fun cancelGeneric() {
+    override fun cancelGeneric() {
         if (!genericLost()) manager.cancel(GENERIC_TAG, GENERIC_ID)
     }
 
@@ -314,7 +314,7 @@ internal class WakeNotifier(private val context: Context) {
      * card this wake already showed ([shownThisWake]), and the user has since
      * cleared, stays cleared. Returns whether it is showing.
      */
-    fun keepGeneric(shownThisWake: Boolean, silent: Boolean): Boolean {
+    override fun keepGeneric(shownThisWake: Boolean, silent: Boolean): Boolean {
         if (shownThisWake && activeGeneric() == null) return false
         postGeneric(silent, lost = true)
         return true
