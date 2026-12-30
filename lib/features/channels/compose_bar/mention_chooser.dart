@@ -146,7 +146,10 @@ class _MentionChooser {
 
   /// Why a send can't name these people without notifying them, or null:
   /// the conversation notifies them anyway, or there are too many.
-  final String? Function(List<QuietMention> quiet) quietRefusal;
+  /// Why a send can't name [quiet] people; [addressed] says whether it
+  /// notifies anyone, so the Solo agent isn't the one it goes to.
+  final String? Function(List<QuietMention> quiet, {required bool addressed})
+  quietRefusal;
 
   /// Follows one editor change. Returns true while a query is open after
   /// it, or when the typed character selected a name and the text changed;
@@ -193,10 +196,15 @@ _MentionChooser _useMentionChooser(
     viewerRef.value,
   );
   // Whom an `@.` query leaves out: the viewer, and whoever the send
-  // notifies anyway. Null for an ordinary query.
+  // notifies anyway. A notifying chip addresses the send instead of the
+  // Solo agent, so the agent can then be named. Null for an ordinary query.
   Set<String>? quietExcluded(String? raw) =>
       quietPicks && raw != null && quietMentionQuery(raw) != null
-      ? {?viewerRef.value?.toLowerCase(), ?partner(), ?soloAgentKey()}
+      ? {
+          ?viewerRef.value?.toLowerCase(),
+          ?partner(),
+          if (!controller.mentions.any((m) => !m.quiet)) ?soloAgentKey(),
+        }
       : null;
   String? search(String? raw) =>
       raw == null ? null : quietMentionQuery(raw) ?? raw;
@@ -328,10 +336,10 @@ _MentionChooser _useMentionChooser(
         ref.invalidate(mentionUserSearchProvider(open));
       }
     },
-    quietRefusal: (quiet) => quietMentionRefusal(
+    quietRefusal: (quiet, {required addressed}) => quietMentionRefusal(
       quiet,
       partner: partner(),
-      soloAgent: soloAgentKey(),
+      soloAgent: addressed ? null : soloAgentKey(),
     ),
     track: track,
   );

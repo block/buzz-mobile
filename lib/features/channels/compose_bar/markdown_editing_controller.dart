@@ -101,10 +101,6 @@ class _MarkdownEditingController extends TextEditingController {
   );
   static final _linkTrailingPunctuation = RegExp(r'[.,!?:;)\]}*]+$');
 
-  /// Text that already ends a link: whitespace, or closing punctuation and
-  /// Markdown delimiters followed by whitespace or the end of the text.
-  static final _existingBoundary = RegExp(r'[.,!?:;)\]}*_~]*(?:\s|$)');
-
   /// Snaps a selection that would land inside a chip out to the chip's
   /// edges, so a chip is always wholly inside or outside the selection. A
   /// caret inside a chip moves to its nearer edge; at a link's end the link
@@ -140,6 +136,12 @@ class _MarkdownEditingController extends TextEditingController {
 
   /// Whether a restored draft's bindings were unreadable; see [replaceDraft].
   bool get mentionsInvalid => _mentionsInvalid;
+
+  /// Everyone this draft has named quietly, by lowercase key and sorted,
+  /// including those whose chip an edit has since broken; see
+  /// [ComposeDraft.quietKeys].
+  List<String> get quietKeys => _quietKeys;
+  List<String> _quietKeys = const [];
 
   /// Moves every binding across the edit from [old] to [next]: a mention
   /// the edit reached into is gone, as is one a name character now
@@ -205,12 +207,14 @@ class _MarkdownEditingController extends TextEditingController {
   /// The value starts a different draft unless [sameDraft] is set, as a
   /// command editing the current one sets it: the binding history is
   /// dropped, so an Undo that brings back the text of a sent, cleared or
-  /// other draft brings back no pick made there.
+  /// other draft brings back no pick made there. Who a different draft has
+  /// named quietly is [quietKeys] and its quiet [mentions].
   void replaceDraft(
     TextEditingValue newValue, {
     required List<_ComposerMention> mentions,
     bool mentionsInvalid = false,
     bool sameDraft = false,
+    List<String> quietKeys = const [],
   }) {
     if (!sameDraft) {
       _history.clear();
@@ -220,6 +224,13 @@ class _MarkdownEditingController extends TextEditingController {
     }
     _mentions = List.unmodifiable(
       mentions.toList()..sort((a, b) => a.start.compareTo(b.start)),
+    );
+    _quietKeys = List.unmodifiable(
+      {
+        ...sameDraft ? _quietKeys : quietKeys,
+        for (final mention in _mentions)
+          if (mention.quiet) mention.pubkey.toLowerCase(),
+      }.toList()..sort(),
     );
     _live = _inProse(newValue.text, _mentions);
     _mentionsInvalid = mentionsInvalid;
@@ -526,51 +537,6 @@ class _MarkdownEditingController extends TextEditingController {
     return _spaceAfterPastedLink(
       oldValue,
       expandChipDeletion(oldValue, newValue),
-    );
-  }
-
-  /// Adds a space after a link pasted on its own, so it becomes a chip
-  /// straight away. Pasted text with anything besides one link that renders
-  /// as a chip, a link that already has a boundary after it (including a
-  /// closing Markdown delimiter), and Undo or Redo back to an earlier value
-  /// are unchanged.
-  TextEditingValue _spaceAfterPastedLink(
-    TextEditingValue oldValue,
-    TextEditingValue newValue,
-  ) {
-    final oldSelection = oldValue.selection;
-    if (!oldSelection.isValid ||
-        (newValue.composing.isValid && !newValue.composing.isCollapsed)) {
-      return newValue;
-    }
-    final oldText = oldValue.text;
-    final newText = newValue.text;
-    final start = oldSelection.start;
-    final end = oldSelection.end;
-    final insertedEnd = newText.length - (oldText.length - end);
-    if (insertedEnd - start < 2 ||
-        !newText.startsWith(oldText.substring(0, start)) ||
-        !newText.endsWith(oldText.substring(end))) {
-      return newValue;
-    }
-    final inserted = newText.substring(start, insertedEnd);
-    final match = _linkPattern.matchAsPrefix(inserted);
-    if (match == null ||
-        _composerLinkPresentation(inserted) == null ||
-        _isInCode(newText, start, insertedEnd) ||
-        match.end != inserted.length ||
-        _linkTrailingPunctuation.hasMatch(inserted) ||
-        (insertedEnd < newText.length &&
-            (_existingBoundary.matchAsPrefix(newText, insertedEnd) != null ||
-                _renderedLinkRanges(
-                  newText,
-                  0,
-                ).contains(TextRange(start: start, end: insertedEnd))))) {
-      return newValue;
-    }
-    return TextEditingValue(
-      text: newText.replaceRange(insertedEnd, insertedEnd, ' '),
-      selection: TextSelection.collapsed(offset: insertedEnd + 1),
     );
   }
 

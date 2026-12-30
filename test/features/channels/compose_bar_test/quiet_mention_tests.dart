@@ -262,6 +262,185 @@ void quietMentionTests() {
     ]),
   );
 
+  testWidgets('solo: a message for another agent may name the agent quietly', (
+    tester,
+  ) async {
+    final signer = nostr.Keys.generate();
+    final pat = 'c' * 64;
+    List<String>? sentRecipients;
+    List<List<String>>? sentTags;
+    await tester.pumpWidget(
+      _buildComposeBar(
+        uploadService: _testUploadService(signer.nsec),
+        currentPubkey: signer.public,
+        relayConfig: () => _SwitchableRelayConfigNotifier(
+          RelayConfig(baseUrl: 'https://relay.example', nsec: signer.nsec),
+        ),
+        members: [
+          member(signer.public, 'Viewer'),
+          member(pat, 'Pat'),
+          member(mary, 'Mary'),
+        ],
+        channels: [_makeCurrentChannel()],
+        soloAgent: pat,
+        onSend: (_, recipients, {mediaTags = const []}) async {
+          sentRecipients = recipients;
+          sentTags = mediaTags;
+        },
+      ),
+    );
+    await _expandComposer(tester);
+    await type(tester, '@.Pa');
+    expect(rows('Pat'), findsNothing);
+
+    // Tagging Mary sends the message to her, not to Pat, as on desktop.
+    await type(tester, '@Ma');
+    await tester.tap(rows('Mary'));
+    await tester.pumpAndSettle();
+    await type(tester, '@Mary cc @.Pa');
+    await tester.tap(rows('Pat'));
+    await tester.pumpAndSettle();
+    expect(chips(tester), [('Mary', false), ('Pat', true)]);
+
+    await tester.tap(find.byIcon(BuzzIcons.arrowUp));
+    await tester.pumpAndSettle();
+    expect(sentRecipients, [mary]);
+    expect(sentTags, [
+      ['mention', pat],
+    ]);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump(const Duration(seconds: 5));
+  });
+
+  testWidgets('solo: the agent is refused when its tags all become references', (
+    tester,
+  ) async {
+    final signer = nostr.Keys.generate();
+    final pat = 'c' * 64;
+    final dana = 'd' * 64;
+    // Dana is outside the chat, so "Do nothing" sends her as a reference
+    // and the message goes to Pat after all.
+    await saveDraft(
+      signer.public,
+      '@Dana cc @Pat',
+      mentions: [
+        {'start': 0, 'end': 5, 'pubkey': dana},
+      ],
+      quiet: [
+        {'start': 9, 'end': 13, 'pubkey': pat},
+      ],
+    );
+    var sent = false;
+    await tester.pumpWidget(
+      _buildComposeBar(
+        uploadService: _testUploadService(signer.nsec),
+        currentPubkey: signer.public,
+        relayConfig: () => _SwitchableRelayConfigNotifier(
+          RelayConfig(baseUrl: 'https://relay.example', nsec: signer.nsec),
+        ),
+        members: [member(signer.public, 'Viewer'), member(pat, 'Pat')],
+        channels: [_makeCurrentChannel()],
+        soloAgent: pat,
+        onSend: (_, _, {mediaTags = const []}) async => sent = true,
+      ),
+    );
+    ProviderScope.containerOf(tester.element(find.byType(ComposeBar)))
+        .read(userCacheProvider.notifier)
+        .put(UserProfile(pubkey: dana, displayName: 'Dana'));
+    await tester.tap(_collapsedInput);
+    await tester.pumpAndSettle();
+    expect(chips(tester), [('Dana', false), ('Pat', true)]);
+
+    await tester.tap(find.byIcon(BuzzIcons.arrowUp));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Do nothing'));
+    await tester.pumpAndSettle();
+    expect(sent, isFalse);
+    expect(
+      find.text(
+        "Pat is already the agent you're sending to, so you can't name them without notifying them. Choose another agent in the chat header first.",
+      ),
+      findsOneWidget,
+    );
+    expect(chips(tester), [('Dana', false), ('Pat', true)]);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump(const Duration(seconds: 5));
+  });
+
+  testWidgets('a broken quiet chip leaves a name that never notifies', (
+    tester,
+  ) async {
+    final signer = nostr.Keys.generate();
+    final prefsKey = 'compose_drafts_v1:https://relay.example:${signer.public}';
+    final sent = <(String, List<String>, List<List<String>>)>[];
+    var fail = false;
+    Widget build() => _buildComposeBar(
+      uploadService: _testUploadService(signer.nsec),
+      currentPubkey: signer.public,
+      relayConfig: () => _SwitchableRelayConfigNotifier(
+        RelayConfig(baseUrl: 'https://relay.example', nsec: signer.nsec),
+      ),
+      members: [
+        member(signer.public, 'Viewer'),
+        member(mary, 'Mary'),
+        member(ned, 'Ned'),
+      ],
+      channels: [_makeCurrentChannel()],
+      onSend: (content, recipients, {mediaTags = const []}) async {
+        if (fail) {
+          // The composer clears once the message shows, then puts it back.
+          ComposerSendOrigin.didInsertLocalMessage();
+          throw Exception('relay rejected');
+        }
+        sent.add((content, recipients, mediaTags));
+      },
+    );
+    Future<void> send() async {
+      await tester.tap(find.byIcon(BuzzIcons.arrowUp));
+      await tester.pumpAndSettle();
+    }
+
+    await tester.pumpWidget(build());
+    await _expandComposer(tester);
+    await type(tester, 'hi @.Ma');
+    await tester.tap(rows('Mary'));
+    await tester.pumpAndSettle();
+    // A letter typed against the chip and deleted again leaves `@Mary`.
+    await type(tester, 'hi @Maryx ');
+    await type(tester, 'hi @Mary ');
+    expect(chips(tester), isEmpty);
+    // Cut and pasted back further on, beside a name that does notify.
+    await type(tester, 'hi ');
+    await type(tester, 'hi @Ned and @Mary');
+    final saved = (jsonDecode(_testPrefs.getString(prefsKey)!) as List).single;
+    expect(saved['quiet_keys'], [mary]);
+    expect(saved.containsKey('quiet_mentions'), isFalse);
+
+    // The draft keeps her quiet after a restart too.
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pumpWidget(build());
+    await tester.tap(_collapsedInput);
+    await tester.pumpAndSettle();
+    expect(draftText(tester), 'hi @Ned and @Mary');
+    // So does the draft a failed send puts back.
+    fail = true;
+    await send();
+    expect(draftText(tester), 'hi @Ned and @Mary');
+    fail = false;
+    await tester.pump(const Duration(seconds: 5));
+    await tester.pumpAndSettle();
+    await send();
+    expect(sent.single.$2, [ned]);
+    expect(sent.single.$3, isEmpty);
+
+    // A new draft starts afresh: her typed name notifies her again.
+    await type(tester, 'hi @Mary');
+    await send();
+    expect(sent.last.$2, [mary]);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump(const Duration(seconds: 5));
+  });
+
   testWidgets("a new Solo chat's plain send reads no channel roster", (
     tester,
   ) async {

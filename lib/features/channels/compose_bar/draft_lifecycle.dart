@@ -39,6 +39,7 @@ Future<void> _sendTextOnlyDraft({
   TextEditingValue? clearedDraftText;
   List<_ComposerMention>? clearedDraftMentions;
   var clearedDraftMentionsInvalid = false;
+  var clearedDraftQuietKeys = const <String>[];
   int? clearedDraftRevision;
   List<List<String>>? sentTags;
   List<String>? sentDmPartners;
@@ -64,6 +65,7 @@ Future<void> _sendTextOnlyDraft({
       text,
       mentions: mentions,
       mentionsInvalid: clearedDraftMentionsInvalid,
+      quietKeys: clearedDraftQuietKeys,
     );
     focusNode.requestFocus();
     return true;
@@ -151,6 +153,7 @@ Future<void> _sendTextOnlyDraft({
       clearedDraftText = controller.value;
       clearedDraftMentions = controller.bindings;
       clearedDraftMentionsInvalid = controller.mentionsInvalid;
+      clearedDraftQuietKeys = controller.quietKeys;
       clearComposer();
       clearedDraftRevision = draftRevision.value;
     }
@@ -263,6 +266,7 @@ _ComposerOutbox _useComposeDraftLifecycle({
       TextEditingValue(text: text),
       mentions: restored,
       mentionsInvalid: saved?.mentionsInvalid ?? false,
+      quietKeys: saved?.quietKeys ?? const [],
     );
     if (identityChanged) {
       prefillText.value = null;
@@ -319,6 +323,7 @@ _ComposerOutbox _useComposeDraftLifecycle({
             attachments: attachments.saved,
             mentions: bindings,
             mentionsInvalid: invalid,
+            quietKeys: controller.quietKeys,
             transcriptionId: voiceNote.value.insertedTranscriptionId.value,
           );
     }
@@ -396,6 +401,7 @@ _ComposerOutbox _useComposeDraftLifecycle({
           TextEditingValue(text: saved.text),
           mentions: controller.restoredMentions(saved),
           mentionsInvalid: saved.mentionsInvalid,
+          quietKeys: saved.quietKeys,
         );
       },
     );

@@ -217,6 +217,45 @@ void main() {
     }
   });
 
+  test('a draft keeps who it named quietly once their chip is gone', () {
+    final mary = 'a' * 64;
+    final ann = 'c' * 64;
+    final draft = ComposeDraft(
+      key: 'ch1',
+      channelId: 'ch1',
+      threadHeadId: null,
+      text: 'cc @Mary @Ann',
+      updatedAt: 1,
+      mentions: [
+        ComposeDraftMention(start: 3, end: 8, pubkey: mary, quiet: true),
+      ],
+      quietKeys: [mary, ann],
+    );
+    final json = draft.toJson();
+    // Mary's quiet binding already names her.
+    expect(json['quiet_keys'], [ann]);
+    expect(ComposeDraft.fromJson(json)!.quietKeys, [mary, ann]);
+    // An entry that is no key is skipped, and a draft without any has none.
+    expect(
+      ComposeDraft.fromJson({
+        ...json,
+        'quiet_keys': [ann, 'Ann', 7, ann.toUpperCase()],
+      })!.quietKeys,
+      [mary, ann],
+    );
+    expect(ComposeDraft.fromJson({...json, 'quiet_keys': 'Ann'})!.quietKeys, [
+      mary,
+    ]);
+    final plain = ComposeDraft(
+      key: 'ch1',
+      channelId: 'ch1',
+      threadHeadId: null,
+      text: 'hi',
+      updatedAt: 1,
+    ).toJson();
+    expect(plain.containsKey('quiet_keys'), isFalse);
+  });
+
   test('quiet names are saved apart and as picked', () {
     final mary = 'a' * 64;
     final ned = 'b' * 64;

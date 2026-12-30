@@ -541,6 +541,7 @@ class ComposeBar extends HookConsumerWidget {
       final invalid = input.mentionsInvalid;
       final originalText = input.value;
       final originalBindings = input.bindings;
+      final quietKeys = input.quietKeys;
       if (retry != null) input.dispose();
       final cleanupStoredDraft = attachments.drafts.cleanupAfterSend(draftKey);
       // Resolved before any await: see
@@ -563,6 +564,7 @@ class ComposeBar extends HookConsumerWidget {
           members: memberMentions(),
           code: code,
           quietRefusal: mentionChooser.quietRefusal,
+          namedQuietly: quietKeys,
           restoredCandidates: buildMentionCandidates(
             members: membersAsync.asData?.value ?? const [],
             relayAgents: relayAgents ?? const [],
@@ -648,6 +650,19 @@ class ComposeBar extends HookConsumerWidget {
       }
 
       if (!context.mounted || !attachments.current) return;
+      // With every recipient sent as a reference, the Solo agent gets the
+      // message after all, so it can't be named quietly.
+      if (outgoing.pubkeys.isEmpty && selectedMentions.isNotEmpty) {
+        final people = _quietPeople(draft, mentions);
+        if (mentionChooser.quietRefusal(people, addressed: false)
+            case final reason?) {
+          messenger?.showFeedbackSnackBar(
+            SnackBar(content: Text(reason)),
+            kind: ToastKind.error,
+          );
+          return;
+        }
+      }
       if (outgoing.pubkeys.isEmpty && onMissingRecipient != null) {
         await onMissingRecipient!();
         return;
@@ -741,6 +756,7 @@ class ComposeBar extends HookConsumerWidget {
               originalText,
               mentions: originalBindings,
               mentionsInvalid: invalid,
+              quietKeys: quietKeys,
             );
             focusNode.requestFocus();
           }

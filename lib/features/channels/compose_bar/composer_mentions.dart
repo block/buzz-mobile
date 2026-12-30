@@ -256,8 +256,9 @@ bool _startsSelectedMention(List<_ComposerMention> mentions, int start) =>
 /// The recipients a send notifies, in text order: every bound mention, then
 /// typed names outside a chip, and the keys it names without notifying them,
 /// its quiet chips. A quiet chip is no recipient, lends its key to no
-/// typed name, and no typed name notifies its key; [quietRefusal] says why the send can't name them, which is
-/// thrown. A typed name notifies when it is exact and
+/// typed name, and no typed name notifies its key or one of [namedQuietly],
+/// whom the draft named quietly before an edit broke their chip.
+/// [quietRefusal] says why the send can't name them, which is thrown. A typed name notifies when it is exact and
 /// unique among the chips and [members], ends as [typedMentionNotifies]
 /// requires and is not a Markdown link's label, so `@Alice@example.org` and
 /// a pasted `[@Alice](url)` notify nobody; a name several identities share is
@@ -293,7 +294,9 @@ _resolveComposerMentions(
   required _MemberMentions members,
   required List<MentionCandidate> restoredCandidates,
   required List<TextRange> code,
-  required String? Function(List<QuietMention>) quietRefusal,
+  required String? Function(List<QuietMention>, {required bool addressed})
+  quietRefusal,
+  List<String> namedQuietly = const [],
 }) {
   // A broken record cannot fall back to a same-name roster entry.
   if (mentionsInvalid || mentions.any((m) => m.candidate.pubkey.isEmpty)) {
@@ -315,14 +318,11 @@ _resolveComposerMentions(
     return current;
   }
 
-  final quiet = [
-    for (final mention in mentions)
-      if (mention.quiet) (pubkey: mention.pubkey, name: mention.label(text)),
-  ];
-  if (quiet.isNotEmpty) {
-    if (quietRefusal(quiet) case final reason?) throw FormatException(reason);
-  }
-  final quietKeys = {for (final person in quiet) person.pubkey.toLowerCase()};
+  final quiet = _quietPeople(text, mentions);
+  final quietKeys = {
+    ...namedQuietly,
+    for (final person in quiet) person.pubkey.toLowerCase(),
+  };
   final notifying = [
     for (final mention in mentions)
       if (!mention.quiet) mention,
@@ -390,7 +390,8 @@ _resolveComposerMentions(
     }
     final identity = identities.values.single;
     // A typed name is text on desktop, so it never notifies someone the
-    // draft names quietly: the dashed chip says what the send does.
+    // draft names quietly, or did before an edit broke their chip: the
+    // dashed chip said what the send does.
     if (quietKeys.contains(identity.pubkey.toLowerCase())) continue;
     found.add((range.start, resolve(identity)));
     resolvedTyped.add((
@@ -403,6 +404,11 @@ _resolveComposerMentions(
   final winners = <String, MentionCandidate>{};
   for (final (_, candidate) in found) {
     winners[candidate.pubkey.toLowerCase()] ??= candidate;
+  }
+  if (quiet.isNotEmpty) {
+    if (quietRefusal(quiet, addressed: winners.isNotEmpty) case final reason?) {
+      throw FormatException(reason);
+    }
   }
   final qualify = _mentionQualifications(
     text,
@@ -435,6 +441,13 @@ _resolveComposerMentions(
     qualify: qualify,
   );
 }
+
+/// The people [mentions] name quietly, with the names [text] shows.
+List<QuietMention> _quietPeople(String text, List<_ComposerMention> mentions) =>
+    [
+      for (final mention in mentions)
+        if (mention.quiet) (pubkey: mention.pubkey, name: mention.label(text)),
+    ];
 
 /// The most qualifiers typed names may add to one send; see
 /// [_mentionQualifications].

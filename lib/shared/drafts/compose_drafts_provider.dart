@@ -154,6 +154,7 @@ class ComposeDraft {
     soloDestination: destination == editorKey ? null : solo ?? soloDestination,
     mentions: mentions,
     mentionsInvalid: mentionsInvalid,
+    quietKeys: quietKeys,
     transcriptionId: transcriptionId,
     updatedAt: updatedAt,
     outboxId: outboxId,
@@ -173,6 +174,11 @@ class ComposeDraft {
   /// the text still holds an `@`, since nothing says who it was for.
   final bool mentionsInvalid;
 
+  /// Everyone the draft has named quietly, by lowercase key, including those
+  /// whose chip an edit has since broken: a typed name for one of them stays
+  /// text, as on desktop, rather than notifying them.
+  final List<String> quietKeys;
+
   /// Recording whose transcript is included in this same persisted snapshot.
   final String? transcriptionId;
 
@@ -191,6 +197,7 @@ class ComposeDraft {
     this.soloDestination,
     this.mentions = const [],
     this.mentionsInvalid = false,
+    this.quietKeys = const [],
     this.transcriptionId,
     this.outboxId,
   });
@@ -226,6 +233,9 @@ class ComposeDraft {
           for (final mention in mentions)
             if (mention.quiet) mention._moved(saved).toJson(),
         ],
+      // Only those no quiet binding names; reading adds the bound ones back.
+      if (_unbound(quietKeys, mentions) case final keys when keys.isNotEmpty)
+        'quiet_keys': keys,
       if (transcriptionId != null) 'transcription_id': transcriptionId,
       'updated_at': updatedAt,
       if (outboxId != null) 'outbox_id': outboxId,
@@ -260,6 +270,7 @@ class ComposeDraft {
           : null,
       mentions: mentions,
       mentionsInvalid: invalid,
+      quietKeys: _readQuietKeys(raw['quiet_keys'], mentions),
       text: editorText,
       transcriptionId: raw['transcription_id'] is String
           ? raw['transcription_id'] as String
@@ -360,6 +371,31 @@ class ComposeDraft {
     );
   }
 }
+
+/// The keys of [quiet] that no quiet binding in [mentions] names.
+List<String> _unbound(List<String> quiet, List<ComposeDraftMention> mentions) {
+  final bound = {
+    for (final mention in mentions)
+      if (mention.quiet) mention.pubkey.toLowerCase(),
+  };
+  return [
+    for (final key in quiet)
+      if (!bound.contains(key)) key,
+  ];
+}
+
+/// The saved `quiet_keys` and the quiet bindings' keys, sorted. An entry
+/// that isn't a key is skipped: at worst a typed name notifies.
+List<String> _readQuietKeys(Object? raw, List<ComposeDraftMention> mentions) =>
+    {
+      if (raw is List)
+        for (final key in raw)
+          if (key is String && _hexKey.hasMatch(key)) key,
+      for (final mention in mentions)
+        if (mention.quiet) mention.pubkey.toLowerCase(),
+    }.toList()..sort();
+
+final _hexKey = RegExp(r'^[0-9a-f]{64}$');
 
 /// How many of the ascending [dots] come before [offset]. No binding starts
 /// or ends on a dot, so this maps offsets both ways. A binary search, so a
@@ -548,6 +584,7 @@ class ComposeDraftsNotifier extends Notifier<List<ComposeDraft>> {
       attachments: existing?.attachments ?? const [],
       mentions: existing?.mentions ?? const [],
       mentionsInvalid: existing?.mentionsInvalid ?? false,
+      quietKeys: existing?.quietKeys ?? const [],
       transcriptionId: existing?.transcriptionId,
       updatedAt: DateTime.now().millisecondsSinceEpoch ~/ 1000,
     );
@@ -571,9 +608,12 @@ class ComposeDraftsNotifier extends Notifier<List<ComposeDraft>> {
     List<DraftAttachment>? attachments,
     List<ComposeDraftMention> mentions = const [],
     bool mentionsInvalid = false,
+    List<String>? quietKeys,
     String? transcriptionId,
   }) {
     final existing = draftFor(key);
+    // A save that doesn't say keeps who the draft named quietly.
+    final quiet = quietKeys ?? existing?.quietKeys ?? const <String>[];
     final media =
         attachments ?? existing?.attachments ?? const <DraftAttachment>[];
     if (text.trim().isEmpty && media.isEmpty) {
@@ -585,7 +625,8 @@ class ComposeDraftsNotifier extends Notifier<List<ComposeDraft>> {
         listEquals(existing?.attachments, media) &&
         existing?.mentionsInvalid == mentionsInvalid &&
         existing?.transcriptionId == insertion &&
-        listEquals(existing?.mentions, mentions)) {
+        listEquals(existing?.mentions, mentions) &&
+        listEquals(existing?.quietKeys, quiet)) {
       return;
     }
     final draft = ComposeDraft(
@@ -596,6 +637,7 @@ class ComposeDraftsNotifier extends Notifier<List<ComposeDraft>> {
       attachments: media,
       mentions: List.unmodifiable(mentions),
       mentionsInvalid: mentionsInvalid,
+      quietKeys: List.unmodifiable(quiet),
       transcriptionId: insertion,
       updatedAt: DateTime.now().millisecondsSinceEpoch ~/ 1000,
     );
@@ -778,6 +820,7 @@ class ComposeDraftsNotifier extends Notifier<List<ComposeDraft>> {
               text: item.text,
               mentions: item.mentions,
               mentionsInvalid: item.mentionsInvalid,
+              quietKeys: item.quietKeys,
               transcriptionId: item.transcriptionId,
               updatedAt: item.updatedAt,
               outboxId: id,
