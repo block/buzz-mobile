@@ -53,7 +53,7 @@ class _MarkdownEditingController extends TextEditingController {
   /// it again ([replaceDraft]). Undo and Redo restore text
   /// alone, and identical neighbouring text (`@Sam @Sam`) cannot say whose
   /// chip came back, so the restored text takes its bindings from here.
-  final List<({String text, List<_ComposerMention> mentions})> _history = [];
+  final List<_ComposerHistoryEntry> _history = [];
   int _historyAt = -1;
   static const _maxHistory = 200;
   TextSpan? _cachedTextSpan;
@@ -111,6 +111,8 @@ class _MarkdownEditingController extends TextEditingController {
     if (text != value.text) {
       if (_mentionsInvalid && !text.contains('@')) _mentionsInvalid = false;
       if (_history.isEmpty) _recordHistory(value.text);
+      // An erased draft is done with: a name typed into it next notifies.
+      if (text.trim().isEmpty) _quietKeys = const [];
       if (_historyDirection == 0) {
         _carryMentions(value, newValue);
         _recordHistory(text);
@@ -118,8 +120,6 @@ class _MarkdownEditingController extends TextEditingController {
         _carryMentions(value, newValue);
       }
       _live = _inProse(text, _mentions);
-      // An erased draft is done with: a name typed into it next notifies.
-      if (text.trim().isEmpty) _quietKeys = const [];
     }
     super.value = _snapSelectionToChips(newValue);
   }

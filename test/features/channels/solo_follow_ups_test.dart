@@ -96,6 +96,42 @@ void main() {
       final reopened = SoloQueueStore(scope, prefs, () => key, db);
       expect(reopened.rows.single, legacy);
       expect(reopened.editing!['text'], 'changed');
+
+      // An edit saved midway is saved as a draft is: a build that predates
+      // quiet names, restarted mid-edit, reads her name as `@.Mary` text and
+      // binds no chip, so it can't notify her.
+      final quiet = {'start': 3, 'end': 8, 'pubkey': 'a' * 64, 'quiet': true};
+      store.editing = {
+        ...legacy,
+        'text': 'cc @Mary',
+        'bindings': [quiet],
+      };
+      await store.save();
+      expect(store.editing!['text'], 'cc @Mary');
+      final ids =
+          jsonDecode(db.select('SELECT ids FROM queue_order').single['ids'])
+              as List;
+      final chunks =
+          jsonDecode(
+                db.select('SELECT chunks FROM queue_records WHERE id=?', [
+                  ids.last,
+                ]).single['chunks'],
+              )
+              as List;
+      final saved = jsonDecode(
+        utf8.decode(
+          base64Decode(
+            chunks.map((c) => nip44Decrypt(key, c as String)).join(),
+          ),
+        ),
+      )['row'];
+      expect(saved['text'], 'cc @.Mary');
+      expect(saved['bindings'], isEmpty);
+      // This build reopens her quiet chip.
+      final restored = SoloQueueStore(scope, prefs, () => key, db).editing!;
+      expect(restored['text'], 'cc @Mary');
+      expect(restored['bindings'], [quiet]);
+      expect(restored.containsKey('quietBindings'), isFalse);
     },
   );
   testWidgets(

@@ -1,9 +1,18 @@
 part of '../compose_bar.dart';
 
+/// One text the composer showed, with its bindings and
+/// [_MarkdownEditingController.quietKeys] at the time.
+typedef _ComposerHistoryEntry = ({
+  String text,
+  List<_ComposerMention> mentions,
+  List<String> quietKeys,
+});
+
 /// The bindings [_MarkdownEditingController] held with each text it has
-/// shown in the current draft: recorded on every edit, and read back only
-/// when a confirmed Undo or Redo returns the draft to one of those texts
-/// ([_ComposerHistoryAction], [_ComposerPlatformUndoClient]). A plain text
+/// shown in the current draft, and who it named quietly then: recorded on
+/// every edit, and read back only when a confirmed Undo or Redo returns the
+/// draft to one of those texts ([_ComposerHistoryAction],
+/// [_ComposerPlatformUndoClient]). A plain text
 /// change never reads it: a paste or a retyped name that lands on an
 /// earlier text is typed text, not that pick again.
 extension _ComposerBindingHistory on _MarkdownEditingController {
@@ -11,21 +20,26 @@ extension _ComposerBindingHistory on _MarkdownEditingController {
   /// dropping any entries a Redo could have reached.
   void _recordHistory(String text) {
     if (_historyAt >= 0 && _history[_historyAt].text == text) {
-      _history[_historyAt] = (text: text, mentions: _mentions);
+      _history[_historyAt] = _historyEntry(text);
       return;
     }
     _history.removeRange(_historyAt + 1, _history.length);
-    _history.add((text: text, mentions: _mentions));
+    _history.add(_historyEntry(text));
     if (_history.length > _MarkdownEditingController._maxHistory) {
-      // Only an entry with a binding can give one back, so those stay
-      // longest.
-      final unbound = _history.indexWhere((entry) => entry.mentions.isEmpty);
+      // Only an entry with a binding or a quiet name can give one back, so
+      // those stay longest.
+      final unbound = _history.indexWhere(
+        (entry) => entry.mentions.isEmpty && entry.quietKeys.isEmpty,
+      );
       _history.removeAt(
         unbound >= 0 && unbound < _history.length - 1 ? unbound : 0,
       );
     }
     _historyAt = _history.length - 1;
   }
+
+  _ComposerHistoryEntry _historyEntry(String text) =>
+      (text: text, mentions: _mentions, quietKeys: _quietKeys);
 
   /// Takes the bindings of the nearest entry for [text] in the direction
   /// Undo or Redo is moving. False when the history holds none, as after it
@@ -39,6 +53,9 @@ extension _ComposerBindingHistory on _MarkdownEditingController {
       if (_history[i].text != text) continue;
       _historyAt = i;
       _mentions = _history[i].mentions;
+      // An Undo past an erase brings back who the draft named quietly, so a
+      // chip it restores and then breaks still notifies nobody.
+      _quietKeys = _history[i].quietKeys;
       _cachedTextSpan = null;
       return true;
     }

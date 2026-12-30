@@ -6,6 +6,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:uuid/uuid.dart';
 import 'package:sqlite3/sqlite3.dart';
 import '../../shared/crypto/nip44.dart';
+import '../../shared/drafts/compose_drafts_provider.dart';
 import '../../shared/me/me_sync.dart';
 import '../../shared/theme/theme_provider.dart';
 
@@ -79,7 +80,10 @@ class SoloQueueStore extends ChangeNotifier {
 
   void _apply(_QueueData data) {
     rows.addAll(data.rows);
-    editing = data.editing;
+    editing = switch (data.editing) {
+      final row? => _restoredEdit(row),
+      null => null,
+    };
     records.addAll(data.records);
   }
 
@@ -102,7 +106,8 @@ class SoloQueueStore extends ChangeNotifier {
   Future<void> save() {
     final snapshot = [
       for (final row in rows) jsonEncode({'row': row}),
-      if (editing != null) jsonEncode({'edit': true, 'row': editing}),
+      if (editing case final row?)
+        jsonEncode({'edit': true, 'row': _savedEdit(row)}),
     ];
     final operation = pending.then((_) => _write(snapshot));
     pending = operation.catchError((Object _) {});
@@ -245,4 +250,43 @@ _QueueData _load(
     editing = data is Map ? data['draft'] as QueueRow? : null;
   }
   return (rows: rows, editing: editing, records: records);
+}
+
+/// The queued row being edited, saved as drafts are: each quiet name spelled
+/// `@.Name` in its text and bound under `quietBindings`, apart from
+/// `bindings`. An older build that reopens the edit after a restart then
+/// shows the dot and binds no chip, so it never notifies the quiet name.
+QueueRow _savedEdit(QueueRow row) {
+  final text = row['text'];
+  final raw = row['bindings'];
+  if (text is! String || raw is! List) return row;
+  final mentions = [
+    for (final binding in raw) ?ComposeDraftMention.fromJson(binding, text),
+  ];
+  if (!mentions.any((mention) => mention.quiet)) return row;
+  final saved = savedDraftMentions(text, mentions);
+  return {
+    ...row,
+    'text': saved.text,
+    'bindings': saved.mentions,
+    'quietBindings': saved.quiet,
+  };
+}
+
+/// [row] as [_savedEdit] wrote it, back in editor form. Bindings that no
+/// longer fit the saved text, as after an older build changed it, leave the
+/// dots in place and bind nothing.
+QueueRow _restoredEdit(QueueRow row) {
+  final text = row['text'];
+  if (text is! String || !row.containsKey('quietBindings')) return row;
+  final read = readSavedDraftMentions(
+    text,
+    row['bindings'],
+    row['quietBindings'],
+  );
+  return {
+    ...row,
+    'text': read?.text ?? text,
+    'bindings': [...?read?.mentions.map((mention) => mention.toJson())],
+  }..remove('quietBindings');
 }

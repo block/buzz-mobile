@@ -634,7 +634,27 @@ void quietMentionTests() {
     expect(clipboard, '@.Mary');
     expect(draftText(tester), 'cc @Mary ');
 
+    // Cleared and then undone, her chip comes back still quiet: broken, it
+    // leaves a name that notifies nobody.
+    await tester.pump(const Duration(seconds: 1));
+    await type(tester, '');
+    await tester.pump(const Duration(seconds: 1));
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+    await tester.sendKeyEvent(LogicalKeyboardKey.keyZ);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+    await tester.pump(const Duration(seconds: 1));
+    expect(draftText(tester), 'cc @Mary ');
+    expect(chips(tester), [('Mary', true)]);
+    await type(tester, 'cc @Maryx ');
+    await type(tester, 'cc @Mary ');
+    expect(chips(tester), isEmpty);
+    await send();
+    expect(sent.last.$2, isEmpty);
+
     // Picked again as usual, the draft forgets she was named quietly.
+    await type(tester, 'cc @.Ma');
+    await tester.tap(rows('Mary'));
+    await tester.pumpAndSettle();
     await type(tester, 'cc @Maryx ');
     await type(tester, 'cc @Mary and @Ma');
     await tester.tap(rows('Mary'));
