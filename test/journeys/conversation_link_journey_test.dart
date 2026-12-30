@@ -4,6 +4,37 @@ import '../helpers/message_link_finders.dart';
 import 'app_journey.dart';
 
 void main() {
+  testWidgets('a shared reply links back to its original thread', (
+    tester,
+  ) async {
+    const channel = '11111111-1111-4111-8111-111111111111';
+    final app = await AppJourney.start(tester, channels: {channel: 'general'});
+    final root = app.teammatePosts(channel, 'Review the icons');
+    app.teammatePosts(channel, 'Thread only', replyTo: root);
+    app.relay.deliver(
+      app.relay.sign(
+        kind: root.kind,
+        content: 'Shared update',
+        createdAt: root.createdAt + 2,
+        tags: [
+          ['h', channel],
+          ['e', root.id, '', 'reply'],
+          ['broadcast', '1'],
+        ],
+      ),
+    );
+    await app.openTab('Messages');
+    await app.tapText('general');
+    const label = 'Sent from Thread — Review the icons';
+    app.expectSees(['Shared update', label]);
+    expect(app.sees('Thread only'), isFalse);
+    await app.tapText(label);
+    app.expectSees(['Thread only', 'Shared update']);
+    await app.back();
+    app.expectSees([label, 'Shared update']);
+    await app.quit();
+  });
+
   testWidgets(
     'conversation links open once or give control back after five seconds',
     (tester) async {

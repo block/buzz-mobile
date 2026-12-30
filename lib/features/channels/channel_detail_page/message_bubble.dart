@@ -2,6 +2,8 @@ part of '../channel_detail_page.dart';
 
 class _MessageBubble extends HookConsumerWidget {
   final TimelineMessage message;
+  final String? sourceId;
+  final String? sourceText;
   final bool showAuthor;
   final bool typingHandoff;
   final bool showAvatar;
@@ -20,6 +22,8 @@ class _MessageBubble extends HookConsumerWidget {
 
   const _MessageBubble({
     required this.message,
+    required this.sourceId,
+    required this.sourceText,
     required this.showAuthor,
     this.typingHandoff = false,
     this.showAvatar = true,
@@ -40,6 +44,10 @@ class _MessageBubble extends HookConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final container = ProviderScope.containerOf(context, listen: false);
+    final sourceId = this.sourceId;
+    final excerpt = sourceText == null
+        ? null
+        : messagePreviewSource(sourceText!, maxLines: 1).trim();
     final startsThreads = ref.watch(
       channelStartsThreadsProvider(currentChannelId),
     );
@@ -142,6 +150,13 @@ class _MessageBubble extends HookConsumerWidget {
       );
     }
 
+    final authorStyle = messageBylineTextStyle.copyWith(
+      color: context.tertiaryTextColor,
+      fontWeight: FontWeight.w500,
+    );
+    final additionalTextWidth = !ownMessage && !showSenderIdentity
+        ? messageAvatarSize + messageAvatarContentGap
+        : 0.0;
     final content = NotificationListener<MessageGalleryScrollNotification>(
       onNotification: (notification) {
         mediaOffset.value = notification.offset;
@@ -296,10 +311,7 @@ class _MessageBubble extends HookConsumerWidget {
                                           alignment: ownMessage
                                               ? MainAxisAlignment.end
                                               : MainAxisAlignment.start,
-                                          nameStyle: messageBylineTextStyle
-                                              .copyWith(
-                                                fontWeight: FontWeight.w500,
-                                              ),
+                                          nameStyle: authorStyle,
                                           metadataStyle: messageBylineTextStyle,
                                           timestampStyle:
                                               messageBylineTextStyle,
@@ -336,6 +348,59 @@ class _MessageBubble extends HookConsumerWidget {
                                         ),
                                       ),
                                     ),
+                                  if (sourceId != null)
+                                    Semantics(
+                                      link: true,
+                                      child: GestureDetector(
+                                        behavior: HitTestBehavior.opaque,
+                                        onTap: () => openConversationLink(
+                                          context,
+                                          ref,
+                                          MessageDeepLink(
+                                            channelId: currentChannelId,
+                                            messageId: sourceId,
+                                            threadRootId: sourceId,
+                                          ),
+                                        ),
+                                        child: Container(
+                                          constraints: BoxConstraints(
+                                            maxWidth:
+                                                MediaQuery.sizeOf(
+                                                      context,
+                                                    ).width *
+                                                    messageTextMaxWidthFraction +
+                                                additionalTextWidth,
+                                          ),
+                                          padding: const EdgeInsets.symmetric(
+                                            horizontal:
+                                                messageBubbleHorizontalInset,
+                                            vertical: Grid.quarter,
+                                          ),
+                                          child: Text.rich(
+                                            TextSpan(
+                                              text: 'Sent from ',
+                                              children: [
+                                                TextSpan(
+                                                  text:
+                                                      excerpt == null ||
+                                                          excerpt.isEmpty
+                                                      ? 'Thread'
+                                                      : 'Thread — $excerpt',
+                                                  style: TextStyle(
+                                                    color:
+                                                        context.colors.primary,
+                                                    fontWeight: FontWeight.w500,
+                                                  ),
+                                                ),
+                                              ],
+                                            ),
+                                            style: authorStyle,
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                          ),
+                                        ),
+                                      ),
+                                    ),
                                   AgentReplyHandoff(
                                     key: ValueKey(
                                       'reply-handoff-${message.id}',
@@ -351,10 +416,7 @@ class _MessageBubble extends HookConsumerWidget {
                                         recipientTags: message.recipientTags,
                                         bubble: true,
                                         additionalTextWidth:
-                                            !ownMessage && !showSenderIdentity
-                                            ? messageAvatarSize +
-                                                  messageAvatarContentGap
-                                            : 0,
+                                            additionalTextWidth,
                                         hasReactions:
                                             message.reactions.isNotEmpty,
                                         bubbleEnd: showAvatar,

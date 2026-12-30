@@ -1031,7 +1031,21 @@ class _MessageList extends HookConsumerWidget {
                     handoff.messageIds,
                     message.id,
                   );
+                  final sourceId =
+                      !flat &&
+                          message.parentId != null &&
+                          isBroadcastReply(message.tags) &&
+                          message.rootId != message.id
+                      ? message.rootId
+                      : null;
+                  final sourceIndex = sourceId == null
+                      ? null
+                      : slotIndexById[sourceId];
+                  final sourceText = sourceIndex == null
+                      ? null
+                      : displayEntries[sourceIndex].first.message.content;
                   final inputs = _rowInputs(entryGroup, [
+                    sourceText,
                     chronIdx == 0,
                     index == 0,
                     showDayDivider,
@@ -1097,6 +1111,8 @@ class _MessageList extends HookConsumerWidget {
                             )
                           else ...[
                             _MessageBubble(
+                              sourceId: sourceId,
+                              sourceText: sourceText,
                               message: message,
                               startsDay: showDayDivider,
                               endsDay: endsDay,
