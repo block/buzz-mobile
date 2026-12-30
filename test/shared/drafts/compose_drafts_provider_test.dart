@@ -292,6 +292,42 @@ void main() {
     expect(restored.text, draft.text);
     expect(restored.mentions, draft.mentions);
 
+    // Every name inside a quiet label is dotted too, so a build that
+    // predates quiet names reads no typed `@Bob` in `Sam @Bob` to notify.
+    final sam = 'e' * 64;
+    final label = ComposeDraft(
+      key: 'ch1',
+      channelId: 'ch1',
+      threadHeadId: null,
+      text: 'hi @Sam @Bob @Ned',
+      updatedAt: 1,
+      mentions: [
+        ComposeDraftMention(start: 3, end: 12, pubkey: sam, quiet: true),
+        ComposeDraftMention(start: 13, end: 17, pubkey: ned),
+      ],
+    );
+    final labelJson = label.toJson();
+    expect(labelJson['text'], 'hi @.Sam @.Bob @Ned');
+    expect(labelJson['mentions'], [
+      {'start': 15, 'end': 19, 'pubkey': ned},
+    ]);
+    expect(labelJson['quiet_mentions'], [
+      {'start': 3, 'end': 14, 'pubkey': sam, 'quiet': true},
+    ]);
+    expect(ComposeDraft.fromJson(labelJson)!.text, label.text);
+    expect(ComposeDraft.fromJson(labelJson)!.mentions, label.mentions);
+    // A label saved with only its first dot, as an earlier build of this
+    // change wrote it, still reads back whole.
+    final firstDotOnly = read('hi @.Sam @Bob', {
+      'quiet_mentions': [
+        {'start': 3, 'end': 13, 'pubkey': sam},
+      ],
+    })!;
+    expect(firstDotOnly.text, 'hi @Sam @Bob');
+    expect(firstDotOnly.mentions, [
+      ComposeDraftMention(start: 3, end: 12, pubkey: sam, quiet: true),
+    ]);
+
     // Many quiet names round-trip, each dot placed and removed in turn.
     final many = ComposeDraft(
       key: 'ch1',

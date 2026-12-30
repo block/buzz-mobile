@@ -98,16 +98,16 @@ void main() {
       expect(reopened.editing!['text'], 'changed');
 
       // An edit saved midway is saved as a draft is: a build that predates
-      // quiet names, restarted mid-edit, reads her name as `@.Mary` text and
-      // binds no chip, so it can't notify her.
-      final quiet = {'start': 3, 'end': 8, 'pubkey': 'a' * 64, 'quiet': true};
+      // quiet names, restarted mid-edit, reads `@.Sam @.Bob` as text and
+      // binds no chip, so it can't notify Sam or the Bob in his label.
+      final quiet = {'start': 3, 'end': 12, 'pubkey': 'a' * 64, 'quiet': true};
       store.editing = {
         ...legacy,
-        'text': 'cc @Mary',
+        'text': 'cc @Sam @Bob',
         'bindings': [quiet],
       };
       await store.save();
-      expect(store.editing!['text'], 'cc @Mary');
+      expect(store.editing!['text'], 'cc @Sam @Bob');
       final ids =
           jsonDecode(db.select('SELECT ids FROM queue_order').single['ids'])
               as List;
@@ -125,11 +125,11 @@ void main() {
           ),
         ),
       )['row'];
-      expect(saved['text'], 'cc @.Mary');
+      expect(saved['text'], 'cc @.Sam @.Bob');
       expect(saved['bindings'], isEmpty);
-      // This build reopens her quiet chip.
+      // This build reopens his quiet chip.
       final restored = SoloQueueStore(scope, prefs, () => key, db).editing!;
-      expect(restored['text'], 'cc @Mary');
+      expect(restored['text'], 'cc @Sam @Bob');
       expect(restored['bindings'], [quiet]);
       expect(restored.containsKey('quietBindings'), isFalse);
     },

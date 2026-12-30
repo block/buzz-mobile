@@ -347,7 +347,7 @@ class ComposeDraft {
     }
     final dots = [
       for (final mention in mentions)
-        if (mention.quiet) mention.start + 1,
+        if (mention.quiet) ..._savedQuietDots(text, mention.start, mention.end),
     ];
     int editor(int offset) => offset - _dotsBefore(dots, offset);
     return (
@@ -361,9 +361,11 @@ class ComposeDraft {
 }
 
 /// [text] and its [mentions] as a draft saves them: each quiet name spelled
-/// as it was picked, `@.Name`, and its binding kept apart in [quiet], so a
-/// build that predates quiet names never binds it and reads text that
-/// notifies nobody. Every saved offset moves past the dots before it.
+/// as it was picked, `@.Name` (see [quietNameDots]), and its binding kept
+/// apart in [quiet], so a build that predates quiet names never binds it and
+/// reads text that notifies nobody. Every saved offset moves past the dots
+/// before it. Queued Solo follow-ups and the edit open on one save the same
+/// way.
 ({
   String text,
   List<Map<String, dynamic>> mentions,
@@ -372,7 +374,7 @@ class ComposeDraft {
 savedDraftMentions(String text, List<ComposeDraftMention> mentions) {
   final dots = [
     for (final mention in mentions)
-      if (mention.quiet) mention.start + 1,
+      if (mention.quiet) ...quietNameDots(text, mention.start, mention.end),
   ]..sort();
   int saved(int offset) => offset + _dotsBefore(dots, offset);
   return (
@@ -443,6 +445,29 @@ int _dotsBefore(List<int> dots, int offset) {
     }
   }
   return low;
+}
+
+/// Where the quiet name bound at `[start, end)` of [text] takes a dot
+/// whenever it is written out as plain text, in a saved draft, a queued
+/// follow-up or the clipboard: after every `@` in it that a character of
+/// the name follows. A name such as `Sam @Bob` then reads `@.Sam @.Bob`, so
+/// no reader finds a typed `@Bob` in it to notify.
+Iterable<int> quietNameDots(String text, int start, int end) sync* {
+  for (var at = start; at < end - 1; at++) {
+    if (text.codeUnitAt(at) == 0x40 /* @ */ ) yield at + 1;
+  }
+}
+
+/// The dots [quietNameDots] put in the saved quiet name at `[start, end)`
+/// of the saved [text]. A name saved before every `@` was dotted has only
+/// its first dot, which [_dotted] checks.
+Iterable<int> _savedQuietDots(String text, int start, int end) sync* {
+  for (var at = start; at < end - 1; at++) {
+    if (text.codeUnitAt(at) == 0x40 /* @ */ &&
+        text.codeUnitAt(at + 1) == 0x2E /* . */ ) {
+      yield at + 1;
+    }
+  }
 }
 
 /// Whether the saved quiet [mention] reads `@.` and a name.
