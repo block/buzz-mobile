@@ -6,6 +6,7 @@ const _composerRowGap = 4.0;
 /// or Android's solid fill with its Flutter send button.
 class _ComposerControls extends StatelessWidget {
   const _ComposerControls({
+    super.key,
     required this.isExpanded,
     required this.expansion,
     required this.dictationTurns,
@@ -46,11 +47,11 @@ class _ComposerControls extends StatelessWidget {
       builder: (context, constraints) {
         final transitionDuration = reducedMotion
             ? Duration.zero
-            : const Duration(milliseconds: 160);
+            : composerActionDuration;
         const buttonWidth = 32.0;
-        // The smile outline sits 6 pt inside its button. Send fills its circle.
+        // Align Dictate with the Stop button that replaces it.
         const leadingStep = buttonWidth + Grid.xxs;
-        const trailingStep = leadingStep + 6;
+        const trailingStep = leadingStep;
         const leading = leadingStep + buttonWidth + 2;
         // Android has no device transcription backend yet, so no Dictate.
         final showDictate = defaultTargetPlatform == TargetPlatform.iOS;
@@ -148,7 +149,9 @@ class _ComposerControls extends StatelessWidget {
                   ),
                 ),
                 Positioned(
-                  left: leadingStep,
+                  left:
+                      leadingStep -
+                      (showDictate ? Grid.half * (1 - rowProgress) : 0),
                   bottom: 0,
                   width: buttonWidth,
                   child: Center(
@@ -163,69 +166,57 @@ class _ComposerControls extends StatelessWidget {
                     ),
                   ),
                 ),
-                if (showDictate)
-                  AnimatedPositioned(
-                    duration: transitionDuration,
-                    curve: Curves.easeOutCubic,
-                    right: showSend ? trailingStep : 0,
-                    bottom: 0,
-                    width: buttonWidth,
-                    child: Center(
-                      child: SizedBox.square(
-                        dimension: buttonWidth,
-                        child: IconButton(
-                          tooltip: 'Dictate',
-                          style: _composerIconStyle,
-                          icon: const Icon(BuzzIcons.mic, size: 24),
-                          onPressed: enabled ? onVoiceNote : null,
-                        ),
-                      ),
-                    ),
-                  ),
                 Positioned(
                   right: 0,
                   bottom: 0,
-                  child: IgnorePointer(
-                    ignoring: !showSend,
-                    child: AnimatedSwitcher(
-                      duration: transitionDuration,
-                      switchInCurve: Curves.easeOutCubic,
-                      transitionBuilder: (child, animation) => FadeTransition(
-                        opacity: animation,
-                        child: ScaleTransition(scale: animation, child: child),
-                      ),
-                      child: !showSend
-                          ? const SizedBox.shrink()
-                          : defaultTargetPlatform == TargetPlatform.android
-                          ? SizedBox.square(
-                              // Keyed so the switcher animates it in and out
-                              // rather than updating the empty box in place.
-                              key: const ValueKey('composer-send'),
-                              dimension: buttonWidth,
-                              child: _SendButton(
-                                isDisabled: onSend == null,
-                                isSending: isSending,
-                                onTap: onSend ?? () {},
-                              ),
-                            )
-                          : IosGlassNavigationButton(
-                              icon: IosGlassNavigationIcon.send,
-                              semanticLabel: 'Send',
-                              width: buttonWidth,
-                              height: buttonWidth,
-                              controlSize: buttonWidth,
-                              iconSize: 24,
-                              backgroundColor: onSend != null
-                                  ? ChatColors.of(context).outgoing
-                                  : context.colors.surfaceContainerHighest,
-                              foregroundColor: onSend != null
-                                  ? ChatColors.of(context).foreground
-                                  : context.colors.onSurfaceVariant,
-                              isBusy: isSending,
-                              onPressed: onSend,
+                  child: showDictate
+                      ? iosComposerActions(
+                          context,
+                          reducedMotion: reducedMotion,
+                          microphone: SizedBox.square(
+                            dimension: buttonWidth,
+                            child: IconButton(
+                              tooltip: 'Dictate',
+                              style: _composerIconStyle,
+                              icon: const Icon(BuzzIcons.mic, size: 24),
+                              onPressed: enabled ? onVoiceNote : null,
                             ),
-                    ),
-                  ),
+                          ),
+                          stop: null,
+                          send: showSend
+                              ? iosComposerSend(
+                                  context,
+                                  onSend: onSend,
+                                  isSending: isSending,
+                                )
+                              : null,
+                        )
+                      : IgnorePointer(
+                          ignoring: !showSend,
+                          child: AnimatedSwitcher(
+                            duration: transitionDuration,
+                            switchInCurve: composerActionCurve,
+                            transitionBuilder: composerActionTransition,
+                            child: !showSend
+                                ? const SizedBox.shrink()
+                                : defaultTargetPlatform ==
+                                      TargetPlatform.android
+                                ? SizedBox.square(
+                                    key: const ValueKey('composer-send'),
+                                    dimension: buttonWidth,
+                                    child: _SendButton(
+                                      isDisabled: onSend == null,
+                                      isSending: isSending,
+                                      onTap: onSend ?? () {},
+                                    ),
+                                  )
+                                : iosComposerSend(
+                                    context,
+                                    onSend: onSend,
+                                    isSending: isSending,
+                                  ),
+                          ),
+                        ),
                 ),
               ],
             );

@@ -1,0 +1,82 @@
+import 'dart:async';
+
+import 'package:flutter/services.dart';
+import 'package:record/record.dart';
+import 'package:uuid/uuid.dart';
+
+import 'voice_note_recording.dart';
+
+/// The native tap writes the same audio that drives the live preview.
+class LiveDictationBackend
+    implements VoiceNoteRecorderBackend, FinalizedDictation {
+  LiveDictationBackend(this.onText);
+  final void Function(String) onText;
+  static const _channel = MethodChannel('buzz/transcription');
+  static LiveDictationBackend? _active;
+  final _id = const Uuid().v4();
+  final _levels = StreamController<Amplitude>.broadcast();
+  @override
+  String? finalTranscript;
+  bool _started = false;
+
+  @override
+  Future<bool> hasPermission() async {
+    final recorder = AudioRecorder();
+    try {
+      return await recorder.hasPermission();
+    } finally {
+      await recorder.dispose();
+    }
+  }
+
+  @override
+  Future<void> start(RecordConfig config, {required String path}) async {
+    finalTranscript = null;
+    await _channel.invokeMethod<void>('beginLive', {'id': _id, 'path': path});
+    _active = this;
+    _started = true;
+    _channel.setMethodCallHandler((call) async {
+      if (call.method != 'preview' ||
+          call.arguments['id'] != _id ||
+          !_started) {
+        return;
+      }
+      final value = call.arguments['value'];
+      if (value is String) onText(value);
+      if (value is double) _levels.add(Amplitude(current: value, max: 0));
+    });
+  }
+
+  @override
+  Stream<Amplitude> onAmplitudeChanged(Duration interval) => _levels.stream;
+
+  Future<String?> _end(bool discard) async {
+    if (!_started) return null;
+    _started = false;
+    if (identical(_active, this)) {
+      _active = null;
+      _channel.setMethodCallHandler(null);
+    }
+    final result = await _channel.invokeMapMethod<String, String>('endLive', {
+      'id': _id,
+      'discard': discard,
+    });
+    final text = result?['text']?.trim();
+    if (!discard && text != null && text.isNotEmpty) finalTranscript = text;
+    return result?['path'];
+  }
+
+  @override
+  Future<String?> stop() => _end(false);
+
+  @override
+  Future<void> cancel() async {
+    await _end(true);
+  }
+
+  @override
+  Future<void> dispose() async {
+    await cancel();
+    await _levels.close();
+  }
+}

@@ -46,11 +46,17 @@ class VoiceNoteRecording {
     required this.file,
     required this.duration,
     required this.waveform,
+    this.finalTranscript,
   });
 
+  final String? finalTranscript;
   final XFile file;
   final Duration duration;
   final List<double> waveform;
+}
+
+abstract interface class FinalizedDictation {
+  String? get finalTranscript;
 }
 
 /// Records one voice note and owns its native lifecycle.
@@ -219,6 +225,7 @@ class DeviceVoiceNoteRecorder implements VoiceNoteRecorder {
 
   Future<VoiceNoteRecording> _stop() async {
     await _amplitudeSubscription?.cancel();
+    final endedAt = DateTime.now();
     final recordedPath = await _recorder.stop() ?? _path;
     _nativeEnded = true;
     if (recordedPath == null || recordedPath.isEmpty) {
@@ -227,8 +234,12 @@ class DeviceVoiceNoteRecorder implements VoiceNoteRecorder {
     final startedAt = _startedAt;
     final duration = startedAt == null
         ? Duration.zero
-        : DateTime.now().difference(startedAt);
+        : endedAt.difference(startedAt);
     return VoiceNoteRecording(
+      finalTranscript: switch (_recorder) {
+        FinalizedDictation(:final finalTranscript) => finalTranscript,
+        _ => null,
+      },
       file: XFile(recordedPath, mimeType: 'audio/mp4'),
       duration: duration,
       waveform: List.unmodifiable(_samples),

@@ -75,6 +75,15 @@ class _ComposeBarLayout extends HookWidget {
     final stripKey = useMemoized(() => GlobalKey(), [
       attachments.firstOrNull?.id,
     ]);
+    final controlsKey = useMemoized(() => GlobalKey());
+    final sendKey = useMemoized(() => GlobalKey());
+    final outgoingHeight = useMemoized(() {
+      if (!inlineDictation || resizeDuration == Duration.zero) return 0.0;
+      final box = controlsKey.currentContext?.findRenderObject();
+      return box is RenderBox && box.hasSize
+          ? math.max(0.0, box.size.height - 32)
+          : 0.0;
+    }, [inlineDictation]);
     final compactRecording =
         inlineDictation ||
         (defaultTargetPlatform == TargetPlatform.iOS &&
@@ -95,7 +104,47 @@ class _ComposeBarLayout extends HookWidget {
       return null;
     }, [voiceNoteRecorder != null, compactRecording, motionDuration]);
     return _DragDownToDismissKeyboard(
-      child: _buildBar(context, recordingTransition, stripKey),
+      child: ComposerSendScope(
+        buttonKey: sendKey,
+        emptyComposer: (context) => IgnorePointer(
+          child: _ComposerControls(
+            isExpanded: false,
+            expansion: 0,
+            showSend: false,
+            isSending: false,
+            onSend: null,
+            hasAttachments: false,
+            textStyle: textStyle,
+            dictationTurns: const AlwaysStoppedAnimation(0),
+            reducedMotion: resizeDuration == Duration.zero,
+            draft: '',
+            onEmoji: onEmoji,
+            enabled: true,
+            onAttachments: onAttachmentTap,
+            attachmentSurface: attachmentSurface,
+            onVoiceNote: onVoiceNote,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: Grid.half),
+              child: Text(
+                resolvedHint,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: textStyle.copyWith(
+                  color: context.colors.onSurfaceVariant,
+                ),
+              ),
+            ),
+          ),
+        ),
+        hasDraft: controller.text.isNotEmpty,
+        child: _buildBar(
+          context,
+          recordingTransition,
+          stripKey,
+          controlsKey,
+          outgoingHeight,
+        ),
+      ),
     );
   }
 
@@ -159,6 +208,8 @@ class _ComposeBarLayout extends HookWidget {
     BuildContext context,
     Animation<double> recordingTransition,
     GlobalKey stripKey,
+    GlobalKey controlsKey,
+    double outgoingHeight,
   ) {
     final hasDraft = controller.text.isNotEmpty;
     final hasVoiceNoteAttachment = attachments.any(
@@ -270,9 +321,45 @@ class _ComposeBarLayout extends HookWidget {
     return AnimatedBuilder(
       animation: Listenable.merge([expansionAnimation, recordingTransition]),
       child: inlineDictation
-          ? ConstrainedBox(
-              constraints: const BoxConstraints(minHeight: 32),
-              child: Center(child: voiceNoteRecorder!),
+          ? TweenAnimationBuilder<double>(
+              tween: Tween(begin: outgoingHeight > 0 ? 1 : 0, end: 0),
+              duration: dictationEntryDuration,
+              curve: dictationEntryCurve,
+              child: voiceNoteRecorder!,
+              builder: (context, remaining, recorder) => Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  SizedBox(
+                    height: outgoingHeight * remaining,
+                    child: remaining == 0
+                        ? null
+                        : IgnorePointer(
+                            child: ExcludeSemantics(
+                              child: Opacity(
+                                opacity: remaining,
+                                child: ClipRect(
+                                  child: OverflowBox(
+                                    alignment: Alignment.topLeft,
+                                    minHeight: 0,
+                                    maxHeight: outgoingHeight,
+                                    child: Align(
+                                      alignment: Alignment.topLeft,
+                                      child: Padding(
+                                        padding: const EdgeInsets.all(
+                                          Grid.half,
+                                        ),
+                                        child: _buildInactiveText(context),
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                  ),
+                  recorder!,
+                ],
+              ),
             )
           : content,
       builder: (context, child) {
@@ -342,6 +429,7 @@ class _ComposeBarLayout extends HookWidget {
             ),
             child: showControls
                 ? _ComposerControls(
+                    key: controlsKey,
                     isExpanded: isExpanded,
                     expansion: progress,
                     showSend:

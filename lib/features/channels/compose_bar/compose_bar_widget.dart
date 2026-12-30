@@ -160,7 +160,9 @@ class ComposeBar extends HookConsumerWidget {
     );
     final uploadGeneration = useRef(0);
     final activeUploadCancellation = useRef<UploadCancellationToken?>(null);
+    final sendDictation = useRef<Future<void> Function()?>(null);
     final voiceNote = _useComposerVoiceNote(
+      sendDraft: sendDictation,
       controller: controller,
       inputTool: inputTool,
       scope: '$draftIdentity:$draftKey',
@@ -251,7 +253,6 @@ class ComposeBar extends HookConsumerWidget {
       clipboardHasImage: clipboardHasImage,
     );
 
-    // Channel autocomplete state ----------------------------------------------
     final emojiQuery = useState<String?>(null);
     final channelQuery = useState<String?>(null);
     final channelStartIdx = useState(-1);
@@ -360,8 +361,7 @@ class ComposeBar extends HookConsumerWidget {
     final lastObservedEditingValue = useRef(controller.value);
 
     _usePlatformUndoBindings(controller, focusNode);
-    // The `@` chooser: query, rows and chip insertion, shared with the
-    // message edit sheet.
+    // The message edit sheet shares this mention picker.
     final mentionChooser = _useMentionChooser(
       ref,
       channelId: channelId,
@@ -1078,14 +1078,12 @@ class ComposeBar extends HookConsumerWidget {
         uploadError,
       ),
     );
-    final turns = _useDictationTurns(voiceNote, reducedMotion);
-    // After the draft hooks: hydrating a saved draft notifies during this
-    // build, which cannot schedule another, so select the text once it is in.
-    final draftText = useListenableSelector(controller, () => controller.text);
+    sendDictation.value = () => send();
+    final mic = _useMicRow(voiceNote, reducedMotion, controller, textStyle);
     return _ComposerDockFrame(
       solo: soloDestination != null,
       expansionAnimation: composerExpansionController,
-      hasDraft: draftText.isNotEmpty && !voiceNote.usesInactiveWidth,
+      hasDraft: mic.hasDraft,
       mediaPickerOpen: _androidMediaPickerOpen(attachmentSurface.value),
       forceFullWidth: _voiceNoteFullWidth(voiceNote, attachments.value),
       reducedMotion: reducedMotion,
@@ -1159,8 +1157,8 @@ class ComposeBar extends HookConsumerWidget {
                       ? removeEmptyEdit
                       : null,
                   textStyle: textStyle ?? chatBodyTextStyle,
-                  voiceNoteRecorder: voiceNote.buildRecorder(turns: turns),
-                  dictationTurns: turns,
+                  voiceNoteRecorder: mic.recorder,
+                  dictationTurns: mic.turns,
                   onTextTap: () {
                     inputTool.value = null;
                     attachmentSurface.value = _AttachmentSurface.closed;

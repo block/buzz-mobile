@@ -14,7 +14,12 @@ import '../../shared/relay/app_lifecycle_provider.dart';
 import '../../shared/theme/theme.dart';
 import '../../shared/widgets/adaptive_conversation_pane.dart';
 import 'voice_note_recording.dart';
+import 'ios_composer_send.dart';
+import 'live_dictation.dart';
 import 'voice_note_waveform.dart';
+
+const dictationEntryDuration = Duration(milliseconds: 340);
+const dictationEntryCurve = Cubic(0.32, 0.12, 0.58, 1);
 
 class _VoiceNoteRouteAware extends RouteAware {
   _VoiceNoteRouteAware(this.onCovered);
@@ -32,13 +37,19 @@ class VoiceNoteComposerRecorder extends HookConsumerWidget {
     required this.onCancel,
     required this.onRecorded,
     this.isDictation = false,
+    this.transcriptStyle,
+    this.reduceMotion = false,
     this.cancelTurns,
+    this.onSendRecording,
     this.onStopping,
     this.onStopFailed,
   });
 
   final Animation<double>? cancelTurns;
   final bool isDictation;
+  final TextStyle? transcriptStyle;
+  final bool reduceMotion;
+  final ValueChanged<VoiceNoteRecording>? onSendRecording;
   final VoidCallback? onStopping;
   final VoidCallback? onStopFailed;
   final VoidCallback onCancel;
@@ -46,13 +57,28 @@ class VoiceNoteComposerRecorder extends HookConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final recorder = useMemoized(ref.read(voiceNoteRecorderFactoryProvider));
+    final expanded = useState(false);
+    final preview = useState('');
+    final recorder = useMemoized(() {
+      final factory = ref.read(voiceNoteRecorderFactoryProvider);
+      if (isDictation &&
+          Platform.isIOS &&
+          factory == DeviceVoiceNoteRecorder.new) {
+        return DeviceVoiceNoteRecorder(
+          backend: LiveDictationBackend((text) {
+            if (context.mounted) preview.value = text;
+          }),
+        );
+      }
+      return factory();
+    });
     final samples = useState<List<double>>(const []);
     final sampleSequence = useState(0);
     final elapsed = useState(Duration.zero);
     final error = useState<String?>(null);
     final isStarted = useState(false);
     final isStopping = useState(false);
+    final sending = useState(false);
     final startedAt = useRef<DateTime?>(null);
     final routeAware = useMemoized(
       () => _VoiceNoteRouteAware(() {
@@ -103,16 +129,20 @@ class VoiceNoteComposerRecorder extends HookConsumerWidget {
       return null;
     }, [paneActive]);
 
-    Future<void> finish() async {
+    Future<void> finish({bool send = false}) async {
       if (!isStarted.value || isStopping.value || error.value != null) return;
       isStopping.value = true;
+      sending.value = send;
       onStopping?.call();
       unawaited(HapticFeedback.mediumImpact());
       try {
         final recording = await recorder.stop();
+        if (context.mounted && recording.finalTranscript != null) {
+          preview.value = recording.finalTranscript!;
+        }
         if (context.mounted || isDictation) {
           // Dictation completion owns recovery independently of this recorder.
-          onRecorded(recording);
+          (send ? onSendRecording! : onRecorded)(recording);
         } else {
           await deleteDroppedVoiceNoteRecording(recording.file.path);
         }
@@ -121,6 +151,7 @@ class VoiceNoteComposerRecorder extends HookConsumerWidget {
         if (context.mounted) {
           error.value = 'Buzz could not finish the voice note.';
           isStopping.value = false;
+          sending.value = false;
         }
       }
     }
@@ -170,10 +201,53 @@ class VoiceNoteComposerRecorder extends HookConsumerWidget {
       };
     }, [recorder]);
 
-    final reducedMotion = MediaQuery.disableAnimationsOf(context);
+    final reducedMotion =
+        reduceMotion || MediaQuery.disableAnimationsOf(context);
     final inlineDictation =
         isDictation && defaultTargetPlatform == TargetPlatform.iOS;
-    return Row(
+    if (sending.value) {
+      // Leave the input empty while the recording is finalized and sent.
+      // The hidden draft is still persisted for recovery before delivery.
+      return context
+              .dependOnInheritedWidgetOfExactType<ComposerSendScope>()
+              ?.emptyComposer(context) ??
+          const SizedBox(height: 32);
+    }
+    void toggle() => expanded.value = !expanded.value;
+    final stop = _RecorderButton(
+      key: const ValueKey('voice-note-recorder-stop'),
+      dimension: inlineDictation ? 32 : 36,
+      tooltip: 'Stop recording',
+      starting: inlineDictation && !isStarted.value && error.value == null,
+      iconSize: inlineDictation ? 24 : 18,
+      icon: inlineDictation ? Icons.stop_rounded : BuzzIcons.square,
+      foreground: inlineDictation
+          ? context.colors.onSurface
+          : isDictation
+          ? context.colors.onPrimary
+          : Colors.white,
+      background: inlineDictation
+          ? context.buzz.affordanceSelected
+          : isDictation
+          ? context.colors.primary
+          : context.colors.error,
+      onPressed: error.value == null && isStarted.value && !isStopping.value
+          ? finish
+          : null,
+    );
+    // UIKit dims a disabled filled button. Keep Send visually enabled while
+    // the mic starts and block interaction outside the native view instead.
+    final startingDictation =
+        inlineDictation && error.value == null && !isStarted.value;
+    final sendButton = inlineDictation && onSendRecording != null
+        ? iosComposerSend(
+            context,
+            onSend: error.value == null && !isStopping.value
+                ? () => finish(send: true)
+                : null,
+          )
+        : null;
+    final row = Row(
       key: const ValueKey('voice-note-recorder'),
       children: [
         if (inlineDictation)
@@ -252,61 +326,157 @@ class VoiceNoteComposerRecorder extends HookConsumerWidget {
             const SizedBox(width: Grid.half),
           ],
           Expanded(
-            child: LayoutBuilder(
-              builder: (context, constraints) {
-                final barCount = ((constraints.maxWidth + 2) / 5).floor().clamp(
-                  1,
-                  1024,
-                );
-                final recentSamples = samples.value.length <= barCount
-                    ? samples.value
-                    : samples.value.sublist(samples.value.length - barCount);
-                final waveform = [
-                  ...List<double>.filled(barCount - recentSamples.length, 0),
-                  ...recentSamples,
-                ];
-                return ClipRect(
-                  child: TweenAnimationBuilder<double>(
-                    key: ValueKey(sampleSequence.value),
-                    tween: Tween(begin: reducedMotion ? 0 : 5, end: 0),
-                    duration: reducedMotion
-                        ? Duration.zero
-                        : const Duration(milliseconds: 90),
-                    curve: Curves.linear,
-                    builder: (context, offset, child) => Transform.translate(
-                      offset: Offset(offset, 0),
-                      child: child,
+            child: TweenAnimationBuilder<double>(
+              tween: Tween(
+                begin: inlineDictation && !reducedMotion ? 0 : 1,
+                end: 1,
+              ),
+              duration: dictationEntryDuration,
+              curve: dictationEntryCurve,
+              builder: (context, t, child) => Stack(
+                alignment: Alignment.centerLeft,
+                children: [
+                  if (t < 1)
+                    ExcludeSemantics(
+                      child: IgnorePointer(
+                        child: Padding(
+                          padding: const EdgeInsets.only(left: Grid.xxs),
+                          child: Opacity(
+                            opacity: 1 - t,
+                            child: Transform.scale(
+                              scale: 1 - 0.6 * t,
+                              child: const Icon(BuzzIcons.smile, size: 24),
+                            ),
+                          ),
+                        ),
+                      ),
                     ),
-                    child: VoiceNoteWaveform(
-                      samples: waveform,
-                      progress: 1,
-                      fadeEdges: true,
-                      height: 24,
-                      minimumBarHeight: 3,
-                      maximumBarHeight: 20,
-                      colorOpacity: 0.75,
+                  Opacity(opacity: t, child: child),
+                ],
+              ),
+              child: Semantics(
+                button: inlineDictation,
+                label: inlineDictation
+                    ? (expanded.value
+                          ? 'Hide live transcript'
+                          : 'Show live transcript')
+                    : null,
+                child: GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onTap: inlineDictation ? toggle : null,
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(minHeight: 32),
+                    child: LayoutBuilder(
+                      builder: (context, constraints) {
+                        final barCount = ((constraints.maxWidth + 2) / 5)
+                            .floor()
+                            .clamp(1, 1024);
+                        final recentSamples = samples.value.length <= barCount
+                            ? samples.value
+                            : samples.value.sublist(
+                                samples.value.length - barCount,
+                              );
+                        final waveform = [
+                          ...List<double>.filled(
+                            barCount - recentSamples.length,
+                            0,
+                          ),
+                          ...recentSamples,
+                        ];
+                        return ClipRect(
+                          child: TweenAnimationBuilder<double>(
+                            key: ValueKey(sampleSequence.value),
+                            tween: Tween(begin: reducedMotion ? 0 : 5, end: 0),
+                            duration: reducedMotion
+                                ? Duration.zero
+                                : const Duration(milliseconds: 90),
+                            curve: Curves.linear,
+                            builder: (context, offset, child) =>
+                                Transform.translate(
+                                  offset: Offset(offset, 0),
+                                  child: child,
+                                ),
+                            child: VoiceNoteWaveform(
+                              samples: waveform,
+                              progress: 1,
+                              fadeEdges: true,
+                              height: 24,
+                              minimumBarHeight: 3,
+                              maximumBarHeight: 20,
+                              colorOpacity: 0.75,
+                            ),
+                          ),
+                        );
+                      },
                     ),
                   ),
-                );
-              },
+                ),
+              ),
             ),
           ),
         ],
         const SizedBox(width: Grid.half),
-        _RecorderButton(
-          key: const ValueKey('voice-note-recorder-stop'),
-          dimension: inlineDictation ? 32 : 36,
-          tooltip: 'Stop recording',
-          icon: inlineDictation ? Icons.stop_rounded : BuzzIcons.square,
-          foreground: isDictation ? context.colors.onPrimary : Colors.white,
-          background: isDictation
-              ? context.colors.primary
-              : context.colors.error,
-          onPressed: error.value == null && isStarted.value && !isStopping.value
-              ? finish
-              : null,
-        ),
+        if (inlineDictation && sendButton != null)
+          iosComposerActions(
+            context,
+            reducedMotion: reducedMotion,
+            microphone: null,
+            stop: stop,
+            send: sendButton,
+            blockSend: startingDictation,
+          )
+        else
+          stop,
       ],
+    );
+    if (!inlineDictation) return row;
+    final duration = reducedMotion
+        ? Duration.zero
+        : const Duration(milliseconds: 220);
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      excludeFromSemantics: true,
+      onTap: toggle,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          AnimatedSize(
+            duration: duration,
+            curve: Curves.easeOutCubic,
+            alignment: Alignment.bottomCenter,
+            child: AnimatedSwitcher(
+              duration: duration,
+              switchInCurve: Curves.easeOutCubic,
+              switchOutCurve: Curves.easeInCubic,
+              transitionBuilder: (child, animation) => SizeTransition(
+                sizeFactor: animation,
+                child: FadeTransition(opacity: animation, child: child),
+              ),
+              child: expanded.value
+                  ? Padding(
+                      padding: const EdgeInsets.all(Grid.half),
+                      child: ConstrainedBox(
+                        constraints: BoxConstraints(
+                          maxHeight: MediaQuery.sizeOf(context).height * .2,
+                        ),
+                        child: SingleChildScrollView(
+                          reverse: true,
+                          child: Text(
+                            preview.value.isEmpty
+                                ? 'Listening…'
+                                : preview.value,
+                            style: transcriptStyle ?? chatBodyTextStyle,
+                          ),
+                        ),
+                      ),
+                    )
+                  : null,
+            ),
+          ),
+          row,
+        ],
+      ),
     );
   }
 }
@@ -325,6 +495,8 @@ class _RecorderButton extends StatelessWidget {
   const _RecorderButton({
     super.key,
     required this.dimension,
+    this.iconSize = 18,
+    this.starting = false,
     required this.tooltip,
     required this.icon,
     required this.foreground,
@@ -333,6 +505,8 @@ class _RecorderButton extends StatelessWidget {
   });
 
   final double dimension;
+  final double iconSize;
+  final bool starting;
   final String tooltip;
   final IconData icon;
   final Color foreground;
@@ -353,13 +527,16 @@ class _RecorderButton extends StatelessWidget {
       style: IconButton.styleFrom(
         foregroundColor: foreground,
         backgroundColor: background,
-        disabledBackgroundColor: background.withValues(alpha: 0.5),
+        disabledForegroundColor: starting ? foreground : null,
+        disabledBackgroundColor: starting
+            ? background
+            : background.withValues(alpha: 0.5),
         shape: const CircleBorder(),
         side: BorderSide(color: Colors.black.withValues(alpha: 0.04), width: 1),
       ),
       padding: EdgeInsets.zero,
       visualDensity: VisualDensity.compact,
-      icon: Icon(icon, size: 18),
+      icon: Icon(icon, size: iconSize),
     ),
   );
 }
