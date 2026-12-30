@@ -713,7 +713,14 @@ void main() {
         result.notifications,
         hasLength(groupsFirst ? pushWakeMaxPerConversation : 1),
       );
-      expect(result.groupsPending, !groupsFirst);
+      // The second pass may answer before its group read does, so it may ask
+      // for another look, which must not show anything twice.
+      if (!groupsFirst) expect(result.groupsPending, isTrue);
+      final rest = await fixture.wake(timeouts: _timeouts, groupsOnly: true);
+      expect(
+        rest.notifications,
+        hasLength(groupsFirst ? 0 : pushWakeMaxPerConversation),
+      );
     });
   }
 
