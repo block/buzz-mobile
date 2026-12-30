@@ -71,7 +71,6 @@ class _MarkRow extends HookConsumerWidget {
         marks.list.isDm &&
         ref.watch(confirmedConversationPairProvider(marks.list.channelId)) !=
             null;
-    final iconWidth = direct ? Grid.sm : messageAvatarSize;
     final height = defaultTargetPlatform == TargetPlatform.android
         ? 48.0
         : 44.0;
@@ -118,22 +117,22 @@ class _MarkRow extends HookConsumerWidget {
                     constraints: BoxConstraints(
                       minWidth: direct
                           ? (many ? Grid.xl : Grid.md)
-                          : messageAvatarSize + Grid.sm + Grid.quarter,
+                          : messageAvatarSize + messageAvatarContentGap,
                     ),
                     child: Row(
                       mainAxisSize: MainAxisSize.min,
                       children: [
-                        SizedBox(
-                          width: iconWidth,
-                          child: Icon(
-                            _markIcon(markKind(group)),
-                            color: colors.onSurfaceVariant,
-                            size: min(scale.scale(17), 23),
-                          ),
+                        Icon(
+                          _markIcon(markKind(group)),
+                          color: colors.onSurfaceVariant,
+                          size: min(scale.scale(17), 23),
                         ),
                         if (many)
                           Padding(
-                            padding: const EdgeInsets.only(right: Grid.half),
+                            padding: const EdgeInsets.only(
+                              left: Grid.quarter,
+                              right: Grid.half,
+                            ),
                             child: Text(
                               markCount(group.length),
                               textScaler: scale.clamp(maxScaleFactor: 1.2),

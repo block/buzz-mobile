@@ -15,8 +15,10 @@ import 'package:buzz/shared/profile/verified_profile_owner.dart';
 import 'package:buzz/shared/profile/user_cache_provider.dart';
 import 'package:buzz/shared/theme/theme.dart';
 import 'package:buzz/shared/theme/buzz_icons.dart';
+import 'package:buzz/shared/widgets/composer_geometry.dart';
 import 'package:shared_preferences_platform_interface/shared_preferences_platform_interface.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show RenderParagraph;
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
@@ -70,12 +72,13 @@ class _Chat {
   NostrEvent post(
     int n, {
     bool title = true,
+    int? createdAt,
     String? text,
     List<List<String>> extra = const [],
   }) => relay.sign(
     kind: 9,
     content: text ?? 'Trail $n',
-    createdAt: now - 200 + n,
+    createdAt: createdAt ?? now - 200 + n,
     author: _author,
     tags: [
       ['h', _id],
@@ -91,6 +94,7 @@ class _Chat {
     int? through,
     bool solo = false,
     bool dm = false,
+    bool groupChannel = false,
     int? lastActivity,
     List<NostrEvent>? saved,
   }) async {
@@ -107,6 +111,7 @@ class _Chat {
           ['d', _id],
           ['p', relay.pubkey],
           ['p', _author.public],
+          if (groupChannel) ['p', _agent.public],
         ],
       ),
       relay.sign(
@@ -118,6 +123,10 @@ class _Chat {
           ['name', 'trails'],
           ['t', dm ? 'dm' : 'stream'],
           if (dm) ['private'] else ['public'],
+          if (dm) ...[
+            ['p', relay.pubkey],
+            ['p', _author.public],
+          ],
           if (solo) ['t', 'buzz.solo'],
         ],
       ),
@@ -203,6 +212,14 @@ class _Chat {
     scope.dispose();
     await tester.pumpAndSettle(const Duration(milliseconds: 10));
   }
+}
+
+Future<void> _loadInter(WidgetTester tester) async {
+  await tester.runAsync(() async {
+    await (FontLoader(
+      'Inter',
+    )..addFont(rootBundle.load('assets/fonts/InterVariable.ttf'))).load();
+  });
 }
 
 void main() {
@@ -943,11 +960,7 @@ void main() {
   testWidgets(
     'sheet fits short runs and scrolls long runs to unread or newest with Inter',
     (tester) async {
-      await tester.runAsync(() async {
-        await (FontLoader(
-          'Inter',
-        )..addFont(rootBundle.load('assets/fonts/InterVariable.ttf'))).load();
-      });
+      await _loadInter(tester);
       for (final count in [2, 3, 4, 23]) {
         for (final read in [
           count,
@@ -1004,6 +1017,124 @@ void main() {
               lessThanOrEqualTo(tester.getTopLeft(_item(target)).dy),
               reason: reason,
             );
+          }
+          await chat.close();
+        }
+      }
+    },
+    variant: TargetPlatformVariant(<TargetPlatform>{
+      TargetPlatform.iOS,
+      TargetPlatform.android,
+    }),
+  );
+
+  testWidgets(
+    'marks align with incoming bubbles as the count grows with Inter',
+    (tester) async {
+      await _loadInter(tester);
+
+      // Keep the whole burst within one day, even when run near midnight.
+      final now = DateTime.now();
+      final start = DateTime(now.year, now.month, now.day, now.hour + 1, 1);
+      final source = _Chat(tester);
+      final time = start.millisecondsSinceEpoch ~/ 1000;
+      final normal = source.post(0, title: false, createdAt: time);
+      final run = List.generate(
+        106,
+        (i) => source.post(i + 1, text: 'Map', createdAt: time + i + 1),
+      );
+      for (final dm in [false, true]) {
+        for (final scale in [1.0, 2.0, 3.1]) {
+          final chat = _Chat(tester);
+          await chat.open(
+            [normal, run.first],
+            dm: dm,
+            groupChannel: !dm,
+            scale: scale,
+            through: run[99].createdAt,
+          );
+          final bubble = find.byKey(const ValueKey('message-text-bubble-0'));
+          final row = _mark(run.first);
+          Finder inside(Finder finder) =>
+              find.descendant(of: row, matching: finder);
+          Rect label(String value) {
+            final text = inside(find.text(value, findRichText: true));
+            expect(
+              tester.renderObject<RenderParagraph>(text).didExceedMaxLines,
+              isFalse,
+              reason: value,
+            );
+            return tester.getRect(text);
+          }
+
+          expect(
+            tester.getTopLeft(bubble).dx,
+            messageListHorizontalGutter +
+                (dm ? 0 : messageAvatarSize + messageAvatarContentGap),
+          );
+          var sent = 1;
+          for (final count in [1, 9, 33, 100, 106]) {
+            for (final event in run.getRange(sent, count)) {
+              chat.relay.deliver(event);
+            }
+            sent = count;
+            await tester.pump(const Duration(milliseconds: 100));
+            await tester.pumpAndSettle();
+            final bounds = tester.getRect(row);
+            final icon = tester.getRect(
+              inside(find.byIcon(BuzzIcons.messageSquareText)),
+            );
+            final text = label('Atlas · Map');
+            final number = count == 1
+                ? null
+                : label(count >= 100 ? '99+' : '$count');
+            final reason = 'dm=$dm scale=$scale count=$count';
+            if (scale == 1) {
+              expect(
+                bounds.height,
+                Theme.of(tester.element(row)).platform == TargetPlatform.iOS
+                    ? 44
+                    : 48,
+              );
+              if (!dm) {
+                expect(text.left, tester.getTopLeft(bubble).dx, reason: reason);
+              }
+            }
+            expect(icon.left, messageListHorizontalGutter, reason: reason);
+            final parts = [
+              icon,
+              ?number,
+              text,
+              if (count == 1)
+                tester.getRect(inside(find.byIcon(BuzzIcons.chevronRight))),
+              if (count == 106) ...[
+                label('6 new'),
+                tester.getRect(
+                  inside(
+                    find.byKey(ValueKey('minimized-unread-${run.first.id}')),
+                  ),
+                ),
+              ],
+            ];
+            if (number != null) {
+              expect(number.left - icon.right, Grid.quarter, reason: reason);
+              expect(
+                text.left - number.right,
+                greaterThanOrEqualTo(Grid.half),
+                reason: reason,
+              );
+            }
+            for (final (i, part) in parts.indexed) {
+              expect(part.isEmpty, isFalse, reason: reason);
+              expect(part.intersect(bounds), part, reason: reason);
+              if (i > 0) {
+                expect(
+                  parts[i - 1].right,
+                  lessThanOrEqualTo(part.left),
+                  reason: reason,
+                );
+              }
+            }
           }
           await chat.close();
         }
