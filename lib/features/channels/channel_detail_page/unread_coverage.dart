@@ -15,6 +15,19 @@ extension on _MessageList {
     });
   }
 
+  /// A missing forced unread may be earlier than the oldest cached unread.
+  /// The preview can put down the line only once its position is known.
+  bool _hasCachedUnreadBoundary() {
+    if (!_hasLoadedUnreadTarget()) return false;
+    if (initialForcedUnreadMessageIds.isEmpty) return true;
+    final loadedForcedCount = entries
+        .where(
+          (entry) => initialForcedUnreadMessageIds.contains(entry.message.id),
+        )
+        .length;
+    return loadedForcedCount == initialForcedUnreadMessageIds.length;
+  }
+
   String? _loadedUnreadBoundary() {
     final ordinary = entries
         .where(

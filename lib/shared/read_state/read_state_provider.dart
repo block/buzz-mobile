@@ -144,6 +144,7 @@ class ReadStateNotifier extends Notifier<ReadStateState> {
     ({
       String channelId,
       String? threadRootId,
+      bool isBroadcast,
       bool channelCatchUp,
       int baseline,
     })
@@ -348,6 +349,7 @@ class ReadStateNotifier extends Notifier<ReadStateState> {
     String contextId, {
     required String channelId,
     String? threadRootId,
+    bool isBroadcast = false,
     bool channelCatchUp = false,
   }) {
     final manager = _currentManager;
@@ -356,6 +358,7 @@ class ReadStateNotifier extends Notifier<ReadStateState> {
     _forcedUnreadContexts[contextId] = (
       channelId: channelId,
       threadRootId: threadRootId,
+      isBroadcast: isBroadcast,
       channelCatchUp: channelCatchUp,
       baseline: _coveringFrontier(
         manager,
@@ -367,6 +370,13 @@ class ReadStateNotifier extends Notifier<ReadStateState> {
     );
     _refreshForcedState();
     return true;
+  }
+
+  /// Whether the forced message is only visible inside a thread in a
+  /// conversation that does not show replies inline.
+  bool isThreadOnlyForcedUnread(String contextId) {
+    final force = _forcedUnreadContexts[contextId];
+    return force != null && force.threadRootId != null && !force.isBroadcast;
   }
 
   /// Could advancing this frontier release a hidden local message mark?

@@ -58,8 +58,11 @@ void _savedChannelPreviewTests() {
     },
   );
 
+  final missingForcedRow = ValueVariant({'channel', 'thread', 'broadcast'});
   testWidgets('a known unread divider is present on the first saved frame '
-      'and does not keep its message unread under the header', (tester) async {
+      'only when its cached position is final', (tester) async {
+    final threadOnly = missingForcedRow.currentValue == 'thread';
+    final broadcast = missingForcedRow.currentValue == 'broadcast';
     SharedPreferences.setMockInitialValues({});
     final prefs = await SharedPreferences.getInstance();
     tester.view.physicalSize = const Size(400, 800);
@@ -68,17 +71,31 @@ void _savedChannelPreviewTests() {
     final relay = FakeRelay();
     final author = nostr.Keys('a' * 64);
     final now = clock.now().millisecondsSinceEpoch ~/ 1000;
-    NostrEvent post(String content, int createdAt, nostr.Keys keys) =>
-        relay.sign(
-          kind: EventKind.streamMessageV2,
-          content: content,
-          createdAt: createdAt,
-          author: keys,
-          tags: [
-            ['h', _channelId],
-          ],
-        );
+    NostrEvent post(
+      String content,
+      int createdAt,
+      nostr.Keys keys, {
+      List<List<String>> tags = const [],
+    }) => relay.sign(
+      kind: EventKind.streamMessageV2,
+      content: content,
+      createdAt: createdAt,
+      author: keys,
+      tags: [
+        ['h', _channelId],
+        ...tags,
+      ],
+    );
     final previouslyRead = post('Read before opening', now - 30, author);
+    final oldForce = post(
+      'Older message marked unread',
+      now - 35,
+      author,
+      tags: [
+        if (threadOnly || broadcast) ['e', previouslyRead.id, '', 'reply'],
+        if (broadcast) ['broadcast', '1'],
+      ],
+    );
     final target = post('First unread message', now - 20, author);
     final latest = post('A more recent message', now - 10, relay.keys);
     final events = [previouslyRead, target, latest];
@@ -100,6 +117,7 @@ void _savedChannelPreviewTests() {
           ['public'],
         ],
       ),
+      oldForce,
       ...events,
     ]);
 
@@ -156,6 +174,17 @@ void _savedChannelPreviewTests() {
     container
         .read(readStateProvider.notifier)
         .markContextRead(_channelId, previouslyRead.createdAt);
+    expect(
+      container
+          .read(readStateProvider.notifier)
+          .markContextUnread(
+            msgContextKey(oldForce.id),
+            channelId: _channelId,
+            threadRootId: threadOnly || broadcast ? previouslyRead.id : null,
+            isBroadcast: broadcast,
+          ),
+      isTrue,
+    );
     await tester.pump();
 
     tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
@@ -172,7 +201,7 @@ void _savedChannelPreviewTests() {
       await tester.pump(const Duration(milliseconds: 16));
     }
     expect(row, findsOneWidget);
-    expect(divider, findsOneWidget);
+    expect(divider, threadOnly ? findsOneWidget : findsNothing);
     expect(
       container
           .read(channelMessagesProvider(_channelId).notifier)
@@ -181,7 +210,9 @@ void _savedChannelPreviewTests() {
     );
     final savedTop = tester.getTopLeft(row).dy;
     final rowHeight = tester.getSize(row).height;
-    final dividerHeight = tester.getSize(divider).height;
+    final cachedDividerHeight = threadOnly
+        ? tester.getSize(divider).height
+        : null;
 
     history.complete();
     await tester.pump();
@@ -194,6 +225,16 @@ void _savedChannelPreviewTests() {
     );
     expect(divider, findsOneWidget);
     expect(tester.getTopLeft(row).dy, closeTo(savedTop, 1));
+    final dividerRowId = threadOnly ? target.id : oldForce.id;
+    expect(
+      find.ancestor(
+        of: divider,
+        matching: find.byKey(ValueKey('channel-message-group-$dividerRowId')),
+      ),
+      findsOneWidget,
+    );
+    if (!threadOnly) return;
+    final dividerHeight = cachedDividerHeight!;
 
     final longMessage = post(
       List.filled(16, 'More below').join('\n'),
@@ -225,7 +266,7 @@ void _savedChannelPreviewTests() {
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 300));
     expect(container.read(readStateProvider).contexts[mark], target.createdAt);
-  });
+  }, variant: missingForcedRow);
 
   testWidgets('a late disk read cannot replace an empty relay result', (
     tester,

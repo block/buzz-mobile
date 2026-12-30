@@ -286,7 +286,7 @@ class _MessageList extends HookConsumerWidget {
               (!relayHistoryReady &&
                       hasInitialUnread &&
                       !hasUnreadDeepLink &&
-                      _hasLoadedUnreadTarget()
+                      _hasCachedUnreadBoundary()
                   ? _loadedUnreadBoundary()
                   : null);
 

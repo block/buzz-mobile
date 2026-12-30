@@ -327,9 +327,13 @@ class _ResolvedChannelDetailPage extends HookConsumerWidget {
       };
       initialOldestOrdinaryUnreadMessageIdRef.value =
           ordinaryUnreadEvents.firstOrNull?.id;
+      final readStateNotifier = ref.read(readStateProvider.notifier);
       initialForcedUnreadMessageIdsRef.value = {
         for (final entry in readState.forcedUnreadContexts.entries)
-          if (entry.value == channel.id && entry.key.startsWith('msg:'))
+          if (entry.value == channel.id &&
+              entry.key.startsWith('msg:') &&
+              (personalChat ||
+                  !readStateNotifier.isThreadOnlyForcedUnread(entry.key)))
             entry.key.substring('msg:'.length),
       };
       didCaptureInitialReadAt.value = true;

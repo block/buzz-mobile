@@ -142,6 +142,7 @@ class _FakeReadStateNotifier extends ReadStateNotifier {
     String contextId, {
     required String channelId,
     String? threadRootId,
+    bool isBroadcast = false,
     bool channelCatchUp = false,
   }) {
     markedUnread.add(contextId);

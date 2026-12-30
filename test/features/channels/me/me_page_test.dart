@@ -58,6 +58,7 @@ class _MenuReadState extends ReadStateNotifier {
     String contextId, {
     required String channelId,
     String? threadRootId,
+    bool isBroadcast = false,
     bool channelCatchUp = false,
   }) {
     actions.add('unread $channelId');
