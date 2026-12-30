@@ -39,7 +39,7 @@ Future<void> _sendTextOnlyDraft({
   TextEditingValue? clearedDraftText;
   List<_ComposerMention>? clearedDraftMentions;
   var clearedDraftMentionsInvalid = false;
-  var clearedDraftQuietKeys = const <String>[];
+  var clearedDraftQuietKeys = const <QuietKey>[];
   int? clearedDraftRevision;
   List<List<String>>? sentTags;
   List<String>? sentDmPartners;
@@ -549,7 +549,7 @@ ComposeBarOnSend _withSubmittedDraft(
   ComposeBarOnSend send,
   Rect? origin,
   String draft,
-  ({List<Map<String, dynamic>> bindings, List<String> quietKeys}) picks,
+  ({List<Map<String, dynamic>> bindings, List<QuietKey> quietKeys}) picks,
   String wireText,
   String? fingerprint,
 ) =>

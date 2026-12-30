@@ -168,7 +168,7 @@ extension on _ResolvedChannelDetailPage {
           : (edit) {
               final store = ref.read(soloQueueStore(queueScope));
               store.editing?['bindings'] = edit.bindings;
-              store.editing?['quietKeys'] = edit.quietKeys;
+              store.editing?['quietKeys'] = quietKeysToJson(edit.quietKeys);
             },
       aboveComposer: queue,
       channelId: channel.id,

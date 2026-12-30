@@ -220,32 +220,48 @@ void main() {
   test('a draft keeps who it named quietly once their chip is gone', () {
     final mary = 'a' * 64;
     final ann = 'c' * 64;
+    const text = 'cc @Mary @Ann, @Mary and @Annie';
     final draft = ComposeDraft(
       key: 'ch1',
       channelId: 'ch1',
       threadHeadId: null,
-      text: 'cc @Mary @Ann',
+      text: text,
       updatedAt: 1,
       mentions: [
         ComposeDraftMention(start: 3, end: 8, pubkey: mary, quiet: true),
       ],
-      quietKeys: [mary, ann],
+      quietKeys: [(key: mary, name: 'Mary'), (key: ann, name: 'Ann')],
     );
     final json = draft.toJson();
+    // Their typed names notify nobody here, so they are saved dotted as a
+    // chip is, and a build that ignores `quiet_keys` binds neither. Annie
+    // is another name.
+    expect(json['text'], 'cc @.Mary @.Ann, @.Mary and @Annie');
     // Mary's quiet binding already names her.
-    expect(json['quiet_keys'], [ann]);
-    expect(ComposeDraft.fromJson(json)!.quietKeys, [mary, ann]);
-    // An entry that is no key is skipped, and a draft without any has none.
+    expect(json['quiet_keys'], [
+      {'key': ann, 'name': 'Ann'},
+    ]);
+    final read = ComposeDraft.fromJson(json)!;
+    expect(read.text, text);
+    expect(read.quietKeys, draft.quietKeys);
+    // An entry that is no key and name is skipped, and a draft without any
+    // has none: its dotted name stays as saved and notifies nobody.
     expect(
       ComposeDraft.fromJson({
         ...json,
-        'quiet_keys': [ann, 'Ann', 7, ann.toUpperCase()],
+        'quiet_keys': [
+          {'key': ann, 'name': 'Ann'},
+          ann,
+          {'key': ann.toUpperCase(), 'name': 'Ann'},
+          {'key': ann},
+          7,
+        ],
       })!.quietKeys,
-      [mary, ann],
+      draft.quietKeys,
     );
-    expect(ComposeDraft.fromJson({...json, 'quiet_keys': 'Ann'})!.quietKeys, [
-      mary,
-    ]);
+    final unnamed = ComposeDraft.fromJson({...json, 'quiet_keys': 'Ann'})!;
+    expect(unnamed.quietKeys, [(key: mary, name: 'Mary')]);
+    expect(unnamed.text, 'cc @Mary @.Ann, @Mary and @Annie');
     final plain = ComposeDraft(
       key: 'ch1',
       channelId: 'ch1',

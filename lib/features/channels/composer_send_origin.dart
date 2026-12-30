@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/widgets.dart';
 
+import '../../shared/drafts/compose_drafts_provider.dart';
 import '../../shared/relay/nostr_models.dart';
 
 /// Carries submitted composer geometry through asynchronous send preparation.
@@ -19,7 +20,7 @@ class ComposerSendOrigin {
     String text,
     List<Map<String, dynamic>> bindings,
     String wireText,
-    List<String> quietKeys,
+    List<QuietKey> quietKeys,
   })?
   get draft =>
       Zone.current[_draftKey]
@@ -27,7 +28,7 @@ class ComposerSendOrigin {
             String text,
             List<Map<String, dynamic>> bindings,
             String wireText,
-            List<String> quietKeys,
+            List<QuietKey> quietKeys,
           })?;
   static Future<void> withDraft(
     String text,
@@ -35,7 +36,7 @@ class ComposerSendOrigin {
     String wireText,
     Future<void> Function() send, {
     String? mediaFingerprint,
-    List<String> quietKeys = const [],
+    List<QuietKey> quietKeys = const [],
   }) => runZoned(
     send,
     zoneValues: {

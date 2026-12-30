@@ -5,7 +5,7 @@ part of '../compose_bar.dart';
 typedef _ComposerHistoryEntry = ({
   String text,
   List<_ComposerMention> mentions,
-  List<String> quietKeys,
+  List<QuietKey> quietKeys,
 });
 
 /// The bindings [_MarkdownEditingController] held with each text it has

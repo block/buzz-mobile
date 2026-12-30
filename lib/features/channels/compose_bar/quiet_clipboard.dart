@@ -4,22 +4,22 @@ part of '../compose_bar.dart';
 /// `@.Name`, so pasting it anywhere names the person without notifying them.
 /// Paste reads that text as it reads any other.
 extension _QuietClipboard on _MarkdownEditingController {
-  /// The selected text with each quiet chip in it spelled `@.Name`, or null
-  /// when the selection holds no quiet chip. A selection never ends inside
-  /// a chip, so each one is wholly in or out. Every `@` in a chip's label
-  /// gets the dot, as a saved draft spells it ([quietNameDots]), so a label
-  /// such as `Sam @Bob` can't paste back as a typed `@Bob` that notifies
-  /// him.
+  /// The selected text with each quiet name wholly in it spelled `@.Name`,
+  /// or null when the selection holds none. A quiet name is a quiet chip or
+  /// a typed name of someone the draft names quietly ([quietTextRanges]),
+  /// and a selection never ends inside a chip. Every `@` in a label gets
+  /// the dot, as a saved draft spells it ([quietNameDots]), so a label such
+  /// as `Sam @Bob` can't paste back as a typed `@Bob` that notifies him.
   String? get _quietSelectionText {
     final selection = value.selection;
     if (!selection.isValid || selection.isCollapsed) return null;
     final dots = [
-      for (final mention in bindings)
-        if (mention.quiet &&
-            selection.start <= mention.start &&
-            mention.end <= selection.end)
-          ...quietNameDots(text, mention.start, mention.end),
-    ];
+      for (final range in quietTextRanges(text, [
+        for (final mention in bindings) mention.toDraft(),
+      ], quietKeys))
+        if (selection.start <= range.start && range.end <= selection.end)
+          ...quietNameDots(text, range.start, range.end),
+    ]..sort();
     if (dots.isEmpty) return null;
     final out = StringBuffer();
     var from = selection.start;

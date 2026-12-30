@@ -102,6 +102,7 @@ import 'channel_sections/channel_sections_provider.dart';
 import 'channel_messages_provider.dart';
 import 'channel_timeline_projection.dart';
 import '../../shared/channels/saved_message_store.dart';
+import '../../shared/drafts/compose_drafts_provider.dart';
 import 'channel_typing_provider.dart';
 import 'inline_agent_typing.dart';
 import 'typing_motion_preview.dart';

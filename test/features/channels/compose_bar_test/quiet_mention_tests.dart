@@ -96,7 +96,8 @@ void quietMentionTests() {
     expect(chips(tester), [('Mary', true), ('Ned', false), ('Ned', false)]);
 
     // The saved draft keeps quiet names apart and spells them as picked, so
-    // an older build shows `@.Mary` as text that notifies nobody.
+    // an older build shows `@.Mary` as text that notifies nobody. Her typed
+    // name, text here, is saved the same way.
     final saved =
         (jsonDecode(
                   _testPrefs.getString(
@@ -105,7 +106,7 @@ void quietMentionTests() {
                 )
                 as List)
             .single;
-    expect(saved['text'], 'hi @.Mary and @Ned @.Ned @.nobody @Mary');
+    expect(saved['text'], 'hi @.Mary and @Ned @.Ned @.nobody @.Mary');
     expect(saved['mentions'], [
       {'start': 14, 'end': 18, 'pubkey': ned},
     ]);
@@ -553,8 +554,13 @@ void quietMentionTests() {
     // Cut and pasted back further on, beside a name that does notify.
     await type(tester, 'hi ');
     await type(tester, 'hi @Ned and @Mary');
+    // Saved as her chip was, so a build that ignores who the draft named
+    // quietly reads text, not a name to notify.
     final saved = (jsonDecode(_testPrefs.getString(prefsKey)!) as List).single;
-    expect(saved['quiet_keys'], [mary]);
+    expect(saved['text'], 'hi @Ned and @.Mary');
+    expect(saved['quiet_keys'], [
+      {'key': mary, 'name': 'Mary'},
+    ]);
     expect(saved.containsKey('quiet_mentions'), isFalse);
 
     // The draft keeps her quiet after a restart too.
@@ -648,6 +654,10 @@ void quietMentionTests() {
     await type(tester, 'cc @Maryx ');
     await type(tester, 'cc @Mary ');
     expect(chips(tester), isEmpty);
+    // Copied, her typed name is spelled quiet like her chip was, so pasted
+    // into another draft it can't notify her.
+    await menu('Copy', selectAll: true);
+    expect(clipboard, 'cc @.Mary ');
     await send();
     expect(sent.last.$2, isEmpty);
 
@@ -678,7 +688,7 @@ void quietMentionTests() {
   ) async {
     final signer = nostr.Keys.generate();
     final pat = 'c' * 64;
-    List<String>? queuedQuiet;
+    List<QuietKey>? queuedQuiet;
     List<String>? sentRecipients;
     QueuedEditBindings? recorded;
     Widget build({String? editText}) => _buildComposeBar(
@@ -712,7 +722,7 @@ void quietMentionTests() {
     await type(tester, 'hi @Mary ');
     await tester.tap(find.byIcon(BuzzIcons.arrowUp));
     await tester.pumpAndSettle();
-    expect(queuedQuiet, [mary]);
+    expect(queuedQuiet, [(key: mary, name: 'Mary')]);
 
     // Editing the queued follow-up still leaves her typed name as text, and
     // the edit saves who it names quietly as it changes.
@@ -720,7 +730,7 @@ void quietMentionTests() {
     await tester.pumpWidget(build(editText: 'hi @Mary '));
     await tester.pumpAndSettle();
     await type(tester, 'hi @Mary again');
-    expect(recorded?.quietKeys, [mary]);
+    expect(recorded?.quietKeys, [(key: mary, name: 'Mary')]);
     await tester.tap(find.byIcon(BuzzIcons.arrowUp));
     await tester.pumpAndSettle();
     expect(sentRecipients, isEmpty);

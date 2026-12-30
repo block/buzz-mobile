@@ -296,7 +296,7 @@ _resolveComposerMentions(
   required List<TextRange> code,
   required String? Function(List<QuietMention>, {required bool addressed})
   quietRefusal,
-  List<String> namedQuietly = const [],
+  List<QuietKey> namedQuietly = const [],
 }) {
   // A broken record cannot fall back to a same-name roster entry.
   if (mentionsInvalid || mentions.any((m) => m.candidate.pubkey.isEmpty)) {
@@ -320,7 +320,7 @@ _resolveComposerMentions(
 
   final quiet = _quietPeople(text, mentions);
   final quietKeys = {
-    ...namedQuietly,
+    for (final quiet in namedQuietly) quiet.key,
     for (final person in quiet) person.pubkey.toLowerCase(),
   };
   final notifying = [

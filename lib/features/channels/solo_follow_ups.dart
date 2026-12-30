@@ -169,12 +169,12 @@ class _QueueView {
     final saved = savedDraftMentions(draft.text, [
       for (final raw in draft.bindings)
         ?ComposeDraftMention.fromJson(raw, draft.text),
-    ]);
+    ], draft.quietKeys);
     return {
       'editText': saved.text + content.substring(draft.wireText.length),
       'bindings': saved.mentions,
       if (saved.quiet.isNotEmpty) 'quietBindings': saved.quiet,
-      'quietKeys': draft.quietKeys,
+      'quietKeys': quietKeysToJson(draft.quietKeys),
     };
   }
 
@@ -184,7 +184,12 @@ class _QueueView {
   static _Row openedForEdit(_Row row) {
     final saved = row['editText'];
     final read = saved is String
-        ? readSavedDraftMentions(saved, row['bindings'], row['quietBindings'])
+        ? readSavedDraftMentions(
+            saved,
+            row['bindings'],
+            row['quietBindings'],
+            readQuietKeys(row['quietKeys']),
+          )
         : null;
     return {
       ...row,

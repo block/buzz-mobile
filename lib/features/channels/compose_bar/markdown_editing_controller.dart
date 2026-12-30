@@ -142,8 +142,8 @@ class _MarkdownEditingController extends TextEditingController {
   /// Everyone this draft has named quietly, by lowercase key and sorted,
   /// including those whose chip an edit has since broken; see
   /// [ComposeDraft.quietKeys].
-  List<String> get quietKeys => _quietKeys;
-  List<String> _quietKeys = const [];
+  List<QuietKey> get quietKeys => _quietKeys;
+  List<QuietKey> _quietKeys = const [];
 
   /// Moves every binding across the edit from [old] to [next]: a mention
   /// the edit reached into is gone, as is one a name character now
@@ -216,7 +216,7 @@ class _MarkdownEditingController extends TextEditingController {
     required List<_ComposerMention> mentions,
     bool mentionsInvalid = false,
     bool sameDraft = false,
-    List<String> quietKeys = const [],
+    List<QuietKey> quietKeys = const [],
   }) {
     if (!sameDraft) {
       _history.clear();
@@ -227,12 +227,18 @@ class _MarkdownEditingController extends TextEditingController {
     _mentions = List.unmodifiable(
       mentions.toList()..sort((a, b) => a.start.compareTo(b.start)),
     );
+    final text = newValue.text;
     _quietKeys = List.unmodifiable(
       {
-        ...sameDraft ? _quietKeys : quietKeys.map((key) => key.toLowerCase()),
+        for (final quiet in sameDraft ? _quietKeys : quietKeys)
+          quiet.key.toLowerCase(): quiet,
         for (final mention in _mentions)
-          if (mention.quiet) mention.pubkey.toLowerCase(),
-      }.toList()..sort(),
+          if (mention.quiet)
+            mention.pubkey.toLowerCase(): (
+              key: mention.pubkey.toLowerCase(),
+              name: text.substring(mention.start + 1, mention.end),
+            ),
+      }.values.toList()..sort((a, b) => a.key.compareTo(b.key)),
     );
     _live = _inProse(newValue.text, _mentions);
     _mentionsInvalid = mentionsInvalid;
@@ -296,7 +302,7 @@ class _MarkdownEditingController extends TextEditingController {
       final key = pick.pubkey.toLowerCase();
       _quietKeys = [
         for (final quiet in _quietKeys)
-          if (quiet != key) quiet,
+          if (quiet.key != key) quiet,
       ];
     }
     final carried = remapMentionRanges(

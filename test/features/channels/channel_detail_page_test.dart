@@ -11305,7 +11305,7 @@ void main() {
         tester.element(queue),
       ).read(soloQueueStore(tester.widget<SoloFollowUps>(queue).scope));
       // Its draft named someone quietly whose chip has since broken.
-      final quietKey = 'e' * 64;
+      final quietKey = {'key': 'e' * 64, 'name': 'Eve'};
       store.rows.add({
         'text': 'Queued follow-up',
         'agent': 'departed-agent',

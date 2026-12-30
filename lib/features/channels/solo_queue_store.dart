@@ -263,8 +263,9 @@ QueueRow _savedEdit(QueueRow row) {
   final mentions = [
     for (final binding in raw) ?ComposeDraftMention.fromJson(binding, text),
   ];
-  if (!mentions.any((mention) => mention.quiet)) return row;
-  final saved = savedDraftMentions(text, mentions);
+  final quiet = readQuietKeys(row['quietKeys']);
+  if (quiet.isEmpty && !mentions.any((mention) => mention.quiet)) return row;
+  final saved = savedDraftMentions(text, mentions, quiet);
   return {
     ...row,
     'text': saved.text,
@@ -283,6 +284,7 @@ QueueRow _restoredEdit(QueueRow row) {
     text,
     row['bindings'],
     row['quietBindings'],
+    readQuietKeys(row['quietKeys']),
   );
   return {
     ...row,

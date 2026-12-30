@@ -99,15 +99,20 @@ void main() {
 
       // An edit saved midway is saved as a draft is: a build that predates
       // quiet names, restarted mid-edit, reads `@.Sam @.Bob` as text and
-      // binds no chip, so it can't notify Sam or the Bob in his label.
+      // binds no chip, so it can't notify Sam or the Bob in his label. Nor
+      // Ned, whose quiet chip broke: his typed name is text here.
       final quiet = {'start': 3, 'end': 12, 'pubkey': 'a' * 64, 'quiet': true};
+      final ned = [
+        {'key': 'b' * 64, 'name': 'Ned'},
+      ];
       store.editing = {
         ...legacy,
-        'text': 'cc @Sam @Bob',
+        'text': 'cc @Sam @Bob @Ned',
         'bindings': [quiet],
+        'quietKeys': ned,
       };
       await store.save();
-      expect(store.editing!['text'], 'cc @Sam @Bob');
+      expect(store.editing!['text'], 'cc @Sam @Bob @Ned');
       final ids =
           jsonDecode(db.select('SELECT ids FROM queue_order').single['ids'])
               as List;
@@ -125,11 +130,11 @@ void main() {
           ),
         ),
       )['row'];
-      expect(saved['text'], 'cc @.Sam @.Bob');
+      expect(saved['text'], 'cc @.Sam @.Bob @.Ned');
       expect(saved['bindings'], isEmpty);
       // This build reopens his quiet chip.
       final restored = SoloQueueStore(scope, prefs, () => key, db).editing!;
-      expect(restored['text'], 'cc @Sam @Bob');
+      expect(restored['text'], 'cc @Sam @Bob @Ned');
       expect(restored['bindings'], [quiet]);
       expect(restored.containsKey('quietBindings'), isFalse);
     },
@@ -150,6 +155,8 @@ void main() {
       addTearDown(container.dispose);
       final mary = 'a' * 64;
       final quietChip = {'start': 10, 'end': 15, 'pubkey': mary, 'quiet': true};
+      // Ann's chip broke, but her typed name is text here.
+      final quiet = [(key: mary, name: 'Mary'), (key: 'c' * 64, name: 'Ann')];
       final origins = <Rect?>[];
       final sent = <String>[];
       final destinations = <String>[];
@@ -199,14 +206,14 @@ void main() {
                               // whose fourth message has a quiet chip.
                               onPressed: () {
                                 final text = ++number == 4
-                                    ? 'message 4 @Mary'
+                                    ? 'message 4 @Mary cc @Ann'
                                     : 'message $number';
                                 ComposerSendOrigin.withDraft(
                                   text,
                                   [if (number == 4) quietChip],
                                   text,
                                   () => submit(text, []),
-                                  quietKeys: [mary],
+                                  quietKeys: quiet,
                                 );
                               },
                               child: const Text('Submit'),
@@ -286,21 +293,21 @@ void main() {
       // Saved as a draft is, so a build that predates quiet names reads text
       // that notifies nobody and binds no chip.
       final store = container.read(soloQueueStore('identity/chat'));
-      expect(store.rows.single['editText'], 'message 4 @.Mary');
+      expect(store.rows.single['editText'], 'message 4 @.Mary cc @.Ann');
       expect(store.rows.single['bindings'], isEmpty);
       expect(store.rows.single['quietBindings'], [
         {...quietChip, 'end': 16},
       ]);
-      await tester.tap(find.text('message 4 @Mary'));
+      await tester.tap(find.text('message 4 @Mary cc @Ann'));
       await tester.pumpAndSettle();
       expect(
         tester.widget<TextFormField>(find.byType(TextFormField)).initialValue,
-        'message 4 @Mary',
+        'message 4 @Mary cc @Ann',
       );
       // The edit reopens the chip and who its draft named quietly.
       final editing = store.editing;
       expect(queuedEditBindings(editing).bindings, [quietChip]);
-      expect(queuedEditBindings(editing).quietKeys, [mary]);
+      expect(queuedEditBindings(editing).quietKeys, quiet);
       expect(find.text('Editing queued message'), findsNothing);
       expect(find.text('Cancel'), findsNothing);
       expect(find.bySemanticsLabel('Queued follow-ups'), findsNothing);
