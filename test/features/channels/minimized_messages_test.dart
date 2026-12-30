@@ -175,6 +175,24 @@ void main() {
         _fold([rich]).rows.single.single.message.minimized!.title,
         'North trail [Spoiler]',
       );
+      final quiet = _post(
+        1,
+        tags: [
+          _title,
+          ['audience', 'agents'],
+        ],
+      );
+      final edit = _post(
+        2,
+        kind: 40003,
+        tags: [
+          ['e', quiet.id],
+        ],
+      );
+      expect(
+        _fold([quiet, edit]).rows.single.single.message.minimized!.quiet,
+        isTrue,
+      );
       final failed = _post(3), unknown = _post(4);
       final result = _fold(
         [rich, failed, unknown, image],

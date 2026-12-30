@@ -25,13 +25,12 @@ class _MarkSheet extends HookConsumerWidget {
     }
     final single = group.length == 1;
     final state = ref.read(readStateProvider);
-    final firstNew = useMemoized(
-      () => group
-          .where((e) => marks.unread(state, e.message))
-          .firstOrNull
-          ?.message
-          .id,
-    );
+    final divider = useRef<String?>(null);
+    final firstNew = divider.value ??= group
+        .where((e) => marks.unread(state, e.message))
+        .firstOrNull
+        ?.message
+        .id;
     final target = useMemoized(
       () => linked ? id : firstNew ?? group.last.message.id,
     );
@@ -42,7 +41,10 @@ class _MarkSheet extends HookConsumerWidget {
         isAppInUse(useAppLifecycleState()) &&
         current &&
         ref.watch(readStateProvider.select((s) => s.isReady));
-    final clear = useClearsCoveredUnread(ref, active: active);
+    final clear = useClearsCoveredUnread(
+      ref,
+      active: active || isMessageActionsSheetOpen(ModalRoute.of(context)),
+    );
     useReadingDwell(
       positions: listener.itemPositions,
       active: active,

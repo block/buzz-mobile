@@ -8,7 +8,10 @@ import 'package:buzz/shared/identity_names/identity_names.dart';
 import 'package:buzz/shared/identity_names/identity_names_provider.dart';
 import 'package:buzz/shared/read_state/read_state_provider.dart';
 import 'package:buzz/shared/relay/relay.dart';
+import 'package:buzz/shared/profile/verified_profile_owner.dart';
 import 'package:buzz/shared/theme/theme.dart';
+import 'package:buzz/shared/theme/buzz_icons.dart';
+import 'package:shared_preferences_platform_interface/shared_preferences_platform_interface.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -34,6 +37,13 @@ final _channel = Channel(
   isMember: true,
 );
 
+class _FullDisk extends InMemorySharedPreferencesStore {
+  _FullDisk() : super.empty();
+  @override
+  Future<bool> setValue(String valueType, String key, Object value) async =>
+      false;
+}
+
 class _Foreground extends AppLifecycleNotifier {
   @override
   AppLifecycleState build() => AppLifecycleState.resumed;
@@ -48,6 +58,7 @@ class _Chat {
   _Chat(this.tester);
   final WidgetTester tester;
   final relay = FakeRelay();
+  final animations = ValueNotifier(false);
   late final ProviderContainer scope;
   final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
   NostrEvent post(
@@ -98,7 +109,7 @@ class _Chat {
           ['d', _id],
           ['name', 'trails'],
           ['t', dm ? 'dm' : 'stream'],
-          ['public'],
+          if (dm) ['private'] else ['public'],
           if (solo) ['t', 'buzz.solo'],
         ],
       ),
@@ -130,12 +141,16 @@ class _Chat {
         container: scope,
         child: MaterialApp(
           theme: AppTheme.light(),
-          builder: (context, child) => MediaQuery(
-            data: MediaQuery.of(context).copyWith(
-              textScaler: TextScaler.linear(scale),
-              disableAnimations: true,
+          builder: (context, child) => ValueListenableBuilder(
+            valueListenable: animations,
+            child: child,
+            builder: (context, animate, child) => MediaQuery(
+              data: MediaQuery.of(context).copyWith(
+                textScaler: TextScaler.linear(scale),
+                disableAnimations: !animate,
+              ),
+              child: child!,
             ),
-            child: child!,
           ),
           home: ChannelDetailPage(
             channel: dm
@@ -233,43 +248,64 @@ void main() {
   testWidgets(
     'jump reveals the unread run, only sheet dwell reads members, bottom catches up',
     (tester) async {
-      final chat = _Chat(tester);
-      final run = List.generate(23, (i) => chat.post(i + 1));
-      final tail = List.generate(18, (i) => chat.post(24 + i, title: false));
-      final first = run[10];
-      await chat.open(
-        [...run, ...tail],
-        through: run[9].createdAt,
-        forced: first.id,
-      );
-      await tester.tap(find.byTooltip('Jump to oldest unread message'));
-      await tester.pumpAndSettle(const Duration(milliseconds: 10));
-      final mark = _mark(run.first);
-      expect(mark.hitTestable(), findsOneWidget);
-      expect(find.byKey(_sheet), findsNothing);
-      await tester.pump(const Duration(milliseconds: 350));
-      expect(chat.read('msg:${first.id}'), isNull);
-      expect(chat.read(_id), run[9].createdAt);
-      expect(tester.getSemantics(mark).label, contains('13 new'));
-      await tester.tap(mark);
-      await tester.pump();
-      await tester.pump();
-      expect(_item(first).hitTestable(), findsOneWidget);
-      expect(find.text('New'), findsOneWidget);
-      await tester.pump(const Duration(milliseconds: 299));
-      expect(chat.read('msg:${first.id}'), isNull);
-      await tester.pump(const Duration(milliseconds: 2));
-      await tester.pump();
-      expect(chat.read('msg:${first.id}'), first.createdAt);
-      expect(chat.read('msg:${run.last.id}'), isNull);
-      expect(find.text('New'), findsOneWidget);
-      await tester.tap(find.byTooltip('Close'));
-      await tester.pumpAndSettle(const Duration(milliseconds: 10));
-      await tester.tap(find.byKey(const ValueKey('channel-jump-to-latest')));
-      await tester.pumpAndSettle(const Duration(milliseconds: 10));
-      await tester.pump(const Duration(milliseconds: 350));
-      expect(chat.read(_id), tail.last.createdAt);
-      await chat.close();
+      for (final animated in [false, true]) {
+        final chat = _Chat(tester);
+        final run = List.generate(23, (i) => chat.post(i + 1));
+        final tail = List.generate(18, (i) => chat.post(24 + i, title: false));
+        final first = run[10];
+        await chat.open(
+          [...run, ...tail],
+          through: run[9].createdAt,
+          forced: first.id,
+        );
+        chat.animations.value = animated;
+        await tester.pump();
+        await tester.tap(find.byTooltip('Jump to oldest unread message'));
+        await tester.pumpAndSettle(const Duration(milliseconds: 10));
+        final mark = _mark(run.first);
+        expect(mark.hitTestable(), findsOneWidget);
+        if (animated) {
+          await tester.tap(mark);
+          await tester.pumpAndSettle();
+          expect(_item(first).hitTestable(), findsOneWidget);
+          await chat.close();
+          continue;
+        }
+        expect(find.byKey(_sheet), findsNothing);
+        await tester.pump(const Duration(milliseconds: 350));
+        expect(chat.read('msg:${first.id}'), isNull);
+        expect(chat.read(_id), run[9].createdAt);
+        expect(tester.getSemantics(mark).label, contains('13 new'));
+        await tester.tap(mark);
+        await tester.pump();
+        await tester.pump();
+        expect(_item(first).hitTestable(), findsOneWidget);
+        expect(find.text('New'), findsOneWidget);
+        await tester.pump(const Duration(milliseconds: 299));
+        expect(chat.read('msg:${first.id}'), isNull);
+        await tester.pump(const Duration(milliseconds: 2));
+        await tester.pump();
+        expect(chat.read('msg:${first.id}'), first.createdAt);
+        expect(chat.read('msg:${run.last.id}'), isNull);
+        expect(find.text('New'), findsOneWidget);
+        await tester.tap(find.byTooltip('Close'));
+        await tester.pumpAndSettle(const Duration(milliseconds: 10));
+        await tester.tap(find.byKey(const ValueKey('channel-jump-to-latest')));
+        await tester.pumpAndSettle(const Duration(milliseconds: 10));
+        await tester.pump(const Duration(milliseconds: 350));
+        expect(chat.read(_id), tail.last.createdAt);
+        await tester.drag(
+          find.byKey(const ValueKey('channel-message-list')),
+          const Offset(0, 1100),
+        );
+        await tester.pumpAndSettle();
+        expect(mark.hitTestable(), findsOneWidget);
+        expect(
+          find.byKey(ValueKey('minimized-unread-${run.first.id}')),
+          findsNothing,
+        );
+        await chat.close();
+      }
     },
   );
 
@@ -313,6 +349,25 @@ void main() {
     },
   );
 
+  testWidgets('a read group does not leave newer DM messages unread on open', (
+    tester,
+  ) async {
+    final chat = _Chat(tester);
+    final first = chat.post(1), second = chat.post(2);
+    final latest = chat.post(3, title: false);
+    await chat.open(
+      [first, second, latest],
+      dm: true,
+      through: second.createdAt,
+    );
+    expect(
+      tester.getSemantics(_mark(first)).label,
+      contains('2 minimized messages'),
+    );
+    expect(chat.read(_id), latest.createdAt);
+    await chat.close();
+  });
+
   testWidgets(
     'message link highlights the exact member and returns from its thread to the sheet',
     (tester) async {
@@ -343,6 +398,16 @@ void main() {
       await tester.pageBack();
       await tester.pumpAndSettle(const Duration(milliseconds: 10));
       expect(tester.getTopLeft(_item(target)), offset);
+      await tester.pump(const Duration(milliseconds: 350));
+      await tester.longPress(_item(target));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Mark unread'));
+      await tester.pumpAndSettle();
+      await tester.pump(const Duration(milliseconds: 350));
+      expect(
+        chat.scope.read(readStateProvider).isForcedUnread('msg:${target.id}'),
+        isTrue,
+      );
       await chat.close();
     },
   );
@@ -393,6 +458,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('2 minimized messages'), findsOneWidget);
       expect(_item(next), findsOneWidget);
+      expect(find.text('New'), findsOneWidget);
       await tester.tap(
         find
             .descendant(
@@ -428,7 +494,31 @@ void main() {
     (tester) async {
       final chat = _Chat(tester);
       final first = chat.post(1);
-      await chat.open([first, chat.post(2)], solo: true);
+      final second = chat.post(2);
+      final third = chat.post(3);
+      final reply = chat.post(
+        4,
+        title: false,
+        extra: [
+          ['e', third.id, '', 'reply'],
+        ],
+      );
+      await chat.open([first, second, third, reply], solo: true);
+      for (final event in [first, second, third]) {
+        expect(_mark(event), findsOneWidget);
+        expect(
+          find.descendant(
+            of: _mark(event),
+            matching: find.byIcon(BuzzIcons.chevronRight),
+          ),
+          event == third ? findsOneWidget : findsNothing,
+        );
+      }
+      await tester.tap(_mark(third));
+      await tester.pumpAndSettle();
+      expect(find.byType(ThreadDetailPage), findsOneWidget);
+      await tester.pageBack();
+      await tester.pumpAndSettle();
       expect(_mark(first), findsOneWidget);
       await tester.tap(_mark(first));
       await tester.pumpAndSettle();
@@ -450,11 +540,33 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(setting);
       await tester.pumpAndSettle();
+      final store = SharedPreferencesStorePlatform.instance;
+      addTearDown(() => SharedPreferencesStorePlatform.instance = store);
+      SharedPreferencesStorePlatform.instance = _FullDisk();
+      await tester.tap(find.text('Gutter marks'));
+      await tester.pumpAndSettle();
+      expect(
+        find.textContaining('Couldn’t save minimized messages'),
+        findsOneWidget,
+      );
+      expect(
+        chat.scope.read(minimizedModeProvider((channelId: _id, solo: true))),
+        MinimizedMode.rows,
+      );
+      SharedPreferencesStorePlatform.instance = store;
+      await tester.pump(const Duration(seconds: 5));
+      await tester.pumpAndSettle();
+      await tester.tap(setting);
+      await tester.pumpAndSettle();
       await tester.tap(find.text('Gutter marks'));
       await tester.pumpAndSettle();
       await tester.pageBack();
       await tester.pumpAndSettle();
-      expect(find.text('2'), findsOneWidget);
+      expect(_mark(second), findsNothing);
+      expect(
+        tester.getSemantics(_mark(first)).label,
+        contains('3 minimized messages'),
+      );
       await chat.close();
     },
   );
@@ -463,8 +575,23 @@ void main() {
     'live work budget: one burst refreshes only the tail mark, duplicate traffic does no work',
     (tester) async {
       final chat = _Chat(tester);
-      final first = chat.post(1), tail = chat.post(3);
+      final first = chat.post(
+            1,
+            title: false,
+            extra: [
+              ['relayed-from', _agent.public],
+            ],
+          ),
+          tail = chat.post(3);
+      final profile = chat.relay.sign(
+        kind: 0,
+        author: _agent,
+        createdAt: chat.now - 30,
+        tags: [agentAuthTag(_author, _agent.public)],
+        content: '{"name":"Fern"}',
+      );
       await chat.open([
+        profile,
         first,
         chat.post(2, title: false),
         tail,
@@ -474,13 +601,31 @@ void main() {
       final top = tester.getTopLeft(_mark(first));
       final height = tester.getSize(_mark(tail)).height;
       final previous = debugOnRebuildDirtyWidget;
-      var lists = 0, rows = 0;
+      var lists = 0, rows = 0, pages = 0;
       addTearDown(() => debugOnRebuildDirtyWidget = previous);
       debugOnRebuildDirtyWidget = (element, builtOnce) {
+        if (element.widget.runtimeType.toString() ==
+            '_ResolvedChannelDetailPage') {
+          pages++;
+        }
         if (element.widget.runtimeType.toString() == '_MessageList') lists++;
         if (element.widget.runtimeType.toString() == '_MarkRow') rows++;
         previous?.call(element, builtOnce);
       };
+      final unrelated = nostr.Keys('c' * 64);
+      final checked = chat.scope.read(verifiedOwnersProvider);
+      chat.scope.read(verifiedOwnersProvider.notifier).verify([
+        chat.relay.sign(
+          kind: 0,
+          author: unrelated,
+          createdAt: chat.now - 10,
+          tags: [agentAuthTag(_author, unrelated.public)],
+          content: '{"name":"Pine"}',
+        ),
+      ]);
+      await tester.pumpAndSettle();
+      expect(chat.scope.read(verifiedOwnersProvider), checked + 1);
+      expect((pages, lists, rows), (0, 0, 0));
       final burst = List.generate(7, (i) => chat.post(201 + i));
       for (final event in burst) {
         chat.relay.deliver(event);
@@ -496,6 +641,7 @@ void main() {
       expect(tester.getSize(_mark(tail)).height, height);
       expect(rows, 1);
       expect(lists, 1);
+      expect(pages, 1);
       // Let the independent 300ms reading dwell settle before replay.
       await tester.pump(const Duration(milliseconds: 350));
       await tester.pumpAndSettle();

@@ -28,27 +28,8 @@ class _Marks {
     return folded.marks.contains(group.first.message.id) ? group : null;
   }
 
-  bool unread(ReadStateState state, TimelineMessage message) {
-    final me = list.currentPubkey;
-    if (!state.isReady ||
-        me == message.pubkey ||
-        isQuietAgentMessage(message.tags)) {
-      return false;
-    }
-    return isMessageUnread(
-      state,
-      channelId: list.channelId,
-      messageId: message.id,
-      createdAt: message.createdAt,
-      channelCatchUp:
-          me != null &&
-          readByChannelCatchUp(
-            isDm: list.isDm,
-            isReply: false,
-            highPriority: isHighPriorityEvent(message.tags, me),
-          ),
-    );
-  }
+  bool unread(ReadStateState state, TimelineMessage message) =>
+      _unread(state, message, list.channelId, list.currentPubkey, list.isDm);
 
   bool opensThread(MainTimelineEntry entry) =>
       entry.message.minimized!.relay == null &&
@@ -93,7 +74,7 @@ class _Marks {
   }
 
   void focusMember(String? id) {
-    if (disposed) return;
+    if (disposed || list.composerFocusNode?.hasFocus == true) return;
     final group = run(id);
     if (group != null) focus[group.first.message.id]?.requestFocus();
   }
@@ -104,6 +85,7 @@ class _Marks {
     bool linked = false,
   }) async {
     if (disposed || held.value != null || run(id) == null) return;
+    final restoreComposer = list.composerFocusNode?.hasFocus == true;
     held.value = id;
     try {
       await showModalBottomSheet<void>(
@@ -119,7 +101,11 @@ class _Marks {
     } finally {
       if (!disposed) {
         held.value = null;
-        focusMember(id);
+        if (restoreComposer) {
+          list.restoreComposerFocus?.call();
+        } else {
+          focusMember(id);
+        }
       }
     }
   }
@@ -257,4 +243,80 @@ extension on FoldedTimeline {
         ? null
         : rows.length - 1 - chron;
   };
+}
+
+bool _unread(
+  ReadStateState state,
+  TimelineMessage message,
+  String channelId,
+  String? me,
+  bool isDm,
+) {
+  if (!state.isReady || me == message.pubkey || message.minimized!.quiet) {
+    return false;
+  }
+  return isMessageUnread(
+    state,
+    channelId: channelId,
+    messageId: message.id,
+    createdAt: message.createdAt,
+    channelCatchUp:
+        me != null &&
+        readByChannelCatchUp(
+          isDm: isDm,
+          isReply: false,
+          highPriority: isHighPriorityEvent(message.tags, me),
+        ),
+  );
+}
+
+/// An open DM or personal chat usually reads through even a newer reply.
+/// Defer that only for unread messages that could be hidden, including
+/// during the asynchronous check of an adjacent relay's owner.
+bool _useDeferOpenRead(
+  WidgetRef ref,
+  List<MainTimelineEntry> entries,
+  Channel channel,
+  bool personal,
+  String? me,
+) {
+  final gutter =
+      (channel.isDm || personal) &&
+      ref.watch(
+            minimizedModeProvider((
+              channelId: channel.id,
+              solo: personal || channel.isSolo,
+            )),
+          ) ==
+          MinimizedMode.gutter;
+  final candidates = useMemoized(() {
+    final ids = <TimelineMessage>{};
+    if (!gutter) return ids;
+    TimelineMessage? previous;
+    for (final entry in entries) {
+      final message = entry.message;
+      final content = message.minimized;
+      if (content == null ||
+          (content.relay != null && (entry.summary?.replyCount ?? 0) > 0)) {
+        previous = null;
+        continue;
+      }
+      if (previous != null &&
+          isSameDay(previous.createdAt, message.createdAt)) {
+        ids
+          ..add(previous)
+          ..add(message);
+      }
+      previous = message;
+    }
+    return ids;
+  }, [entries, gutter]);
+  return candidates.isNotEmpty &&
+      ref.watch(
+        readStateProvider.select(
+          (state) => candidates.any(
+            (message) => _unread(state, message, channel.id, me, channel.isDm),
+          ),
+        ),
+      );
 }

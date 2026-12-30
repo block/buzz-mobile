@@ -47,7 +47,7 @@ String? relayNotice(String original) {
   return end > 0 ? original.substring(0, end) : null;
 }
 
-final _mention = RegExp(r'\[((?:\\.|[^\]\\])*)\]\(nostr:[^)\s]+\)');
+final _mention = RegExp(r'\[((?:\\.|[^\[\]\\])*)\]\(nostr:[^)\s]+\)');
 String _labels(String value) => value.replaceAllMapped(
   _mention,
   (m) => m[1]!.replaceAllMapped(RegExp(r'\\(.)'), (escape) => escape[1]!),
@@ -66,11 +66,18 @@ String withoutRelayNotice(String content, String? notice) {
 /// Only the preview is laid out on the timeline. Keep the unabridged body
 /// and attachment metadata for the sheet.
 class MinimizedContent {
-  const MinimizedContent(this.title, this.body, this.tags, this.relay);
+  const MinimizedContent(
+    this.title,
+    this.body,
+    this.tags,
+    this.relay,
+    this.quiet,
+  );
   final String title;
   final String body;
   final List<List<String>> tags;
   final RelayClaim? relay;
+  final bool quiet;
 }
 
 MinimizedContent? minimizedContent(
@@ -128,7 +135,7 @@ MinimizedContent? minimizedContent(
         ];
   final title = _title(body, tags);
   if (title.isEmpty) return null;
-  return MinimizedContent(title, body, tags, relay);
+  return MinimizedContent(title, body, tags, relay, agents);
 }
 
 String _short(String value) {

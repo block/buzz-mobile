@@ -131,7 +131,6 @@ import 'message_content.dart';
 import 'message_mention_pill.dart';
 import 'membership_authority_store.dart';
 import 'message_media_avatar.dart';
-import '../../shared/agents/is_quiet_agent_message.dart';
 import '../../shared/agents/quiet_agent_messages.dart';
 import '../../shared/read_state/message_read_state.dart';
 import '../../shared/read_state/read_state_format.dart';
@@ -647,24 +646,20 @@ class _ResolvedChannelDetailPage extends HookConsumerWidget {
       channelId: channel.id,
       solo: personalChat || resolvedChannel.isSolo,
     ));
-    // DMs and personal chats normally read through on open. Wait for
-    // history and defer to dwell and bottom catch-up for hidden messages.
-    final hidden = useMemoized(
-      () => folded.marks.any(
-        (id) => folded.rows[folded.slotById[id]!].length > 1,
-      ),
-      [folded],
+    final deferOpen = _useDeferOpenRead(
+      ref,
+      timelineEntries,
+      resolvedChannel,
+      personalChat,
+      currentPubkey,
     );
     final openReadTimestamp =
-        !resolvedChannel.isForum &&
-            (hidden ||
-                !relayMessagesState.hasValue ||
-                timeline.isShowingPreview)
+        !resolvedChannel.isForum && (deferOpen || !messagesState.hasValue)
         ? null
         : _openReadTimestamp(
             channel: resolvedChannel,
             personalChat: personalChat,
-            messagesState: relayMessagesState,
+            messagesState: messagesState,
           );
 
     // A page covered by another route is paused, so it isn't shown.

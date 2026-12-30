@@ -254,7 +254,12 @@ final _profileOwnersProvider = Provider<_ProfileOwners>((ref) {
 /// Checked owner attestations also apply to public relays outside quiet
 /// conversations. Directory membership alone never proves who signed.
 final verifiedRelayOwnersProvider = Provider.autoDispose
-    .family<Map<String, String>, String>((ref, agents) {
+    .family<Map<String, String>, String>(
+      (ref, agents) => ref.watch(_relayEvidenceProvider(agents)).owners,
+    );
+
+final _relayEvidenceProvider = Provider.autoDispose
+    .family<_ProfileOwners, String>((ref, agents) {
       final keys = agents.split(',');
       ref.watch(verifiedOwnersProvider);
       final owners = _ProfileOwners.of({
@@ -262,5 +267,5 @@ final verifiedRelayOwnersProvider = Provider.autoDispose
           key: ?ref.watch(userCacheProvider.select((cache) => cache[key])),
       });
       ref.read(verifiedOwnersProvider.notifier).verify(owners.unchecked);
-      return owners.owners;
+      return owners;
     });
