@@ -241,6 +241,10 @@ void main() {
           scale: scale,
           through: three.createdAt,
         );
+        final divider = find.byKey(
+          ValueKey('channel-day-divider-opacity-${one.createdAt}'),
+        );
+        expect(tester.getTopLeft(divider).dx, messageListHorizontalGutter);
         final minHeight =
             Theme.of(tester.element(_mark(one))).platform ==
                 TargetPlatform.android

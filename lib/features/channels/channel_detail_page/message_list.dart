@@ -1074,11 +1074,9 @@ class _MessageList extends HookConsumerWidget {
                     child: Padding(
                       key: ValueKey('channel-message-group-${message.id}'),
                       padding: EdgeInsets.only(
-                        left: isMark ? 0 : _markInset,
                         bottom: index == 0 ? Grid.xs : 0,
                       ),
                       child: _messageColumn(
-                        isMark: isMark,
                         children: [
                           if (chronIdx == 0 &&
                               notifier.reachedOldest &&

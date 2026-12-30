@@ -25,18 +25,15 @@ Widget _insetMessage(Widget child) => Padding(
   child: child,
 );
 
-// Ordinary groups get the inset on their existing outer padding. In a group
-// with a mark, keep the day divider, welcome and typing row at that same inset.
-Widget _messageColumn({required bool isMark, required List<Widget> children}) =>
-    Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: isMark
-          ? [
-              for (final child in children)
-                if (child is _MarkRow) child else _insetMessage(child),
-            ]
-          : children,
-    );
+// Only the mark uses the extra space. Keep its day divider, welcome and
+// typing row aligned with ordinary messages.
+Widget _messageColumn({required List<Widget> children}) => Column(
+  crossAxisAlignment: CrossAxisAlignment.start,
+  children: [
+    for (final child in children)
+      if (child is _MarkRow) child else _insetMessage(child),
+  ],
+);
 
 class _MarkRow extends HookConsumerWidget {
   const _MarkRow({required this.marks, required this.group});
