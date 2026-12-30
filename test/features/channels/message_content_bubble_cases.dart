@@ -291,6 +291,19 @@ void bubbleContentTests() {
     await tester.pumpAndSettle();
     expect(gallery, findsNothing);
     expect(find.text('Caption', findRichText: true), findsOneWidget);
+
+    await tester.pumpWidget(
+      _testable(
+        const MessageContent(
+          content:
+              '```markdown\n![one](https://example.org/one.png)\n\n![two](https://example.org/two.png)',
+          bubble: true,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.byType(MediaImage), findsNothing);
+    expect(gallery, findsNothing);
   });
 
   testWidgets('neutral bubbles hug short text and distinguish own messages', (

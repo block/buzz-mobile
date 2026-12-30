@@ -106,10 +106,10 @@ TrailingImageGallery? extractTrailingImageGallery(
     final isGif =
         item.mimeType == 'image/gif' ||
         (Uri.tryParse(item.url)?.path.toLowerCase().endsWith('.gif') ?? false);
-    if (isGif || !messageBubbleSegments(content, imetaByUrl).last.attachment) {
-      return null;
-    }
+    if (isGif) return null;
   }
+  // A trailing run of image examples can still be inside an open code fence.
+  if (!messageBubbleSegments(content, imetaByUrl).last.attachment) return null;
   return TrailingImageGallery(
     content: lines.take(cursor + 1).join('\n').trimRight(),
     items: items.reversed.toList(),
