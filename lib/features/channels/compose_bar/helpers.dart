@@ -657,6 +657,13 @@ String _composeSendErrorMessage(Object error) {
 /// Describes why a text send failed. A community switch is reported
 /// separately by [_reportSendCancelledByCommunitySwitch]. Failures after the
 /// EVENT went out say "Not confirmed": the relay may have accepted it.
+/// Reports a send refused before it went out; the draft stays.
+void _showSendRefusal(ScaffoldMessengerState? messenger, String reason) =>
+    messenger?.showFeedbackSnackBar(
+      SnackBar(content: Text(reason)),
+      kind: ToastKind.error,
+    );
+
 String _sendFailureMessage(Object error) => switch (error) {
   RelayNotConnectedError() => 'Not sent. No connection.',
   RelayAckTimeoutError() => "Not confirmed. The relay didn't respond.",
@@ -981,13 +988,26 @@ class _OutgoingMentions {
   /// Keys named without notifying them: quiet chips, then demoted recipients.
   final Set<String> _references;
 
+  /// Whether the draft notified anyone before invites and demotions.
+  final bool _addressed;
+
   _OutgoingMentions(
     List<MentionCandidate> selectedMentions, {
     List<String> quiet = const [],
   }) : pubkeys = LinkedHashSet<String>.from(
          selectedMentions.map((candidate) => candidate.pubkey.toLowerCase()),
        ).toList(),
-       _references = LinkedHashSet.of(quiet);
+       _references = LinkedHashSet.of(quiet),
+       _addressed = selectedMentions.isNotEmpty;
+
+  /// Why the message can't go as it now stands, or null. Every path appends
+  /// [referenceTags] as they are, so more than [maxQuietMentions] is refused
+  /// here. Once every recipient is a reference, a Solo chat's agent gets the
+  /// message after all, and [unaddressed] says whether that is refused.
+  String? refusal(String? Function() unaddressed) {
+    if (referenceTags.length > maxQuietMentions) return quietMentionLimit;
+    return _addressed && pubkeys.isEmpty ? unaddressed() : null;
+  }
 
   /// The two-field `mention` tags. A key the message also notifies gets only
   /// its `p` tag.

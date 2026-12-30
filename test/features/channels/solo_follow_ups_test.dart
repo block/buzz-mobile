@@ -113,6 +113,7 @@ void main() {
       );
       addTearDown(container.dispose);
       final mary = 'a' * 64;
+      final quietChip = {'start': 10, 'end': 15, 'pubkey': mary, 'quiet': true};
       final origins = <Rect?>[];
       final sent = <String>[];
       final destinations = <String>[];
@@ -159,12 +160,14 @@ void main() {
                           else
                             TextButton(
                               // As the composer submits: with the draft,
-                              // which named Mary quietly.
+                              // whose fourth message has a quiet chip.
                               onPressed: () {
-                                final text = 'message ${++number}';
+                                final text = ++number == 4
+                                    ? 'message 4 @Mary'
+                                    : 'message $number';
                                 ComposerSendOrigin.withDraft(
                                   text,
-                                  const [],
+                                  [if (number == 4) quietChip],
                                   text,
                                   () => submit(text, []),
                                   quietKeys: [mary],
@@ -244,14 +247,23 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(find.text('Submit'));
       await tester.pumpAndSettle();
-      await tester.tap(find.text('message 4'));
+      // Saved as a draft is, so a build that predates quiet names reads text
+      // that notifies nobody and binds no chip.
+      final store = container.read(soloQueueStore('identity/chat'));
+      expect(store.rows.single['editText'], 'message 4 @.Mary');
+      expect(store.rows.single['bindings'], isEmpty);
+      expect(store.rows.single['quietBindings'], [
+        {...quietChip, 'end': 16},
+      ]);
+      await tester.tap(find.text('message 4 @Mary'));
       await tester.pumpAndSettle();
       expect(
         tester.widget<TextFormField>(find.byType(TextFormField)).initialValue,
-        'message 4',
+        'message 4 @Mary',
       );
-      // The edit keeps who its draft named quietly, for the composer to seed.
-      final editing = container.read(soloQueueStore('identity/chat')).editing;
+      // The edit reopens the chip and who its draft named quietly.
+      final editing = store.editing;
+      expect(queuedEditBindings(editing).bindings, [quietChip]);
       expect(queuedEditBindings(editing).quietKeys, [mary]);
       expect(find.text('Editing queued message'), findsNothing);
       expect(find.text('Cancel'), findsNothing);

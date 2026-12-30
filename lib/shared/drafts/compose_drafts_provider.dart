@@ -206,33 +206,21 @@ class ComposeDraft {
   /// build that predates quiet names reads it as text that notifies nobody.
   /// Every saved offset moves past the dots before it.
   Map<String, dynamic> toJson() {
-    final dots = [
-      if (!mentionsInvalid)
-        for (final mention in mentions)
-          if (mention.quiet) mention.start + 1,
-    ]..sort();
-    int saved(int offset) => offset + _dotsBefore(dots, offset);
+    final saved = savedDraftMentions(
+      text,
+      mentionsInvalid ? const [] : mentions,
+    );
     return {
       'key': key,
       'channel_id': channelId,
       if (soloDestination != null) 'solo_destination': soloDestination,
       if (threadHeadId != null) 'thread_head_id': threadHeadId,
-      'text': _withDots(text, dots),
+      'text': saved.text,
       if (attachments.isNotEmpty)
         'attachments': [for (final item in attachments) item.toJson()],
       // A null list is the unreadable-record tombstone.
-      'mentions': mentionsInvalid
-          ? null
-          : [
-              for (final mention in mentions)
-                if (!mention.quiet) mention._moved(saved).toJson(),
-            ],
-      // Kept apart so a build that predates quiet names never binds them.
-      if (dots.isNotEmpty)
-        'quiet_mentions': [
-          for (final mention in mentions)
-            if (mention.quiet) mention._moved(saved).toJson(),
-        ],
+      'mentions': mentionsInvalid ? null : saved.mentions,
+      if (saved.quiet.isNotEmpty) 'quiet_mentions': saved.quiet,
       // Only those no quiet binding names; reading adds the bound ones back.
       if (_unbound(quietKeys, mentions) case final keys when keys.isNotEmpty)
         'quiet_keys': keys,
@@ -370,6 +358,48 @@ class ComposeDraft {
       _withoutDots(text, dots),
     );
   }
+}
+
+/// [text] and its [mentions] as a draft saves them: each quiet name spelled
+/// as it was picked, `@.Name`, and its binding kept apart in [quiet], so a
+/// build that predates quiet names never binds it and reads text that
+/// notifies nobody. Every saved offset moves past the dots before it.
+({
+  String text,
+  List<Map<String, dynamic>> mentions,
+  List<Map<String, dynamic>> quiet,
+})
+savedDraftMentions(String text, List<ComposeDraftMention> mentions) {
+  final dots = [
+    for (final mention in mentions)
+      if (mention.quiet) mention.start + 1,
+  ]..sort();
+  int saved(int offset) => offset + _dotsBefore(dots, offset);
+  return (
+    text: _withDots(text, dots),
+    mentions: [
+      for (final mention in mentions)
+        if (!mention.quiet) mention._moved(saved).toJson(),
+    ],
+    quiet: [
+      for (final mention in mentions)
+        if (mention.quiet) mention._moved(saved).toJson(),
+    ],
+  );
+}
+
+/// The editor text and bindings [savedDraftMentions] saved as [text],
+/// [mentions] and [quiet], or null when they can't be read.
+({String text, List<ComposeDraftMention> mentions})? readSavedDraftMentions(
+  String text,
+  Object? mentions,
+  Object? quiet,
+) {
+  final (found, invalid, editorText) = ComposeDraft._readMentions({
+    'mentions': mentions ?? const [],
+    'quiet_mentions': ?quiet,
+  }, text);
+  return invalid ? null : (text: editorText, mentions: found);
 }
 
 /// The keys of [quiet] that no quiet binding in [mentions] names.

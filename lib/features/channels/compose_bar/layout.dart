@@ -522,7 +522,7 @@ class _ComposeBarLayout extends HookWidget {
   }
 
   Widget _buildEditableField(BuildContext context) {
-    return TextField(
+    final field = TextField(
       textAlignVertical: TextAlignVertical.center,
       onTap: onTextTap,
       controller: controller,
@@ -562,6 +562,15 @@ class _ComposeBarLayout extends HookWidget {
         ),
         isDense: true,
       ),
+    );
+    return Actions(
+      actions: {
+        CopySelectionTextIntent: _QuietCopyAction(
+          controller,
+          readOnly: readOnly,
+        ),
+      },
+      child: field,
     );
   }
 }

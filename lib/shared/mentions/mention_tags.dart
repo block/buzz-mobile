@@ -68,7 +68,16 @@ Set<String> addressedKeys(Iterable<List<String>> tags) {
 }
 
 /// Why a writer refused a message's mention tags.
-enum MentionTagError { notMember, invalid, tooMany, tooManyReferences }
+enum MentionTagError {
+  notMember,
+  invalid,
+  tooMany,
+  tooManyReferences,
+
+  /// A one-to-one DM's other member, who gets every message there, named
+  /// without notifying them.
+  partnerReference,
+}
 
 class MentionTagException implements Exception {
   final MentionTagError error;
@@ -81,6 +90,8 @@ class MentionTagException implements Exception {
     MentionTagError.invalid => 'A mention has an invalid key',
     MentionTagError.tooMany => 'A message can mention at most 32 people',
     MentionTagError.tooManyReferences => quietMentionLimit,
+    MentionTagError.partnerReference =>
+      "The other member of this DM already gets every message here, so you can't name them without notifying them.",
   };
 }
 

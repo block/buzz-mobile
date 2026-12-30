@@ -557,7 +557,8 @@ void main() {
 
   test('a queued DM with a known person, as in a muted DM, signs without '
       'tagging them', () async {
-    final human = 'b' * 64;
+    // Not [_reference]: a DM can't name its partner without notifying them.
+    final human = 'd' * 64;
     await store.enqueue(_scope, 'send', _draft('hi', dmPartners: [human]));
     final relay = _Relay();
     expect(

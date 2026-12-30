@@ -6,6 +6,7 @@ import '../../shared/relay/nostr_models.dart';
 import 'package:flutter/material.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 
+import '../../shared/drafts/compose_drafts_provider.dart';
 import '../../shared/settings/follow_up_behavior.dart';
 import 'package:flutter_hooks/flutter_hooks.dart';
 
@@ -160,14 +161,36 @@ class _QueueView {
     return store.save();
   }
 
+  /// The draft a queued row reopens for editing, saved as drafts are, so an
+  /// older build that edits the row never binds a quiet name.
   Map<String, dynamic> draftFields(String content) {
     final draft = ComposerSendOrigin.draft;
     if (draft == null || !content.startsWith(draft.wireText)) return {};
+    final saved = savedDraftMentions(draft.text, [
+      for (final raw in draft.bindings)
+        ?ComposeDraftMention.fromJson(raw, draft.text),
+    ]);
     return {
-      'editText': draft.text + content.substring(draft.wireText.length),
-      'bindings': draft.bindings,
+      'editText': saved.text + content.substring(draft.wireText.length),
+      'bindings': saved.mentions,
+      if (saved.quiet.isNotEmpty) 'quietBindings': saved.quiet,
       'quietKeys': draft.quietKeys,
     };
+  }
+
+  /// [row] opened for editing: the editor text and every binding
+  /// [draftFields] saved. Unreadable bindings leave the saved text, which
+  /// spells quiet names `@.Name`, with none.
+  static _Row openedForEdit(_Row row) {
+    final saved = row['editText'];
+    final read = saved is String
+        ? readSavedDraftMentions(saved, row['bindings'], row['quietBindings'])
+        : null;
+    return {
+      ...row,
+      'text': read?.text ?? saved ?? row['text'],
+      'bindings': [...?read?.mentions.map((mention) => mention.toJson())],
+    }..remove('quietBindings');
   }
 
   Future<void> submit(
@@ -435,10 +458,7 @@ class _QueueView {
                             : () async {
                                 setState(() {
                                   rows.remove(row);
-                                  editing = {
-                                    ...row,
-                                    'text': row['editText'] ?? row['text'],
-                                  };
+                                  editing = openedForEdit(row);
                                   error = null;
                                 });
                                 await save();

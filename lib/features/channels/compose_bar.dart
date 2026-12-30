@@ -104,6 +104,7 @@ part 'compose_bar/mention_chooser.dart';
 part 'compose_bar/attachments.dart';
 part 'compose_bar/binding_history.dart';
 part 'compose_bar/pasted_links.dart';
+part 'compose_bar/quiet_clipboard.dart';
 part 'compose_bar/video_thumbnail.dart';
 part 'compose_bar/upload_progress_pill.dart';
 part 'compose_bar/photo_gallery_picker.dart';

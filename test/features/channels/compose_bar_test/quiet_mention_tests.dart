@@ -367,6 +367,87 @@ void quietMentionTests() {
     await tester.pump(const Duration(seconds: 5));
   });
 
+  testWidgets('solo: an invite that adds no one keeps the quiet agent quiet', (
+    tester,
+  ) async {
+    final signer = nostr.Keys.generate();
+    final pat = 'c' * 64;
+    final helper = 'b' * 64;
+    final answers = [
+      (ok: false, message: 'restricted: not allowed'),
+      (ok: true, message: 'pending: stored for the authority'),
+      (ok: true, message: ''),
+    ];
+    final sent = <(List<String>, List<List<String>>)>[];
+    await tester.pumpWidget(
+      _buildComposeBar(
+        uploadService: _testUploadService(signer.nsec),
+        currentPubkey: signer.public,
+        relayConfig: () => _SwitchableRelayConfigNotifier(
+          RelayConfig(baseUrl: 'https://relay.example', nsec: signer.nsec),
+        ),
+        relayAgents: [_testAgent(helper)],
+        members: [member(signer.public, 'Viewer'), member(pat, 'Pat')],
+        channels: [_makeCurrentChannel(), _makeSharedMemberChannel()],
+        soloAgent: pat,
+        onSend: (_, recipients, {mediaTags = const []}) async =>
+            sent.add((recipients, mediaTags)),
+      ),
+    );
+    final session = ProviderScope.containerOf(
+      tester.element(find.byType(ComposeBar)),
+    ).read(relaySessionProvider.notifier);
+    final events = <Map<String, dynamic>>[];
+    session.debugAttachSocketForTest(
+      _RecordingRelaySocket(
+        events,
+        session.debugHandleSocketMessageForTest,
+        answer: (event) => event['kind'] == 9000
+            ? answers.removeAt(0)
+            : (ok: true, message: ''),
+      ),
+    );
+    await _expandComposer(tester);
+    await type(tester, '@hel');
+    await tester.tap(find.text('Helper Bot'));
+    await tester.pumpAndSettle();
+    await type(tester, '@Helper Bot cc @.Pa');
+    await tester.tap(rows('Pat'));
+    await tester.pumpAndSettle();
+    expect(chips(tester), [('Helper Bot', false), ('Pat', true)]);
+
+    // A refused invite, then one only requested, leave the message for Pat.
+    for (final _ in [1, 2]) {
+      await tester.tap(find.byIcon(BuzzIcons.arrowUp));
+      await _inviteOutside(tester);
+      await tester.pumpAndSettle();
+      expect(sent, isEmpty);
+      // The invite's own outcome shows first, then why nothing was sent.
+      await tester.pump(const Duration(seconds: 5));
+      await tester.pumpAndSettle();
+      expect(
+        find.text(
+          "Not sent: Pat is already the agent you're sending to, so you can't name them without notifying them. Choose another agent in the chat header first.",
+        ),
+        findsOneWidget,
+      );
+      expect(chips(tester), [('Helper Bot', false), ('Pat', true)]);
+      await tester.pump(const Duration(seconds: 5));
+      await tester.pumpAndSettle();
+    }
+
+    await tester.tap(find.byIcon(BuzzIcons.arrowUp));
+    await _inviteOutside(tester);
+    await tester.pumpAndSettle();
+    expect(sent.single.$1, [helper]);
+    expect(sent.single.$2, [
+      ['mention', pat],
+    ]);
+    expect(events.where((event) => event['kind'] == 9000), hasLength(3));
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump(const Duration(seconds: 5));
+  });
+
   testWidgets("a new Solo chat's first message never names its agent quietly", (
     tester,
   ) async {
@@ -492,6 +573,77 @@ void quietMentionTests() {
     await send();
     expect(sent.single.$2, [ned]);
     expect(sent.single.$3, isEmpty);
+
+    // Cut, her chip goes to the clipboard as it was picked, and the emptied
+    // draft forgets her: her typed name notifies her again.
+    String? clipboard;
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(SystemChannels.platform, (call) async {
+          if (call.method == 'Clipboard.setData') {
+            clipboard = (call.arguments as Map)['text'] as String;
+          }
+          return switch (call.method) {
+            'Clipboard.getData' => {'text': clipboard},
+            'Clipboard.hasStrings' => {'value': clipboard != null},
+            _ => null,
+          };
+        });
+    addTearDown(
+      () => TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(SystemChannels.platform, null),
+    );
+    TextEditingController field() =>
+        tester.widget<TextField>(find.byType(TextField)).controller!;
+    Future<void> menu(String item, {required bool selectAll}) async {
+      if (selectAll) {
+        field().selection = TextSelection(
+          baseOffset: 0,
+          extentOffset: field().text.length,
+        );
+      }
+      await tester.pump();
+      tester.state<EditableTextState>(find.byType(EditableText)).showToolbar();
+      await tester.pumpAndSettle();
+      await tester.tap(find.text(item));
+      await tester.pumpAndSettle();
+    }
+
+    await type(tester, 'hi @.Ma');
+    await tester.tap(rows('Mary'));
+    await tester.pumpAndSettle();
+    await menu('Cut', selectAll: true);
+    expect(clipboard, 'hi @.Mary ');
+    expect(draftText(tester), isEmpty);
+    await type(tester, 'hi @Mary');
+    await send();
+    expect(sent.last.$2, [mary]);
+    // Pasted into another draft, it still names her without notifying her.
+    await menu('Paste', selectAll: false);
+    expect(draftText(tester), 'hi @.Mary ');
+    await send();
+    expect(sent.last.$2, isEmpty);
+    // The keyboard's copy spells her quiet chip the same way.
+    await type(tester, 'cc @.Ma');
+    await tester.tap(rows('Mary'));
+    await tester.pumpAndSettle();
+    field().selection = const TextSelection(baseOffset: 3, extentOffset: 8);
+    await tester.pump();
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+    await tester.sendKeyEvent(LogicalKeyboardKey.keyC);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+    expect(clipboard, '@.Mary');
+    expect(draftText(tester), 'cc @Mary ');
+
+    // Picked again as usual, the draft forgets she was named quietly.
+    await type(tester, 'cc @Maryx ');
+    await type(tester, 'cc @Mary and @Ma');
+    await tester.tap(rows('Mary'));
+    await tester.pumpAndSettle();
+    await type(tester, 'cc @Mary and @Maryx ');
+    await type(tester, 'cc @Mary and @Mary ');
+    expect(chips(tester), isEmpty);
+    await send();
+    expect(sent.last.$2, [mary]);
 
     // A new draft starts afresh: her typed name notifies her again.
     await type(tester, 'hi @Mary');
@@ -709,15 +861,25 @@ void quietMentionTests() {
     final signer = nostr.Keys.generate();
     String key(int i) => '9${i.toRadixString(16).padLeft(63, '0')}';
     final names = [for (var i = 0; i < maxQuietMentions; i++) 'P$i'];
-    final text = '${[for (final name in names) '@$name'].join(' ')} ';
+    // Beside an outside agent, whom "Do nothing" would make a 33rd reference.
+    final text =
+        '@Helper Bot ${[for (final name in names) '@$name'].join(' ')} ';
     final quiet = <Map<String, Object>>[];
-    var start = 0;
+    var start = '@Helper Bot '.length;
     for (final (i, name) in names.indexed) {
       final end = start + name.length + 1;
       quiet.add({'start': start, 'end': end, 'pubkey': key(i)});
       start = end + 1;
     }
-    await saveDraft(signer.public, text, quiet: quiet);
+    await saveDraft(
+      signer.public,
+      text,
+      mentions: [
+        {'start': 0, 'end': 11, 'pubkey': 'b' * 64},
+      ],
+      quiet: quiet,
+    );
+    var sent = false;
     await tester.pumpWidget(
       _buildComposeBar(
         uploadService: _testUploadService(signer.nsec),
@@ -726,19 +888,30 @@ void quietMentionTests() {
           RelayConfig(baseUrl: 'https://relay.example', nsec: signer.nsec),
         ),
         members: [member(signer.public, 'Viewer'), member(mary, 'Mary')],
-        channels: [_makeCurrentChannel()],
-        onSend: (_, _, {mediaTags = const []}) async {},
+        relayAgents: [_testAgent('b' * 64)],
+        channels: [_makeCurrentChannel(), _makeSharedMemberChannel()],
+        onSend: (_, _, {mediaTags = const []}) async => sent = true,
       ),
     );
     await tester.tap(_collapsedInput);
     await tester.pumpAndSettle();
-    expect(chips(tester), hasLength(maxQuietMentions));
+    expect(chips(tester), hasLength(maxQuietMentions + 1));
     await type(tester, '$text@.Ma');
     await tester.tap(rows('Mary'));
     await tester.pumpAndSettle();
     expect(find.text(quietMentionLimit), findsOneWidget);
-    expect(chips(tester), hasLength(maxQuietMentions));
+    expect(chips(tester), hasLength(maxQuietMentions + 1));
     expect(draftText(tester), '$text@.Ma');
+    await tester.pump(const Duration(seconds: 5));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byIcon(BuzzIcons.arrowUp));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Do nothing'));
+    await tester.pumpAndSettle();
+    expect(sent, isFalse);
+    expect(find.text(quietMentionLimit), findsOneWidget);
+    expect(chips(tester), hasLength(maxQuietMentions + 1));
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pump(const Duration(seconds: 5));
   });

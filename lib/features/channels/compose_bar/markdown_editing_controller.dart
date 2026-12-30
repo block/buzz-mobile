@@ -118,6 +118,8 @@ class _MarkdownEditingController extends TextEditingController {
         _carryMentions(value, newValue);
       }
       _live = _inProse(text, _mentions);
+      // An erased draft is done with: a name typed into it next notifies.
+      if (text.trim().isEmpty) _quietKeys = const [];
     }
     super.value = _snapSelectionToChips(newValue);
   }
@@ -288,6 +290,15 @@ class _MarkdownEditingController extends TextEditingController {
       text: text.replaceRange(start, end, replacement),
       selection: TextSelection.collapsed(offset: caret),
     );
+    // Picking someone normally means to notify them, even once that chip
+    // breaks, unless a quiet chip still names them.
+    if (added case final pick? when !pick.quiet) {
+      final key = pick.pubkey.toLowerCase();
+      _quietKeys = [
+        for (final quiet in _quietKeys)
+          if (quiet != key) quiet,
+      ];
+    }
     final carried = remapMentionRanges(
       [for (final mention in _mentions) mention.range],
       replaced: TextRange(start: start, end: end),

@@ -9693,12 +9693,17 @@ Future<void> _inviteOutside(WidgetTester tester) async {
   await tester.tap(find.widgetWithText(TextButton, 'Invite'));
 }
 
-List<List<Map<dynamic, dynamic>>> _captureNativeComposerMenus() {
+List<List<Map<dynamic, dynamic>>> _captureNativeComposerMenus({
+  List<String>? copied,
+}) {
   final menus = <List<Map<dynamic, dynamic>>>[];
   TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
       .setMockMethodCallHandler(SystemChannels.platform, (call) async {
         if (call.method == 'ContextMenu.showSystemContextMenu') {
           menus.add(((call.arguments as Map)['items'] as List).cast<Map>());
+        }
+        if (call.method == 'Clipboard.setData') {
+          copied?.add((call.arguments as Map)['text'] as String);
         }
         return null;
       });

@@ -102,6 +102,8 @@ void main() {
                 MentionTagError.invalid => 'invalid',
                 MentionTagError.tooMany ||
                 MentionTagError.tooManyReferences => 'too_many',
+                // Only a send checks a DM's delivery roster.
+                MentionTagError.partnerReference => 'partner_reference',
               },
             };
           }

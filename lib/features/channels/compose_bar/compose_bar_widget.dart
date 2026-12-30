@@ -585,10 +585,7 @@ class ComposeBar extends HookConsumerWidget {
           ),
         );
       } on FormatException catch (error) {
-        messenger?.showFeedbackSnackBar(
-          SnackBar(content: Text(error.message)),
-          kind: ToastKind.error,
-        );
+        _showSendRefusal(messenger, error.message);
         return;
       }
       // Namesakes of different keys are told apart on the wire; the
@@ -651,18 +648,13 @@ class ComposeBar extends HookConsumerWidget {
       }
 
       if (!context.mounted || !attachments.current) return;
-      // With every recipient sent as a reference, the Solo agent gets the
-      // message after all, so it can't be named quietly.
-      if (outgoing.pubkeys.isEmpty && selectedMentions.isNotEmpty) {
-        final people = _quietPeople(draft, mentions);
-        if (mentionChooser.quietRefusal(people, addressed: false)
-            case final reason?) {
-          messenger?.showFeedbackSnackBar(
-            SnackBar(content: Text(reason)),
-            kind: ToastKind.error,
-          );
-          return;
-        }
+      String? unaddressed() => mentionChooser.quietRefusal(
+        _quietPeople(draft, mentions),
+        addressed: false,
+      );
+      if (outgoing.refusal(unaddressed) case final reason?) {
+        _showSendRefusal(messenger, reason);
+        return;
       }
       if (outgoing.pubkeys.isEmpty && onMissingRecipient != null) {
         await onMissingRecipient!();
@@ -688,11 +680,18 @@ class ComposeBar extends HookConsumerWidget {
         }
       }
 
-      Future<void> addMentionedNonMembers() => outgoing.addNonMembers(
-        channelActions,
-        scan: scan,
-        messenger: messenger,
-      );
+      // An invite refused or only requested demotes its recipient, so the
+      // send is checked again; throwing keeps the draft.
+      Future<void> addMentionedNonMembers() async {
+        await outgoing.addNonMembers(
+          channelActions,
+          scan: scan,
+          messenger: messenger,
+        );
+        if (outgoing.refusal(unaddressed) case final reason?) {
+          throw Exception(reason);
+        }
+      }
 
       // Another submission may have finished the same asynchronous checks.
       if (!context.mounted || isSending.value) return;
