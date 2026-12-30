@@ -255,7 +255,7 @@ void bubbleContentTests() {
       _testable(
         const MessageContent(
           content:
-              'Photos\n![one](https://example.com/one.png)\n![two](https://example.com/two.png)',
+              'Photos\n\n![one](<https://example.org/one.png>)\n\n![two](<https://example.org/two.png>)',
           bubble: true,
         ),
       ),
@@ -269,6 +269,28 @@ void bubbleContentTests() {
       tester.getTopLeft(gallery).dy,
       greaterThanOrEqualTo(tester.getBottomLeft(bubbles).dy),
     );
+    final cards = find.descendant(
+      of: gallery,
+      matching: find.byType(MediaImage),
+    );
+    expect(tester.widgetList<MediaImage>(cards).map((image) => image.url), [
+      // Cards paint back to front.
+      'https://example.org/two.png',
+      'https://example.org/one.png',
+    ]);
+
+    await tester.pumpWidget(
+      _testable(
+        const MessageContent(
+          content:
+              '![one](https://example.org/one.png)\n\nCaption\n\n![two](https://example.org/two.png)',
+          bubble: true,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(gallery, findsNothing);
+    expect(find.text('Caption', findRichText: true), findsOneWidget);
   });
 
   testWidgets('neutral bubbles hug short text and distinguish own messages', (

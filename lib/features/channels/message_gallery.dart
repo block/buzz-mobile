@@ -53,13 +53,19 @@ TrailingImageGallery? extractTrailingImageGallery(
   if (!content.contains('![')) return null;
   final lines = content.split('\n');
   var cursor = lines.length - 1;
-  while (cursor >= 0 && lines[cursor].trim().isEmpty) {
-    cursor -= 1;
-  }
-
   final items = <MessageGalleryItem>[];
   while (cursor >= 0) {
-    final match = _galleryImagePattern.firstMatch(lines[cursor].trim());
+    // Senders may put each attachment in its own Markdown paragraph.
+    final line = lines[cursor].trim();
+    if (line.isEmpty) {
+      cursor -= 1;
+      continue;
+    }
+    // Indented code can contain literal image syntax.
+    if (lines[cursor].startsWith('    ') || lines[cursor].startsWith('\t')) {
+      break;
+    }
+    final match = _galleryImagePattern.firstMatch(line);
     if (match == null) break;
     // CommonMark unescapes link destinations, as it does labels below.
     final url = unshieldMarkdownEscapes(shieldMarkdownEscapes(match.group(2)!));
