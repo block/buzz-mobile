@@ -11,13 +11,23 @@ class ComposerSendOrigin {
   static final _draftKey = Object();
   static final _mediaKey = Object();
   static String? get mediaFingerprint => Zone.current[_mediaKey] as String?;
-  static ({String text, List<Map<String, dynamic>> bindings, String wireText})?
+
+  /// The submitted draft: its text, picked mentions as saved JSON, the wire
+  /// text it was sent as and everyone it named quietly, chips since broken
+  /// included.
+  static ({
+    String text,
+    List<Map<String, dynamic>> bindings,
+    String wireText,
+    List<String> quietKeys,
+  })?
   get draft =>
       Zone.current[_draftKey]
           as ({
             String text,
             List<Map<String, dynamic>> bindings,
             String wireText,
+            List<String> quietKeys,
           })?;
   static Future<void> withDraft(
     String text,
@@ -25,11 +35,17 @@ class ComposerSendOrigin {
     String wireText,
     Future<void> Function() send, {
     String? mediaFingerprint,
+    List<String> quietKeys = const [],
   }) => runZoned(
     send,
     zoneValues: {
       _mediaKey: mediaFingerprint,
-      _draftKey: (text: text, bindings: bindings, wireText: wireText),
+      _draftKey: (
+        text: text,
+        bindings: bindings,
+        wireText: wireText,
+        quietKeys: quietKeys,
+      ),
     },
   );
 

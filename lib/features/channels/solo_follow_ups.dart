@@ -166,6 +166,7 @@ class _QueueView {
     return {
       'editText': draft.text + content.substring(draft.wireText.length),
       'bindings': draft.bindings,
+      'quietKeys': draft.quietKeys,
     };
   }
 

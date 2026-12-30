@@ -160,16 +160,15 @@ extension on _ResolvedChannelDetailPage {
       onQueuedEditChanged: onEditChanged,
       removeEmptyEdit: removeEmptyEdit,
       queuedEditText: editText,
-      queuedBindings: editText == null
-          ? const []
-          : ref.read(soloQueueStore(queueScope)).editing?['bindings']
-                    as List? ??
-                const [],
+      queuedBindings: queuedEditBindings(
+        editText == null ? null : ref.read(soloQueueStore(queueScope)).editing,
+      ),
       onQueuedBindingsChanged: editText == null
           ? null
-          : (bindings) {
+          : (edit) {
               final store = ref.read(soloQueueStore(queueScope));
-              store.editing?['bindings'] = bindings;
+              store.editing?['bindings'] = edit.bindings;
+              store.editing?['quietKeys'] = edit.quietKeys;
             },
       aboveComposer: queue,
       channelId: channel.id,

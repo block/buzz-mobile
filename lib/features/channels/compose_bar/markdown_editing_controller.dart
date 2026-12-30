@@ -227,7 +227,7 @@ class _MarkdownEditingController extends TextEditingController {
     );
     _quietKeys = List.unmodifiable(
       {
-        ...sameDraft ? _quietKeys : quietKeys,
+        ...sameDraft ? _quietKeys : quietKeys.map((key) => key.toLowerCase()),
         for (final mention in _mentions)
           if (mention.quiet) mention.pubkey.toLowerCase(),
       }.toList()..sort(),

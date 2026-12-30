@@ -4,8 +4,8 @@ class ComposeBar extends HookConsumerWidget {
   final Widget? aboveComposer;
   final VoidCallback? removeEmptyEdit;
   final String? queuedEditText;
-  final List<dynamic> queuedBindings;
-  final ValueChanged<List<Map<String, dynamic>>>? onQueuedBindingsChanged;
+  final QueuedEditBindings queuedBindings;
+  final ValueChanged<QueuedEditBindings>? onQueuedBindingsChanged;
   final ValueChanged<String>? onQueuedEditChanged;
   final String channelId;
   final String channelName;
@@ -61,7 +61,7 @@ class ComposeBar extends HookConsumerWidget {
     super.key,
     required this.channelId,
     this.queuedEditText,
-    this.queuedBindings = const [],
+    this.queuedBindings = (bindings: const [], quietKeys: const []),
     this.onQueuedBindingsChanged,
     this.onQueuedEditChanged,
     this.aboveComposer,
@@ -355,6 +355,7 @@ class ComposeBar extends HookConsumerWidget {
       isModifyingText: isModifyingText,
       viewer: currentPubkey,
       soloAgent: soloAgent,
+      tagsAddress: draftMembers == null,
     );
 
     _useAgentMentionPrefill(
@@ -597,7 +598,7 @@ class ComposeBar extends HookConsumerWidget {
         onSend,
         submittedOrigin,
         draft,
-        bindings,
+        (bindings: bindings, quietKeys: quietKeys),
         text,
         fingerprint,
       );

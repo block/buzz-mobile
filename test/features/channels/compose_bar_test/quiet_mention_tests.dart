@@ -367,6 +367,66 @@ void quietMentionTests() {
     await tester.pump(const Duration(seconds: 5));
   });
 
+  testWidgets("a new Solo chat's first message never names its agent quietly", (
+    tester,
+  ) async {
+    final signer = nostr.Keys.generate();
+    final pat = 'c' * 64;
+    // Pat was picked quietly under another agent, then chosen in the header.
+    // The first message goes to Pat whatever it tags, so the owner's own
+    // typed name doesn't take it from Pat.
+    await saveDraft(
+      signer.public,
+      '@Viewer cc @Pat',
+      quiet: [
+        {'start': 11, 'end': 15, 'pubkey': pat},
+      ],
+    );
+    var sent = false;
+    final members = [
+      member(signer.public, 'Viewer'),
+      member(pat, 'Pat'),
+      member(mary, 'Mary'),
+    ];
+    await tester.pumpWidget(
+      _buildComposeBar(
+        uploadService: _testUploadService(signer.nsec),
+        currentPubkey: signer.public,
+        relayConfig: () => _SwitchableRelayConfigNotifier(
+          RelayConfig(baseUrl: 'https://relay.example', nsec: signer.nsec),
+        ),
+        members: members,
+        draftMembers: members,
+        channels: [_makeCurrentChannel()],
+        soloAgent: pat,
+        onSend: (_, _, {mediaTags = const []}) async => sent = true,
+      ),
+    );
+    await tester.tap(_collapsedInput);
+    await tester.pumpAndSettle();
+    expect(chips(tester), [('Pat', true)]);
+
+    await tester.tap(find.byIcon(BuzzIcons.arrowUp));
+    await tester.pumpAndSettle();
+    expect(sent, isFalse);
+    expect(
+      find.text(
+        "Pat is already the agent you're sending to, so you can't name them without notifying them. Choose another agent in the chat header first.",
+      ),
+      findsOneWidget,
+    );
+
+    // Nor is Pat offered quietly once a chip notifies someone else.
+    await type(tester, '@Ma');
+    await tester.tap(rows('Mary'));
+    await tester.pumpAndSettle();
+    await type(tester, '@Mary cc @.Pa');
+    expect(chips(tester), [('Mary', false)]);
+    expect(rows('Pat'), findsNothing);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump(const Duration(seconds: 5));
+  });
+
   testWidgets('a broken quiet chip leaves a name that never notifies', (
     tester,
   ) async {
@@ -437,6 +497,61 @@ void quietMentionTests() {
     await type(tester, 'hi @Mary');
     await send();
     expect(sent.last.$2, [mary]);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump(const Duration(seconds: 5));
+  });
+
+  testWidgets('a queued edit keeps who its draft named quietly', (
+    tester,
+  ) async {
+    final signer = nostr.Keys.generate();
+    final pat = 'c' * 64;
+    List<String>? queuedQuiet;
+    List<String>? sentRecipients;
+    QueuedEditBindings? recorded;
+    Widget build({String? editText}) => _buildComposeBar(
+      uploadService: _testUploadService(signer.nsec),
+      currentPubkey: signer.public,
+      relayConfig: () => _SwitchableRelayConfigNotifier(
+        RelayConfig(baseUrl: 'https://relay.example', nsec: signer.nsec),
+      ),
+      members: [
+        member(signer.public, 'Viewer'),
+        member(pat, 'Pat'),
+        member(mary, 'Mary'),
+      ],
+      channels: [_makeCurrentChannel()],
+      soloAgent: pat,
+      queuedEditText: editText,
+      queuedBindings: (bindings: const [], quietKeys: queuedQuiet ?? const []),
+      onQueuedBindingsChanged: (edit) => recorded = edit,
+      onSend: (_, recipients, {mediaTags = const []}) async {
+        // What Solo saves with a queued follow-up.
+        queuedQuiet ??= ComposerSendOrigin.draft?.quietKeys;
+        sentRecipients = recipients;
+      },
+    );
+    await tester.pumpWidget(build());
+    await _expandComposer(tester);
+    await type(tester, 'hi @.Ma');
+    await tester.tap(rows('Mary'));
+    await tester.pumpAndSettle();
+    await type(tester, 'hi @Maryx ');
+    await type(tester, 'hi @Mary ');
+    await tester.tap(find.byIcon(BuzzIcons.arrowUp));
+    await tester.pumpAndSettle();
+    expect(queuedQuiet, [mary]);
+
+    // Editing the queued follow-up still leaves her typed name as text, and
+    // the edit saves who it names quietly as it changes.
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pumpWidget(build(editText: 'hi @Mary '));
+    await tester.pumpAndSettle();
+    await type(tester, 'hi @Mary again');
+    expect(recorded?.quietKeys, [mary]);
+    await tester.tap(find.byIcon(BuzzIcons.arrowUp));
+    await tester.pumpAndSettle();
+    expect(sentRecipients, isEmpty);
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pump(const Duration(seconds: 5));
   });

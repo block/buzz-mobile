@@ -9,6 +9,7 @@ import 'package:buzz/features/channels/queued_follow_up_row.dart';
 import 'package:buzz/features/channels/agent_activity/observer_models.dart';
 import 'package:buzz/features/channels/agent_activity/observer_subscription.dart';
 import 'package:buzz/features/channels/solo_follow_ups.dart';
+import 'package:buzz/features/channels/compose_bar.dart';
 import 'package:buzz/shared/me/me_sync.dart';
 import 'package:buzz/shared/theme/theme_provider.dart';
 import 'package:flutter/material.dart';
@@ -111,6 +112,7 @@ void main() {
         ],
       );
       addTearDown(container.dispose);
+      final mary = 'a' * 64;
       final origins = <Rect?>[];
       final sent = <String>[];
       final destinations = <String>[];
@@ -156,8 +158,18 @@ void main() {
                             )
                           else
                             TextButton(
-                              onPressed: () =>
-                                  submit('message ${++number}', []),
+                              // As the composer submits: with the draft,
+                              // which named Mary quietly.
+                              onPressed: () {
+                                final text = 'message ${++number}';
+                                ComposerSendOrigin.withDraft(
+                                  text,
+                                  const [],
+                                  text,
+                                  () => submit(text, []),
+                                  quietKeys: [mary],
+                                );
+                              },
                               child: const Text('Submit'),
                             ),
                         ],
@@ -238,6 +250,9 @@ void main() {
         tester.widget<TextFormField>(find.byType(TextFormField)).initialValue,
         'message 4',
       );
+      // The edit keeps who its draft named quietly, for the composer to seed.
+      final editing = container.read(soloQueueStore('identity/chat')).editing;
+      expect(queuedEditBindings(editing).quietKeys, [mary]);
       expect(find.text('Editing queued message'), findsNothing);
       expect(find.text('Cancel'), findsNothing);
       expect(find.bySemanticsLabel('Queued follow-ups'), findsNothing);

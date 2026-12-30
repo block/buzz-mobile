@@ -11304,11 +11304,14 @@ void main() {
       final store = ProviderScope.containerOf(
         tester.element(queue),
       ).read(soloQueueStore(tester.widget<SoloFollowUps>(queue).scope));
+      // Its draft named someone quietly whose chip has since broken.
+      final quietKey = 'e' * 64;
       store.rows.add({
         'text': 'Queued follow-up',
         'agent': 'departed-agent',
         'mentions': <String>[],
         'media': <List<String>>[],
+        'quietKeys': [quietKey],
       });
       store.changed();
       await tester.pumpAndSettle();
@@ -11316,12 +11319,14 @@ void main() {
       await tester.pumpAndSettle();
       await tester.enterText(field, 'Revised follow-up');
       await tester.pumpAndSettle();
+      expect(store.editing?['quietKeys'], [quietKey]);
       pressSend();
       await tester.pumpAndSettle();
       expect(picker, findsNothing);
       expect(store.editing, isNull);
       expect(store.rows.single['text'], 'Revised follow-up');
       expect(store.rows.single['agent'], 'departed-agent');
+      expect(store.rows.single['quietKeys'], [quietKey]);
 
       for (final text in ['Second follow-up', 'Third follow-up']) {
         store.rows.add({...store.rows.first, 'text': text});

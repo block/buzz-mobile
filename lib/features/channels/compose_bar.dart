@@ -139,6 +139,24 @@ typedef ComposeBarOnQueueText =
       List<String>? dmPartners,
     });
 
+/// A queued Solo edit's picked mentions, as saved JSON, and everyone its
+/// draft named quietly ([ComposeDraft.quietKeys]), saved with the edit.
+typedef QueuedEditBindings = ({List<dynamic> bindings, List<String> quietKeys});
+
+/// The [QueuedEditBindings] a queued Solo [row] saved. A row saved before
+/// quiet names were remembered has none.
+QueuedEditBindings queuedEditBindings(Map<String, dynamic>? row) => (
+  bindings: switch (row?['bindings']) {
+    final List bindings => bindings,
+    _ => const [],
+  },
+  quietKeys: [
+    if (row?['quietKeys'] case final List keys)
+      for (final key in keys)
+        if (key is String) key,
+  ],
+);
+
 typedef ComposeBarOnSend =
     Future<void> Function(
       String content,

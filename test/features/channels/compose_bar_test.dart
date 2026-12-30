@@ -244,6 +244,8 @@ late SharedPreferences _testPrefs;
 Widget _buildComposeBar({
   Widget? aboveComposer,
   String? queuedEditText,
+  QueuedEditBindings queuedBindings = (bindings: const [], quietKeys: const []),
+  ValueChanged<QueuedEditBindings>? onQueuedBindingsChanged,
   VoidCallback? removeEmptyEdit,
   String? hintText,
   required MediaUploadService uploadService,
@@ -292,6 +294,8 @@ Widget _buildComposeBar({
           builder: (context) {
             final composeBar = ComposeBar(
               queuedEditText: queuedEditText,
+              queuedBindings: queuedBindings,
+              onQueuedBindingsChanged: onQueuedBindingsChanged,
               removeEmptyEdit: removeEmptyEdit,
               aboveComposer: aboveComposer,
               hintText: hintText,

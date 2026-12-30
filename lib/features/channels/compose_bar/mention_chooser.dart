@@ -144,10 +144,10 @@ class _MentionChooser {
   /// Searches the directory again for the open query.
   final VoidCallback retrySearch;
 
-  /// Why a send can't name these people without notifying them, or null:
+  /// Why a send can't name [quiet] people without notifying them, or null:
   /// the conversation notifies them anyway, or there are too many.
-  /// Why a send can't name [quiet] people; [addressed] says whether it
-  /// notifies anyone, so the Solo agent isn't the one it goes to.
+  /// [addressed] says whether the send notifies anyone, which takes it from
+  /// the Solo agent where tags address the send.
   final String? Function(List<QuietMention> quiet, {required bool addressed})
   quietRefusal;
 
@@ -178,6 +178,9 @@ _MentionChooser _useMentionChooser(
   required String? viewer,
   bool quietPicks = true,
   String? soloAgent,
+  // Whether a tag sends the message instead of to [soloAgent]. A new Solo
+  // chat's first message goes to its agent whatever it tags.
+  bool tagsAddress = true,
 }) {
   final context = useContext();
   final query = useState<String?>(null);
@@ -196,14 +199,16 @@ _MentionChooser _useMentionChooser(
     viewerRef.value,
   );
   // Whom an `@.` query leaves out: the viewer, and whoever the send
-  // notifies anyway. A notifying chip addresses the send instead of the
-  // Solo agent, so the agent can then be named. Null for an ordinary query.
+  // notifies anyway. Where [tagsAddress], a notifying chip addresses the
+  // send instead of the Solo agent, so the agent can then be named. Null
+  // for an ordinary query.
   Set<String>? quietExcluded(String? raw) =>
       quietPicks && raw != null && quietMentionQuery(raw) != null
       ? {
           ?viewerRef.value?.toLowerCase(),
           ?partner(),
-          if (!controller.mentions.any((m) => !m.quiet)) ?soloAgentKey(),
+          if (!tagsAddress || !controller.mentions.any((m) => !m.quiet))
+            ?soloAgentKey(),
         }
       : null;
   String? search(String? raw) =>
@@ -339,7 +344,7 @@ _MentionChooser _useMentionChooser(
     quietRefusal: (quiet, {required addressed}) => quietMentionRefusal(
       quiet,
       partner: partner(),
-      soloAgent: addressed ? null : soloAgentKey(),
+      soloAgent: addressed && tagsAddress ? null : soloAgentKey(),
     ),
     track: track,
   );
