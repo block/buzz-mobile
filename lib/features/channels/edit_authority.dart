@@ -76,7 +76,8 @@ EditAuthority readEditAuthority(
 
 /// [readEditAuthority] for text that must not show until its edits are
 /// settled: first loads the evidence not held yet, asking for profiles
-/// through [query]. Throws when that fails.
+/// through [query]. Throws when that fails. The relay key stays null when the
+/// relay names none.
 Future<EditAuthority> loadEditAuthority(
   Ref ref,
   List<NostrEvent> events, {
@@ -102,7 +103,8 @@ Future<EditAuthority> loadEditAuthority(
     final relay = ref.read(relayConfigProvider).baseUrl;
     final lookup = ref.listen(relayAuthorProvider(relay).future, (_, _) {});
     try {
-      learned.value = await lookup.read();
+      // A failed lookup is retried for longer than a search should wait.
+      learned.value = await lookup.read().timeout(const Duration(seconds: 8));
     } finally {
       lookup.close();
     }

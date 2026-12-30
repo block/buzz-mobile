@@ -20,6 +20,7 @@ import 'package:buzz/shared/widgets/buzz_loading_indicator.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
+import 'package:http/http.dart' as http;
 import 'package:nostr/nostr.dart' as nostr;
 import 'package:pointycastle/digests/sha256.dart';
 
@@ -36,6 +37,8 @@ void main() {
     final session = _HeldSession();
     final actions = _HeldUserSearch();
     final channels = _DirectoryChannels();
+    Future<String?> Function() relayKey = () async =>
+        throw http.ClientException('refused');
 
     await tester.pumpWidget(
       WidgetHelpers.testable(
@@ -46,7 +49,7 @@ void main() {
           channelsProvider.overrideWith(() => channels),
           relayAuthorProvider(
             'http://community.test',
-          ).overrideWith((ref) async => 'd' * 64),
+          ).overrideWith((ref) => relayKey()),
           // Fake async can't run the isolate that parses profiles.
           profileEventBatchParserProvider.overrideWithValue(
             (events) async => events.map(parseProfileEvent).toList(),
@@ -311,6 +314,7 @@ void main() {
       actor: 'b' * 64,
     );
     final crowded = message('6', 'general secret');
+    final tied = message('1', 'general secret');
     NostrEvent edit(
       String id,
       String content,
@@ -335,6 +339,7 @@ void main() {
       for (var i = 0; i < 1000; i++)
         edit('b$i', 'general stranger', 3, by: 'c' * 64, of: '6'),
       edit('4', 'general public', 2, of: '6'),
+      for (var i = 0; i < 6; i++) edit('d$i', 'general draft', 3, of: '1'),
     ];
     var profileFails = true;
     var editReads = 0;
@@ -373,6 +378,21 @@ void main() {
     expect(failed, findsOneWidget);
     expect(rowOf(report), findsNothing);
     profileFails = false;
+
+    // Without the relay's key, only the message that needs it is left out. A
+    // lookup that keeps failing ends too.
+    await retryFinds([hit, relayed]);
+    await tester.pump(const Duration(seconds: 8));
+    expect(spinner, findsNothing);
+    expect(failed, findsOneWidget);
+    relayKey = () async => null;
+    await retryFinds([hit, relayed]);
+    await tester.pump();
+    expect(failed, findsOneWidget);
+    expect(shows(hit, 'general plan'), findsOneWidget);
+    expect(rowOf(relayed), findsNothing);
+
+    relayKey = () async => 'd' * 64;
     await retryFinds([hit, other, report, relayed]);
     await tester.pump();
     expect(spinner, findsNothing);
@@ -390,11 +410,13 @@ void main() {
       await tester.pump();
     }
 
-    // Edits by people who may not edit fill one message's read, so its latest
-    // text is unknown and the search says it is incomplete.
+    // Edits by people who may not edit fill one message's read, and edits made
+    // in the same second fill another's. The latest text of both is unknown, so
+    // the search says it is incomplete.
     editsRead = 0;
-    await searchFinds('general secret', [crowded, other]);
+    await searchFinds('general secret', [crowded, tied, other]);
     expect(rowOf(crowded), findsNothing);
+    expect(rowOf(tied), findsNothing);
     expect(shows(other, 'general office'), findsOneWidget);
     expect(failed, findsOneWidget);
     expect(editsRead, lessThan(20));

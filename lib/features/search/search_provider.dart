@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math';
 
 import 'package:flutter/foundation.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
@@ -465,8 +466,9 @@ class SearchNotifier extends Notifier<SearchState> {
   static const _editsPerMessage = 5;
 
   /// The latest edit of each of [messages] by someone who may edit it, as its
-  /// channel shows it, and the messages whose latest text is unknown because
-  /// a read failed or stopped at [_editsPerMessage].
+  /// channel shows it, and the messages whose latest text is unknown: a read
+  /// failed or stopped at [_editsPerMessage], or the relay's key was needed
+  /// to judge an edit and not found.
   Future<({Map<String, TimelineMessage> edited, Set<String> unknown})>
   _readEdits(List<NostrEvent> messages, bool Function() current) async {
     const none = <String, TimelineMessage>{};
@@ -474,7 +476,7 @@ class SearchNotifier extends Notifier<SearchState> {
     if (ids.isEmpty) return (edited: none, unknown: ids);
     try {
       // One filter each, so a much-edited message cannot crowd out another.
-      final edits = await _queryWhileShown([
+      final read = await _queryWhileShown([
         for (final id in ids)
           NostrFilter(
             kinds: const [EventKind.streamMessageEdit],
@@ -484,8 +486,21 @@ class SearchNotifier extends Notifier<SearchState> {
             limit: _editsPerMessage,
           ),
       ], current);
-      if (edits.isEmpty) return (edited: none, unknown: <String>{});
-      final events = [...messages, ...edits];
+      if (read.isEmpty) return (edited: none, unknown: <String>{});
+      final edits = <String?, List<NostrEvent>>{};
+      for (final edit in read) {
+        (edits[edit.getTagValue('e')?.toLowerCase()] ??= []).add(edit);
+      }
+      final full = <String?>{};
+      for (final MapEntry(key: id, value: found) in edits.entries) {
+        if (found.length < _editsPerMessage) continue;
+        full.add(id);
+        // The read can stop partway through its oldest second, so the edit
+        // that wins that second may be one it left out.
+        final oldest = found.map((edit) => edit.createdAt).reduce(min);
+        found.removeWhere((edit) => edit.createdAt == oldest);
+      }
+      final events = [...messages, for (final found in edits.values) ...found];
       final (:owners, :relayKey) = await loadEditAuthority(
         ref,
         events,
@@ -499,16 +514,16 @@ class SearchNotifier extends Notifier<SearchState> {
         ))
           if (message.edited) message.id: message,
       };
-      final reads = <String?, int>{};
-      for (final edit in edits) {
-        final target = edit.getTagValue('e')?.toLowerCase();
-        reads[target] = (reads[target] ?? 0) + 1;
-      }
+      bool needsRelayKey(NostrEvent message) =>
+          editAuthorityNeeds([message, ...?edits[message.id]]).relayKey;
       return (
         edited: edited,
         unknown: {
-          for (final id in ids)
-            if (edited[id] == null && (reads[id] ?? 0) >= _editsPerMessage) id,
+          for (final message in messages)
+            if (edited[message.id] == null &&
+                (full.contains(message.id) ||
+                    relayKey == null && needsRelayKey(message)))
+              message.id,
         },
       );
     } catch (error) {
