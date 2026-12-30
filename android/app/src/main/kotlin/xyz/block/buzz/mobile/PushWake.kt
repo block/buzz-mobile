@@ -101,7 +101,7 @@ internal object PushWake {
     }
 
     private class Run(private val context: Context) {
-        private val startedAt = SystemClock.elapsedRealtime()
+        private var startedAt = SystemClock.elapsedRealtime()
         private val notifier = WakeNotifier(context)
         private val waiting = mutableListOf<CountDownLatch>()
         private var engine: FlutterEngine? = null
@@ -111,9 +111,6 @@ internal object PushWake {
         private var outstanding = 0
         private var answered = false
         private var genericShown = false
-        // Whether the generic notification shows only because a community
-        // couldn't be read, so any named one replaces it.
-        private var genericReplaceable = false
         private var finished = false
         // Uptime the generic notification is scheduled for; Dart is told the
         // time left until this same instant.
@@ -131,6 +128,15 @@ internal object PushWake {
 
         fun join(latch: CountDownLatch) {
             waiting += latch
+            // Only group mentions are left to find, so this wake is a new one,
+            // with its own time and its own generic notification.
+            if (ready && answered) {
+                main.removeCallbacks(watchdog)
+                answered = false
+                genericShown = false
+                startedAt = SystemClock.elapsedRealtime()
+                schedule()
+            }
             // Wakes before Dart is ready are covered by its first pass.
             if (ready) requestWake()
         }
@@ -138,9 +144,7 @@ internal object PushWake {
         fun start() {
             log("wake")
             notifier.createChannels()
-            genericAt = SystemClock.uptimeMillis() + GENERIC_AFTER_MS
-            main.postAtTime(genericCheck, genericAt)
-            main.postDelayed(watchdog, WATCHDOG_MS)
+            schedule()
             try {
                 val engine = FlutterEngine(context).also { engine = it }
                 log("engine_created")
@@ -170,6 +174,12 @@ internal object PushWake {
                 Log.e(TAG, "background engine failed to start", error)
                 finish("engine_failed")
             }
+        }
+
+        private fun schedule() {
+            genericAt = SystemClock.uptimeMillis() + GENERIC_AFTER_MS
+            main.postAtTime(genericCheck, genericAt)
+            main.postDelayed(watchdog, WATCHDOG_MS)
         }
 
         private fun remaining() =
@@ -240,7 +250,6 @@ internal object PushWake {
             log("dart_result")
             val notifications = post(map)
             answered = true
-            genericReplaceable = false
             when {
                 // A message claimed but never returned can't be named, and no
                 // later wake finds it, so the generic notification stands in
@@ -249,10 +258,7 @@ internal object PushWake {
                     val silent = genericShown || notifications.isNotEmpty()
                     if (notifier.keepGeneric(genericShown, silent)) genericShown = true
                 }
-                notifications.isEmpty() && map["incomplete"] == true -> {
-                    showGeneric()
-                    genericReplaceable = map["relayBusy"] != true
-                }
+                notifications.isEmpty() && map["incomplete"] == true -> showGeneric()
                 // A busy relay turned a community away, so it may have a
                 // message no named notification covers. The generic stays,
                 // silently, until a later wake reads that community.
@@ -265,23 +271,26 @@ internal object PushWake {
         private fun handleGroups(result: Any?) {
             val map = result as? Map<*, *> ?: throw IllegalArgumentException("Not a wake result")
             log("dart_groups")
-            val notifications = post(map)
+            val notifications = post(map, late = true)
+            // A generic notification the answer left stays: it stands for a
+            // community no group mention says anything about.
             if (map["unreported"] == true) {
                 val silent = genericShown || notifications.isNotEmpty()
                 if (notifier.keepGeneric(genericShown, silent)) genericShown = true
-            } else if (notifications.isNotEmpty() && genericReplaceable) {
-                removeGeneric()
             }
         }
 
-        /** Posts the notifications of an answer and returns them. */
-        private fun post(map: Map<*, *>): List<WakeNotification> {
+        /**
+         * Posts the notifications of an answer and returns them. [late] ones
+         * may be older than what their conversation already shows.
+         */
+        private fun post(map: Map<*, *>, late: Boolean = false): List<WakeNotification> {
             val notifications = (map["notifications"] as List<*>).map { WakeNotification.fromDart(it) }
             if (notifications.isEmpty()) return notifications
             val avatars = (map["avatars"] as? Map<*, *>).orEmpty().entries.mapNotNull { (key, png) ->
                 if (key is String && png is ByteArray) key to png else null
             }.toMap()
-            notifier.postConversations(notifications, avatars, silent = genericShown)
+            notifier.postConversations(notifications, avatars, silent = genericShown, late = late)
             log("posted count=${notifications.size}")
             return notifications
         }

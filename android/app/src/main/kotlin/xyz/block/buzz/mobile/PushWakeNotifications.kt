@@ -1,5 +1,6 @@
 package xyz.block.buzz.mobile
 
+import android.app.Notification
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
@@ -172,6 +173,7 @@ internal class WakeNotifier(private val context: Context) {
         notifications: List<WakeNotification>,
         avatars: Map<String, ByteArray>,
         silent: Boolean,
+        late: Boolean = false,
     ) {
         // Each sender's avatar is decoded once per post, however many messages
         // they sent.
@@ -183,7 +185,8 @@ internal class WakeNotifier(private val context: Context) {
             val oldestFirst = messages.sortedWith(compareBy({ it.createdAtMillis }, { it.eventId }))
             val newest = oldestFirst.last()
             val tag = conversationTag(conversationId)
-            val existing = existingStyle(tag)
+            val active = activeConversation(tag)
+            val existing = active?.let { NotificationCompat.MessagingStyle.extractMessagingStyleFromNotification(it) }
             val style = NotificationCompat.MessagingStyle(
                 existing?.user ?: Person.Builder().setName(context.getString(R.string.notification_you)).build(),
             )
@@ -198,8 +201,12 @@ internal class WakeNotifier(private val context: Context) {
                 NotificationCompat.MessagingStyle.Message(message.body, message.createdAtMillis, sender(message))
                     .also { it.extras.putString(EVENT_ID_EXTRA, message.eventId) }
             }
-            for (message in withRunIcons(retained + added, ::icon)) style.addMessage(message)
-            val tap = PendingIntent.getActivity(
+            // A late message goes in its place in the conversation, which keeps
+            // its time and opens its newest message as before.
+            val behind = late && retained.any { it.timestamp > newest.createdAtMillis }
+            val messages = if (behind) (retained + added).sortedBy { it.timestamp } else retained + added
+            for (message in withRunIcons(messages, ::icon)) style.addMessage(message)
+            val tap = active?.contentIntent?.takeIf { behind } ?: PendingIntent.getActivity(
                 context,
                 0,
                 NotificationOpen.intent(context, tag, newest.target),
@@ -210,7 +217,7 @@ internal class WakeNotifier(private val context: Context) {
                 .setStyle(style)
                 .setCategory(NotificationCompat.CATEGORY_MESSAGE)
                 .setGroup(GROUP_KEY)
-                .setWhen(newest.createdAtMillis)
+                .setWhen(if (behind) retained.maxOf { it.timestamp } else newest.createdAtMillis)
                 .setAutoCancel(true)
                 .setContentIntent(tap)
                 // Only a group's summary alerts, and conversations here have
@@ -318,9 +325,8 @@ internal class WakeNotifier(private val context: Context) {
     private fun activeGeneric() =
         manager.activeNotifications.firstOrNull { it.tag == GENERIC_TAG && it.id == GENERIC_ID }
 
-    private fun existingStyle(tag: String): NotificationCompat.MessagingStyle? =
+    private fun activeConversation(tag: String): Notification? =
         manager.activeNotifications
             .firstOrNull { it.tag == tag && it.id == CONVERSATION_ID }
             ?.notification
-            ?.let { NotificationCompat.MessagingStyle.extractMessagingStyleFromNotification(it) }
 }

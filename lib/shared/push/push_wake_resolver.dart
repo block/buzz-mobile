@@ -104,6 +104,7 @@ class PushWakeNotification {
     required this.target,
     this.sender,
     this.avatar,
+    this.toGroup = false,
   });
 
   final String eventId;
@@ -131,6 +132,10 @@ class PushWakeNotification {
   /// cache the open app fills, or null when the sender has none there.
   final Uint8List? avatar;
 
+  /// Whether it mentions one of my groups and would not alert without group
+  /// push, so it never takes the place of one that would.
+  final bool toGroup;
+
   PushWakeNotification named({
     String? title,
     String? conversationTitle,
@@ -147,6 +152,7 @@ class PushWakeNotification {
     target: target,
     sender: sender ?? this.sender,
     avatar: avatar,
+    toGroup: toGroup,
   );
 }
 
@@ -199,15 +205,18 @@ class PushWakeResult {
 List<PushWakeNotification> capPushWakeNotifications(
   Iterable<PushWakeNotification> notifications,
 ) {
-  final newestFirst = notifications.toList()
-    ..sort(
-      (a, b) => a.createdAt != b.createdAt
-          ? b.createdAt.compareTo(a.createdAt)
-          : a.eventId.compareTo(b.eventId),
-    );
+  int newestFirst(PushWakeNotification a, PushWakeNotification b) =>
+      a.createdAt != b.createdAt
+      ? b.createdAt.compareTo(a.createdAt)
+      : a.eventId.compareTo(b.eventId);
+  final all = notifications.toList()..sort(newestFirst);
   final perConversation = <String, int>{};
   final kept = <PushWakeNotification>[];
-  for (final notification in newestFirst) {
+  // Group mentions only fill the places the others leave.
+  for (final notification in [
+    ...all.where((n) => !n.toGroup),
+    ...all.where((n) => n.toGroup),
+  ]) {
     final count = perConversation.update(
       notification.conversationId,
       (count) => count + 1,
@@ -217,7 +226,7 @@ List<PushWakeNotification> capPushWakeNotifications(
     kept.add(notification);
     if (kept.length == pushWakeMaxNotifications) break;
   }
-  return kept;
+  return kept..sort(newestFirst);
 }
 
 /// Time limits of a wake. The native watchdog ends the work at about 8 s
@@ -231,6 +240,8 @@ class PushWakeTimeouts {
     this.avatars = const Duration(milliseconds: 300),
     this.untilGeneric,
     this.reserve = Duration.zero,
+    this.waitForGroups = true,
+    this.joined,
   });
 
   /// Longest one HTTP request to a relay may take, including its body.
@@ -262,6 +273,14 @@ class PushWakeTimeouts {
   /// The part of [total] the avatar read leaves, so a wake that joined the
   /// run still gets its pass (see `PushWakeRunner.minimumPass`).
   final Duration reserve;
+
+  /// Whether a pass that finds nothing else may wait for group mentions. Not
+  /// when an earlier pass of the run already has something to report.
+  final bool waitForGroups;
+
+  /// Completes when another wake joins the run, which ends that wait, since
+  /// the next pass must look for its message.
+  final Future<void>? joined;
 }
 
 /// The time an answer needs to reach the native handler, which the avatar
@@ -292,9 +311,10 @@ const pushWakeGroupWait = Duration(milliseconds: 1500);
 /// Group mentions never hold anything else up: the wake answers with its
 /// other messages as if there were none, and says [PushWakeResult.groupsPending]
 /// when one may still come. Only a wake with nothing else to report waits for
-/// them, at most [pushWakeGroupWait]. A [groupsOnly] pass follows an answer
-/// that left some pending: it shows group mentions and nothing else, and what
-/// it can't read is not reported, since the wake before it answered for that.
+/// them, at most [pushWakeGroupWait], ending before the generic notification.
+/// A [groupsOnly] pass follows an answer that left some pending: it shows group
+/// mentions and nothing else, and what it can't read is not reported, since
+/// the wake before it answered for that.
 ///
 /// It runs headless, with no UI and no Riverpod state, so it is safe to run
 /// in a background engine. Callers run it one at a time per process; see
@@ -358,19 +378,21 @@ Future<PushWakeResult> resolvePushWake({
     var groupsPending = false;
     if (!groupsOnly && run.groups.isNotEmpty) {
       final nothingToReport =
+          timeouts.waitForGroups &&
           run.failed.isEmpty &&
           run.done.length == eligible.length &&
           run.notifications.isEmpty;
       if (nothingToReport) {
         await Future.any([
           Future.wait([
-            for (final step in run.groups) step.showWithin(pushWakeGroupWait),
+            for (final step in run.groups)
+              step.showWithin(run.groupWait(timeouts)),
           ]),
+          ?timeouts.joined,
           deadline.future,
         ]);
-      } else {
-        groupsPending = run.groups.any((step) => step.pending);
       }
+      groupsPending = run.groups.any((step) => step.pending);
     }
     // From here no task may start claiming. A claim already running gets a
     // short grace to finish, so its message is returned, but a stalled one
@@ -440,9 +462,11 @@ class _GroupStep {
   /// Shows them if they are found within [wait]. A failure costs only them.
   Future<void> showWithin(Duration wait) async {
     try {
-      await _show(await _found.timeout(wait, onTimeout: () => const []));
+      final found = await _found.timeout(wait);
+      pending = false;
+      await _show(found);
     } on Object {
-      // Not claimed, so a later wake finds them.
+      // Not claimed, so a later look finds them.
     }
   }
 }
@@ -480,6 +504,17 @@ class _WakeRun {
   Duration remaining(PushWakeTimeouts timeouts) {
     final left = timeouts.total - _clock.elapsed;
     return left.isNegative ? Duration.zero : left;
+  }
+
+  /// How long the wake may wait for group mentions now: at most
+  /// [pushWakeGroupWait], ending [pushWakeAnswerMargin] before the advertised
+  /// generic notification, which must not sound for a wake with nothing else.
+  Duration groupWait(PushWakeTimeouts timeouts) {
+    final generic = timeouts.untilGeneric;
+    if (generic == null) return pushWakeGroupWait;
+    final left = generic - _clock.elapsed - pushWakeAnswerMargin;
+    if (left.isNegative) return Duration.zero;
+    return left < pushWakeGroupWait ? left : pushWakeGroupWait;
   }
 
   /// How long an avatar read may take now: at most
@@ -900,6 +935,7 @@ Future<void> _resolveCommunity(
             createdAt: createdAt,
             title: shortPubkey(event.pubkey),
             body: body,
+            toGroup: group,
             conversationId: '${community.id}:$channelId',
             category: category,
             target: PushWakeTarget(

@@ -208,7 +208,9 @@ public final class BuzzPushNotificationResolver: BuzzPushNotificationResolving {
         lock.lock()
         let mentions = groupCandidates
         lock.unlock()
-        if !self.present(mentions, communities: communities, completion: completion) {
+        if !self.present(
+          mentions, communities: communities, group: true, completion: completion)
+        {
           completion(nil)
         }
       }
@@ -223,14 +225,14 @@ public final class BuzzPushNotificationResolver: BuzzPushNotificationResolving {
   /// Claims the newest of `candidates` not yet shown and presents it. Returns false, without
   /// calling `completion`, when there is none.
   private func present(
-    _ candidates: [Candidate], communities: [PushLeaseCommunity],
+    _ candidates: [Candidate], communities: [PushLeaseCommunity], group: Bool = false,
     completion: @escaping (BuzzPushResolution?) -> Void
   ) -> Bool {
     let newestFirst = candidates.sorted {
       $0.0.createdAt == $1.0.createdAt ? $0.0.id < $1.0.id : $0.0.createdAt > $1.0.createdAt
     }
     guard !newestFirst.isEmpty, canClaim(),
-      let newest = firstUnpresented(newestFirst, communities: communities)
+      let newest = firstUnpresented(newestFirst, communities: communities, group: group)
     else { return false }
     // Claimed, so an expired push must end here rather than claim another message.
     guard canClaim() else {
@@ -259,7 +261,7 @@ public final class BuzzPushNotificationResolver: BuzzPushNotificationResolving {
   /// than repeating a message in later notifications.
   private func firstUnpresented(
     _ newestFirst: [(VerifiedNostrEvent, PushLeaseCommunity, BuzzRelayAssertion?)],
-    communities: [PushLeaseCommunity]
+    communities: [PushLeaseCommunity], group: Bool
   ) -> (VerifiedNostrEvent, PushLeaseCommunity, BuzzRelayAssertion?)? {
     guard let notificationCache else { return newestFirst.first }
     let candidates = newestFirst.compactMap { event, community, assertion in
@@ -273,6 +275,7 @@ public final class BuzzPushNotificationResolver: BuzzPushNotificationResolving {
       return try notificationCache.claimFirstUnpresented(
         candidates.map { (event: $0.candidate.0, scope: $0.scope) },
         scopes: communities.compactMap(BuzzNotificationCacheScope.init(community:)),
+        group: group,
         canClaim: canClaim
       ).map { candidates[$0].candidate }
     } catch {

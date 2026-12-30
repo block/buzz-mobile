@@ -6,6 +6,7 @@ import 'package:buzz/shared/push/android_push_wake.dart';
 import 'package:buzz/shared/push/push_wake_resolver.dart';
 import 'package:buzz/shared/push/push_wake_runner.dart';
 import 'package:buzz/shared/push/shown_message_store.dart';
+import 'package:buzz/shared/relay/nostr_models.dart';
 import 'package:clock/clock.dart';
 import 'package:fake_async/fake_async.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -453,12 +454,12 @@ void main() {
         final group = relay.groupMention(room, friend, 'the team');
         final held = hang(relay);
         PushWakeResult? result;
-        void wake({bool groupsOnly = false}) {
+        void wake({Duration? untilGeneric}) {
           result = null;
           fixture
               .wake(
                 store: store,
-                groupsOnly: groupsOnly,
+                timeouts: PushWakeTimeouts(untilGeneric: untilGeneric),
                 // The wake's budget follows fake time.
                 stopwatch: clock.stopwatch,
               )
@@ -480,7 +481,13 @@ void main() {
         async.elapse(pushWakeGroupWait);
         expect(result!.notifications, isEmpty);
         expect(result!.incomplete, isFalse);
-        expect(result!.groupsPending, isFalse);
+        expect(result!.groupsPending, isTrue);
+
+        // Nor until the generic notification, which would sound for nothing.
+        wake(untilGeneric: const Duration(seconds: 1));
+        async.elapse(const Duration(seconds: 1) - pushWakeAnswerMargin);
+        expect(result!.incomplete, isFalse);
+        expect(result!.groupsPending, isTrue);
 
         // Nothing was claimed for it, so a later wake shows it.
         held.complete();
@@ -657,8 +664,81 @@ void main() {
 
     final result = await run;
     expect(await joined, same(result));
-    expect(result.notifications.map((n) => n.eventId), {first.id, group.id});
+    // The run has the first message to report, so it leaves the group's.
+    expect(result.notifications.map((n) => n.eventId), [first.id]);
+    expect(result.groupsPending, isTrue);
     expect(mentionReads(relay), hasLength(2));
+    final rest = await fixture.wake(timeouts: _timeouts, groupsOnly: true);
+    expect(rest.notifications.map((n) => n.eventId), [group.id]);
+  });
+
+  for (final groupsFirst in [false, true]) {
+    test('group mentions never take the place of another message in a joined '
+        'run, ${groupsFirst ? 'found before' : 'found after'} it', () async {
+      final relay = fixture.addCommunity()..groupsOptIn = true;
+      final room = relay.channel();
+      final friend = relay.person('Friend');
+      late final NostrEvent mention;
+      void name() => mention = relay.message(
+        room,
+        friend,
+        'you',
+        mention: relay.me,
+        age: const Duration(minutes: 1),
+      );
+      void crowd() {
+        for (var i = 0; i < pushWakeMaxPerConversation; i++) {
+          relay.groupMention(room, friend, 'the team $i');
+        }
+      }
+
+      groupsFirst ? crowd() : name();
+      late final PushWakeRunner runner;
+      var passes = 0;
+      runner = PushWakeRunner((timeouts) async {
+        final result = await fixture.wake(timeouts: timeouts);
+        if (++passes == 1) {
+          groupsFirst ? name() : crowd();
+          unawaited(runner.wake());
+        }
+        return result;
+      }, budget: _timeouts.total);
+
+      final result = await runner.wake();
+
+      expect(passes, 2);
+      expect(result.notifications.map((n) => n.eventId), contains(mention.id));
+      expect(
+        result.notifications,
+        hasLength(groupsFirst ? pushWakeMaxPerConversation : 1),
+      );
+      expect(result.groupsPending, !groupsFirst);
+    });
+  }
+
+  test('a wake that joins ends the wait for a group mention', () {
+    fakeAsync((async) {
+      final store = _MemoryShownStore();
+      final relay = fixture.addCommunity()..groupsOptIn = true;
+      final room = relay.channel();
+      final friend = relay.person('Friend');
+      relay.groupMention(room, friend, 'the team');
+      relay.mentionsHold = Completer<void>();
+      final runner = PushWakeRunner(
+        (timeouts) => fixture.wake(store: store, timeouts: timeouts),
+      );
+      PushWakeResult? result;
+      unawaited(runner.wake().then((r) => result = r));
+      async.elapse(Duration.zero);
+      expect(result, isNull);
+
+      final mention = relay.message(room, friend, 'you', mention: relay.me);
+      unawaited(runner.wake());
+      async.elapse(Duration.zero);
+
+      expect(result!.notifications.map((n) => n.eventId), [mention.id]);
+      expect(result!.groupsPending, isTrue);
+    });
   });
 }
 

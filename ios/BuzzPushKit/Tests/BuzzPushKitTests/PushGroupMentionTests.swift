@@ -217,6 +217,19 @@ extension BuzzPushNotificationResolverTests {
     XCTAssertEqual(short(), "The team", "it stayed unclaimed")
   }
 
+  func testAShownGroupMentionNeverMakesAnotherMessageTooOld() throws {
+    let group = try message("The team", secondsAgo: 10, tags: [["g", "team"]])
+    let mention = try message("You", secondsAgo: 1_000, tags: [["p", Self.ownPubkey]])
+    _ = serve(policies: []) { (200, [group]) }
+    let push = try pushes(groupCommunity(groups: true))
+    XCTAssertEqual(push(), "The team")
+
+    // Its community couldn't be read until now. Without the group mention it would show.
+    _ = serve(policies: [mention]) { (200, [group]) }
+    XCTAssertEqual(push(), "You")
+    XCTAssertNil(push(), "neither is shown twice")
+  }
+
   func testLeaseThatDidNotOptInMakesNoMentionsRead() throws {
     let mention = try message("You", secondsAgo: 20, tags: [["p", Self.ownPubkey]])
     let group = try message("The team", secondsAgo: 10, tags: [["g", "team"]])
