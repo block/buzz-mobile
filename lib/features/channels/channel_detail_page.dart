@@ -642,16 +642,23 @@ class _ResolvedChannelDetailPage extends HookConsumerWidget {
       [timelineMessages, personalChat, timeline.summaries],
     );
 
-    final folded = _useFoldedTimeline(ref, timelineEntries, currentPubkey, (
+    final conversation = (
       channelId: channel.id,
       solo: personalChat || resolvedChannel.isSolo,
-    ));
+    );
+    final folded = _useFoldedTimeline(
+      ref,
+      timelineEntries,
+      currentPubkey,
+      conversation,
+    );
     final deferOpen = _useDeferOpenRead(
       ref,
       timelineEntries,
-      resolvedChannel,
-      personalChat,
+      conversation,
       currentPubkey,
+      isDm: resolvedChannel.isDm,
+      personal: personalChat,
       historyReady: timeline.relayHistoryReady,
     );
     final openReadTimestamp = deferOpen
@@ -1024,7 +1031,7 @@ class _ResolvedChannelDetailPage extends HookConsumerWidget {
                               channelId: channel.id,
                               isDm: resolvedChannel.isDm,
                               flat: personalChat,
-                              solo: personalChat || resolvedChannel.isSolo,
+                              solo: conversation.solo,
                               currentPubkey: currentPubkey,
                               isMember: resolvedChannel.isMember,
                               isArchived: resolvedChannel.isArchived,

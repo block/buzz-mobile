@@ -1,3 +1,4 @@
+import '../date_formatters.dart' show isSameDay;
 import '../timeline_message.dart';
 
 enum MinimizedMode { gutter, rows }
@@ -32,7 +33,7 @@ FoldedTimeline foldMinimizedRuns(
   final rows = <List<MainTimelineEntry>>[];
   final slots = <String, int>{};
   final marks = <String>{};
-  DateTime? lastDay;
+  TimelineMessage? previous;
   for (final group in groups) {
     final entry = group.first;
     final message = entry.message;
@@ -44,25 +45,22 @@ FoldedTimeline foldMinimizedRuns(
         (relay != null &&
             (verifiedOwners[relay.agent] != message.pubkey ||
                 (entry.summary?.replyCount ?? 0) > 0))) {
-      lastDay = null;
+      previous = null;
       for (final member in group) {
         slots[member.message.id] = rows.length;
       }
       rows.add(group);
       continue;
     }
-    final date = DateTime.fromMillisecondsSinceEpoch(message.createdAtMs);
     if (mode == MinimizedMode.rows ||
-        lastDay == null ||
-        lastDay.year != date.year ||
-        lastDay.month != date.month ||
-        lastDay.day != date.day) {
+        previous == null ||
+        !isSameDay(previous.createdAt, message.createdAt)) {
       rows.add([]);
       marks.add(message.id);
     }
     rows.last.add(entry);
     slots[message.id] = rows.length - 1;
-    lastDay = date;
+    previous = message;
   }
   return (rows: rows, slotById: slots, marks: marks);
 }

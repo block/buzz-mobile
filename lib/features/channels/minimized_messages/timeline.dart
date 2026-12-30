@@ -183,18 +183,18 @@ FoldedTimeline _useFoldedTimeline(
   final groups = useMemoized(() => groupMembershipTimelineEntries(entries), [
     entries,
   ]);
-  final claims = useMemoized(
+  final agents = useMemoized(
     () => <String>{
       for (final entry in entries)
         if (entry.message.minimized?.relay case final relay?) relay.agent,
     }.join(','),
     [entries],
   );
-  final owners = claims.isEmpty
+  final owners = agents.isEmpty
       ? const <String, String>{}
-      : ref.watch(verifiedRelayOwnersProvider(claims));
+      : ref.watch(verifiedRelayOwnersProvider(agents));
   final connected =
-      claims.isNotEmpty &&
+      agents.isNotEmpty &&
       ref.watch(
         relaySessionProvider.select((s) => s.status == SessionStatus.connected),
       );
@@ -202,10 +202,10 @@ FoldedTimeline _useFoldedTimeline(
     if (connected) {
       ref
           .read(userCacheProvider.notifier)
-          .requestInBackground(claims.split(','));
+          .requestInBackground(agents.split(','));
     }
     return null;
-  }, [connected, claims]);
+  }, [connected, agents]);
   final mode = ref.watch(minimizedModeProvider(conversation));
   final mine = useMemoized(
     () => entries.any(
@@ -276,23 +276,18 @@ bool _unread(
 bool _useDeferOpenRead(
   WidgetRef ref,
   List<MainTimelineEntry> entries,
-  Channel channel,
-  bool personal,
+  Conversation conversation,
   String? me, {
+  required bool isDm,
+  required bool personal,
   required bool historyReady,
 }) {
   final gutter =
-      (channel.isDm || personal) &&
-      ref.watch(
-            minimizedModeProvider((
-              channelId: channel.id,
-              solo: personal || channel.isSolo,
-            )),
-          ) ==
-          MinimizedMode.gutter;
+      (isDm || personal) &&
+      ref.watch(minimizedModeProvider(conversation)) == MinimizedMode.gutter;
   final candidates = useMemoized(() {
-    final ids = <TimelineMessage>{};
-    if (!gutter) return ids;
+    final messages = <TimelineMessage>{};
+    if (!gutter) return messages;
     TimelineMessage? previous;
     for (final entry in entries) {
       final message = entry.message;
@@ -304,13 +299,13 @@ bool _useDeferOpenRead(
       }
       if (previous != null &&
           isSameDay(previous.createdAt, message.createdAt)) {
-        ids
+        messages
           ..add(previous)
           ..add(message);
       }
       previous = message;
     }
-    return ids;
+    return messages;
   }, [entries, gutter]);
   // Before the initial history window arrives, the directory timestamp
   // or a live post can be newer than an entire missing run.
@@ -319,7 +314,8 @@ bool _useDeferOpenRead(
       ref.watch(
         readStateProvider.select(
           (state) => candidates.any(
-            (message) => _unread(state, message, channel.id, me, channel.isDm),
+            (message) =>
+                _unread(state, message, conversation.channelId, me, isDm),
           ),
         ),
       );

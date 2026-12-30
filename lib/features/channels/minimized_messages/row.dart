@@ -3,14 +3,13 @@ part of '../channel_detail_page.dart';
 IconData _markIcon(MarkKind kind) => switch (kind) {
   MarkKind.title => BuzzIcons.messageSquareText,
   MarkKind.relay => BuzzIcons.bot,
-  MarkKind.mixed => const IconData(0xeef7, fontFamily: 'BuzzTabler'),
+  MarkKind.mixed => BuzzIcons.stack2,
 };
 
 String _sender(WidgetRef ref, _Marks marks, String key) {
   if (key == marks.list.currentPubkey) return 'You';
-  final cache = ref.read(userCacheProvider.notifier);
-  if (cache.needsSeenTracking(key)) cache.trackSeen([key]);
-  cache.get(key);
+  // Ask for the visible profile and track its verified name.
+  ref.read(userCacheProvider.notifier).get(key);
   return watchChannelIdentityLabel(ref, marks.list.channelId, key);
 }
 

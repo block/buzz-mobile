@@ -1017,14 +1017,18 @@ class _MessageList extends HookConsumerWidget {
 
                   // Day boundary for all messages, against the change that
                   // dates the previous group (see the day index above).
-                  final (:showDayDivider, :showAuthor, :showAvatar, :endsDay) =
-                      _rowDisplayFlags(displayEntries, chronIdx, markIds);
+                  final (
+                    :showDayDivider,
+                    :afterMark,
+                    :showAuthor,
+                    :showAvatar,
+                    :endsDay,
+                  ) = _rowDisplayFlags(
+                    displayEntries,
+                    chronIdx,
+                    markIds,
+                  );
                   final isMark = markIds.contains(message.id);
-                  final afterMark =
-                      chronIdx > 0 &&
-                      markIds.contains(
-                        displayEntries[chronIdx - 1].first.message.id,
-                      );
                   final joinsTyping = index == 0 && typingRow.joined;
                   final animate = isRecentLocalMessageSendAnimation(
                     localSendAnimations,

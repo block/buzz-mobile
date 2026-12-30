@@ -17,6 +17,7 @@ MessageRowCache _useRowCache(_MessageList list, List<Object?> pageInputs) =>
 
 typedef _RowDisplayFlags = ({
   bool showDayDivider,
+  bool afterMark,
   bool showAuthor,
   bool showAvatar,
   bool endsDay,
@@ -39,9 +40,10 @@ _RowDisplayFlags _rowDisplayFlags(
   final showDayDivider =
       prevMessage == null ||
       !isSameDay(prevMessage.createdAt, message.createdAt);
+  final afterMark = marks.contains(prevMessage?.id);
   final showAuthor =
       !message.isSystem &&
-      (marks.contains(prevMessage?.id) ||
+      (afterMark ||
           message.hasAttachments ||
           prevMessage?.hasAttachments == true ||
           prevMessage == null ||
@@ -63,6 +65,7 @@ _RowDisplayFlags _rowDisplayFlags(
       !isSameDay(message.createdAt, nextMessage.createdAt);
   return (
     showDayDivider: showDayDivider,
+    afterMark: afterMark,
     showAuthor: showAuthor,
     showAvatar: showAvatar,
     endsDay: endsDay,

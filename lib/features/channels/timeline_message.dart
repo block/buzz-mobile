@@ -417,7 +417,7 @@ VoidCallback? debugOnGroupMembershipEntries;
 typedef _FormattedTimelineEntry = ({
   NostrEvent event,
   NostrEvent? editEvent,
-  (bool?, NostrEvent?, String)? claims,
+  ({bool? editedTitle, NostrEvent? attachmentEdit, String author})? claims,
   TimelineMessage message,
 });
 
@@ -647,7 +647,11 @@ List<TimelineMessage> _formatTimeline(
       final author = relayPubkey == null
           ? event.pubkey
           : _effectiveEditAuthor(event, relayPubkey);
-      final claims = (editedTitle, attachmentEdit, author);
+      final claims = (
+        editedTitle: editedTitle,
+        attachmentEdit: attachmentEdit,
+        author: author,
+      );
       final previous = previousById?[event.id];
       if (previous != null &&
           identical(previous.event, event) &&

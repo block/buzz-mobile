@@ -306,7 +306,7 @@ class _MarkAvatar extends ConsumerWidget {
                 child: Padding(
                   padding: const EdgeInsets.all(Grid.quarter),
                   child: Icon(
-                    relay ? BuzzIcons.bot : BuzzIcons.messageSquareText,
+                    _markIcon(relay ? MarkKind.relay : MarkKind.title),
                     size: 15,
                     color: context.colors.onSurfaceVariant,
                   ),
