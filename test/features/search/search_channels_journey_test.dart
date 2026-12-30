@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:buzz/features/channels/channel.dart';
 import 'package:buzz/features/channels/membership_authority_store.dart';
@@ -10,13 +11,19 @@ import 'package:buzz/features/search/search_page.dart';
 import 'package:buzz/features/search/search_provider.dart';
 import 'package:buzz/shared/channels/open_channel_directory_storage.dart';
 import 'package:buzz/shared/identity_archives/identity_archives.dart';
+import 'package:buzz/shared/profile/profile_event_parser.dart';
+import 'package:buzz/shared/profile/user_cache_provider.dart';
 import 'package:buzz/shared/profile/user_profile.dart';
 import 'package:buzz/shared/relay/relay.dart';
+import 'package:buzz/shared/relay/relay_author_provider.dart';
 import 'package:buzz/shared/widgets/buzz_loading_indicator.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
+import 'package:nostr/nostr.dart' as nostr;
+import 'package:pointycastle/digests/sha256.dart';
 
+import '../../helpers/signed_event.dart';
 import '../../helpers/widget_helpers.dart';
 
 // Channel search must find open channels the user has not joined, rank names
@@ -37,6 +44,13 @@ void main() {
           relaySessionProvider.overrideWith(() => session),
           channelActionsProvider.overrideWith((ref) => actions),
           channelsProvider.overrideWith(() => channels),
+          relayAuthorProvider(
+            'http://community.test',
+          ).overrideWith((ref) async => 'd' * 64),
+          // Fake async can't run the isolate that parses profiles.
+          profileEventBatchParserProvider.overrideWithValue(
+            (events) async => events.map(parseProfileEvent).toList(),
+          ),
           recentSearchesProvider.overrideWith(_NoRecentSearches.new),
           profileProvider.overrideWith(_Profile.new),
         ],
@@ -223,82 +237,175 @@ void main() {
     NostrEvent message(
       String id,
       String content, {
-      required String by,
+      String? by,
       int kind = EventKind.streamMessage,
       int createdAt = 1,
       String? edits,
+      String? actor,
     }) => NostrEvent(
       id: id.padLeft(64, '0'),
-      pubkey: by * 64,
+      pubkey: by ?? 'b' * 64,
       createdAt: createdAt,
       kind: kind,
       tags: [
         const ['h', 'general-id'],
         if (edits != null) ['e', edits.padLeft(64, '0')],
+        if (actor != null) ['actor', actor],
       ],
       content: content,
       sig: '',
     );
-    final hit = message('a', 'general notes', by: 'b');
-    final row = find.byKey(ValueKey('search-message-row-${hit.id}'));
-    // Without its edits, a message could show text that an edit removed.
-    session.readEdits = (_) async => throw TimeoutException('relay');
-    await tester.tap(retry);
-    session.searches.removeAt(0).complete([hit]);
+    Finder rowOf(NostrEvent hit) =>
+        find.byKey(ValueKey('search-message-row-${hit.id}'));
+    Finder shows(NostrEvent hit, String text) => find.descendant(
+      of: rowOf(hit),
+      matching: find.textContaining(text, findRichText: true),
+    );
+    Future<void> retryFinds(List<NostrEvent> hits) async {
+      await tester.tap(retry);
+      session.searches.removeLast().complete(hits);
+      await tester.pump();
+    }
+
+    // Without its edits, a message could show text that an edit removed, so it
+    // is left out. A forum post waits for none, and stays through the retry.
+    final hit = message('a', 'general notes');
+    final post = message('8', 'general post', kind: EventKind.forumPost);
+    session.query = (_) async => throw TimeoutException('relay');
+    await retryFinds([hit, post]);
+    expect(failed, findsOneWidget);
+    expect(rowOf(hit), findsNothing);
+    expect(rowOf(post), findsOneWidget);
+
+    // The other filters are done while the edits are still being read.
+    final edits = Completer<List<NostrEvent>>();
+    session.query = (_) => edits.future;
+    await retryFinds([hit, post]);
+    expect(rowOf(post), findsOneWidget);
+    expect(spinner, findsOneWidget);
+    for (final (filter, loads) in [
+      ('People', false),
+      ('Channels', false),
+      ('Messages', true),
+    ]) {
+      await tester.tap(find.text(filter));
+      await tester.pump();
+      expect(spinner, loads ? findsOneWidget : findsNothing, reason: filter);
+    }
+    edits.completeError(TimeoutException('relay'));
     await tester.pump();
     expect(failed, findsOneWidget);
-    expect(row, findsNothing);
 
-    // Each shows its latest edit by someone who may edit it, even when one
-    // message has enough edits to fill a read.
-    final other = message('9', 'general venue', by: 'b');
+    // Each message shows its latest edit by someone who may edit it, however
+    // many edits another one has. The owner of an agent may edit its messages,
+    // which only the agent's signed profile proves, and the author the relay
+    // names may edit a message the relay signed for them.
+    final owner = nostr.Keys.generate();
+    final agent = nostr.Keys.generate();
+    final other = message('9', 'general venue');
+    final report = message('7', 'general report', by: agent.public);
+    final relayed = message(
+      '3',
+      'general minutes',
+      by: 'd' * 64,
+      actor: 'b' * 64,
+    );
+    final crowded = message('6', 'general secret');
     NostrEvent edit(
       String id,
       String content,
-      int createdAt, {
-      String by = 'b',
-      String of = 'a',
+      int at, {
+      String? by,
+      String? of,
     }) => message(
       id,
       content,
       by: by,
       kind: EventKind.streamMessageEdit,
-      createdAt: createdAt,
-      edits: of,
+      createdAt: at,
+      edits: of ?? 'a',
     );
     final newestFirst = [
-      edit('e', 'general stranger', 5, by: 'c'),
+      edit('e', 'general stranger', 5, by: 'c' * 64),
       edit('d', 'general plan', 4),
       for (var i = 0; i < 1000; i++) edit('c$i', 'general draft', 3),
       edit('f', 'general office', 2, of: '9'),
+      edit('5', 'general summary', 2, by: owner.public, of: '7'),
+      edit('2', 'general agenda', 2, of: '3'),
+      for (var i = 0; i < 1000; i++)
+        edit('b$i', 'general stranger', 3, by: 'c' * 64, of: '6'),
+      edit('4', 'general public', 2, of: '6'),
     ];
+    var profileFails = true;
     var editReads = 0;
-    session.readEdits = (filter) async {
+    var editsRead = 0;
+    session.query = (filters) async {
+      if (filters.first.kinds.contains(0)) {
+        if (profileFails) throw TimeoutException('relay');
+        return [
+          signedBy(
+            agent,
+            NostrEvent(
+              id: '',
+              pubkey: agent.public,
+              createdAt: 1,
+              kind: 0,
+              tags: [_authTag(owner, agent.public)],
+              content: jsonEncode({'name': 'Helper'}),
+              sig: '',
+            ),
+          ),
+        ];
+      }
       editReads++;
-      final ids = filter.tags['#e']!;
-      return newestFirst
-          .where((edit) => ids.contains(edit.getTagValue('e')))
-          .take(filter.limit)
-          .toList();
+      final found = [
+        for (final filter in filters)
+          ...newestFirst
+              .where(
+                (edit) => filter.tags['#e']!.contains(edit.getTagValue('e')),
+              )
+              .take(filter.limit),
+      ];
+      editsRead += found.length;
+      return found;
     };
-    await tester.tap(retry);
-    session.searches.removeAt(0).complete([hit, other]);
+    await retryFinds([hit, other, report]);
+    expect(failed, findsOneWidget);
+    expect(rowOf(report), findsNothing);
+    profileFails = false;
+    await retryFinds([hit, other, report, relayed]);
     await tester.pump();
     expect(spinner, findsNothing);
     expect(failed, findsNothing);
-    expect(general, findsOneWidget);
-    Finder shows(String text) =>
-        find.textContaining(text, findRichText: true).hitTestable();
-    expect(
-      find.descendant(of: row, matching: shows('general plan')),
-      findsOneWidget,
-    );
-    expect(shows('general office'), findsOneWidget);
-    expect(shows('general notes'), findsNothing);
-    expect(shows('general venue'), findsNothing);
+    expect(shows(hit, 'general plan'), findsOneWidget);
+    expect(shows(other, 'general office'), findsOneWidget);
+    expect(shows(report, 'general summary'), findsOneWidget);
+    expect(shows(relayed, 'general agenda'), findsOneWidget);
+
+    Future<void> searchFinds(String query, List<NostrEvent> hits) async {
+      await tester.enterText(find.byType(TextField), query);
+      await tester.pump(const Duration(milliseconds: 300));
+      actions.searches.removeLast().complete(const []);
+      session.searches.removeLast().complete(hits);
+      await tester.pump();
+    }
+
+    // Edits by people who may not edit fill one message's read, so its latest
+    // text is unknown and the search says it is incomplete.
+    editsRead = 0;
+    await searchFinds('general secret', [crowded, other]);
+    expect(rowOf(crowded), findsNothing);
+    expect(shows(other, 'general office'), findsOneWidget);
+    expect(failed, findsOneWidget);
+    expect(editsRead, lessThan(20));
+
+    // Forum posts alone need no edits.
+    editReads = 0;
+    await searchFinds('general post', [post]);
+    expect(rowOf(post), findsOneWidget);
+    expect(editReads, 0);
 
     // A late reply to a search the user cleared reads no edits.
-    editReads = 0;
     await tester.enterText(find.byType(TextField), 'general notes');
     await tester.pump(const Duration(milliseconds: 300));
     await tester.enterText(find.byType(TextField), '');
@@ -306,6 +413,45 @@ void main() {
     session.searches.removeLast().complete([hit]);
     await tester.pump();
     expect(editReads, 0);
+
+    // A search the user leaves reads no edits until they come back, whether
+    // they left before the read or while it waited to be sent.
+    final navigator = tester.state<NavigatorState>(find.byType(Navigator));
+    Future<void> leave() async {
+      unawaited(
+        navigator.push(
+          PageRouteBuilder<void>(pageBuilder: (_, _, _) => const SizedBox()),
+        ),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 1));
+    }
+
+    Future<void> comeBack() async {
+      navigator.pop();
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 1));
+    }
+
+    await tester.enterText(find.byType(TextField), 'general notes');
+    await tester.pump(const Duration(milliseconds: 300));
+    await leave();
+    actions.searches.removeLast().complete(const []);
+    session.searches.removeLast().complete([hit]);
+    await tester.pump();
+    expect(editReads, 0);
+    final signIn = Completer<void>();
+    session.beforeSend = signIn.future;
+    await comeBack();
+    await leave();
+    signIn.complete();
+    await tester.pump();
+    expect(editReads, 0);
+    await comeBack();
+    expect(editReads, 1);
+    expect(find.widgetWithText(TextField, 'general notes'), findsOneWidget);
+    expect(shows(hit, 'general plan'), findsOneWidget);
+    expect(failed, findsNothing);
     // The row's channel role lookup arms a relay subscription timeout.
     await tester.pump(const Duration(milliseconds: 500));
   });
@@ -916,6 +1062,22 @@ Channel _channel(String name, {required bool isMember}) => Channel(
   isMember: isMember,
 );
 
+/// The tag in [agentPubkey]'s profile that proves [owner] owns it.
+List<String> _authTag(nostr.Keys owner, String agentPubkey) {
+  final digest = SHA256Digest().process(
+    utf8.encode('nostr:agent-auth:${agentPubkey.toLowerCase()}:'),
+  );
+  final message = [
+    for (final byte in digest) byte.toRadixString(16).padLeft(2, '0'),
+  ].join();
+  return [
+    'auth',
+    owner.public,
+    '',
+    nostr.Schnorr.sign(secretKey: owner.secret, message: message),
+  ];
+}
+
 class _Community extends RelayConfigNotifier {
   @override
   RelayConfig build() => const RelayConfig(baseUrl: 'http://community.test');
@@ -930,9 +1092,22 @@ class _HeldSession extends RelaySessionNotifier {
 
   final searches = <Completer<List<NostrEvent>>>[];
 
-  /// Answers a read of the edits of the messages a search found.
-  Future<List<NostrEvent>> Function(NostrFilter filter) readEdits = (_) async =>
-      const [];
+  /// Answers the reads that settle the text of the messages a search found.
+  Future<List<NostrEvent>> Function(List<NostrFilter> filters) query =
+      (_) async => const [];
+
+  /// Holds those reads before they are sent, as signing in can.
+  Future<void>? beforeSend;
+
+  @override
+  Future<List<NostrEvent>> queryWhileEligible(
+    List<NostrFilter> filters,
+    bool Function() eligible,
+  ) async {
+    await beforeSend;
+    if (!eligible()) throw StateError('Relay request expired');
+    return query(filters);
+  }
 
   @override
   SessionState build() => const SessionState(status: SessionStatus.connected);
@@ -942,9 +1117,6 @@ class _HeldSession extends RelaySessionNotifier {
     NostrFilter filter, {
     Duration timeout = const Duration(seconds: 8),
   }) {
-    if (filter.kinds.contains(EventKind.streamMessageEdit)) {
-      return readEdits(filter);
-    }
     final search = Completer<List<NostrEvent>>();
     searches.add(search);
     return search.future;

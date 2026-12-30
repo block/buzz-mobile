@@ -7,11 +7,15 @@ import '../../shared/relay/relay.dart';
 import '../channels/channel.dart';
 import '../channels/channel_management_provider.dart';
 import '../channels/channels_provider.dart';
+import '../channels/edit_authority.dart';
+import '../channels/timeline_message.dart';
 import 'name_match.dart';
 
 @immutable
 class SearchHit {
   final String eventId;
+
+  /// The message's latest text, which an edit may have replaced.
   final String content;
   final int kind;
   final String pubkey;
@@ -19,7 +23,12 @@ class SearchHit {
   final String? channelName;
   final int createdAt;
   final double score;
+
+  /// The tags the message was sent with, which place it in its thread.
   final List<List<String>> tags;
+
+  /// The tags that go with [content], or null when no edit replaced it.
+  final List<List<String>>? editTags;
 
   const SearchHit({
     required this.eventId,
@@ -31,18 +40,8 @@ class SearchHit {
     required this.createdAt,
     required this.score,
     this.tags = const [],
+    this.editTags,
   });
-
-  /// The message as it was sent, to apply edits to.
-  NostrEvent get event => NostrEvent(
-    id: eventId,
-    pubkey: pubkey,
-    createdAt: createdAt,
-    kind: kind,
-    tags: tags,
-    content: content,
-    sig: '',
-  );
 
   factory SearchHit.fromJson(Map<String, dynamic> json) => SearchHit(
     eventId: json['event_id'] as String,
@@ -67,14 +66,14 @@ enum MessageSearchFailure { none, failed, retryUnavailable }
 class SearchState {
   final String query;
   final List<SearchHit> messageResults;
-
-  /// Edits of [messageResults], including each one's latest. A hit is the
-  /// message as it was sent, so a row applies the latest edit by someone who
-  /// may edit the message.
-  final List<NostrEvent> messageEdits;
   final List<DirectoryUser> userResults;
   final List<Channel> channelResults;
-  final bool isLoading;
+
+  // Each kind of result loads on its own, so a slow one does not keep a
+  // filter that leaves it out loading.
+  final bool messagesLoading;
+  final bool peopleLoading;
+  final bool channelsLoading;
 
   /// Distinguishes an empty result from a failed search or a blocked retry.
   final MessageSearchFailure messageSearchFailure;
@@ -86,10 +85,11 @@ class SearchState {
   const SearchState({
     this.query = '',
     this.messageResults = const [],
-    this.messageEdits = const [],
     this.userResults = const [],
     this.channelResults = const [],
-    this.isLoading = false,
+    this.messagesLoading = false,
+    this.peopleLoading = false,
+    this.channelsLoading = false,
     this.messageSearchFailure = MessageSearchFailure.none,
     this.channelSearchFailed = false,
   });
@@ -97,29 +97,32 @@ class SearchState {
   const SearchState.initial()
     : query = '',
       messageResults = const [],
-      messageEdits = const [],
       userResults = const [],
       channelResults = const [],
-      isLoading = false,
+      messagesLoading = false,
+      peopleLoading = false,
+      channelsLoading = false,
       messageSearchFailure = MessageSearchFailure.none,
       channelSearchFailed = false;
 
   SearchState copyWith({
     String? query,
     List<SearchHit>? messageResults,
-    List<NostrEvent>? messageEdits,
     List<DirectoryUser>? userResults,
     List<Channel>? channelResults,
-    bool? isLoading,
+    bool? messagesLoading,
+    bool? peopleLoading,
+    bool? channelsLoading,
     MessageSearchFailure? messageSearchFailure,
     bool? channelSearchFailed,
   }) => SearchState(
     query: query ?? this.query,
     messageResults: messageResults ?? this.messageResults,
-    messageEdits: messageEdits ?? this.messageEdits,
     userResults: userResults ?? this.userResults,
     channelResults: channelResults ?? this.channelResults,
-    isLoading: isLoading ?? this.isLoading,
+    messagesLoading: messagesLoading ?? this.messagesLoading,
+    peopleLoading: peopleLoading ?? this.peopleLoading,
+    channelsLoading: channelsLoading ?? this.channelsLoading,
     messageSearchFailure: messageSearchFailure ?? this.messageSearchFailure,
     channelSearchFailed: channelSearchFailed ?? this.channelSearchFailed,
   );
@@ -181,11 +184,9 @@ List<Channel> rankSearchChannels(Iterable<Channel> channels, String query) {
 class SearchNotifier extends Notifier<SearchState> {
   Timer? _debounce;
 
-  // The relay lookups still running for the current query. The spinner shows
-  // only while one of them, or a directory load, is pending, so the last
-  // lookup to finish settles it regardless of which results came back empty.
-  bool _messagesPending = false;
-  bool _usersPending = false;
+  // The search pages on screen, and the reads waiting for one to return.
+  final _pages = <Object>{};
+  Completer<void>? _pageReturns;
 
   // The directory load this search started, until its future completes. The
   // shared directory status is not enough: production marks it loading only
@@ -209,8 +210,6 @@ class SearchNotifier extends Notifier<SearchState> {
     // switch: myPubkeyProvider derives from its nsec.
     ref.watch(relayConfigProvider);
     _generation++;
-    _messagesPending = false;
-    _usersPending = false;
     _directoryLoad = null;
     _directoryAttempted = false;
     // Channel rows are ranked once per query, so live channel events never
@@ -247,6 +246,19 @@ class SearchNotifier extends Notifier<SearchState> {
     return const SearchState.initial();
   }
 
+  /// Marks a search page as on screen until the returned callback runs.
+  ///
+  /// A search whose page is covered or closed reads no edits, which would
+  /// compete with what the user opened instead. It goes on when a page
+  /// returns.
+  VoidCallback pageShown() {
+    final page = Object();
+    _pages.add(page);
+    _pageReturns?.complete();
+    _pageReturns = null;
+    return () => _pages.remove(page);
+  }
+
   void search(String query) {
     _debounce?.cancel();
 
@@ -257,11 +269,14 @@ class SearchNotifier extends Notifier<SearchState> {
     }
 
     final generation = ++_generation;
-    // Pending from the keystroke, so a channel-list change during the
-    // debounce cannot show "No results" before the lookups start.
-    _messagesPending = true;
-    _usersPending = true;
-    state = SearchState(query: trimmed, isLoading: true);
+    // Loading from the keystroke, so no filter shows "No results" before the
+    // lookups start.
+    state = SearchState(
+      query: trimmed,
+      messagesLoading: true,
+      peopleLoading: true,
+      channelsLoading: true,
+    );
 
     _debounce = Timer(const Duration(milliseconds: 300), () {
       _executeSearch(trimmed, generation);
@@ -278,9 +293,8 @@ class SearchNotifier extends Notifier<SearchState> {
     _searchUsers(query, generation);
   }
 
-  bool get _isLoading =>
-      _messagesPending ||
-      _usersPending ||
+  bool get _channelsLoading =>
+      (_debounce?.isActive ?? false) ||
       (_searchesOpenChannels(state.query) &&
           (_directoryLoad != null ||
               _directoryStatus == ChannelDirectoryLoadStatus.loading));
@@ -330,10 +344,9 @@ class SearchNotifier extends Notifier<SearchState> {
       }
       return;
     }
-    _messagesPending = true;
     state = state.copyWith(
       messageSearchFailure: MessageSearchFailure.none,
-      isLoading: true,
+      messagesLoading: true,
     );
     _searchMessages(state.query, _generation);
   }
@@ -375,20 +388,32 @@ class SearchNotifier extends Notifier<SearchState> {
     );
   }
 
+  /// The kinds of message an edit can replace the text of.
+  static const _editedKinds = {
+    EventKind.streamMessage,
+    EventKind.streamMessageV2,
+  };
+
   Future<void> _searchMessages(String query, int generation) async {
+    bool current() => ref.mounted && generation == _generation;
     try {
-      final session = ref.read(relaySessionProvider.notifier);
-      final events = await session.fetchHistory(
-        NostrFilter(
-          kinds: const [9, 40002, 45001, 45003],
-          search: query,
-          limit: 20,
-        ),
-      );
+      final events = await ref
+          .read(relaySessionProvider.notifier)
+          .fetchHistory(
+            NostrFilter(
+              kinds: const [9, 40002, 45001, 45003],
+              search: query,
+              limit: 20,
+            ),
+          );
+      if (!current()) return;
 
       // Read before the hits show, so none shows text its author has removed.
-      final edits = await _readEdits(session, events, generation);
-      if (!ref.mounted || generation != _generation) return;
+      final (:edited, :unknown) = await _readEdits([
+        for (final event in events)
+          if (_editedKinds.contains(event.kind)) event,
+      ], current);
+      if (!current()) return;
 
       // Channel-name lookup from the cached channels list — not all hits
       // will have a known channel (e.g. ones we're not a member of).
@@ -399,10 +424,11 @@ class SearchNotifier extends Notifier<SearchState> {
       };
 
       final hits = events
+          .where((e) => !unknown.contains(e.id))
           .map(
             (e) => SearchHit(
               eventId: e.id,
-              content: e.content,
+              content: edited[e.id]?.content ?? e.content,
               kind: e.kind,
               pubkey: e.pubkey,
               channelId: e.channelId,
@@ -412,59 +438,102 @@ class SearchNotifier extends Notifier<SearchState> {
               createdAt: e.createdAt,
               score: 0.0,
               tags: e.tags,
+              editTags: edited[e.id]?.tags,
             ),
           )
           .toList();
 
-      _messagesPending = false;
       state = state.copyWith(
         messageResults: hits,
-        messageEdits: edits,
-        isLoading: _isLoading,
+        messagesLoading: false,
+        messageSearchFailure: unknown.isEmpty
+            ? MessageSearchFailure.none
+            : MessageSearchFailure.failed,
       );
     } catch (e) {
-      if (!ref.mounted || generation != _generation) return;
-      _messagesPending = false;
+      if (!current()) return;
       debugPrint('Message search failed: $e');
       state = state.copyWith(
-        isLoading: _isLoading,
+        messagesLoading: false,
         messageSearchFailure: MessageSearchFailure.failed,
       );
     }
   }
 
-  /// The most edits one read asks for.
-  static const _editLimit = 500;
+  /// The most edits read for one message. The newest nearly always holds its
+  /// latest text. The rest settle edits made in the same second.
+  static const _editsPerMessage = 5;
 
-  /// The edits of [messages], including each one's latest. Stops early once
-  /// the search is no longer the current one.
-  Future<List<NostrEvent>> _readEdits(
-    RelaySessionNotifier session,
-    List<NostrEvent> messages,
-    int generation,
-  ) async {
-    final edits = <NostrEvent>[];
-    var ids = {for (final message in messages) message.id};
-    while (ids.isNotEmpty && ref.mounted && generation == _generation) {
-      final page = await session.fetchHistory(
-        NostrFilter(
-          kinds: const [EventKind.streamMessageEdit],
-          tags: {'#e': ids.toList()},
-          limit: _editLimit,
-        ),
+  /// The latest edit of each of [messages] by someone who may edit it, as its
+  /// channel shows it, and the messages whose latest text is unknown because
+  /// a read failed or stopped at [_editsPerMessage].
+  Future<({Map<String, TimelineMessage> edited, Set<String> unknown})>
+  _readEdits(List<NostrEvent> messages, bool Function() current) async {
+    const none = <String, TimelineMessage>{};
+    final ids = {for (final message in messages) message.id};
+    if (ids.isEmpty) return (edited: none, unknown: ids);
+    try {
+      // One filter each, so a much-edited message cannot crowd out another.
+      final edits = await _queryWhileShown([
+        for (final id in ids)
+          NostrFilter(
+            kinds: const [EventKind.streamMessageEdit],
+            tags: {
+              '#e': [id],
+            },
+            limit: _editsPerMessage,
+          ),
+      ], current);
+      if (edits.isEmpty) return (edited: none, unknown: <String>{});
+      final events = [...messages, ...edits];
+      final (:owners, :relayKey) = await loadEditAuthority(
+        ref,
+        events,
+        query: (filter) => _queryWhileShown([filter], current),
       );
-      edits.addAll(page);
-      if (page.length < _editLimit) break;
-      // A full page is the newest edits, so a message in it has its latest
-      // one. Ask again for the rest, which much-edited messages may have
-      // crowded out.
-      final left = ids.difference({
-        for (final edit in page) edit.getTagValue('e')?.toLowerCase(),
-      });
-      if (left.length == ids.length) break;
-      ids = left;
+      final edited = {
+        for (final message in formatTimeline(
+          events,
+          agentOwners: owners,
+          relayPubkey: relayKey,
+        ))
+          if (message.edited) message.id: message,
+      };
+      final reads = <String?, int>{};
+      for (final edit in edits) {
+        final target = edit.getTagValue('e')?.toLowerCase();
+        reads[target] = (reads[target] ?? 0) + 1;
+      }
+      return (
+        edited: edited,
+        unknown: {
+          for (final id in ids)
+            if (edited[id] == null && (reads[id] ?? 0) >= _editsPerMessage) id,
+        },
+      );
+    } catch (error) {
+      if (current()) debugPrint('Search could not read edits: $error');
+      return (edited: none, unknown: ids);
     }
-    return edits;
+  }
+
+  /// Queries the relay over HTTP, off the socket conversations load on, while
+  /// a search page is on screen. Waits for one to return, and asks again if
+  /// the page left before the answer. Throws once the search is not [current].
+  Future<List<NostrEvent>> _queryWhileShown(
+    List<NostrFilter> filters,
+    bool Function() current,
+  ) async {
+    while (true) {
+      if (_pages.isEmpty) await (_pageReturns ??= Completer()).future;
+      try {
+        return await ref
+            .read(relaySessionProvider.notifier)
+            .queryWhileEligible(filters, () => current() && _pages.isNotEmpty);
+      } catch (_) {
+        if (!current() || _pages.isNotEmpty) rethrow;
+      }
+    }
   }
 
   /// People asked of the directory search: more than [searchPeopleShown],
@@ -481,8 +550,7 @@ class SearchNotifier extends Notifier<SearchState> {
       // User search failure is non-critical — keep existing results.
     }
     if (!ref.mounted || generation != _generation) return;
-    _usersPending = false;
-    state = state.copyWith(userResults: users, isLoading: _isLoading);
+    state = state.copyWith(userResults: users, peopleLoading: false);
   }
 
   /// Whether [a] and [b] hold the same channels under the same names, so a
@@ -524,15 +592,13 @@ class SearchNotifier extends Notifier<SearchState> {
       ),
       // The notice clears when another caller loads the directory.
       channelSearchFailed: _directoryFailed,
-      isLoading: _isLoading,
+      channelsLoading: _channelsLoading,
     );
   }
 
   void clear() {
     _debounce?.cancel();
     _generation++;
-    _messagesPending = false;
-    _usersPending = false;
     state = const SearchState.initial();
   }
 }

@@ -13,9 +13,6 @@ String _literalSearchPreview(String content) {
 
 class _MessageTile extends ConsumerWidget {
   final SearchHit hit;
-
-  /// [hit] with its latest edit applied, or null when nothing edited it.
-  final TimelineMessage? edited;
   final UserProfile? authorProfile;
   final Map<String, UserProfile> userCache;
   final Channel? channel;
@@ -24,7 +21,6 @@ class _MessageTile extends ConsumerWidget {
 
   const _MessageTile({
     required this.hit,
-    required this.edited,
     required this.authorProfile,
     required this.userCache,
     required this.channel,
@@ -32,20 +28,17 @@ class _MessageTile extends ConsumerWidget {
     required this.onResultSelected,
   });
 
-  String get _content => edited?.content ?? hit.content;
-
-  /// The tags that go with [_content]. Opening the hit reads its own tags,
-  /// which place it in its thread.
-  List<List<String>> get _tags => edited?.tags ?? hit.tags;
+  /// The tags that go with the text shown.
+  List<List<String>> get _tags => hit.editTags ?? hit.tags;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final rich = _content.length <= _richSearchPreviewLimit;
+    final rich = hit.content.length <= _richSearchPreviewLimit;
     // Identity links name their own keys: resolve those for display only.
     final taggedPubkeys = rich ? mentionedPubkeysFromTags(_tags) : <String>{};
     final linkedPubkeys = rich
         // Only links in the two-line preview render, so only those resolve.
-        ? messagePreviewIdentityKeys(_content, maxLines: 2)
+        ? messagePreviewIdentityKeys(hit.content, maxLines: 2)
         : const <String>{};
     // A hit is labelled within its channel, as it would be there.
     final hitChannelId = channel?.id ?? hit.channelId;
@@ -157,9 +150,9 @@ class _MessageTile extends ConsumerWidget {
     WidgetRef ref,
     Map<String, String> labels,
   ) {
-    if (_content.length > _richSearchPreviewLimit) {
+    if (hit.content.length > _richSearchPreviewLimit) {
       return Text(
-        _literalSearchPreview(_content),
+        _literalSearchPreview(hit.content),
         key: ValueKey('search-message-body-${hit.eventId}'),
         maxLines: 2,
         overflow: TextOverflow.ellipsis,
@@ -193,7 +186,7 @@ class _MessageTile extends ConsumerWidget {
 
     return MessagePreview(
       key: ValueKey('search-message-body-${hit.eventId}'),
-      content: _content,
+      content: hit.content,
       mentionNames: mentionNames,
       mentionLabels: labels,
       agentMentionPubkeys: agentMentionPubkeys,

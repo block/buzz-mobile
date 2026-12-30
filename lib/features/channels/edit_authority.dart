@@ -74,6 +74,42 @@ EditAuthority readEditAuthority(
   );
 }
 
+/// [readEditAuthority] for text that must not show until its edits are
+/// settled: first loads the evidence not held yet, asking for profiles
+/// through [query]. Throws when that fails.
+Future<EditAuthority> loadEditAuthority(
+  Ref ref,
+  List<NostrEvent> events, {
+  required Future<List<NostrEvent>> Function(NostrFilter filter) query,
+}) async {
+  final needs = editAuthorityNeeds(events);
+  final profiles = ref.read(userCacheProvider);
+  // A restored profile can lack its signed copy, so being cached is not enough.
+  final missing = [
+    for (final author in needs.owners)
+      if (profiles[author]?.ownerEvidence == null) author,
+  ];
+  if (missing.isNotEmpty) {
+    final found = await query(NostrFilters.profilesBatch(missing));
+    if (!await ref.read(userCacheProvider.notifier).admit(found)) {
+      throw StateError('The profiles belong to another community');
+    }
+  }
+  final learned = ref.read(_learnedRelayKeyProvider);
+  if (needs.relayKey &&
+      learned.value == null &&
+      ref.read(savedRelayAuthorProvider).value == null) {
+    final relay = ref.read(relayConfigProvider).baseUrl;
+    final lookup = ref.listen(relayAuthorProvider(relay).future, (_, _) {});
+    try {
+      learned.value = await lookup.read();
+    } finally {
+      lookup.close();
+    }
+  }
+  return readEditAuthority(ref.read, events);
+}
+
 /// Checks ownership for the Edit and Delete actions.
 /// Returns true if [viewer] is [author], or if [author]'s signed profile
 /// verifies [viewer] as its owner.

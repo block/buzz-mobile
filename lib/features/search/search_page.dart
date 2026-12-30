@@ -35,9 +35,7 @@ import '../../shared/widgets/ios_glass_navigation_button.dart';
 import '../../shared/widgets/message_author_meta.dart';
 import '../channels/channel.dart';
 import '../channels/channel_detail_page.dart';
-import '../channels/edit_authority.dart';
 import '../channels/open_conversation.dart';
-import '../channels/timeline_message.dart';
 import '../channels/channel_identity_names_provider.dart';
 import '../channels/channel_link_navigation.dart';
 import '../channels/channel_management_provider.dart';
@@ -51,7 +49,6 @@ import '../forum/forum_thread_page.dart';
 import '../profile/profile_provider.dart';
 import '../../shared/profile/user_cache_provider.dart';
 import '../../shared/profile/user_profile.dart';
-import '../../shared/relay/nostr_models.dart';
 import '../../shared/relay/thread_reference.dart';
 import 'recent_searches_provider.dart';
 import 'search_provider.dart';
@@ -79,6 +76,13 @@ class SearchPage extends HookConsumerWidget {
     final activeFilter = useState(_SearchFilter.all);
     final textController = useTextEditingController(text: searchState.query);
     final focusNode = useFocusNode();
+    final shown =
+        TickerMode.valuesOf(context).enabled &&
+        (ModalRoute.isCurrentOf(context) ?? true);
+    useEffect(
+      () => shown ? ref.read(searchProvider.notifier).pageShown() : null,
+      [shown],
+    );
     final nativeIos = defaultTargetPlatform == TargetPlatform.iOS;
     // The tab appears immediately. Keep its field on the same surface from
     // the first frame instead of replacing a placeholder with UIKit glass.
@@ -439,8 +443,12 @@ class _SearchBody extends ConsumerWidget {
         .take(searchPeopleShown)
         .toList();
 
-    // Only the active tab's results count, so a tab with none of its own
-    // says so rather than showing a blank list.
+    // Only the active tab's results and searches count, so a tab with none of
+    // its own says so rather than showing a blank list.
+    final loading =
+        (showChannels && state.channelsLoading) ||
+        (showPeople && state.peopleLoading) ||
+        (showMessages && state.messagesLoading);
     final hasAnyResults =
         (showChannels && state.channelResults.isNotEmpty) ||
         (showPeople && people.isNotEmpty) ||
@@ -468,9 +476,7 @@ class _SearchBody extends ConsumerWidget {
       onRetry: ref.read(searchProvider.notifier).retryMessages,
     );
 
-    if (!state.isLoading &&
-        !hasAnyResults &&
-        (channelsFailed || messagesFailed)) {
+    if (!loading && !hasAnyResults && (channelsFailed || messagesFailed)) {
       return _CentredAboveKeyboard(
         child: Column(
           mainAxisSize: MainAxisSize.min,
@@ -482,7 +488,7 @@ class _SearchBody extends ConsumerWidget {
       );
     }
 
-    if (!state.isLoading && !hasAnyResults) {
+    if (!loading && !hasAnyResults) {
       // The query is quoted in full, so the message wraps inside the page
       // gutters, and scrolls when a paste or a large text size makes it
       // taller than the space above the keyboard.
@@ -530,12 +536,11 @@ class _SearchBody extends ConsumerWidget {
               if (showMessages && state.messageResults.isNotEmpty)
                 _MessagesSection(
                   hits: state.messageResults,
-                  edits: state.messageEdits,
                   currentPubkey: currentPubkey,
                   onResultSelected: recordResultSelection,
                 ),
               if (messagesFailed) SliverToBoxAdapter(child: messagesNotice),
-              if (state.isLoading)
+              if (loading)
                 const SliverToBoxAdapter(
                   child: Padding(
                     padding: EdgeInsets.all(Grid.sm),
@@ -837,13 +842,11 @@ class _PeopleSection extends ConsumerWidget {
 
 class _MessagesSection extends HookConsumerWidget {
   final List<SearchHit> hits;
-  final List<NostrEvent> edits;
   final String? currentPubkey;
   final VoidCallback onResultSelected;
 
   const _MessagesSection({
     required this.hits,
-    required this.edits,
     required this.currentPubkey,
     required this.onResultSelected,
   });
@@ -853,32 +856,11 @@ class _MessagesSection extends HookConsumerWidget {
     final profiles = ref.watch(userCacheProvider);
     final channels = ref.watch(channelsProvider).asData?.value ?? [];
 
-    // A message shows its latest edit by someone who may edit it, as it does
-    // in its channel.
-    final events = useMemoized(
-      () => edits.isEmpty
-          ? const <NostrEvent>[]
-          : [for (final hit in hits) hit.event, ...edits],
-      [hits, edits],
-    );
-    final (:owners, :relayKey) = useEditAuthority(ref, events);
-    final edited = useMemoized(
-      () => {
-        for (final message in formatTimeline(
-          events,
-          agentOwners: owners,
-          relayPubkey: relayKey,
-        ))
-          if (message.edited) message.id: message,
-      },
-      [events, owners, relayKey],
-    );
-
     // Preload author profiles.
     final preloadPubkeys = {
       for (final hit in hits) hit.pubkey.toLowerCase(),
       for (final hit in hits)
-        ...mentionedPubkeysFromTags(edited[hit.eventId]?.tags ?? hit.tags),
+        ...mentionedPubkeysFromTags(hit.editTags ?? hit.tags),
     }.toList()..sort();
     final preloadPubkeysKey = preloadPubkeys.join('\u0000');
     useEffect(() {
@@ -897,7 +879,6 @@ class _MessagesSection extends HookConsumerWidget {
           hits.length,
           _MessageTile(
             hit: hit,
-            edited: edited[hit.eventId],
             authorProfile: profiles[hit.pubkey.toLowerCase()],
             userCache: profiles,
             channel: channels.where((c) => c.id == hit.channelId).firstOrNull,
