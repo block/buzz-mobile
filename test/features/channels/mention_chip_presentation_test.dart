@@ -8,6 +8,7 @@ import 'package:buzz/shared/profile/user_profile.dart';
 import 'package:buzz/shared/widgets/avatar_image.dart';
 import 'package:buzz/shared/relay/relay.dart';
 import 'package:buzz/shared/theme/theme.dart';
+import 'package:buzz/shared/utils/string_utils.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
@@ -267,6 +268,271 @@ void main() {
     },
   );
 
+  testWidgets(
+    'a name the message tagged only as a reference draws as not notified',
+    (tester) async {
+      final semantics = tester.ensureSemantics();
+      final link = '[@Alice](nostr:${fullNpub(_alice)!})';
+      // Each row: the message's tags, whether the view marks names it didn't
+      // notify, whether it's an edit, and whether Bob's text mention and
+      // Alice's identity link draw as not notified.
+      final rows = <(String, List<List<String>>, bool, bool, bool, bool)>[
+        (
+          'reference tag only',
+          [
+            ['h', 'room'],
+            ['mention', _personKey],
+          ],
+          true,
+          false,
+          true,
+          true,
+        ),
+        (
+          // Home cards, statuses and previews: their tags aren't the
+          // original message's recipients.
+          "a view that doesn't mark them",
+          [
+            ['h', 'room'],
+            ['mention', _personKey],
+          ],
+          false,
+          false,
+          false,
+          false,
+        ),
+        (
+          // Untagged text isn't a message's, so it can't say whom it notified.
+          'no tags',
+          const [],
+          true,
+          false,
+          false,
+          false,
+        ),
+        (
+          'both tagged p',
+          [
+            ['h', 'room'],
+            ['p', _personKey],
+            ['mention', _personKey],
+            ['p', _alice],
+          ],
+          true,
+          false,
+          false,
+          false,
+        ),
+        (
+          // Notifications match a `p` key in any case.
+          'an uppercase p key',
+          [
+            ['h', 'room'],
+            ['mention', _personKey],
+            ['p', _alice.toUpperCase()],
+          ],
+          true,
+          false,
+          true,
+          false,
+        ),
+        (
+          // Owner attribution names who owns a workflow's message; the relay
+          // adds a plain `p` tag when the workflow notifies its owner.
+          "a workflow's owner attribution",
+          [
+            ['h', 'room'],
+            ['buzz:workflow', 'true'],
+            ['p', _personKey, '', 'owner'],
+          ],
+          true,
+          false,
+          true,
+          true,
+        ),
+        (
+          // A forward quotes the original without its recipients.
+          'a forward',
+          [
+            ['h', 'room'],
+            ['buzz:forward', 'f' * 64],
+          ],
+          true,
+          false,
+          false,
+          false,
+        ),
+        (
+          "a thread reply's channel copy",
+          [
+            ['h', 'room'],
+            ['mention', _personKey],
+            ['buzz:sent-from-thread', 'f' * 64],
+          ],
+          true,
+          false,
+          false,
+          false,
+        ),
+        (
+          'an edit, whose tags name no one',
+          [
+            ['h', 'room'],
+            ['e', 'f' * 64],
+          ],
+          true,
+          true,
+          false,
+          false,
+        ),
+      ];
+      final theme = mobileAppearanceTheme(Brightness.light, '#c0a2f1');
+      final chat = theme.extension<ChatColors>()!;
+      for (final (name, tags, marks, edited, bobQuiet, aliceQuiet) in rows) {
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              // The viewer is Bob: a name of yours the message didn't notify
+              // loses the self highlight.
+              myPubkeyProvider.overrideWithValue(_personKey),
+              userCacheProvider.overrideWith(_Alice.new),
+            ],
+            child: MaterialApp(
+              theme: theme,
+              home: Scaffold(
+                body: AppMarkdownTheme(
+                  child: MessageContent(
+                    content: '@Bob Smith and $link',
+                    tags: tags,
+                    marksUnnotified: marks,
+                    edited: edited,
+                    mentionNames: const {
+                      _personKey: 'Bob Smith',
+                      _alice: 'Alice',
+                    },
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        void expectPill(String label, String key, bool quiet) {
+          final pill = find.byWidgetPredicate(
+            (w) => w is MessageMentionPill && w.pubkey == key,
+          );
+          expect(pill, findsOneWidget, reason: name);
+          final box = tester.widget<Container>(
+            find.descendant(of: pill, matching: find.byType(Container)).first,
+          );
+          final fill = (box.decoration! as BoxDecoration).color!;
+          final dashed = tester
+              .widgetList<CustomPaint>(
+                find.descendant(of: pill, matching: find.byType(CustomPaint)),
+              )
+              .any((paint) => paint.foregroundPainter != null);
+          expect(dashed, quiet, reason: '$name: $label outline');
+          expect(
+            // The pill's label joins the text around it in one node.
+            find.bySemanticsLabel(RegExp("$label wasn't notified")),
+            quiet ? findsOneWidget : findsNothing,
+            reason: name,
+          );
+          if (quiet) {
+            expect(fill, Colors.transparent, reason: name);
+            final ink = tester
+                .widget<Text>(
+                  find.descendant(of: pill, matching: find.text(label)),
+                )
+                .style!
+                .color!;
+            expect(
+              _contrast(ink, receivedMessageSurface(Brightness.light)),
+              greaterThanOrEqualTo(4.5),
+              reason: '$name: $label ink',
+            );
+          } else if (key == _personKey) {
+            expect(fill, chat.outgoing, reason: '$name: self highlight');
+          }
+        }
+
+        expectPill('Bob Smith', _personKey, bobQuiet);
+        expectPill('Alice', _alice, aliceQuiet);
+      }
+      semantics.dispose();
+    },
+  );
+
+  test('a name that wasn\'t notified stays readable on every bubble', () {
+    for (final brightness in Brightness.values) {
+      for (final choice in chatColorChoices) {
+        final theme = mobileAppearanceTheme(brightness, choice.wireValue);
+        final chat = theme.extension<ChatColors>()!;
+        final received = receivedMessageSurface(brightness);
+        final where = '${choice.name} ${brightness.name}';
+        for (final (surface, foreground, bubble) in [
+          (chat.outgoing, chat.foreground, 'own'),
+          (received, theme.colorScheme.onSurface, 'received'),
+        ]) {
+          expect(
+            _contrast(quietMentionInk(foreground, surface), surface),
+            greaterThanOrEqualTo(4.5),
+            reason: '$where $bubble bubble',
+          );
+        }
+        // Still muted next to a notified name on a received bubble.
+        expect(
+          quietMentionInk(theme.colorScheme.onSurface, received),
+          isNot(theme.colorScheme.onSurface),
+          reason: where,
+        );
+      }
+    }
+  });
+
+  testWidgets('a dashed outline repaints one path it already built', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      ProviderScope(
+        child: MaterialApp(
+          theme: mobileAppearanceTheme(Brightness.light, '#c0a2f1'),
+          home: Scaffold(
+            body: Column(
+              children: [
+                for (final key in ['a' * 64, 'b' * 64])
+                  MessageMentionPill(
+                    pubkey: key,
+                    label: 'Same Width',
+                    isAgent: false,
+                    quiet: true,
+                  ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+    final painters = [
+      for (final paint in tester.widgetList<CustomPaint>(
+        find.descendant(
+          of: find.byType(MessageMentionPill),
+          matching: find.byType(CustomPaint),
+        ),
+      ))
+        ?paint.foregroundPainter,
+    ];
+    expect(painters, hasLength(2));
+    final size = tester.getSize(find.byType(MessageMentionPill).first);
+    final canvas = _PathRecorder();
+    for (final painter in [...painters, ...painters]) {
+      painter.paint(canvas, size);
+    }
+    // One draw per paint, and every pill of this size shares its path.
+    expect(canvas.paths, hasLength(4));
+    expect(canvas.paths.toSet(), hasLength(1));
+  });
+
   testWidgets('a line with a mention is as tall as a plain line', (
     tester,
   ) async {
@@ -311,4 +577,20 @@ void main() {
       expect(height(), plain, reason: 'at $scale×');
     }
   });
+}
+
+double _contrast(Color a, Color b) {
+  final x = a.computeLuminance() + .05;
+  final y = b.computeLuminance() + .05;
+  return x > y ? x / y : y / x;
+}
+
+class _PathRecorder implements Canvas {
+  final paths = <Path>[];
+
+  @override
+  void drawPath(Path path, Paint paint) => paths.add(path);
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }

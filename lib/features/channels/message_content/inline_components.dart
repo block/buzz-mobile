@@ -12,6 +12,7 @@ List<InlinePattern> _useMessageInlinePatterns({
   required List<CustomEmoji> customEmoji,
   required double emojiSize,
   required List<List<String>> tags,
+  required Set<String>? notified,
   required bool hasMediaReply,
   required bool hasMediaMore,
   required void Function(String)? onMentionTap,
@@ -42,6 +43,7 @@ List<InlinePattern> _useMessageInlinePatterns({
     customEmoji: customEmoji,
     emojiSize: emojiSize,
     tags: tags,
+    notified: notified,
     hasMediaReply: hasMediaReply,
     hasMediaMore: hasMediaMore,
     hasMentionHandler: onMentionTap != null,
@@ -61,6 +63,7 @@ List<InlinePattern> _useMessageInlinePatterns({
             range.label: content.substring(range.start + 1, range.end),
         },
         agentMentionPubkeys: inputs.agentPubkeys,
+        notified: inputs.notified,
         onMentionTap: inputs.hasMentionHandler ? mentionTap : null,
       ).pattern,
       CustomEmojiMd(
@@ -89,6 +92,7 @@ class _InlineComponentInputs {
   final double emojiSize;
   final bool hasMentionHandler;
   final List<List<String>> tags;
+  final Set<String>? notified;
   final bool hasMediaReply;
   final bool hasMediaMore;
 
@@ -104,6 +108,7 @@ class _InlineComponentInputs {
     required this.emojiSize,
     required this.hasMentionHandler,
     required List<List<String>> tags,
+    required this.notified,
     required this.hasMediaReply,
     required this.hasMediaMore,
   }) : tags = List.unmodifiable(
@@ -134,6 +139,7 @@ class _InlineComponentInputs {
       tags.indexed.every(
         (entry) => listEquals(entry.$2, other.tags[entry.$1]),
       ) &&
+      setEquals(notified, other.notified) &&
       mapEquals(mentionNames, other.mentionNames) &&
       mapEquals(mentionLabels, other.mentionLabels) &&
       mapEquals(channelNames, other.channelNames) &&

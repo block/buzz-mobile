@@ -5314,6 +5314,82 @@ void main() {
       );
     });
 
+    testWidgets('a reply draws a name it only references as not notified', (
+      tester,
+    ) async {
+      final mary = 'a' * 64;
+      final sam = 'c' * 64;
+      final dee = 'd' * 64;
+      final editedReply = '2' * 64;
+      final root = _textMsg(
+        id: threadIdRoot,
+        pubkey: 'alice',
+        content: 'Question',
+        createdAt: 1000,
+      );
+      final replies = [
+        _textMsg(
+          id: 'reply-mention',
+          pubkey: 'bob',
+          content: 'ask @Mary Jane, cc @Sam Lee',
+          createdAt: 1100,
+          extraTags: [
+            ['e', threadIdRoot, '', 'reply'],
+            ['p', mary],
+            ['mention', sam],
+          ],
+        ),
+        // An edited reply keeps its original recipients.
+        _textMsg(
+          id: editedReply,
+          pubkey: 'bob',
+          content: 'and [@Dee](nostr:${fullNpub(dee)})',
+          createdAt: 1200,
+          extraTags: [
+            ['e', threadIdRoot, '', 'reply'],
+            ['mention', dee],
+          ],
+        ),
+        _edit(
+          id: 'reply-edited-edit',
+          pubkey: 'bob',
+          targetId: editedReply,
+          content: 'and [@Dee](nostr:${fullNpub(dee)}) too',
+          createdAt: 1300,
+        ),
+      ];
+      await tester.pumpWidget(
+        _buildTestable(
+          userCacheNotifier: _FakeUserCacheNotifier({
+            mary: UserProfile(pubkey: mary, displayName: 'Mary Jane'),
+            sam: UserProfile(pubkey: sam, displayName: 'Sam Lee'),
+            dee: UserProfile(pubkey: dee, displayName: 'Dee'),
+          }),
+          messages: [root, ...replies],
+          threadReplies: {threadIdRoot: replies},
+          home: ThreadDetailPage(
+            threadHead: formatTimeline([root]).single,
+            allMessages: formatTimeline([root, ...replies]),
+            channelId: _channelId,
+            currentPubkey: 'self',
+            isMember: true,
+            isArchived: false,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      bool quiet(String key) => tester
+          .widget<MessageMentionPill>(
+            find.byWidgetPredicate(
+              (w) => w is MessageMentionPill && w.pubkey == key,
+            ),
+          )
+          .quiet;
+      expect(quiet(mary), isFalse);
+      expect(quiet(sam), isTrue);
+      expect(quiet(dee), isTrue);
+    });
+
     testWidgets('an open thread turns Today into Yesterday at midnight', (
       tester,
     ) async {
@@ -8720,22 +8796,14 @@ void main() {
             await openSettings();
             expect(row, findsOneWidget);
           }
-          // The conversation's details reads, retries included, stall until
-          // the relay loses the channel. A link's own read answers first.
-          final channelReads = <Map<String, dynamic>>[];
-          bool conversationRead(Map<String, dynamic> filter) {
-            if (!stalling || !readsChannel(filter)) return false;
-            var index = channelReads.indexWhere((r) => identical(r, filter));
-            if (index < 0) {
-              channelReads.add(filter);
-              index = channelReads.length - 1;
-            }
-            return index >= (from == 'Search' ? 0 : 1);
-          }
-
+          // The link lookup uses HTTP. Only the conversation's details
+          // reads and retries need to stall on the socket.
           if (stalling) {
             for (var i = 0; i < 20; i++) {
-              relay.stallReplay(conversationRead, after: 0);
+              relay.stallReplay(
+                (filter) => stalling && readsChannel(filter),
+                after: 0,
+              );
             }
             await open();
             expect(container.read(details).hasValue, isFalse);
@@ -20555,6 +20623,17 @@ void main() {
                   ['p', owner, '', 'owner'],
                 ],
               ),
+              // An uppercase key marks whom the message notified, but loads
+              // no profile the lowercase tags don't name.
+              _textMsg(
+                id: 'uppercase',
+                pubkey: 'alice',
+                content: 'Ship it',
+                createdAt: 999,
+                extraTags: [
+                  ['p', 'C' * 64],
+                ],
+              ),
               for (var i = 0; i < 4; i++)
                 _textMsg(
                   id: 'plain$i',
@@ -20584,6 +20663,95 @@ void main() {
         expect(pill.pubkey, mary);
         // A named mention asks for nothing more.
         expect(requested, {mary});
+      },
+    );
+
+    testWidgets('a message draws a name it only references as not notified', (
+      tester,
+    ) async {
+      final mary = 'a' * 64;
+      final sam = 'c' * 64;
+      await tester.pumpWidget(
+        _buildTestable(
+          userCacheNotifier: _FakeUserCacheNotifier({
+            mary: UserProfile(pubkey: mary, displayName: 'Mary Jane'),
+            sam: UserProfile(pubkey: sam, displayName: 'Sam Lee'),
+          }),
+          messages: [
+            _textMsg(
+              id: 'mention',
+              pubkey: 'alice',
+              content: 'thanks @Mary Jane, cc @Sam Lee',
+              extraTags: [
+                ['p', mary],
+                ['mention', sam],
+              ],
+            ),
+          ],
+        ),
+      );
+      await tester.pumpAndSettle();
+      bool quiet(String key) => tester
+          .widget<MessageMentionPill>(
+            find.byWidgetPredicate(
+              (w) => w is MessageMentionPill && w.pubkey == key,
+            ),
+          )
+          .quiet;
+      expect(quiet(mary), isFalse);
+      expect(quiet(sam), isTrue);
+    });
+
+    testWidgets(
+      'an edited message still draws a name its original only referenced as not notified',
+      (tester) async {
+        final mary = 'a' * 64;
+        final sam = 'c' * 64;
+        final original = '1' * 64;
+        String link(String label, String key) =>
+            '[@$label](nostr:${fullNpub(key)})';
+        await tester.pumpWidget(
+          _buildTestable(
+            userCacheNotifier: _FakeUserCacheNotifier({
+              mary: UserProfile(pubkey: mary, displayName: 'Mary Jane'),
+              sam: UserProfile(pubkey: sam, displayName: 'Sam Lee'),
+            }),
+            messages: [
+              _textMsg(
+                id: original,
+                pubkey: 'alice',
+                content: 'thanks ${link('Mary', mary)} cc ${link('Sam', sam)}',
+                extraTags: [
+                  ['p', mary],
+                  ['mention', sam],
+                ],
+              ),
+              // An edit carries no recipients; the original's still say
+              // whom the message notified.
+              _edit(
+                id: 'mention-edit',
+                targetId: original,
+                content:
+                    'thanks ${link('Mary', mary)}, cc ${link('Sam', sam)}!',
+                createdAt: 1100,
+              ),
+            ],
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(
+          tester.widget<MessageContent>(find.byType(MessageContent)).edited,
+          isTrue,
+        );
+        bool quiet(String key) => tester
+            .widget<MessageMentionPill>(
+              find.byWidgetPredicate(
+                (w) => w is MessageMentionPill && w.pubkey == key,
+              ),
+            )
+            .quiet;
+        expect(quiet(mary), isFalse);
+        expect(quiet(sam), isTrue);
       },
     );
 

@@ -89,6 +89,7 @@ void main() {
                 'self': relayKeys.public,
                 'buzz_v1': {'version': 2, 'base_path': '/buzz/v1'},
                 'supported_extensions': [
+                  'buzz-v1-carry-state',
                   'buzz-v1-read-state-signal',
                   'buzz-v1-follow-sync',
                 ],

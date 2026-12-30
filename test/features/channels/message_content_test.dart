@@ -1,4 +1,8 @@
+import '../../helpers/voice_note_mp4.dart';
 import 'package:buzz/features/channels/channel_link_navigation.dart';
+import 'package:buzz/shared/diagnostics/diagnostic_reporter.dart';
+import 'package:buzz/shared/http/app_http_client.dart';
+import '../../helpers/recording_diagnostics.dart';
 import 'package:buzz/shared/identity_names/identity_names_provider.dart';
 import 'package:buzz/features/channels/message_content/linked_message_author.dart';
 import 'package:buzz/shared/identity_names/identity_names.dart';
@@ -38,6 +42,7 @@ import 'package:buzz/features/channels/message_long_press_region.dart';
 import 'package:buzz/features/channels/message_content/edited_marker.dart';
 import 'package:buzz/features/channels/media_viewer_page.dart';
 import 'package:buzz/features/channels/voice_note_attachment.dart';
+import 'package:buzz/features/channels/voice_note_duration.dart';
 import 'package:buzz/features/channels/voice_note_waveform.dart';
 import 'package:buzz/features/channels/voice_note_recording.dart';
 import 'package:buzz/shared/deeplink/deep_link.dart';
@@ -230,7 +235,8 @@ class _ExpiredHostedRelayAuth extends HostedRelayAuth {
   _ExpiredHostedRelayAuth() : super(BuilderlabAccountClient(), enabled: false);
 
   @override
-  Map<String, String>? cachedHeaders(RelayConfig config) => null;
+  Map<String, String>? cachedHeaders(RelayConfig config, {String? publicKey}) =>
+      null;
 
   @override
   Future<Map<String, String>> headersForUrl(
@@ -541,7 +547,197 @@ class _TestChannelsNotifier extends ChannelsNotifier {
   Future<List<Channel>> build() => channels;
 }
 
+class _ProbeTransport extends http.BaseClient {
+  int calls = 0;
+  bool aborted = false;
+  @override
+  Future<http.StreamedResponse> send(http.BaseRequest request) async {
+    if (++calls == 1) {
+      await (request as http.Abortable).abortTrigger;
+      aborted = true;
+      throw http.RequestAbortedException();
+    }
+    return http.StreamedResponse(const Stream.empty(), 206);
+  }
+}
+
 void main() {
+  test('Play aborts a probe and lock keeps queued reads dormant', () async {
+    final coordinator = VoiceNotePlaybackCoordinator();
+    final player = _FakeVoiceNotePlayer();
+    addTearDown(player.dispose);
+    final lifecycle = _ResumedLifecycle();
+    final transport = _ProbeTransport();
+    final container = ProviderContainer.test(
+      overrides: [
+        appLifecycleProvider.overrideWith(() => lifecycle),
+        relayConfigProvider.overrideWith(
+          () => _FixedRelayConfig(
+            const RelayConfig(baseUrl: 'https://relay.example'),
+          ),
+        ),
+        voiceNotePlaybackCoordinatorProvider.overrideWithValue(coordinator),
+        durationTransportProvider.overrideWithValue(transport),
+      ],
+    );
+    final first = voiceNoteDurationProvider(
+      'https://relay.example/media/${'a' * 64}.mp4',
+    );
+    final second = voiceNoteDurationProvider(
+      'https://relay.example/media/${'b' * 64}.mp4',
+    );
+    final active = container.listen(first, (_, _) {});
+    container.listen(second, (_, _) {});
+    await pumpEventQueue();
+    expect(transport.calls, 1);
+    await coordinator.activate(player);
+    await pumpEventQueue();
+    expect(transport.aborted, isTrue);
+    lifecycle.enter(AppLifecycleState.paused);
+    coordinator.release(player);
+    await pumpEventQueue();
+    expect(transport.calls, 1);
+    lifecycle.enter(AppLifecycleState.resumed);
+    await pumpEventQueue();
+    expect(transport.calls, 2);
+    active.close();
+    await pumpEventQueue();
+    container.listen(first, (_, _) {});
+    await pumpEventQueue();
+    expect(transport.calls, 3);
+  });
+
+  test('only complete probe misses survive remount', () async {
+    var requests = 0;
+    final client = MockClient((_) async {
+      requests++;
+      if (requests == 1) throw http.ClientException('offline');
+      if (requests == 2) return http.Response('', 403);
+      return http.Response.bytes(
+        List.filled(requests == 3 ? 4095 : 4096, 0),
+        206,
+      );
+    });
+    final container = ProviderContainer.test(
+      overrides: [
+        relayConfigProvider.overrideWith(
+          () => _FixedRelayConfig(
+            const RelayConfig(baseUrl: 'https://relay.example'),
+          ),
+        ),
+        appLifecycleProvider.overrideWith(_ResumedLifecycle.new),
+        durationTransportProvider.overrideWithValue(client),
+      ],
+    );
+    for (var i = 0; i < 5; i++) {
+      final sub = container.listen(
+        voiceNoteDurationProvider(
+          'https://relay.example/media/${'c' * 64}.mp4#$i',
+        ).future,
+        (_, _) {},
+      );
+      await container.pump();
+      expect(await sub.read(), isNull);
+      sub.close();
+      await container.pump();
+    }
+    expect(requests, 4);
+  });
+
+  test(
+    'passive voice reads wait for Play and never refresh expired credentials',
+    () async {
+      final coordinator = VoiceNotePlaybackCoordinator();
+      final player = _FakeVoiceNotePlayer();
+      addTearDown(player.dispose);
+      final expired = _ExpiredHostedRelayAuth();
+      addTearDown(expired.dispose);
+      final config = RelayConfig(
+        baseUrl: 'https://relay.example',
+        nsec: nostr.Keys.generate().nsec,
+      );
+      final url = 'https://relay.example/media/${'b' * 64}.mp4';
+      final requests = <http.Request>[];
+      for (final missing in [true, false]) {
+        final container = ProviderContainer.test(
+          overrides: [
+            relayConfigProvider.overrideWith(() => _FixedRelayConfig(config)),
+            voiceNotePlaybackCoordinatorProvider.overrideWithValue(coordinator),
+            if (missing) hostedRelayAuthProvider.overrideWithValue(expired),
+            durationTransportProvider.overrideWithValue(
+              MockClient((request) async {
+                requests.add(request);
+                return http.Response('', 403);
+              }),
+            ),
+          ],
+        );
+        await coordinator.activate(player);
+        final sub = container.listen(
+          voiceNoteDurationProvider(url).future,
+          (_, _) {},
+        );
+        await container.pump();
+        expect(requests, isEmpty);
+        coordinator.release(player);
+        expect(await sub.read(), isNull);
+        sub.close();
+        if (missing) expect(requests, isEmpty);
+      }
+      expect(requests.single.headers['Authorization'], startsWith('Nostr '));
+      expect(requests.single.followRedirects, isFalse);
+    },
+  );
+  testWidgets('voice metadata counts a deadline but not a disposed lookup', (
+    tester,
+  ) async {
+    final previous = appHttpDiagnostics;
+    final diagnostics = RecordingDiagnostics();
+    appHttpDiagnostics = diagnostics;
+    addTearDown(() => appHttpDiagnostics = previous);
+    final stalled = <Completer<http.Response>>[];
+    final client = http.runWithClient(
+      () => newAppHttpClient(HttpTraffic.media),
+      () => MockClient((_) {
+        final response = Completer<http.Response>();
+        stalled.add(response);
+        return response.future;
+      }),
+    );
+    addTearDown(client.close);
+    final container = ProviderContainer.test(
+      overrides: [
+        relayConfigProvider.overrideWith(
+          () => _FixedRelayConfig(
+            const RelayConfig(baseUrl: 'https://relay.example'),
+          ),
+        ),
+        durationTransportProvider.overrideWithValue(client),
+      ],
+    );
+    for (final hash in ['a', 'b']) {
+      final sub = container.listen(
+        voiceNoteDurationProvider(
+          'https://relay.example/media/${hash * 64}.mp4',
+        ),
+        (_, _) {},
+      );
+      await tester.pump();
+      if (hash == 'b') {
+        sub.close();
+        await tester.pump();
+      }
+      await tester.pump(const Duration(seconds: 9));
+      if (hash == 'a') {
+        expect(sub.read().requireValue, isNull);
+        sub.close();
+      }
+      stalled.last.completeError(http.RequestAbortedException());
+      await tester.pump();
+    }
+    expect(stalled, hasLength(2));
+    expect(diagnostics.events.map((e) => e.failure), [NetworkFailure.timeout]);
+  });
   carouselPreviewTests();
   stackJourneyTests();
   bubbleContentTests();
@@ -2086,6 +2282,39 @@ void main() {
           semantics.dispose();
         },
       );
+
+      testWidgets('untagged voice notes show MP4 duration before play', (
+        tester,
+      ) async {
+        final response = Completer<http.Response>();
+        final url = 'https://example.com/media/${'a' * 64}.mp4';
+        final requests = <http.Request>[];
+        await tester.pumpWidget(
+          _testable(
+            VoiceNoteAttachment.remote(url: url, duration: Duration.zero),
+            overrides: [
+              relayConfigProvider.overrideWith(
+                () => _FixedRelayConfig(
+                  const RelayConfig(baseUrl: 'https://example.com'),
+                ),
+              ),
+              durationTransportProvider.overrideWithValue(
+                MockClient((request) {
+                  requests.add(request);
+                  return response.future;
+                }),
+              ),
+            ],
+          ),
+        );
+        await tester.pump();
+        expect(find.text('–:––'), findsOneWidget);
+        response.complete(http.Response.bytes(voiceNoteHeader(25), 206));
+        await tester.pumpAndSettle();
+        expect(find.text('0:25'), findsOneWidget);
+        expect(requests.single.headers['Range'], 'bytes=0-4095');
+        expect(find.bySemanticsLabel('Play voice note'), findsOneWidget);
+      });
 
       testWidgets('remote voice notes renew an expired relay assertion', (
         tester,

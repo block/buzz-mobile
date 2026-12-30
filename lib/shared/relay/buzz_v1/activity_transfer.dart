@@ -1,16 +1,29 @@
 part of 'activity_provider.dart';
 
 extension _ActivityTransfer on _ActivityBinding {
+  // The hosted client calls this after obtaining credentials, immediately
+  // before handing the request to HTTP.
+  bool get canPost =>
+      _postingGeneration == _discoveryGeneration &&
+      canTransfer &&
+      _carry?.allowDispatch() == true;
+
   bool get canTransfer =>
-      sending && !_absent && _fresh && _store!.canSend && settled();
+      sending &&
+      !_checkingSupport &&
+      !_absent &&
+      _fresh &&
+      _store!.canSend &&
+      settled();
 
   /// The caller persists the plan and decides when to retry unknown outcomes.
   Future<List<IntentOutcome>> transfer(
     List<ReadIntent> intents, {
     bool refresh = true,
   }) async {
-    if (!_posting && canTransfer) {
-      _posting = true;
+    final carry = _carry;
+    if (_postingGeneration == null && canTransfer) {
+      _postingGeneration = _discoveryGeneration;
       final store = _store!;
       try {
         final result = await _signals.write(
@@ -30,9 +43,28 @@ extension _ActivityTransfer on _ActivityBinding {
       } on Object catch (error) {
         debugPrint('Activity transfer failed: ${error.runtimeType}');
       } finally {
-        _posting = false;
+        _postingGeneration = null;
       }
     }
+    if (!refresh) carry?.transferFailed();
     return List.filled(intents.length, IntentOutcome.unknown);
+  }
+
+  void mark(
+    Ref ref,
+    ActivityMuteEdits edits,
+    List<ReadIntent> marks, {
+    required bool automatic,
+  }) {
+    // Discovery can still be in flight before the store loads its flags.
+    if (_store == null &&
+        ref.read(buzzV1ActivityFlagsProvider)(edits.scope).load() == null) {
+      return;
+    }
+    if (automatic) {
+      edits.recordAutomaticMarks(marks, pending: _checkingSupport);
+    } else {
+      edits.recordMarks(marks, pending: _checkingSupport);
+    }
   }
 }

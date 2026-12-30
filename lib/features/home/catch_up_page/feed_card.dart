@@ -435,11 +435,7 @@ class _FeedCard extends HookConsumerWidget {
         },
       ),
     );
-    Widget senderAvatar(
-      String author, {
-      double size = 64,
-      bool alignWithHeading = false,
-    }) {
+    Widget senderAvatar(String author, {double size = 64}) {
       return ExcludeSemantics(
         child: Consumer(
           builder: (context, ref, _) {
@@ -478,20 +474,13 @@ class _FeedCard extends HookConsumerWidget {
                   preferPosterThumbnail: false,
                 );
               }
-              final portrait = SizedBox.square(
+              return SizedBox.square(
                 dimension: size,
                 child: Padding(
                   padding: const EdgeInsets.all(inset),
                   child: artwork,
                 ),
               );
-              // The portrait canvas includes transparent space around the character.
-              return alignWithHeading
-                  ? Transform.translate(
-                      offset: const Offset(-Grid.xxs, 0),
-                      child: portrait,
-                    )
-                  : portrait;
             }
             return AvatarImage(
               imageUrl: profile?.avatarUrl,
@@ -547,10 +536,7 @@ class _FeedCard extends HookConsumerWidget {
       // Fill the swipe area even when a short preview has no footer.
       child: Container(
         width: double.infinity,
-        padding: const EdgeInsets.symmetric(
-          horizontal: Grid.sm,
-          vertical: Grid.md,
-        ),
+        padding: const EdgeInsets.all(Grid.sm),
         child: _ChannelRecap(
           messages: messages,
           expansion: expansion,
@@ -580,22 +566,17 @@ class _FeedCard extends HookConsumerWidget {
               ? null
               : groupAvatar
               ? _PreviewAuthors(
+                  cardColor: cardColor,
                   authors: shownPeers,
-                  size: 64,
+                  size: _cardMessageAvatarSize(context),
                   avatar: senderAvatar,
                 )
-              : senderAvatar(item.author, alignWithHeading: true),
-          senderTitle: directMessage
-              ? item.source
-              : mentionAuthor != null
-              ? openOnStack
-                    ? '$mentionAuthor mentioned you'
-                    : '$mentionAuthor mentioned you in'
-              : null,
+              : senderAvatar(item.author),
+          mentionAuthor: mentionAuthor,
           source: switch ((threadCard, openOnStack)) {
             (true, true) => 'Thread reply',
             (true, false) => 'Thread in ${item.source}',
-            _ => openOnStack || directMessage ? null : item.source,
+            _ => openOnStack && !directMessage ? null : item.source,
           },
           item: item,
           avatar: senderAvatar,

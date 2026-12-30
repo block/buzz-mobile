@@ -1,5 +1,8 @@
+import '../../helpers/voice_note_mp4.dart';
 import 'dart:async';
 import 'dart:io';
+import 'package:buzz/features/channels/voice_note_duration.dart';
+import 'package:buzz/features/channels/voice_note_attachment.dart';
 import 'dart:convert';
 import 'package:buzz/shared/community/community.dart';
 import 'package:buzz/shared/community/community_provider.dart';
@@ -79,6 +82,93 @@ typedef _BurstCase = ({
 });
 
 void main() {
+  testWidgets(
+    'voice duration work stays bounded across delivery, scrolling and remount',
+    (tester) async {
+      final requests = <Uri>[];
+      final first = Completer<http.Response>();
+      final clips = ValueNotifier(1);
+      addTearDown(clips.dispose);
+      final scroll = ScrollController();
+      addTearDown(scroll.dispose);
+      await tester.binding.setSurfaceSize(const Size(400, 1000));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      var builds = 0;
+      final previous = debugOnRebuildDirtyWidget;
+      addTearDown(() => debugOnRebuildDirtyWidget = previous);
+      debugOnRebuildDirtyWidget = (element, builtOnce) {
+        if (element.widget is VoiceNoteAttachment) builds++;
+      };
+      final url = 'https://example.org/media/${'a' * 64}.mp4';
+      final urls = [
+        url,
+        '$url#fragment',
+        '$url?version=1',
+        for (final c in 'bcdef'.split(''))
+          'https://example.org/media/${c * 64}.m4a',
+        url.replaceFirst('https:', 'http:'),
+        url.replaceFirst('.org', '.org:80'),
+        url.replaceFirst('.org', '.org.invalid'),
+      ];
+      http.Response header() => http.Response.bytes(voiceNoteHeader(17), 206);
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            relayConfigProvider.overrideWith(_BudgetRelay.new),
+            durationTransportProvider.overrideWithValue(
+              MockClient((request) async {
+                requests.add(request.url);
+                return requests.length == 1 ? first.future : header();
+              }),
+            ),
+          ],
+          child: MaterialApp(
+            theme: AppTheme.light(),
+            home: Scaffold(
+              body: ValueListenableBuilder(
+                valueListenable: clips,
+                builder: (_, count, _) => ListView.builder(
+                  controller: scroll,
+                  itemExtent: 80,
+                  itemCount: 100,
+                  itemBuilder: (_, i) => i >= count
+                      ? const SizedBox.shrink()
+                      : VoiceNoteAttachment.remote(
+                          key: ValueKey(i),
+                          url: urls[i],
+                          duration: Duration.zero,
+                        ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      clips.value = urls.length;
+      await tester.pump();
+      await tester.pump();
+      expect(requests, [Uri.parse(url)]);
+      final beforeSettlement = builds;
+      first.complete(header());
+      await tester.pump();
+      await tester.pumpAndSettle();
+      expect(find.text('0:17'), findsNWidgets(8));
+      expect(requests.length, 6);
+      expect(requests.toSet(), hasLength(6));
+      expect(builds - beforeSettlement, lessThanOrEqualTo(8));
+      scroll.jumpTo(3000);
+      await tester.pumpAndSettle();
+      expect(find.text('0:17'), findsNothing);
+      scroll.jumpTo(0);
+      await tester.pumpAndSettle();
+      expect(find.text('0:17'), findsNWidgets(8));
+      expect(requests.length, 6);
+      // Per mount allow initial build, player initialization and settlement.
+      expect(builds, inInclusiveRange(urls.length * 2, urls.length * 6 + 1));
+    },
+  );
+
   testWidgets(
     'loaded links and batched misses keep their bylines across scroll and reconnect',
     (tester) async {
@@ -1847,7 +1937,7 @@ void main() {
         buzzV1DiscoveryProvider.overrideWithValue(
           (origin, {canSend}) async => (
             activity: true,
-            carryState: false,
+            carryState: true,
             followSync: false,
             signalAuthor: null,
           ),
@@ -2060,6 +2150,11 @@ class _LinkChannels extends ChannelsNotifier {
       memberCount: 1,
     ),
   ];
+}
+
+class _BudgetRelay extends RelayConfigNotifier {
+  @override
+  RelayConfig build() => const RelayConfig(baseUrl: 'https://example.org');
 }
 
 class _ActivityMembership extends CommunityListNotifier {

@@ -11,6 +11,20 @@ import '../../theme/theme_provider.dart' show savedPrefsProvider;
 import 'activity_api.dart';
 import 'activity_edit_records.dart';
 
+/// Called inside the community transition, before the identity can rejoin.
+Future<void> removeReadQueue(Ref ref, String key) async {
+  final directory = ref.read(outboxDirectoryLookupProvider);
+  final provider = activityMuteEditsProvider(key);
+  if (ref.exists(provider)) {
+    final writer = ref.read(provider);
+    writer._retired = true;
+    ref.invalidate(provider);
+    await writer._writing;
+  }
+  final root = await directory();
+  if (root != null) await removeEditFiles(root, key);
+}
+
 /// One ordered writer per account and relay, surviving community switches.
 final activityMuteEditsProvider = Provider.family<ActivityMuteEdits, String>((
   ref,
@@ -34,12 +48,14 @@ class ActivityMuteEdits extends ChangeNotifier {
   ActivityMuteEdits(this._prefs, this._scope, this._directory);
   final SharedPreferences _prefs;
   final String _scope;
+  String get scope => _scope;
   final Future<Directory?> Function() _directory;
   Directory? _resolvedDirectory;
 
   // A conservative starting point, not a measured disk or usage budget.
   // Manual actions and retries always keep their place.
   static const automaticLimit = 512;
+  bool _retired = false;
   bool _reportedFull = false;
   int _unsaved = 0;
   void _reportFull() {
@@ -87,10 +103,12 @@ class ActivityMuteEdits extends ChangeNotifier {
     _enqueue(append: const [], support: supported);
   }
 
-  void recordAutomaticMarks(List<ReadIntent> marks) => _marks(marks, true);
-  void recordMarks(List<ReadIntent> marks) => _marks(marks, false);
+  void recordAutomaticMarks(List<ReadIntent> marks, {bool pending = false}) =>
+      _marks(marks, true, pending);
+  void recordMarks(List<ReadIntent> marks, {bool pending = false}) =>
+      _marks(marks, false, pending);
 
-  void _marks(List<ReadIntent> marks, bool automatic) {
+  void _marks(List<ReadIntent> marks, bool automatic, bool pending) {
     if (marks.isEmpty) return;
     for (final mark in marks) {
       if (mark.type == ReadIntentType.carryState ||
@@ -132,7 +150,11 @@ class ActivityMuteEdits extends ChangeNotifier {
       }
       marks = kept;
     }
-    _enqueue(append: List.of(marks), automatic: automatic);
+    _enqueue(
+      append: List.of(marks),
+      automatic: automatic,
+      pendingMute: pending,
+    );
   }
 
   void _enqueue({
@@ -141,6 +163,7 @@ class ActivityMuteEdits extends ChangeNotifier {
     bool pendingMute = false,
     bool? support,
   }) {
+    if (_retired) return;
     _unsaved += append.length;
     _pending.add((
       append: append,
@@ -160,17 +183,17 @@ class ActivityMuteEdits extends ChangeNotifier {
   }
 
   Future<bool> flush() async {
-    while (_head == null || _pending.isNotEmpty) {
+    while (!_retired && (_head == null || _pending.isNotEmpty)) {
       final task = _writing ??= _write().whenComplete(() => _writing = null);
       if (!await task) return false;
     }
-    return true;
+    return !_retired;
   }
 
   Future<bool> _write() async {
     try {
       final directory = _resolvedDirectory ??= await _directory();
-      if (directory == null) return false;
+      if (_retired || directory == null) return false;
       if (_head == null) {
         final prefix = 'buzz-v1-mute-edits.v1:$_scope';
         final keys = _prefs
@@ -207,7 +230,7 @@ class ActivityMuteEdits extends ChangeNotifier {
           await _prefs.remove(key);
         }
       }
-      while (_pending.isNotEmpty) {
+      while (!_retired && _pending.isNotEmpty) {
         final change = _pending.first;
         final result = await updateEditRecords(
           root: directory,
@@ -244,7 +267,8 @@ class ActivityMuteEdits extends ChangeNotifier {
 
   List<ReadIntent>? _submitted;
   Future<List<ReadIntent>> savedBatch() async {
-    if (!await flush()) return const [];
+    // An empty batch means nothing is ready, never a failed save.
+    if (!await flush()) throw StateError('Activity queue could not be saved');
     final batch = <ReadIntent>[];
     final channels = <String>{};
     final exclusive = <String>{};
@@ -272,7 +296,9 @@ class ActivityMuteEdits extends ChangeNotifier {
     List<ReadIntent> batch,
     List<IntentOutcome> outcomes,
   ) {
-    if (!identical(batch, _submitted) || batch.length != outcomes.length) {
+    if (_retired ||
+        !identical(batch, _submitted) ||
+        batch.length != outcomes.length) {
       return Future.value(false);
     }
     _submitted = null;

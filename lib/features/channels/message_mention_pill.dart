@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
 import 'package:gpt_markdown/gpt_markdown.dart';
 import 'package:flutter_hooks/flutter_hooks.dart';
@@ -47,6 +49,11 @@ class MessageMentionPill extends ConsumerWidget {
   /// never show.
   final bool showPortrait;
 
+  /// Whether the message names this identity without notifying them: drawn
+  /// as desktop draws it, a dashed outline in muted ink instead of the fill,
+  /// with no self highlight, and read out as not notified.
+  final bool quiet;
+
   /// Creates a chat mention with an agent icon or human @ prefix.
   const MessageMentionPill({
     super.key,
@@ -59,6 +66,7 @@ class MessageMentionPill extends ConsumerWidget {
     this.candidateAvatar,
     this.composer = false,
     this.showPortrait = true,
+    this.quiet = false,
   });
 
   @override
@@ -68,7 +76,7 @@ class MessageMentionPill extends ConsumerWidget {
             .dependOnInheritedWidgetOfExactType<IdentityLinkChannel>()
             ?.neutralMentionChips ??
         false;
-    final viewer = pubkey == null || neutral
+    final viewer = pubkey == null || neutral || quiet
         ? null
         : ref.watch(myPubkeyProvider);
     final coloredBubble = ownBubble && !neutral;
@@ -77,11 +85,20 @@ class MessageMentionPill extends ConsumerWidget {
     final chat = ChatColors.of(context);
     final ink = composer
         ? context.colors.primary
+        : quiet
+        ? quietMentionInk(
+            coloredBubble ? chat.foreground : context.colors.onSurface,
+            coloredBubble
+                ? chat.outgoing
+                : receivedMessageSurface(context.colors.brightness),
+          )
         : coloredBubble || isSelf
         ? chat.foreground
         : context.colors.onSurface;
     final fill = composer
         ? context.colors.primary.withValues(alpha: 0.16)
+        : quiet
+        ? Colors.transparent
         : coloredBubble
         ? chatCodeTint(chat.foreground, 0.18)
         : isSelf
@@ -135,65 +152,144 @@ class MessageMentionPill extends ConsumerWidget {
         ? Icon(BuzzIcons.bot, size: size, color: ink)
         : BuzzAgentIcon(size: size, color: ink);
 
+    final radius = isAgent ? Radii.sm : Radii.full;
+    final shownLabel = semanticsLabel ?? label;
     // The span's scale covers the chip's text too, so it must not scale again.
     return MediaQuery.withNoTextScaling(
-      child: Container(
-        margin: EdgeInsets.symmetric(horizontal: fontSize / 17),
-        padding: EdgeInsetsDirectional.fromSTEB(
-          hasAvatar ? Grid.quarter : Grid.quarter * 1.5,
-          Grid.quarter,
-          Grid.quarter * 3,
-          Grid.quarter,
-        ),
-        decoration: BoxDecoration(
-          color: fill,
-          borderRadius: BorderRadius.circular(isAgent ? Radii.sm : Radii.full),
-        ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            if (hasAvatar) ...[
-              IgnoreBaseline(
-                child: ExcludeSemantics(
-                  child: AvatarImage(
-                    key: ValueKey((key, picture)),
-                    imageUrl: picture,
-                    radius: size / 2,
-                    backgroundColor: personAvatar
-                        ? context.controlSurface
-                        : Colors.transparent,
-                    fallback: personAvatar
-                        ? Text(
-                            profile?.initial ??
-                                (label.trim().characters.firstOrNull ?? '?')
-                                    .toUpperCase(),
-                            style: TextStyle(
-                              fontSize: size * 0.4,
-                              fontWeight: FontWeight.w600,
-                              color: context.colors.onPrimaryContainer,
-                            ),
-                          )
-                        : icon,
-                    isAgent: isAgent,
-                    fallbackWhileLoading: true,
+      child: Padding(
+        padding: EdgeInsets.symmetric(horizontal: fontSize / 17),
+        child: CustomPaint(
+          foregroundPainter: quiet ? _DashedOutline(ink, radius) : null,
+          child: Container(
+            padding: EdgeInsetsDirectional.fromSTEB(
+              hasAvatar ? Grid.quarter : Grid.quarter * 1.5,
+              Grid.quarter,
+              Grid.quarter * 3,
+              Grid.quarter,
+            ),
+            decoration: BoxDecoration(
+              color: fill,
+              borderRadius: BorderRadius.circular(radius),
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (hasAvatar) ...[
+                  IgnoreBaseline(
+                    child: ExcludeSemantics(
+                      child: AvatarImage(
+                        key: ValueKey((key, picture)),
+                        imageUrl: picture,
+                        radius: size / 2,
+                        backgroundColor: personAvatar
+                            ? context.controlSurface
+                            : Colors.transparent,
+                        fallback: personAvatar
+                            ? Text(
+                                profile?.initial ??
+                                    (label.trim().characters.firstOrNull ?? '?')
+                                        .toUpperCase(),
+                                style: TextStyle(
+                                  fontSize: size * 0.4,
+                                  fontWeight: FontWeight.w600,
+                                  color: context.colors.onPrimaryContainer,
+                                ),
+                              )
+                            : icon,
+                        isAgent: isAgent,
+                        fallbackWhileLoading: true,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: Grid.quarter),
+                ] else if (isAgent || !composer)
+                  icon,
+                Flexible(
+                  child: Text(
+                    composer && !isAgent && !hasAvatar ? '@$label' : label,
+                    style: style,
+                    semanticsLabel: quiet
+                        ? "$shownLabel wasn't notified"
+                        : semanticsLabel,
                   ),
                 ),
-              ),
-              const SizedBox(width: Grid.quarter),
-            ] else if (isAgent || !composer)
-              icon,
-            Flexible(
-              child: Text(
-                composer && !isAgent && !hasAvatar ? '@$label' : label,
-                style: style,
-                semanticsLabel: semanticsLabel,
-              ),
+              ],
             ),
-          ],
+          ),
         ),
       ),
     );
   }
+}
+
+/// The muted ink of a name the message didn't notify: [foreground] faded
+/// toward [surface] only as far as small text keeps 4.5:1 on it.
+@visibleForTesting
+Color quietMentionInk(Color foreground, Color surface) {
+  double contrast(Color a) {
+    final x = a.computeLuminance() + .05;
+    final y = surface.computeLuminance() + .05;
+    return x > y ? x / y : y / x;
+  }
+
+  for (var percent = 60; percent < 100; percent += 2) {
+    final ink = Color.alphaBlend(
+      foreground.withValues(alpha: percent / 100),
+      surface,
+    );
+    if (contrast(ink) >= 4.5) return ink;
+  }
+  return foreground;
+}
+
+/// A one-pixel dashed outline inside the pill's rounded edge.
+class _DashedOutline extends CustomPainter {
+  const _DashedOutline(this.color, this.radius);
+  final Color color;
+  final double radius;
+
+  /// Dash paths by pill size and corner radius, so a repaint (an animated
+  /// emoji in the same row repaints every frame) draws one cached path
+  /// instead of measuring and extracting every dash again. Bounded: pills
+  /// come in few sizes, and the cache starts over once it is full.
+  static final _dashes = <(Size, double), Path>{};
+  static const _maxDashPaths = 256;
+
+  static Path _dashesFor(Size size, double radius) {
+    final cached = _dashes[(size, radius)];
+    if (cached != null) return cached;
+    final rect = (Offset.zero & size).deflate(.5);
+    final outline = Path()
+      ..addRRect(
+        RRect.fromRectAndRadius(
+          rect,
+          Radius.circular(math.min(radius, rect.shortestSide / 2)),
+        ),
+      );
+    final dashes = Path();
+    for (final metric in outline.computeMetrics()) {
+      for (double start = 0; start < metric.length; start += 5) {
+        dashes.addPath(metric.extractPath(start, start + 3), Offset.zero);
+      }
+    }
+    if (_dashes.length >= _maxDashPaths) _dashes.clear();
+    return _dashes[(size, radius)] = dashes;
+  }
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    canvas.drawPath(
+      _dashesFor(size, radius),
+      Paint()
+        ..color = color
+        ..strokeWidth = 1
+        ..style = PaintingStyle.stroke,
+    );
+  }
+
+  @override
+  bool shouldRepaint(_DashedOutline oldDelegate) =>
+      oldDelegate.color != color || oldDelegate.radius != radius;
 }
 
 /// [label] as a pill shows it: a full-key namesake qualifier, `(<64 hex>)`,
@@ -211,7 +307,9 @@ String mentionVisibleLabel(String label) => label.replaceAllMapped(
 /// shows only when the key is unknown here. Under an [IdentityLinkChannel]
 /// the pill resolves its key in that channel itself and requests its
 /// profile, so a row looks up only the links it draws. It takes the self highlight and the
-/// own-bubble tint as a tagged mention's pill does. Null for any other link.
+/// own-bubble tint as a tagged mention's pill does, and draws as not notified
+/// unless [notified], the keys the message notified, holds its key; null
+/// [notified] means the message can't say. Null for any other link.
 InlineSpan? identityMentionSpan(
   LinkBuildDetails link,
   String url,
@@ -221,6 +319,7 @@ InlineSpan? identityMentionSpan(
   Set<String> agentMentionPubkeys,
   void Function(String pubkey)? onMentionTap, {
   bool ownBubble = false,
+  Set<String>? notified,
 }) {
   final pubkey = mentionIdentityLinkKey(url);
   if (pubkey == null) return null;
@@ -240,6 +339,7 @@ InlineSpan? identityMentionSpan(
     fallbackName: mentionIdentityLinkName(pubkey, mentionNames[pubkey]),
     isAgent: agentMentionPubkeys.any((key) => key.toLowerCase() == pubkey),
     ownBubble: ownBubble,
+    quiet: notified != null && !notified.contains(pubkey),
     style: style,
   );
   return link.asWidgetSpan(
@@ -285,6 +385,7 @@ class _IdentityLinkPill extends HookConsumerWidget {
   final String? fallbackName;
   final bool isAgent;
   final bool ownBubble;
+  final bool quiet;
   final TextStyle style;
 
   const _IdentityLinkPill({
@@ -294,6 +395,7 @@ class _IdentityLinkPill extends HookConsumerWidget {
     required this.fallbackName,
     required this.isAgent,
     required this.ownBubble,
+    required this.quiet,
     required this.style,
   });
 
@@ -328,27 +430,36 @@ class _IdentityLinkPill extends HookConsumerWidget {
       pubkey: pubkey,
       ownBubble: ownBubble,
       isAgent: isAgent || resolved.isAgent,
+      quiet: quiet,
       textStyle: style,
     );
   }
 }
 
-/// The keys a message's [tags] name. Requests, after this build, the
+/// The keys a message's [tags] name ([named]) and, among them, the keys its
+/// `p` tags address ([addressed]). Requests, after this build, the
 /// profiles of those [mentionNames] can't name yet, so their plain "@Name"
 /// text becomes a chip once the profile arrives; a row that watches those
 /// profiles rebuilds then, and nothing else does.
-Set<String> loadMentionProfiles(
+({Set<String> named, Set<String> addressed}) loadMentionProfiles(
   WidgetRef ref,
   List<List<String>> tags,
   Map<String, String> mentionNames,
 ) {
   final read = readMentionTags(tags);
+  // Every key the message notified, in any case, for the not-notified cue
+  // only: profiles and names still come from the tags' own lowercase keys.
+  final addressed = addressedKeys(tags);
+  // A workflow's owner attribution names no one in the text.
+  final linked = [
+    for (final pubkey in read.mentions)
+      if (addressed.contains(pubkey)) pubkey,
+  ];
   bool unnamed(String pubkey) =>
       mentionIdentityLinkName(pubkey, mentionNames[pubkey]) == null;
   requestLinkedProfiles(ref, [
-    // A workflow's owner attribution names no one in the text.
-    for (final pubkey in read.mentions)
-      if (tagsAddress(tags, pubkey) && unnamed(pubkey)) pubkey,
+    for (final pubkey in linked)
+      if (unnamed(pubkey)) pubkey,
     for (final pubkey in read.references)
       if (unnamed(pubkey)) pubkey,
   ]);
@@ -356,12 +467,7 @@ Set<String> loadMentionProfiles(
   // verified name.
   final cache = ref.read(userCacheProvider.notifier);
   final seen = [
-    for (final pubkey in {
-      // A workflow's owner attribution draws no name.
-      for (final pubkey in read.mentions)
-        if (tagsAddress(tags, pubkey)) pubkey,
-      ...read.references,
-    })
+    for (final pubkey in {...linked, ...read.references})
       if (!unnamed(pubkey) && cache.needsSeenTracking(pubkey)) pubkey,
   ];
   if (seen.isNotEmpty) {
@@ -371,5 +477,5 @@ Set<String> loadMentionProfiles(
       }
     });
   }
-  return {...read.mentions, ...read.references};
+  return (named: {...read.mentions, ...read.references}, addressed: addressed);
 }

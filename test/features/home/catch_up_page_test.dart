@@ -8,6 +8,7 @@ import 'dart:ui' as ui show Tristate;
 
 import 'package:duo_kit/duo_kit.dart';
 import 'package:flutter_hooks/flutter_hooks.dart' show HookBuilder;
+import 'package:buzz/shared/utils/string_utils.dart';
 import 'package:buzz/shared/widgets/unread_exit.dart';
 import 'package:buzz/shared/widgets/profile_workspace.dart';
 import 'package:buzz/shared/widgets/native_profile_sheet.dart';
@@ -93,9 +94,17 @@ class _ConnectingRelay extends RelaySessionNotifier {
 }
 
 class _Profiles extends UserCacheNotifier {
+  void rename(String key, String name) {
+    state = {...state, key: UserProfile(pubkey: key, displayName: name)};
+  }
+
   @override
   Map<String, UserProfile> build() => {
     author: const UserProfile(pubkey: author, displayName: 'Honey'),
+    'alexandra': const UserProfile(
+      pubkey: 'alexandra',
+      displayName: 'Alexandra Rivera',
+    ),
     'long-byline': const UserProfile(
       pubkey: 'long-byline',
       displayName:
@@ -149,7 +158,7 @@ Future<void> _openHome(
   bool extraChannel = false,
   bool forum = false,
   bool includeDm = false,
-  bool groupDm = false,
+  int dmPeers = 1,
   Future<HomeFeedResponse> Function()? activityLoad,
   bool useLiveRows = false,
   List<InboxItem>? observedRows,
@@ -327,7 +336,7 @@ Future<void> _openHome(
               extraChannel: extraChannel,
               forum: forum,
               includeDm: includeDm,
-              groupDm: groupDm,
+              dmPeers: dmPeers,
               completeWindow: completeWindow,
             ),
           ),
@@ -1033,16 +1042,13 @@ void main() {
           find.descendant(
             of: card,
             matching: find.text(
-              card == thread ? 'Thread in DM with Honey' : 'DM with Honey',
+              card == thread ? 'Thread in DM with Honey' : 'DM with',
             ),
           ),
           findsOneWidget,
         );
       }
-      final heading = find.descendant(
-        of: top,
-        matching: find.text('DM with Honey'),
-      );
+      final heading = find.descendant(of: top, matching: find.text('DM with'));
       final avatar = find.descendant(
         of: top,
         matching: find.byType(AvatarImage),
@@ -1051,10 +1057,27 @@ void main() {
         find.descendant(of: top, matching: find.byType(Card)),
         findsOneWidget,
       );
-      expect(
-        tester.getBottomLeft(heading).dy,
-        lessThan(tester.getTopLeft(avatar).dy),
+      final name = find.descendant(of: top, matching: find.text('Honey'));
+      expect(tester.widget<Text>(name).style?.fontWeight, FontWeight.w600);
+      expect(tester.widget<Text>(name).style?.fontSize, 26);
+      expect(tester.widget<Text>(heading).style?.fontWeight, FontWeight.w500);
+      final bounds = tester
+          .getRect(heading)
+          .expandToInclude(tester.getRect(name));
+      expect(bounds.center.dy, closeTo(tester.getCenter(avatar).dy, 0.5));
+      final cardBounds = tester.getRect(
+        find.descendant(of: top, matching: find.byType(Card)),
       );
+      expect(
+        tester.getTopLeft(avatar) - cardBounds.topLeft,
+        const Offset(24, 24),
+      );
+      expect(
+        tester.getTopLeft(heading).dx,
+        greaterThan(tester.getTopRight(avatar).dx),
+      );
+      expect(tester.widget<Text>(name).maxLines, 1);
+      expect(tester.widget<Text>(name).overflow, TextOverflow.ellipsis);
       expect(tester.widget<Text>(heading).style?.fontSize, 16);
       final earlier = find.descendant(
         of: top,
@@ -1087,6 +1110,19 @@ void main() {
         ),
         findsOneWidget,
       );
+
+      final normalHeight = tester.getSize(name).height;
+      tester.platformDispatcher.textScaleFactorTestValue = 1.25;
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+      await tester.pumpAndSettle();
+      expect(tester.getSize(name).height, greaterThan(normalHeight));
+      expect(tester.widget<Text>(name).style?.fontSize, 26);
+      expect(
+        tester.renderObject<RenderParagraph>(name).didExceedMaxLines,
+        isFalse,
+      );
+      tester.platformDispatcher.clearTextScaleFactorTestValue();
+      await tester.pumpAndSettle();
       await tester.drag(top, const Offset(-420, 0));
       await tester.pumpAndSettle();
       expect(
@@ -1944,7 +1980,10 @@ void main() {
         box.width,
         moreOrLessEquals(label.width + 32 + chevronSpace, epsilon: .01),
       );
-      expect(first, 440);
+      expect(
+        first,
+        360,
+      ); // Compact single-line mention header and even padding.
       await tester.pumpAndSettle();
       expect(tester.getSize(card).height, first);
       expect(tester.takeException(), isNull);
@@ -2194,11 +2233,13 @@ void main() {
     );
     final title = find.descendant(
       of: card,
-      matching: find.text('Honey mentioned you in'),
+      matching: find.text(' mentioned you in'),
     );
     final channel = find.descendant(of: card, matching: find.text('#mobile'));
+    expect(tester.widget<Text>(title).maxLines, 1);
+    expect(tester.widget<Text>(channel).maxLines, 1);
     expect(tester.widget<Text>(title).style?.fontSize, 16);
-    expect(tester.widget<Text>(title).style?.fontWeight, FontWeight.w600);
+    expect(tester.widget<Text>(title).style?.fontWeight, FontWeight.w500);
     expect(
       tester.widget<Text>(channel).style,
       tester.widget<Text>(title).style,
@@ -2237,6 +2278,38 @@ void main() {
           .any((text) => hasEmphasis(text.text)),
       isTrue,
     );
+  });
+
+  testWidgets('a card marks a name its message did not notify', (tester) async {
+    // An unedited card shows the original message's tags. An edited one
+    // keeps plain chips: see the live edit in _wesRegressionTests.
+    await _openHome(
+      tester,
+      viewer: author,
+      inbox: buildInboxItems([
+        FeedItem(
+          id: 'mention',
+          kind: 9,
+          pubkey: author,
+          content: 'Edited ask for @Honey',
+          createdAt: 99,
+          channelId: 'mobile',
+          channelName: 'mobile',
+          tags: const [
+            ['mention', author],
+          ],
+          category: 'mention',
+        ),
+      ]),
+    );
+    final pill = tester.widget<MessageMentionPill>(
+      find.descendant(
+        of: find.byKey(const ValueKey('mention')),
+        matching: find.byType(MessageMentionPill),
+      ),
+    );
+    expect(pill.pubkey, author);
+    expect(pill.quiet, isTrue);
   });
 
   testWidgets(
@@ -3896,7 +3969,7 @@ void main() {
     addTearDown(tester.view.reset);
     await _openHome(tester, includeDm: true, viewer: root, inbox: const []);
     final card = find.ancestor(
-      of: find.text('DM with Honey'),
+      of: find.text('DM with'),
       matching: find.byType(Card),
     );
     final bounds = tester.getRect(card);
@@ -3913,6 +3986,9 @@ void main() {
     addTearDown(tester.view.reset);
     await _openHome(
       tester,
+      // Keep enough cards to scroll 150 points in both orientations.
+      viewer: root,
+      includeDm: true,
       timeline: const [],
       page: Builder(
         builder: (context) {
@@ -5558,6 +5634,63 @@ void main() {
       }
     });
   }
+
+  testWidgets('a thread reply marks a name it did not notify until edited', (
+    tester,
+  ) async {
+    final relay = _ReactionRelay();
+    final reply = 'd' * 64;
+    await _openHome(
+      tester,
+      relay: relay,
+      inbox: buildInboxItems([
+        FeedItem(
+          id: reply,
+          kind: 9,
+          pubkey: 'reply-author',
+          content: 'Keep the wide shot, @Honey',
+          createdAt: 100,
+          channelId: 'mobile',
+          channelName: 'mobile',
+          tags: const [
+            ['e', root, '', 'reply'],
+            ['mention', author],
+          ],
+          category: 'activity',
+        ),
+      ]),
+    );
+    await _scrollToCard(tester, 'Thread replies');
+    await tester.pumpAndSettle();
+    MessageMentionPill pill() => tester.widget<MessageMentionPill>(
+      find.byWidgetPredicate(
+        (w) => w is MessageMentionPill && w.pubkey == author,
+      ),
+    );
+    expect(pill().quiet, isTrue);
+    // The edit's tags drop the original recipients.
+    relay.deliver(
+      'mobile',
+      NostrEvent(
+        id: 'edit-reply',
+        kind: EventKind.streamMessageEdit,
+        pubkey: 'reply-author',
+        createdAt: 101,
+        tags: [
+          ['h', 'mobile'],
+          ['e', reply],
+        ],
+        content: 'Use the wide shot, [@Honey](nostr:${fullNpub(author)!})',
+        sig: '',
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(
+      find.textContaining('Use the wide shot', findRichText: true),
+      findsWidgets,
+    );
+    expect(pill().quiet, isFalse);
+  });
 
   for (final (viewer, scale) in [
     ('reader', 1.0),

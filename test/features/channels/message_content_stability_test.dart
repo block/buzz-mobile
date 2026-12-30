@@ -1,3 +1,5 @@
+import 'dart:collection';
+
 import 'package:buzz/features/channels/channel_ids_by_name_provider.dart';
 import 'package:buzz/shared/widgets/buzz_agent_icon.dart';
 import 'package:buzz/features/channels/message_content.dart';
@@ -12,7 +14,20 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:gpt_markdown/gpt_markdown.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 
+class _OriginalTags extends UnmodifiableListView<List<String>> {
+  _OriginalTags(super.source);
+  int reads = 0;
+
+  @override
+  List<String> operator [](int index) {
+    reads++;
+    return super[index];
+  }
+}
+
 class _Fixture {
+  List<List<String>>? original;
+  bool marksUnnotified = false;
   final revision = ValueNotifier(0);
   String content = 'Hello @Alice, visit #sample.';
   Map<String, String> mentions = {'alice-key': 'Alice'};
@@ -42,6 +57,9 @@ class _Fixture {
               channelNames: Map.of(channels),
               agentMentionPubkeys: Set.of(agents),
               tags: tags,
+              edited: original != null,
+              recipientTags: original,
+              marksUnnotified: marksUnnotified,
               scaleEmojiOnly: scaleEmoji,
               bubble: bubble,
               ownMessage: ownMessage,
@@ -106,6 +124,37 @@ InlineSpan _renderedText(WidgetTester tester) => tester
     .text;
 
 void main() {
+  testWidgets('edited bubbles reuse recipients until the cue inputs change', (
+    tester,
+  ) async {
+    final original = _OriginalTags([
+      ['p', 'b' * 64],
+      ['p', 'a' * 64],
+    ]);
+    final fixture = _Fixture()
+      ..bubble = true
+      ..original = original
+      ..marksUnnotified = true;
+    addTearDown(fixture.revision.dispose);
+    await tester.pumpWidget(fixture.build());
+    final before = _components(tester);
+    expect(original.reads, greaterThan(0));
+    original.reads = 0;
+    await fixture.refresh(tester);
+    expect(original.reads, 0);
+    expect(_components(tester), same(before));
+
+    fixture.original = [
+      ['h', 'sample'],
+    ];
+    await fixture.refresh(tester);
+    final empty = _components(tester);
+    expect(empty, isNot(same(before)));
+    fixture.marksUnnotified = false;
+    await fixture.refresh(tester);
+    expect(_components(tester), isNot(same(empty)));
+  });
+
   for (final own in [false, true]) {
     testWidgets(
       'a bubble rebuild with unchanged inputs keeps its parsed markdown '
