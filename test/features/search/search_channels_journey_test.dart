@@ -335,6 +335,7 @@ void main() {
       for (var i = 0; i < 1000; i++) edit('c$i', 'general draft', 3),
       edit('f', 'general office', 2, of: '9'),
       edit('5', 'general summary', 2, by: owner.public, of: '7'),
+      edit('0b', 'general recap', 1, by: agent.public, of: '7'),
       edit('2', 'general agenda', 2, of: '3'),
       for (var i = 0; i < 1000; i++)
         edit('b$i', 'general stranger', 3, by: 'c' * 64, of: '6'),
@@ -374,23 +375,22 @@ void main() {
       editsRead += found.length;
       return found;
     };
-    await retryFinds([hit, other, report]);
+    // Without that profile or the relay's key, only the messages that need it
+    // are left out. A key lookup that keeps failing ends too.
+    await retryFinds([other, report]);
     expect(failed, findsOneWidget);
+    expect(shows(other, 'general office'), findsOneWidget);
     expect(rowOf(report), findsNothing);
     profileFails = false;
-
-    // Without the relay's key, only the message that needs it is left out. A
-    // lookup that keeps failing ends too.
-    await retryFinds([hit, relayed]);
-    await tester.pump(const Duration(seconds: 8));
-    expect(spinner, findsNothing);
-    expect(failed, findsOneWidget);
-    relayKey = () async => null;
-    await retryFinds([hit, relayed]);
-    await tester.pump();
-    expect(failed, findsOneWidget);
-    expect(shows(hit, 'general plan'), findsOneWidget);
-    expect(rowOf(relayed), findsNothing);
+    for (final lookup in [relayKey, () async => null]) {
+      relayKey = lookup;
+      await retryFinds([hit, relayed]);
+      await tester.pump(const Duration(seconds: 8));
+      expect(spinner, findsNothing);
+      expect(failed, findsOneWidget);
+      expect(shows(hit, 'general plan'), findsOneWidget);
+      expect(rowOf(relayed), findsNothing);
+    }
 
     relayKey = () async => 'd' * 64;
     await retryFinds([hit, other, report, relayed]);

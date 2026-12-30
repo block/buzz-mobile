@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter_hooks/flutter_hooks.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:hooks_riverpod/misc.dart' show ProviderListenable;
@@ -60,6 +61,13 @@ EditAuthority readEditAuthority(
   if (needs.owners.isNotEmpty) {
     unawaited(read(userCacheProvider.notifier).preload(needs.owners));
   }
+  return _heldEditAuthority(read, needs);
+}
+
+EditAuthority _heldEditAuthority(
+  T Function<T>(ProviderListenable<T> provider) read,
+  EditAuthorityNeeds needs,
+) {
   final profiles = read(userCacheProvider);
   return (
     owners: {
@@ -76,9 +84,12 @@ EditAuthority readEditAuthority(
 
 /// [readEditAuthority] for text that must not show until its edits are
 /// settled: first loads the evidence not held yet, asking for profiles
-/// through [query]. Throws when that fails. The relay key stays null when the
-/// relay names none.
-Future<EditAuthority> loadEditAuthority(
+/// through [query].
+///
+/// Also returns the authors whose profile could not be read, so an edit only
+/// their owner could make is not settled. The relay key stays null when it
+/// could not be read or the relay names none.
+Future<({EditAuthority authority, Set<String> unread})> loadEditAuthority(
   Ref ref,
   List<NostrEvent> events, {
   required Future<List<NostrEvent>> Function(NostrFilter filter) query,
@@ -86,14 +97,18 @@ Future<EditAuthority> loadEditAuthority(
   final needs = editAuthorityNeeds(events);
   final profiles = ref.read(userCacheProvider);
   // A restored profile can lack its signed copy, so being cached is not enough.
-  final missing = [
+  final unread = {
     for (final author in needs.owners)
       if (profiles[author]?.ownerEvidence == null) author,
-  ];
-  if (missing.isNotEmpty) {
-    final found = await query(NostrFilters.profilesBatch(missing));
-    if (!await ref.read(userCacheProvider.notifier).admit(found)) {
-      throw StateError('The profiles belong to another community');
+  };
+  if (unread.isNotEmpty) {
+    try {
+      final found = await query(NostrFilters.profilesBatch(unread.toList()));
+      if (await ref.read(userCacheProvider.notifier).admit(found)) {
+        unread.clear();
+      }
+    } catch (error) {
+      debugPrint('Could not read the profiles an edit needs: $error');
     }
   }
   final learned = ref.read(_learnedRelayKeyProvider);
@@ -105,11 +120,13 @@ Future<EditAuthority> loadEditAuthority(
     try {
       // A failed lookup is retried for longer than a search should wait.
       learned.value = await lookup.read().timeout(const Duration(seconds: 8));
+    } catch (error) {
+      debugPrint('Could not read the relay key an edit needs: $error');
     } finally {
       lookup.close();
     }
   }
-  return readEditAuthority(ref.read, events);
+  return (authority: _heldEditAuthority(ref.read, needs), unread: unread);
 }
 
 /// Checks ownership for the Edit and Delete actions.

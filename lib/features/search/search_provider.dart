@@ -466,9 +466,9 @@ class SearchNotifier extends Notifier<SearchState> {
   static const _editsPerMessage = 5;
 
   /// The latest edit of each of [messages] by someone who may edit it, as its
-  /// channel shows it, and the messages whose latest text is unknown: a read
-  /// failed or stopped at [_editsPerMessage], or the relay's key was needed
-  /// to judge an edit and not found.
+  /// channel shows it, and the messages whose latest text is unknown: the read
+  /// failed or stopped at [_editsPerMessage], or what an edit is judged by
+  /// could not be found.
   Future<({Map<String, TimelineMessage> edited, Set<String> unknown})>
   _readEdits(List<NostrEvent> messages, bool Function() current) async {
     const none = <String, TimelineMessage>{};
@@ -501,7 +501,7 @@ class SearchNotifier extends Notifier<SearchState> {
         found.removeWhere((edit) => edit.createdAt == oldest);
       }
       final events = [...messages, for (final found in edits.values) ...found];
-      final (:owners, :relayKey) = await loadEditAuthority(
+      final (:authority, :unread) = await loadEditAuthority(
         ref,
         events,
         query: (filter) => _queryWhileShown([filter], current),
@@ -509,21 +509,25 @@ class SearchNotifier extends Notifier<SearchState> {
       final edited = {
         for (final message in formatTimeline(
           events,
-          agentOwners: owners,
-          relayPubkey: relayKey,
+          agentOwners: authority.owners,
+          relayPubkey: authority.relayKey,
         ))
           if (message.edited) message.id: message,
       };
-      bool needsRelayKey(NostrEvent message) =>
-          editAuthorityNeeds([message, ...?edits[message.id]]).relayKey;
+      bool isUnknown(NostrEvent message) {
+        final needs = editAuthorityNeeds([message, ...?edits[message.id]]);
+        // Even with an edit that counts, a later one may come from the owner.
+        if (needs.owners.any(unread.contains)) return true;
+        return edited[message.id] == null &&
+            (full.contains(message.id) ||
+                needs.relayKey && authority.relayKey == null);
+      }
+
       return (
         edited: edited,
         unknown: {
           for (final message in messages)
-            if (edited[message.id] == null &&
-                (full.contains(message.id) ||
-                    relayKey == null && needsRelayKey(message)))
-              message.id,
+            if (isUnknown(message)) message.id,
         },
       );
     } catch (error) {
