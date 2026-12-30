@@ -6,7 +6,9 @@ part of '../compose_bar.dart';
 extension _QuietClipboard on _MarkdownEditingController {
   /// The selected text with each quiet chip in it spelled `@.Name`, or null
   /// when the selection holds no quiet chip. A selection never ends inside
-  /// a chip, so each one is wholly in or out.
+  /// a chip, so each one is wholly in or out. Every `@` in a chip's label
+  /// gets the dot, so a label such as `Sam @Bob` can't paste back as a
+  /// typed `@Bob` that notifies him.
   String? get _quietSelectionText {
     final selection = value.selection;
     if (!selection.isValid || selection.isCollapsed) return null;
@@ -15,7 +17,8 @@ extension _QuietClipboard on _MarkdownEditingController {
         if (mention.quiet &&
             selection.start <= mention.start &&
             mention.end <= selection.end)
-          mention.start + 1,
+          for (var at = mention.start; at < mention.end; at++)
+            if (text.codeUnitAt(at) == 0x40 /* @ */ ) at + 1,
     ];
     if (dots.isEmpty) return null;
     final out = StringBuffer();

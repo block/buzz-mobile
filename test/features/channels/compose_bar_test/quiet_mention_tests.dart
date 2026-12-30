@@ -1074,14 +1074,50 @@ void quietMentionTests() {
         },
       ),
     );
+    String? clipboard;
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(SystemChannels.platform, (call) async {
+          if (call.method == 'Clipboard.setData') {
+            clipboard = (call.arguments as Map)['text'] as String;
+          }
+          return switch (call.method) {
+            'Clipboard.getData' => {'text': clipboard},
+            'Clipboard.hasStrings' => {'value': clipboard != null},
+            _ => null,
+          };
+        });
+    addTearDown(
+      () => TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(SystemChannels.platform, null),
+    );
+    Future<void> shortcut(LogicalKeyboardKey key) async {
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+      await tester.sendKeyEvent(key);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+      await tester.pumpAndSettle();
+    }
+
     await tester.tap(_collapsedInput);
     await tester.pumpAndSettle();
+    // Copied, every name in her label is spelled quiet.
+    tester.widget<TextField>(find.byType(TextField)).controller!.selection =
+        const TextSelection(baseOffset: 0, extentOffset: 12);
+    await tester.pump();
+    await shortcut(LogicalKeyboardKey.keyC);
+    expect(clipboard, 'hi @.Sam @.Bob');
     await tester.tap(find.byIcon(BuzzIcons.arrowUp));
     await tester.pumpAndSettle();
     expect(sentRecipients, isEmpty);
     expect(sentTags, [
       ['mention', sam],
     ]);
+    // So pasting it back notifies neither of them.
+    await shortcut(LogicalKeyboardKey.keyV);
+    expect(draftText(tester), 'hi @.Sam @.Bob');
+    sentRecipients = null;
+    await tester.tap(find.byIcon(BuzzIcons.arrowUp));
+    await tester.pumpAndSettle();
+    expect(sentRecipients, isEmpty);
   });
 
   testWidgets('quiet chips read the notified keys once per binding change', (
