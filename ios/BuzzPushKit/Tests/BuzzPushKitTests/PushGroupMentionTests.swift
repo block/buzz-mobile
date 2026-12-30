@@ -257,4 +257,33 @@ extension BuzzPushNotificationResolverTests {
     status = 200
     XCTAssertEqual(push(), "The team")
   }
+
+  func testAnOversizedMentionsReadCostsOnlyTheGroupMentions() throws {
+    let filler = try message(
+      String(repeating: "x", count: BuzzPushNotificationResolver.maximumPresentationResponseBytes),
+      secondsAgo: 30, tags: [["g", "team"]])
+    try assertUnusableMentionsReadCostsOnlyTheGroupMentions([filler])
+  }
+
+  func testAMentionsReadWithMoreEventsThanAskedCostsOnlyTheGroupMentions() throws {
+    try assertUnusableMentionsReadCostsOnlyTheGroupMentions(
+      (0..<10).map { try message("Old \($0)", secondsAgo: 30 + $0, tags: [["g", "team"]]) })
+  }
+
+  /// `extra` makes the mentions read unusable until the relay stops sending it.
+  private func assertUnusableMentionsReadCostsOnlyTheGroupMentions(
+    _ extra: [VerifiedNostrEvent]
+  ) throws {
+    let mention = try message("You", secondsAgo: 20, tags: [["p", Self.ownPubkey]])
+    let group = try message("The team", secondsAgo: 10, tags: [["g", "team"]])
+    var events = [group] + extra
+    _ = serve(policies: [mention]) { (200, events) }
+    let push = try pushes(groupCommunity(groups: true))
+
+    XCTAssertEqual(push(), "You")
+    XCTAssertNil(push())
+    // Nothing was claimed for it, so a later push shows it.
+    events = [group]
+    XCTAssertEqual(push(), "The team")
+  }
 }

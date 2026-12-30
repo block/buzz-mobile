@@ -75,6 +75,7 @@ public final class BuzzPushNotificationResolver: BuzzPushNotificationResolving {
   private var isCancelled = false
   private var retrySessions: [URLSession] = []
   private var eligibilityTasks: [UUID: URLSessionDataTask] = [:]
+  private var groupReadTasks: [UUID: URLSessionDataTask] = [:]
   private var eligibilityDeadline: DispatchTime?
   var eligibilityBudget: TimeInterval = 4
   /// The eligibility deadline of group mentions, apart so their checks never spend the time
@@ -321,14 +322,11 @@ public final class BuzzPushNotificationResolver: BuzzPushNotificationResolving {
         finish(((data, response, error), mentions), BuzzRelayAssertionIssuer.isChallenge(response))
       }
       if let mentionsBody {
-        self.send(
-          url: url, body: mentionsBody, privateKey: privateKey,
-          federatedIdentity: assertion?.header, session: self.session, canRetry: canRetry
-        ) { data, response, _ in
-          // A failed or refused read is no events, so the push resolves as without it.
-          let status = (response as? HTTPURLResponse)?.statusCode ?? 0
-          mentions.finish((200..<300).contains(status) ? data : nil)
-        }
+        self.readGroupMentions(
+          Self.mentionsRequest(
+            url: url, body: mentionsBody, privateKey: privateKey,
+            federatedIdentity: assertion?.header),
+          into: mentions)
       } else {
         mentions.finish(nil)
       }
@@ -365,8 +363,7 @@ public final class BuzzPushNotificationResolver: BuzzPushNotificationResolving {
       ordinaryCompletion(candidates, assertion)
       let found = Set(events.map(\.id))
       mentionsRead.whenFinished { data in
-        let mentioned =
-          data.flatMap { try? JSONDecoder().decode([VerifiedNostrEvent].self, from: $0) } ?? []
+        let mentioned = Self.mentions(in: data)
         // Group candidates: mentions of the reader that no policy's query found.
         let candidates = Self.messages(
           events: mentioned.filter { event in
@@ -447,8 +444,9 @@ public final class BuzzPushNotificationResolver: BuzzPushNotificationResolving {
     isCancelled = true
     let sessions = retrySessions
     retrySessions = []
-    let transfers = Array(eligibilityTasks.values)
+    let transfers = Array(eligibilityTasks.values) + Array(groupReadTasks.values)
     eligibilityTasks.removeAll()
+    groupReadTasks.removeAll()
     retryLock.unlock()
     transfers.forEach { $0.cancel() }
     sessions.forEach { $0.invalidateAndCancel() }
@@ -562,6 +560,27 @@ public final class BuzzPushNotificationResolver: BuzzPushNotificationResolving {
       DispatchQueue.global().asyncAfter(deadline: deadline) { [weak task] in task?.cancel() }
     }
     batch(0, [])
+  }
+
+  /// Reads group mentions beside the policies' query, so its answer has a size limit: past it
+  /// only the group mentions are lost. A failed or refused read is no events too.
+  private func readGroupMentions(_ request: URLRequest?, into mentions: PendingData) {
+    retryLock.lock()
+    defer { retryLock.unlock() }
+    guard let request, !isCancelled else {
+      mentions.finish(nil)
+      return
+    }
+    let id = UUID()
+    groupReadTasks[id] = BuzzNotificationDownload.start(
+      request: request, configuration: session.configuration,
+      maximumBytes: Self.maximumPresentationResponseBytes
+    ) { result in
+      self.retryLock.lock()
+      self.groupReadTasks.removeValue(forKey: id)
+      self.retryLock.unlock()
+      mentions.finish(try? result.get())
+    }
   }
 
   private func send(

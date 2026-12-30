@@ -42,6 +42,8 @@ final class Once: @unchecked Sendable {
 }
 
 extension BuzzPushNotificationResolver {
+  private static let mentionsLimit = 10
+
   /// The read for a lease that opted into group push: mentions of `reader` that tag it
   /// with `p` or a group it is in with `g` (NIP-LM, `buzz:mentions-groups`), alone in a
   /// request. The relay refuses it without `kinds`: they are those a lease wakes for, on all of
@@ -51,7 +53,34 @@ extension BuzzPushNotificationResolver {
     [
       "kinds": [9, 40002, 45001, 45003],
       "#t": ["buzz:mentions", "buzz:mentions-groups"], "#p": [reader],
-      "since": now - 3_600, "limit": 10,
+      "since": now - 3_600, "limit": mentionsLimit,
     ]
+  }
+
+  /// The signed request for that read, or nil when it can't be signed.
+  static func mentionsRequest(
+    url: URL, body: Data, privateKey: String, federatedIdentity: String?
+  ) -> URLRequest? {
+    guard
+      let auth = try? NostrHTTPAuth.authorizationHeader(
+        url: url, method: "POST", body: body, privateKeyHex: privateKey)
+    else { return nil }
+    var request = URLRequest(url: url)
+    request.httpMethod = "POST"
+    request.httpBody = body
+    request.timeoutInterval = 8
+    request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+    request.setValue(auth, forHTTPHeaderField: "Authorization")
+    request.setValue(federatedIdentity, forHTTPHeaderField: "Nostr-Federated-Identity")
+    return request
+  }
+
+  /// The events that read returned. More than it asked for is not an answer to spend
+  /// signature checks on.
+  static func mentions(in data: Data?) -> [VerifiedNostrEvent] {
+    guard let data, let events = try? JSONDecoder().decode([VerifiedNostrEvent].self, from: data),
+      events.count <= mentionsLimit
+    else { return [] }
+    return events
   }
 }
