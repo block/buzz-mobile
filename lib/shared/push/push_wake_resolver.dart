@@ -382,13 +382,14 @@ Future<PushWakeResult> resolvePushWake({
           run.failed.isEmpty &&
           run.done.length == eligible.length &&
           run.notifications.isEmpty;
-      if (nothingToReport) {
+      final wait = run.groupWait(timeouts);
+      if (nothingToReport && wait > Duration.zero) {
         await Future.any([
           // Covers their names too: what is claimed by then goes with short
           // keys for titles.
           Future.wait([
             for (final step in run.groups) step.tryShow(),
-          ]).timeout(run.groupWait(timeouts), onTimeout: () => const []),
+          ]).timeout(wait, onTimeout: () => const []),
           ?timeouts.joined,
           deadline.future,
         ]);

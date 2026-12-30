@@ -717,36 +717,44 @@ void main() {
     });
   }
 
-  test('slow names never hold a group mention into the generic '
-      'notification', () {
-    fakeAsync((async) {
-      final relay = fixture.addCommunity()
-        ..groupsOptIn = true
-        ..slowProfiles = true;
-      final friend = relay.person('Friend');
-      final group = relay.groupMention(relay.channel(), friend, 'the team');
-      final read = relay.mentionsHold = Completer<void>();
-      PushWakeResult? result;
-      unawaited(
-        fixture
-            .wake(
-              store: _MemoryShownStore(),
-              timeouts: const PushWakeTimeouts(
-                untilGeneric: Duration(seconds: 1),
-              ),
-              stopwatch: clock.stopwatch,
-            )
-            .then((r) => result = r),
-      );
-      async.elapse(const Duration(milliseconds: 600));
-      read.complete();
-      async.elapse(const Duration(milliseconds: 300));
+  // Found while there is still time to name it, and once there is none.
+  for (final (:readAt, :shown) in [
+    (readAt: 600, shown: true),
+    (readAt: 700, shown: false),
+  ]) {
+    test('slow names never hold a group mention into the generic '
+        'notification: read at $readAt ms', () {
+      fakeAsync((async) {
+        final relay = fixture.addCommunity()
+          ..groupsOptIn = true
+          ..slowProfiles = true;
+        final friend = relay.person('Friend');
+        final group = relay.groupMention(relay.channel(), friend, 'the team');
+        final read = relay.hold = Completer<void>();
+        PushWakeResult? result;
+        unawaited(
+          fixture
+              .wake(
+                store: _MemoryShownStore(),
+                timeouts: const PushWakeTimeouts(
+                  untilGeneric: Duration(seconds: 1),
+                ),
+                stopwatch: clock.stopwatch,
+              )
+              .then((r) => result = r),
+        );
+        async.elapse(Duration(milliseconds: readAt));
+        read.complete();
+        async.elapse(Duration(milliseconds: 900 - readAt));
 
-      expect(result!.notifications.map((n) => n.eventId), [group.id]);
-      expect(result!.notifications.single.title, shortPubkey(friend.pubkey));
-      expect(result!.groupsPending, isFalse);
+        expect(result!.incomplete, isFalse);
+        expect([
+          for (final n in result!.notifications) (n.eventId, n.title),
+        ], shown ? [(group.id, shortPubkey(friend.pubkey))] : isEmpty);
+        expect(result!.groupsPending, !shown);
+      });
     });
-  });
+  }
 
   test('a wake that joins ends the wait for a group mention', () {
     fakeAsync((async) {
