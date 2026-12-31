@@ -34,7 +34,7 @@ extension BuzzPushNotificationResolverTests {
   /// (all when nil), or fails with `eligibleStatus`.
   private func serve(
     policies: [VerifiedNostrEvent], queued: @escaping () -> Set<String>? = { nil },
-    eligibleStatus: @escaping () -> Int = { 200 },
+    eligibleStatus: @escaping () -> Int = { 200 }, policiesStatus: @escaping () -> Int = { 200 },
     mentions: @escaping () -> (Int, [VerifiedNostrEvent])
   ) -> () -> [[[String: Any]]] {
     let lock = NSLock()
@@ -50,7 +50,8 @@ extension BuzzPushNotificationResolverTests {
       let filters =
         try JSONSerialization.jsonObject(with: Self.body(of: request)) as? [[String: Any]] ?? []
       guard filters.contains(where: { $0["#t"] != nil }) else {
-        return Self.response(request, status: 200, data: try JSONEncoder().encode(policies))
+        return Self.response(
+          request, status: policiesStatus(), data: try JSONEncoder().encode(policies))
       }
       lock.lock()
       reads.append(filters)
@@ -228,6 +229,42 @@ extension BuzzPushNotificationResolverTests {
     _ = serve(policies: [mention]) { (200, [group]) }
     XCTAssertEqual(push(), "You")
     XCTAssertNil(push(), "neither is shown twice")
+  }
+
+  func testAGroupMentionShowsBeforeADirectOneTooOldToHaveCausedThePush() throws {
+    let old = try message("Days ago", secondsAgo: 3 * 86_400, tags: [["p", Self.ownPubkey]])
+    let group = try message("The team", secondsAgo: 10, tags: [["g", "team"]])
+    _ = serve(policies: [old]) { (200, [group]) }
+    // Nothing was ever shown, so no watermark says how old a message may be.
+    let push = try pushes(groupCommunity(groups: true))
+    XCTAssertEqual(push(), "The team")
+    XCTAssertNil(push())
+    // A lease that didn't opt in shows it, as it always has.
+    XCTAssertEqual(try pushes(groupCommunity(groups: false))(), "Days ago")
+  }
+
+  func testAFailedPoliciesQueryLeavesTheGroupMentions() throws {
+    let mention = try message("You", secondsAgo: 5, tags: [["p", Self.ownPubkey]])
+    let group = try message("The team", secondsAgo: 10, tags: [["g", "team"]])
+    var status = 500
+    _ = serve(policies: [mention], policiesStatus: { status }) { (200, [mention, group]) }
+    let push = try pushes(groupCommunity(groups: true))
+    // The read returned the mention by name too, which stays the query's to find.
+    XCTAssertEqual(push(), "The team")
+    status = 200
+    XCTAssertEqual(push(), "You")
+  }
+
+  /// The relay counts the members of a tagged group, so a direct mention that also tags a
+  /// large one causes no push. A push for something else still finds it, as on Android.
+  func testADirectMentionWithALargeGroupShowsOnAnotherPush() throws {
+    let mixed = try message(
+      "You and everyone", secondsAgo: 20, tags: [["p", Self.ownPubkey], ["g", "everyone"]])
+    let group = try message("The team", secondsAgo: 10, tags: [["g", "team"]])
+    _ = serve(policies: [mixed], queued: { [group.id] }) { (200, [group, mixed]) }
+    let push = try pushes(groupCommunity(groups: true))
+    XCTAssertEqual(push(), "You and everyone")
+    XCTAssertEqual(push(), "The team")
   }
 
   func testLeaseThatDidNotOptInMakesNoMentionsRead() throws {

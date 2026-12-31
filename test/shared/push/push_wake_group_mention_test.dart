@@ -265,7 +265,8 @@ void main() {
       'older dm',
       age: const Duration(minutes: 57),
     );
-    // An ordinary message, but only the mentions read reaches it.
+    // The message fetch asks for this one, so it is that fetch's to show,
+    // though the mentions read returns it too.
     final beside = relay.groupMention(
       dm,
       friend,
@@ -294,12 +295,12 @@ void main() {
       groupsOnly: true,
     );
     expect(groups.incomplete, isFalse);
-    expect(groups.notifications.map((n) => n.eventId), {group.id, beside.id});
+    expect(groups.notifications.map((n) => n.eventId), [group.id]);
     expect(await store.newestShown(relay.community.id), before);
 
     relay.laterPagesFail = false;
     final next = await fixture.wake(store: store, timeouts: _timeouts);
-    expect(next.notifications.map((n) => n.eventId), [direct.id]);
+    expect(next.notifications.map((n) => n.eventId), [beside.id, direct.id]);
   });
 
   // Each leaves the group mention unfound or unproven, while the messages
@@ -596,6 +597,63 @@ void main() {
     });
   }
 
+  test('a group mention shows though the message fetch fails', () async {
+    final relay = fixture.addCommunity()..groupsOptIn = true;
+    final room = relay.channel();
+    final friend = relay.person('Friend');
+    final direct = relay.message(room, friend, 'you', mention: relay.me);
+    final group = relay.groupMention(room, friend, 'the team');
+    relay.hostileResponse = () => http.Response('busy', 503);
+
+    // The failed fetch is reported, as on main, and doesn't cost the group's.
+    final result = await fixture.wake(timeouts: _timeouts);
+    expect(result.notifications, isEmpty);
+    expect(result.failedCommunityIds, [relay.communityId]);
+    expect(result.groupsPending, isTrue);
+    final groups = await fixture.wake(timeouts: _timeouts, groupsOnly: true);
+    // The read returned the mention by name too, which is the fetch's to find.
+    expect(groups.notifications.map((n) => n.eventId), [group.id]);
+    expect(groups.incomplete, isFalse);
+
+    relay.hostileResponse = null;
+    final next = await fixture.wake(timeouts: _timeouts);
+    expect(next.notifications.map((n) => n.eventId), [direct.id]);
+  });
+
+  test('the lookup for group mentions fetches no other messages', () async {
+    final relay = fixture.addCommunity()..groupsOptIn = true;
+    relay.groupMention(relay.channel(), relay.person('Friend'), 'the team');
+    await fixture.wake(timeouts: _timeouts, groupsOnly: true);
+    expect(
+      relay.queries.where((q) => q.any((f) => f.containsKey('since'))),
+      mentionReads(relay),
+    );
+  });
+
+  // The relay counts the group's members, so this causes no wake of its own.
+  test('a direct mention that also tags a large group shows on a later '
+      'wake', () async {
+    final relay = fixture.addCommunity()..groupsOptIn = true;
+    final room = relay.channel();
+    final friend = relay.person('Friend');
+    final mixed = relay.message(
+      room,
+      friend,
+      'you and everyone',
+      mention: relay.me,
+      extraTags: [
+        ['g', 'everyone'],
+      ],
+    );
+    final group = relay.groupMention(room, friend, 'the team');
+    relay.queued = {group.id};
+
+    final result = await fixture.wake(timeouts: _timeouts);
+    expect(result.notifications.map((n) => n.eventId), [mixed.id]);
+    final groups = await fixture.wake(timeouts: _timeouts, groupsOnly: true);
+    expect(groups.notifications.map((n) => n.eventId), [group.id]);
+  });
+
   test('a wake whose group mention could not be claimed says so', () async {
     final relay = fixture.addCommunity()..groupsOptIn = true;
     relay.groupMention(relay.channel(), relay.person('Friend'), 'the team');
@@ -658,6 +716,46 @@ void main() {
     expect(groups['groupsPending'], isNull);
     await handler.wakeGroups(remaining: const Duration(seconds: 1));
     expect(budgets, [wakeGroupsBudget, const Duration(seconds: 1)]);
+  });
+
+  test("a wake's two answers share its limits", () async {
+    final relay = fixture.addCommunity()..groupsOptIn = true;
+    final friend = relay.person('Friend');
+    final handler = PushWakeChannelHandler(
+      PushWakeRunner((_) => fixture.wake(timeouts: _timeouts)),
+      resolveGroups: (_) => fixture.wake(timeouts: _timeouts, groupsOnly: true),
+    );
+    List<String> rooms(Map<String, Object?> payload) => [
+      for (final n in payload['notifications']! as List)
+        (n as Map)['conversationId'] as String,
+    ];
+    final busy = relay.channel();
+    relay.message(busy, friend, 'you', mention: relay.me);
+    for (var i = 0; i < pushWakeMaxPerConversation; i++) {
+      relay.groupMention(busy, friend, 'the team $i');
+    }
+
+    expect(rooms(await handler.wake()), hasLength(1));
+    // One conversation gets 8 in all.
+    final rest = rooms(await handler.wakeGroups());
+    expect(rest, hasLength(pushWakeMaxPerConversation - 1));
+
+    // And the wake gets 20.
+    for (var i = 0; i < 15; i++) {
+      relay.message(relay.channel(), friend, 'you $i', mention: relay.me);
+      relay.groupMention(relay.channel(), friend, 'the team $i');
+    }
+    expect(rooms(await handler.wake()), hasLength(15));
+    expect(
+      rooms(await handler.wakeGroups()),
+      hasLength(pushWakeMaxNotifications - 15),
+    );
+
+    // The next wake has limits of its own.
+    for (var i = 0; i < pushWakeMaxNotifications; i++) {
+      relay.groupMention(relay.channel(), friend, 'again $i');
+    }
+    expect(rooms(await handler.wake()), hasLength(pushWakeMaxNotifications));
   });
 
   test('only the mentions the relay woke this phone for are shown', () async {

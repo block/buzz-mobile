@@ -44,6 +44,10 @@ final class Once: @unchecked Sendable {
 extension BuzzPushNotificationResolver {
   private static let mentionsLimit = 10
 
+  /// The oldest a message that caused a push can be: the hour the relay keeps a wake
+  /// deliverable, and the 15 minutes it lets a message's time lag.
+  static let oldestWakeAge = 3_600 + 900
+
   /// The read for a lease that opted into group push: mentions of `reader` that tag it
   /// with `p` or a group it is in with `g` (NIP-LM, `buzz:mentions-groups`), alone in a
   /// request. The relay refuses it without `kinds`: they are those a lease wakes for, on all of

@@ -105,7 +105,7 @@ void main() {
     expect(decoded.generationCursor, 10);
     expect(decoded.toJson(), state.toJson());
     // A record saved before group push, or by a lease that didn't opt in,
-    // reads as not opted in; one whose every subscription opted in does.
+    // reads as not opted in; one saved with its opt-in beside it does.
     expect(buzzPushLeaseOptsIntoGroups(decoded.authoritative), isFalse);
     final grouped = BuzzPushLeaseSubscriptionState.fromJson(
       state
@@ -114,7 +114,8 @@ void main() {
             generation: 10,
           )
           .toJson(),
-    );
+    ).withGroupsLease('a' * 32);
+    expect(grouped.groupsInstallationId, 'a' * 32);
     expect(grouped.accepted!.single.toJson()['groups'], isTrue);
     expect(grouped.desired.single.toJson().containsKey('groups'), isFalse);
     expect(buzzPushLeaseOptsIntoGroups(grouped.authoritative), isTrue);

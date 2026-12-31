@@ -107,6 +107,10 @@ class PushWakeChannelHandler {
   _resolveGroups;
   Future<PushWakeResult>? _latest;
 
+  /// What the last answer showed, which its group mentions share the wake's
+  /// limits with.
+  List<PushWakeNotification> _shown = const [];
+
   /// Runs a wake, or joins the one in progress, within [remaining] when the
   /// handler sends it.
   Future<Map<String, Object?>> wake({
@@ -117,20 +121,34 @@ class PushWakeChannelHandler {
     // The runner hands every caller of one run the same future.
     if (identical(run, _latest)) return run.then((_) => joinedWake);
     _latest = run;
-    return run.then(pushWakeChannelPayload);
+    return run.then((result) {
+      _shown = result.notifications;
+      return pushWakeChannelPayload(result);
+    });
   }
 
   /// The group mentions an earlier answer left pending, within [remaining].
-  Future<Map<String, Object?>> wakeGroups({Duration? remaining}) async =>
-      pushWakeChannelPayload(
-        await _resolveGroups!(
-          PushWakeTimeouts(
-            total: remaining != null && remaining < wakeGroupsBudget
-                ? remaining
-                : wakeGroupsBudget,
-          ),
+  Future<Map<String, Object?>> wakeGroups({Duration? remaining}) async {
+    final shown = _shown;
+    final result = await _resolveGroups!(
+      PushWakeTimeouts(
+        total: remaining != null && remaining < wakeGroupsBudget
+            ? remaining
+            : wakeGroupsBudget,
+      ),
+    );
+    return pushWakeChannelPayload(
+      PushWakeResult(
+        notifications: capPushWakeNotifications(
+          result.notifications,
+          beside: shown,
         ),
-      );
+        failedCommunityIds: result.failedCommunityIds,
+        interrupted: result.interrupted,
+        unreported: result.unreported,
+      ),
+    );
+  }
 }
 
 /// Entry point of the background engine the native wake handler starts.

@@ -202,21 +202,32 @@ class PushWakeResult {
 
 /// Sorts newest first and applies [pushWakeMaxPerConversation] and
 /// [pushWakeMaxNotifications].
+///
+/// [beside] is what the same wake already returned, which counts toward both.
 List<PushWakeNotification> capPushWakeNotifications(
-  Iterable<PushWakeNotification> notifications,
-) {
+  Iterable<PushWakeNotification> notifications, {
+  List<PushWakeNotification> beside = const [],
+}) {
   int newestFirst(PushWakeNotification a, PushWakeNotification b) =>
       a.createdAt != b.createdAt
       ? b.createdAt.compareTo(a.createdAt)
       : a.eventId.compareTo(b.eventId);
   final all = notifications.toList()..sort(newestFirst);
   final perConversation = <String, int>{};
+  for (final shown in beside) {
+    perConversation.update(
+      shown.conversationId,
+      (n) => n + 1,
+      ifAbsent: () => 1,
+    );
+  }
   final kept = <PushWakeNotification>[];
   // Group mentions only fill the places the others leave.
   for (final notification in [
     ...all.where((n) => !n.toGroup),
     ...all.where((n) => n.toGroup),
   ]) {
+    if (beside.length + kept.length >= pushWakeMaxNotifications) break;
     final count = perConversation.update(
       notification.conversationId,
       (count) => count + 1,
@@ -224,7 +235,6 @@ List<PushWakeNotification> capPushWakeNotifications(
     );
     if (count > pushWakeMaxPerConversation) continue;
     kept.add(notification);
-    if (kept.length == pushWakeMaxNotifications) break;
   }
   return kept..sort(newestFirst);
 }
@@ -769,7 +779,7 @@ Future<void> _resolveCommunity(
   // in, which name no `p`, so no subscription's fetch finds them. They come
   // from a read of mentions of me, made alongside the fetch and reaching
   // further back, and preview eligibility below keeps only those the relay
-  // woke this phone for. One that fails (null) or is slow never stops the wake.
+  // woke this phone for. Neither one failing or being slow stops the other.
   //
   // The read always covers every message that can still cause a wake, so
   // nothing shown meanwhile moves it past a group mention an earlier read
@@ -777,38 +787,17 @@ Future<void> _resolveCommunity(
   // it could go back, to messages too old to show, or past ones a failed page
   // left unread.
   final groups = buzzPushRecoversGroupMentions(community.pushSubscriptionState);
-  Future<List<NostrEvent>?> fetchMentions() async {
-    if (!groups) return const [];
-    try {
-      return await query([
-        pushWakeMentionsFilter(
-          mine,
-          from.millisecondsSinceEpoch ~/ 1000 -
-              shownGroupMentionReorderWindow.inSeconds,
-        ),
-      ], timeout: timeouts.request);
-    } on Object {
-      return null;
-    }
-  }
-
-  final mentionsFetch = fetchMentions();
-  final fetch = await fetchMessages();
-  final fetched = {for (final event in fetch.events) event.id};
-
   // The messages of [events] this wake may show. [group] candidates are the
-  // mentions of me that no subscription's fetch found.
+  // mentions of me that no subscription's fetch asks for: the read also
+  // returns those by name and in DMs, which stay the fetch's to find.
   List<_Selected> select(Iterable<NostrEvent> events, {required bool group}) {
     final selected = <_Selected>[];
     for (final event in events) {
       if (event.pubkey.toLowerCase() == mine) continue;
-      // The mentions read reaches further back than the messages did, and
-      // also returns mentions of me by name and in DMs. Those are as old as
-      // on main.
-      final ordinary = subscriptions.any(
-        (subscription) => pushSubscriptionMatches(subscription, event),
-      );
-      if (ordinary && event.createdAt < since) continue;
+      if (group &&
+          subscriptions.any((s) => pushFilterMatches(s.filter, event))) {
+        continue;
+      }
       // A group candidate matches as a `p` mention does, but the relay's
       // count of each group's members decides the hellthread limit, and
       // eligibility carries it. Everything else matches exactly as without
@@ -826,9 +815,9 @@ Future<void> _resolveCommunity(
         category: matching.any((s) => s.filter.hTags != null)
             ? PushWakeCategory.directMessage
             : PushWakeCategory.mention,
-        window: ordinary
-            ? shownMessageReorderWindow
-            : shownGroupMentionReorderWindow,
+        window: group
+            ? shownGroupMentionReorderWindow
+            : shownMessageReorderWindow,
       ));
     }
     // Claim oldest first. Each claim can advance the store's watermark, and a
@@ -882,12 +871,16 @@ Future<void> _resolveCommunity(
 
   // Claims [selected] and records what it won for the wake to return.
   // [group] says they are group mentions, which never move where the next
-  // message fetch starts. Returns whether every claim answered.
-  Future<bool> show(List<_Selected> selected, {required bool group}) async {
+  // message fetch starts. Returns whether every claim answered, or false
+  // when the read behind [selected] was not [complete].
+  Future<bool> show(
+    List<_Selected> selected, {
+    required bool group,
+    bool complete = true,
+  }) async {
     if (run.closed) return false;
     // A community's group mentions are recorded beside its other messages.
     final key = group ? 'groups:${community.id}' : community.id;
-    var complete = groupsOnly || fetch.complete;
     final work = () async {
       // Claim first, so a message already shown costs no further requests: the
       // fetch overlaps the last shown messages by the reorder window, so most
@@ -1072,12 +1065,14 @@ Future<void> _resolveCommunity(
     // are dropped. Those already shown are not asked about again.
     Future<List<_Selected>?> findGroupMentions() async {
       try {
-        final mentions = await mentionsFetch;
-        if (mentions == null) return null;
-        final found = select([
-          for (final event in mentions)
-            if (!fetched.contains(event.id)) event,
-        ], group: true);
+        final mentions = await query([
+          pushWakeMentionsFilter(
+            mine,
+            from.millisecondsSinceEpoch ~/ 1000 -
+                shownGroupMentionReorderWindow.inSeconds,
+          ),
+        ], timeout: timeouts.request);
+        final found = select(mentions, group: true);
         final unshown = [
           for (final e in found)
             if (!await store.wasShown(
@@ -1111,12 +1106,11 @@ Future<void> _resolveCommunity(
           if (_hasValidIdAndSignature(e.event)) e,
       ], group: true),
     );
-    if (groupsOnly) {
-      return step.show();
-    }
+    if (groupsOnly) return step.show();
     run.groups.add(step);
   }
 
+  final fetch = await fetchMessages();
   final selected = [
     for (final e in select(fetch.events, group: false))
       // Verify last, so events this wake discards cost no signature check.
@@ -1128,7 +1122,7 @@ Future<void> _resolveCommunity(
     ]);
     selected.removeWhere((e) => !allowed.contains(e.event.id));
   }
-  await show(selected, group: false);
+  await show(selected, group: false, complete: fetch.complete);
 }
 
 DateTime _createdAt(NostrEvent event) =>

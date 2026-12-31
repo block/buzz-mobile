@@ -444,15 +444,49 @@ class BuzzPushLeaseSubscriptionState {
     );
   }
 
+  /// This state with its accepted lease opted into group push under
+  /// [installationId], as [toJson] leaves out.
+  BuzzPushLeaseSubscriptionState withGroupsLease(String? installationId) {
+    final leased = accepted;
+    if (installationId == null || leased == null) return this;
+    final accepting = [for (final s in leased) s.withGroups()];
+    return switch (authority) {
+      BuzzPushLeaseSubscriptionAuthority.desired =>
+        BuzzPushLeaseSubscriptionState.desired(
+          desired: desired,
+          accepted: accepting,
+          acceptedGeneration: acceptedGeneration,
+          eligibilityInstallationId: eligibilityInstallationId,
+          groupsInstallationId: installationId,
+          generationCursor: generationCursor,
+          pendingTombstoneGeneration: pendingTombstoneGeneration,
+        ),
+      BuzzPushLeaseSubscriptionAuthority.accepted =>
+        BuzzPushLeaseSubscriptionState.accepted(
+          desired: desired,
+          acceptedSubscriptions: accepting,
+          acceptedGeneration: acceptedGeneration,
+          eligibilityInstallationId: eligibilityInstallationId,
+          groupsInstallationId: installationId,
+          generationCursor: generationCursor,
+          pendingTombstoneGeneration: pendingTombstoneGeneration,
+        ),
+    };
+  }
+
+  /// The saved form, without the group opt-in: apps from before group push
+  /// reject a field they don't know, and one rejected record keeps every
+  /// community from loading. The opt-in is saved beside it (see `Community`).
   Map<String, dynamic> toJson() => {
     'authority': authority.name,
     if (eligibilityInstallationId != null)
       'eligibilityInstallationId': eligibilityInstallationId,
-    if (groupsInstallationId != null)
-      'groupsInstallationId': groupsInstallationId,
     'desired': [for (final subscription in desired) subscription.toJson()],
     if (accepted != null)
-      'accepted': [for (final subscription in accepted!) subscription.toJson()],
+      'accepted': [
+        for (final subscription in accepted!)
+          subscription.toJson()..remove('groups'),
+      ],
     if (acceptedGeneration != null) 'acceptedGeneration': acceptedGeneration,
     if (generationCursor != null) 'generationCursor': generationCursor,
     if (pendingTombstoneGeneration != null)
@@ -463,7 +497,6 @@ class BuzzPushLeaseSubscriptionState {
     _rejectUnknownKeys(json, const {
       'authority',
       'eligibilityInstallationId',
-      'groupsInstallationId',
       'desired',
       'accepted',
       'acceptedGeneration',
@@ -472,7 +505,6 @@ class BuzzPushLeaseSubscriptionState {
     }, 'push subscription state');
     final eligibilityInstallationId =
         json['eligibilityInstallationId'] as String?;
-    final groupsInstallationId = json['groupsInstallationId'] as String?;
     final authority = json['authority'];
     final desired = _subscriptionList(
       json['desired'],
@@ -517,7 +549,6 @@ class BuzzPushLeaseSubscriptionState {
         accepted: accepted,
         acceptedGeneration: acceptedGeneration as int?,
         eligibilityInstallationId: eligibilityInstallationId,
-        groupsInstallationId: groupsInstallationId,
         generationCursor: generationCursor as int?,
         pendingTombstoneGeneration: pendingTombstoneGeneration as int?,
       ),
@@ -527,7 +558,6 @@ class BuzzPushLeaseSubscriptionState {
           acceptedSubscriptions: accepted,
           acceptedGeneration: acceptedGeneration,
           eligibilityInstallationId: eligibilityInstallationId,
-          groupsInstallationId: groupsInstallationId,
           generationCursor: generationCursor as int?,
           pendingTombstoneGeneration: pendingTombstoneGeneration as int?,
         ),
@@ -612,7 +642,7 @@ String buzzPushSubscriptionsFingerprint(
 
 String buzzPushSubscriptionStateFingerprint(
   BuzzPushLeaseSubscriptionState state,
-) => jsonEncode(state.toJson());
+) => jsonEncode([state.toJson(), state.groupsInstallationId]);
 
 List<List<String>> _chunks(List<String> values, int size) => [
   for (var offset = 0; offset < values.length; offset += size)

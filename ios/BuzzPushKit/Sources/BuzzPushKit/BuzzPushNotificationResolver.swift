@@ -305,6 +305,31 @@ public final class BuzzPushNotificationResolver: BuzzPushNotificationResolving {
         Self.mentionsFilter(reader: reader, since: Int(now().timeIntervalSince1970))
       ])
       : nil
+    let findGroupMentions = { (read: PendingData, assertion: BuzzRelayAssertion?) in
+      guard groups, let installation = community.groupsInstallationId else {
+        groupMentions([], assertion)
+        return
+      }
+      read.whenFinished { data in
+        // Group candidates: mentions of the reader that no policy's query asks for. The read
+        // also returns those by name and in DMs, which stay that query's to find.
+        let candidates = Self.messages(
+          events: Self.mentions(in: data).filter { event in
+            !community.policies.contains { $0.filter.matches(event) }
+              && community.policies.contains { policy in
+                // It matches as a `p` mention does, but the relay's count of each group's
+                // members decides the hellthread limit, and eligibility carries it.
+                PushLeaseMatcher.matchesMentioning(event: event, reader: reader, policy: policy)
+              }
+              && event.hasValidIDAndSignature()
+          },
+          community: community
+        )
+        self.eligible(candidates, installation: installation, community: community,
+          relayURL: relayURL, privateKey: privateKey, assertion: assertion, groups: true,
+          completion: groupMentions)
+      }
+    }
     withFederatedIdentity(relayURL: relayURL, privateKey: privateKey) {
       (
         assertion,
@@ -337,7 +362,9 @@ public final class BuzzPushNotificationResolver: BuzzPushNotificationResolving {
         let data, let events = try? JSONDecoder().decode([VerifiedNostrEvent].self, from: data)
       else {
         self.tally?.noteFailure(Self.failure(response: response, data: data, error: error))
-        completion([], assertion)
+        ordinaryCompletion([], assertion)
+        // The group mentions have their own read, which this failure says nothing about.
+        findGroupMentions(mentionsRead, assertion)
         return
       }
       let candidates = Self.messages(
@@ -349,7 +376,7 @@ public final class BuzzPushNotificationResolver: BuzzPushNotificationResolving {
         },
         community: community
       )
-      guard groups, let installation = community.groupsInstallationId else {
+      guard groups else {
         guard let installation = community.eligibilityInstallationId else {
           completion(candidates, assertion)
           return
@@ -360,27 +387,11 @@ public final class BuzzPushNotificationResolver: BuzzPushNotificationResolving {
       }
       // Group push: only group candidates need the relay's word, and without it they alone
       // are dropped. What the policies' query found shows as it would without group push.
-      ordinaryCompletion(candidates, assertion)
-      let found = Set(events.map(\.id))
-      mentionsRead.whenFinished { data in
-        let mentioned = Self.mentions(in: data)
-        // Group candidates: mentions of the reader that no policy's query found.
-        let candidates = Self.messages(
-          events: mentioned.filter { event in
-            !found.contains(event.id)
-              && community.policies.contains { policy in
-                // It matches as a `p` mention does, but the relay's count of each group's
-                // members decides the hellthread limit, and eligibility carries it.
-                PushLeaseMatcher.matchesMentioning(event: event, reader: reader, policy: policy)
-              }
-              && event.hasValidIDAndSignature()
-          },
-          community: community
-        )
-        self.eligible(candidates, installation: installation, community: community,
-          relayURL: relayURL, privateKey: privateKey, assertion: assertion, groups: true,
-          completion: groupMentions)
-      }
+      // That query has no `since`, though, and this push may be for a group mention: a message
+      // too old to have caused it would take the group mention's place.
+      let oldest = Int(self.now().timeIntervalSince1970) - Self.oldestWakeAge
+      ordinaryCompletion(candidates.filter { $0.createdAt >= oldest }, assertion)
+      findGroupMentions(mentionsRead, assertion)
     }
   }
 
