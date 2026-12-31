@@ -51,6 +51,7 @@ import 'package:buzz/features/channels/agent_reply_handoff.dart';
 import 'package:buzz/features/channels/me/me_messages_provider.dart';
 import 'package:buzz/shared/me/me_assistants.dart';
 import 'package:buzz/shared/me/me_sync.dart';
+import 'package:buzz/shared/me/me_agent_change.dart';
 import 'package:buzz/features/channels/me/me_page.dart';
 import 'package:buzz/shared/me/me_groups.dart';
 import 'package:flutter/semantics.dart';
@@ -2731,6 +2732,218 @@ void main() {
       await tester.pumpWidget(const SizedBox.shrink());
       await tester.pump(const Duration(milliseconds: 100));
     });
+
+    for (final scenario in [
+      'Codex',
+      'unsupported',
+      'existing',
+      'inferred',
+      'unavailable',
+      'recovery',
+    ]) {
+      testWidgets('opens a Solo Huddle with the chat selection ($scenario)', (
+        tester,
+      ) async {
+        final invitesAgent = ![
+          'unsupported',
+          'existing',
+          'unavailable',
+        ].contains(scenario);
+        final joinsRoom = scenario == 'existing';
+        final inferred = scenario == 'inferred';
+        final recovering = scenario == 'recovery';
+        final unavailable = scenario == 'unavailable';
+        final config = _HuddleRelayConfigNotifier().build();
+        final relay = _VoiceDmRelaySession();
+        final sync = MeSync(relay, config, prefs: _testPrefs);
+        final viewer = sync.pubkey;
+        const selected = 'selected-agent';
+        const other = 'other-agent';
+        if (!inferred) {
+          await _testPrefs.setString(
+            MeAgentChange.selectionKey(sync, _channelId),
+            selected,
+          );
+        }
+        final solo = Channel(
+          id: _channelId,
+          name: 'Solo Huddle',
+          description: '',
+          channelType: 'stream',
+          visibility: 'private',
+          createdBy: viewer,
+          createdAt: DateTime(2025),
+          memberCount: 3,
+          labels: const ['buzz.solo'],
+          isMember: true,
+        );
+        final start = _huddleMsg(
+          id: 'rostered-huddle',
+          kind: EventKind.huddleStarted,
+          pubkey: viewer,
+          createdAt: DateTime.now().millisecondsSinceEpoch ~/ 1000,
+        );
+        AsyncValue<List<NostrEvent>> history = const AsyncLoading();
+        final historyNotifier = _RetryCountingMessagesNotifier(() => history);
+        final inventory = Completer<List<AgentDirectoryEntry>>();
+        const agents = [
+          AgentDirectoryEntry(pubkey: other, displayName: 'Cedar'),
+          AgentDirectoryEntry(pubkey: selected, displayName: 'Juniper'),
+        ];
+        var attempts = 0;
+        final invited = <String>[];
+        await tester.pumpWidget(
+          _buildTestable(
+            messages: const [],
+            channel: solo,
+            signingPubkey: viewer,
+            huddleCurrentPubkey: viewer,
+            relayConfigNotifier: _HuddleRelayConfigNotifier(),
+            relaySessionNotifier: relay,
+            huddleMediaFactory: _HuddleTestMedia.new,
+            huddleTransportFactory: (_) => _HuddleTestTransport(
+              connectError: recovering && attempts++ == 0
+                  ? const HuddleTransportError(
+                      code: HuddleTransportErrorCode.relayRejected,
+                      message: 'not a member',
+                    )
+                  : null,
+            ),
+            huddleLifecycle: [if (joinsRoom || recovering) start],
+            huddleMembers: [
+              if (joinsRoom)
+                ChannelMember(
+                  pubkey: viewer,
+                  role: 'owner',
+                  joinedAt: DateTime(2025),
+                ),
+              if (scenario == 'existing')
+                ChannelMember(
+                  pubkey: other,
+                  role: 'bot',
+                  joinedAt: DateTime(2025),
+                ),
+            ],
+            members: [
+              ChannelMember(
+                pubkey: viewer,
+                role: 'owner',
+                joinedAt: DateTime(2025),
+              ),
+              for (final agent in [selected, other])
+                ChannelMember(
+                  pubkey: agent,
+                  role: 'bot',
+                  joinedAt: DateTime(2025),
+                ),
+            ],
+            voiceAgents: {other, if (scenario != 'unsupported') selected},
+            extraOverrides: [
+              meSyncProvider.overrideWithValue(sync),
+              meAssistantsProvider.overrideWith(
+                (ref) async => unavailable ? inventory.future : agents,
+              ),
+              if (inferred)
+                meMessagesProvider(
+                  _channelId,
+                ).overrideWith(() => historyNotifier),
+              if (recovering)
+                meMessagesProvider(
+                  _channelId,
+                ).overrideWith(() => _FakeMessagesNotifier([start])),
+            ],
+            createChannelActions: (ref) => _FakeChannelActions(
+              ref,
+              onAddMembers: (_, pubkeys) async => invited.addAll(pubkeys),
+            ),
+            home: recovering
+                ? ChannelDetailPage(channel: solo, personalChat: true)
+                : Consumer(
+                    builder: (context, ref, _) {
+                      ref.watch(huddleLifecycleProvider(solo.id));
+                      return Scaffold(body: ChannelHuddleRow(channel: solo));
+                    },
+                  ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        if (recovering) {
+          await tester.tap(find.widgetWithText(FilledButton, 'Join'));
+          await tester.pumpAndSettle();
+          await tester.tap(find.byKey(const ValueKey('huddle-minimize')));
+          await tester.pumpAndSettle();
+          await tester.tap(find.widgetWithText(FilledButton, 'Start new'));
+        } else {
+          await tester.tap(
+            find.text(joinsRoom ? 'Open Huddle' : 'Start a huddle'),
+          );
+        }
+        await tester.pumpAndSettle();
+        if (inferred) {
+          expect(find.text('Start a Huddle?'), findsNothing);
+          await tester.pump(const Duration(seconds: 8));
+          await tester.pumpAndSettle();
+          expect(
+            find.textContaining('couldn’t check your selected agent'),
+            findsOneWidget,
+          );
+          await tester.tap(find.widgetWithText(TextButton, 'Cancel'));
+          await tester.pumpAndSettle();
+          await tester.tap(find.text('Start a huddle'));
+          await tester.pumpAndSettle();
+          expect(find.text('Start a Huddle?'), findsNothing);
+          history = AsyncData([
+            _textMsg(
+              id: 'prior-solo-message',
+              pubkey: viewer,
+              content: 'Continue with Juniper',
+              extraTags: const [
+                ['p', selected],
+              ],
+            ),
+          ]);
+          ProviderScope.containerOf(
+            tester.element(find.byType(ChannelHuddleRow)),
+          ).invalidate(meMessagesProvider(_channelId));
+          await tester.pumpAndSettle();
+        }
+        if (unavailable) {
+          expect(find.text('Start a Huddle?'), findsNothing);
+          relay.setConnectionStatus(SessionStatus.reconnecting);
+          await tester.pumpAndSettle();
+          expect(
+            find.textContaining('couldn’t check your selected agent'),
+            findsOneWidget,
+          );
+          inventory.complete(agents);
+          relay.setConnectionStatus(SessionStatus.connected);
+        }
+        if (joinsRoom) {
+          expect(find.text('Invite Juniper?'), findsNothing);
+          expect(
+            relay.publishedKinds,
+            isNot(contains(EventKind.huddleStarted)),
+          );
+        } else {
+          expect(
+            find.textContaining(
+              invitesAgent ? 'Juniper will be invited' : 'No agent will join.',
+            ),
+            findsOneWidget,
+          );
+          await tester.tap(find.widgetWithText(FilledButton, 'Start Huddle'));
+          await tester.pumpAndSettle();
+          expect(relay.publishedKinds, contains(EventKind.huddleStarted));
+        }
+        expect(invited, invitesAgent ? [selected] : isEmpty);
+        expect(
+          find.byKey(const ValueKey('huddle-local-participant')),
+          findsOneWidget,
+        );
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pump();
+      });
+    }
 
     testWidgets('revalidates Codex eligibility after the confirmation opens', (
       tester,

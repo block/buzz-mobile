@@ -344,23 +344,20 @@ IosNavigationAction _huddleNavigationAction(
             );
             // A Start already waits for a left start's rollback.
             if (controller.startQueued) return;
-            // The header button is easy to hit by accident, so a new call asks first.
-            final confirmed = await showConfirmation(
-              context: context,
-              title: 'Start a Huddle?',
-              message: voiceAgent == null
-                  ? 'Your microphone will turn on, and others in this conversation can join.'
-                  : 'Your microphone will turn on and your Codex agent will be invited. Keep Buzz open on the desktop running this agent.',
-              confirmLabel: 'Start Huddle',
+            final confirmed = await _confirmNewHuddle(
+              context,
+              ref,
+              channel,
+              dmAgent: voiceAgent,
             );
-            if (!confirmed || !context.mounted) return;
+            if (confirmed == null || !context.mounted) return;
             // Another confirmation may have queued one meanwhile.
             if (controller.startQueued) return;
             try {
               if (!context.mounted) return;
               await controller.start(
                 parentChannelId: channel.id,
-                agentPubkey: voiceAgent,
+                agentPubkey: confirmed.agentPubkey,
               );
               if (!context.mounted) return;
               final started = ref.read(huddleSessionProvider);
@@ -545,10 +542,11 @@ class _HuddleJoinSurface extends HookConsumerWidget {
                           session.phase != HuddleSessionPhase.leaving
                     ? () => unavailable
                           ? unawaited(
-                              _startMobileHuddleFromChannel(
+                              _startReplacementHuddle(
                                 context: context,
                                 ref: ref,
                                 parentChannelId: parentChannelId,
+                                replaceCallPage: false,
                               ),
                             )
                           : _openMobileHuddle(
@@ -568,41 +566,6 @@ class _HuddleJoinSurface extends HookConsumerWidget {
           ),
         ),
       ),
-    );
-  }
-}
-
-Future<void> _startMobileHuddleFromChannel({
-  required BuildContext context,
-  required WidgetRef ref,
-  required String parentChannelId,
-}) async {
-  try {
-    await ref
-        .read(mobileHuddleControllerProvider.notifier)
-        .start(parentChannelId: parentChannelId);
-    if (!context.mounted) return;
-    final session = ref.read(huddleSessionProvider);
-    final ephemeralChannelId = session.ephemeralChannelId;
-    if (ephemeralChannelId == null ||
-        session.phase == HuddleSessionPhase.failed) {
-      throw StateError(session.error ?? 'Unable to start a new Huddle.');
-    }
-    _showMobileHuddleCall(
-      context: context,
-      ref: ref,
-      invite: _HuddleInvite(
-        parentChannelId: parentChannelId,
-        ephemeralChannelId: ephemeralChannelId,
-        startedBy: session.currentPubkey ?? '',
-        startedEventId: session.startedEventId ?? '',
-      ),
-    );
-  } catch (error) {
-    if (!context.mounted) return;
-    ScaffoldMessenger.of(context).showFeedbackSnackBar(
-      SnackBar(content: Text(_huddleActionError(error))),
-      kind: ToastKind.error,
     );
   }
 }
@@ -656,12 +619,26 @@ Future<void> _startReplacementHuddle({
   required BuildContext context,
   required WidgetRef ref,
   required String parentChannelId,
+  bool leaveCurrent = false,
+  bool replaceCallPage = true,
 }) async {
   final messenger = ScaffoldMessenger.of(context);
   try {
-    await ref
-        .read(mobileHuddleControllerProvider.notifier)
-        .start(parentChannelId: parentChannelId);
+    final config = ref.read(relayConfigProvider);
+    final channel = ref.read(channelByIdProvider(parentChannelId));
+    String? agentPubkey;
+    if (channel?.isSolo == true) {
+      final confirmed = await _confirmNewHuddle(context, ref, channel!);
+      if (confirmed == null || !context.mounted) return;
+      agentPubkey = confirmed.agentPubkey;
+    }
+    final controller = ref.read(mobileHuddleControllerProvider.notifier);
+    if (leaveCurrent) await controller.leave();
+    if (!context.mounted || ref.read(relayConfigProvider) != config) return;
+    await controller.start(
+      parentChannelId: parentChannelId,
+      agentPubkey: agentPubkey,
+    );
     if (!context.mounted) return;
     final session = ref.read(huddleSessionProvider);
     final ephemeralChannelId = session.ephemeralChannelId;
@@ -669,21 +646,24 @@ Future<void> _startReplacementHuddle({
         session.phase == HuddleSessionPhase.failed) {
       throw StateError(session.error ?? 'Unable to start a new Huddle.');
     }
-    ref.read(mobileHuddlePresentationProvider.notifier).showFullScreen();
-    Navigator.of(context, rootNavigator: true).pushReplacement<void, void>(
-      _mobileHuddleCallRoute(
-        context: context,
-        invite: _HuddleInvite(
-          parentChannelId: parentChannelId,
-          ephemeralChannelId: ephemeralChannelId,
-          startedBy: session.currentPubkey ?? '',
-          startedEventId: session.startedEventId ?? '',
-        ),
-      ),
+    final invite = _HuddleInvite(
+      parentChannelId: parentChannelId,
+      ephemeralChannelId: ephemeralChannelId,
+      startedBy: session.currentPubkey ?? '',
+      startedEventId: session.startedEventId ?? '',
     );
+    if (replaceCallPage) {
+      ref.read(mobileHuddlePresentationProvider.notifier).showFullScreen();
+      Navigator.of(context, rootNavigator: true).pushReplacement<void, void>(
+        _mobileHuddleCallRoute(context: context, invite: invite),
+      );
+    } else {
+      _showMobileHuddleCall(context: context, ref: ref, invite: invite);
+    }
   } catch (error) {
     // A rolled-back start also closes this call page, so show the error on
     // the page underneath.
+    if (!replaceCallPage && !context.mounted) return;
     messenger.showFeedbackSnackBar(
       SnackBar(content: Text(_huddleActionError(error))),
       kind: ToastKind.error,

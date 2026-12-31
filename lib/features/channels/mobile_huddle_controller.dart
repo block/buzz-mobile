@@ -6,8 +6,10 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 
+import '../../shared/agents/owned_agent_directory.dart';
 import '../../shared/community/community_provider.dart';
 import '../../shared/huddle/huddle.dart';
+import '../../shared/identity_archives/identity_archives.dart';
 import '../../shared/relay/relay.dart';
 import 'channel_management_provider.dart';
 import 'dm_voice_agent_provider.dart';
@@ -179,6 +181,42 @@ final class MobileHuddleController extends Notifier<bool> {
   bool get startQueued => _queuedStartGeneration == _generation;
   int? _queuedStartGeneration;
 
+  /// A proposed Solo invite needs current ownership and parent membership.
+  Future<String?> resolveSoloVoiceAgent(
+    String parentChannelId,
+    String? agentPubkey,
+  ) async {
+    final viewer = ref.read(currentPubkeyProvider);
+    final config = ref.read(relayConfigProvider);
+    if (agentPubkey == null ||
+        viewer == null ||
+        agentPubkey == viewer ||
+        ref.read(relaySessionProvider).status != SessionStatus.connected) {
+      return null;
+    }
+    ref.invalidate(ownedAgentDirectoryProvider);
+    ref.invalidate(identityArchivesProvider);
+    final (agents, members) = await (
+      ref.read(ownedCodexVoiceAgentsProvider.future),
+      ref.refresh(channelMembersProvider(parentChannelId).future),
+    ).wait;
+    if (!ref.mounted ||
+        ref.read(relayConfigProvider) != config ||
+        ref.read(currentPubkeyProvider) != viewer ||
+        ref.read(relaySessionProvider).status != SessionStatus.connected) {
+      return null;
+    }
+    final parent = ref.read(channelByIdProvider(parentChannelId));
+    return parent?.isSolo == true &&
+            parent!.isMember &&
+            !parent.isArchived &&
+            agents.contains(agentPubkey) &&
+            members.any((member) => member.pubkey == viewer) &&
+            members.any((member) => member.pubkey == agentPubkey)
+        ? agentPubkey
+        : null;
+  }
+
   Future<void> start({required String parentChannelId, String? agentPubkey}) {
     final inFlight = _startFuture;
     if (inFlight != null) {
@@ -237,7 +275,10 @@ final class MobileHuddleController extends Notifier<bool> {
     String? backingChannelId;
     var announced = false;
     try {
-      final resolvedAgent = await resolveDmVoiceAgent(ref, parentChannelId);
+      final parent = ref.read(channelByIdProvider(parentChannelId));
+      final resolvedAgent = parent?.isSolo == true
+          ? await resolveSoloVoiceAgent(parentChannelId, agentPubkey)
+          : await resolveDmVoiceAgent(ref, parentChannelId);
       _ensureCurrent(generation);
       if (agentPubkey != null && resolvedAgent != agentPubkey) {
         throw StateError('This agent is no longer available for voice.');

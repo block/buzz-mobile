@@ -56,6 +56,7 @@ import '../../shared/agents/owned_agent_directory.dart';
 import '../../shared/emoji/emoji_burst.dart';
 import '../../shared/identity_archives/identity_archives.dart';
 import '../../shared/me/me_assistants.dart';
+import '../../shared/me/me_assistant_names.dart';
 import '../../shared/me/me_sync.dart';
 import '../../shared/me/me_search_placement.dart';
 import 'me/me_assistant_picker.dart';
