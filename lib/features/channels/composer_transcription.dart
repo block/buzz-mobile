@@ -14,6 +14,7 @@ import '../../shared/theme/theme_provider.dart';
 import '../../shared/transcription/device_transcription.dart';
 import '../../shared/widgets/buzz_loading_indicator.dart';
 import '../../shared/drafts/compose_drafts_provider.dart';
+import 'ios_composer_send.dart';
 import 'voice_note_recording.dart';
 
 /// Local-file boundary for retaining an unsent recording across app restarts.
@@ -126,6 +127,7 @@ ComposerTranscription useComposerTranscription({
   required WidgetRef ref,
   required String scope,
   required String draftKey,
+  required ObjectRef<int> draftRevision,
   required Future<void> Function()? Function(
     String text,
     String recordingId,
@@ -139,6 +141,8 @@ ComposerTranscription useComposerTranscription({
   final savedPath = useState<String?>(null);
   final busy = useState(false);
   final keepRecorder = useRef(false);
+  final stoppedRevision = useRef<int?>(null);
+  final delivering = useState(false);
   final retaining = useState(false);
   final discarding = useRef(false);
   final retained = useRef(false);
@@ -253,6 +257,7 @@ ComposerTranscription useComposerTranscription({
     unawaited(cleanupTransaction(sweepUnlocked));
     restore();
     busy.value = false;
+    delivering.value = false;
     retaining.value = false;
     discarding.value = false;
     return () {
@@ -355,7 +360,8 @@ ComposerTranscription useComposerTranscription({
     }
     if (busy.value) return;
     final ticket = ++generation.value;
-    keepRecorder.value = send || recording?.finalTranscript != null;
+    final requestedRevision = stoppedRevision.value;
+    keepRecorder.value = recording?.finalTranscript != null;
     busy.value = true;
     error.value = null;
     var path = savedPath.value;
@@ -414,7 +420,10 @@ ComposerTranscription useComposerTranscription({
         if (text.trim().isEmpty) {
           throw StateError('No speech detected.');
         }
-        afterSave = insert.value(text.trim(), path, send);
+        // Never extend an earlier Send to edits made while speech was pending.
+        final confirmed = send && requestedRevision == draftRevision.value;
+        if (confirmed && !keepRecorder.value) delivering.value = true;
+        afterSave = insert.value(text.trim(), path, confirmed);
       }
       // The editor updates its draft synchronously, then saves it asynchronously.
       // Keep the recording until that write has succeeded.
@@ -439,6 +448,7 @@ ComposerTranscription useComposerTranscription({
       if (current(ticket)) {
         await cancelNative();
         if (current(ticket)) {
+          delivering.value = false;
           keepRecorder.value = false;
           busy.value = false;
           retaining.value = false;
@@ -449,7 +459,12 @@ ComposerTranscription useComposerTranscription({
 
   Future<void> discard() async {
     final path = savedPath.value;
-    if (path == null || retaining.value || discarding.value) return;
+    if (path == null ||
+        retaining.value ||
+        discarding.value ||
+        delivering.value) {
+      return;
+    }
     final ticket = ++generation.value;
     discarding.value = true;
     busy.value = true;
@@ -482,7 +497,15 @@ ComposerTranscription useComposerTranscription({
   }
 
   return ComposerTranscription(
-    busy.value && keepRecorder.value && !discarding.value
+    delivering.value
+        ? Builder(
+            builder: (context) =>
+                context
+                    .dependOnInheritedWidgetOfExactType<ComposerSendScope>()
+                    ?.emptyComposer(context) ??
+                const SizedBox.shrink(),
+          )
+        : busy.value && keepRecorder.value && !discarding.value
         ? null
         : busy.value &&
               !discarding.value &&
@@ -563,6 +586,7 @@ ComposerTranscription useComposerTranscription({
     },
     () => factory().isAvailable(),
     () {
+      stoppedRevision.value = draftRevision.value;
       ownsStop.value = Object();
       pendingStop.value = true;
     },

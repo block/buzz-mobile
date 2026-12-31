@@ -151,6 +151,7 @@ _ComposerVoiceNote _useComposerVoiceNote({
     ref: ref,
     scope: scope,
     draftKey: draftKey,
+    draftRevision: draftRevision,
     onText: (text, recordingId, send) {
       final existing = controller.text;
       final separator =
@@ -268,7 +269,7 @@ _ComposerVoiceNote _useComposerVoiceNote({
   Future<void> finishDictation(VoiceNoteRecording recording, bool send) async {
     final completion = transcript.complete(recording, send);
     // Keep the recorder and its expanded state through the draft write.
-    if (send || recording.finalTranscript != null) {
+    if (recording.finalTranscript != null) {
       await completion;
     } else {
       unawaited(completion);

@@ -191,6 +191,42 @@ private enum TranscriptionFailure: LocalizedError {
   }
 }
 
+// Let the AAC encoder choose a bitrate supported by the current input route.
+func dictationAudioFile(url: URL, format: AVAudioFormat) throws -> AVAudioFile {
+  try AVAudioFile(forWriting: url, settings: [
+    AVFormatIDKey: kAudioFormatMPEG4AAC, AVSampleRateKey: format.sampleRate,
+    AVNumberOfChannelsKey: format.channelCount,
+  ])
+}
+
+/// Configuration notifications can arrive on the audio engine's own thread.
+final class DictationContinuity: @unchecked Sendable {
+  private let lock = NSLock()
+  private var changed = false
+  private var observer: NSObjectProtocol?
+
+  init(engine: AVAudioEngine) {
+    observer = NotificationCenter.default.addObserver(
+      forName: .AVAudioEngineConfigurationChange, object: engine, queue: nil
+    ) { [weak self] _ in
+      guard let self else { return }
+      self.lock.lock()
+      self.changed = true
+      self.lock.unlock()
+    }
+  }
+
+  deinit {
+    if let observer { NotificationCenter.default.removeObserver(observer) }
+  }
+
+  func isPartial(running: Bool) -> Bool {
+    lock.lock()
+    defer { lock.unlock() }
+    return changed || !running
+  }
+}
+
 /// One microphone tap feeds both the recoverable file and the live recognizer.
 private final class LiveCapture: @unchecked Sendable {
   let id: String
@@ -198,6 +234,7 @@ private final class LiveCapture: @unchecked Sendable {
   private let engine = AVAudioEngine()
   private let lock = NSLock()
   private var file: AVAudioFile?
+  private var continuity: DictationContinuity?
   private var tapped = false
   private var preview: Task<Void, Never>?
   private var finishAudio: (() -> Void)?
@@ -218,10 +255,8 @@ private final class LiveCapture: @unchecked Sendable {
     let input = engine.inputNode
     let format = input.outputFormat(forBus: 0)
     guard format.channelCount > 0, format.sampleRate > 0 else { throw TranscriptionFailure.unavailable }
-    file = try AVAudioFile(forWriting: url, settings: [
-      AVFormatIDKey: kAudioFormatMPEG4AAC, AVSampleRateKey: format.sampleRate,
-      AVNumberOfChannelsKey: format.channelCount, AVEncoderBitRateKey: 96000,
-    ])
+    continuity = DictationContinuity(engine: engine)
+    file = try dictationAudioFile(url: url, format: format)
     let (stream, sink) = AsyncStream<AVAudioPCMBuffer>.makeStream(bufferingPolicy: .bufferingNewest(80))
     finishAudio = { sink.finish() }
     input.installTap(onBus: 0, bufferSize: 4096, format: format) { [weak self] buffer, _ in
@@ -316,10 +351,15 @@ private final class LiveCapture: @unchecked Sendable {
   }
 
   func end(discard: Bool) {
+    // Snapshot before our own stop. A route change may stop the engine
+    // without a write error, leaving valid but incomplete audio.
+    let interrupted = continuity?.isPartial(running: engine.isRunning) == true
+    continuity = nil
     if tapped { engine.inputNode.removeTap(onBus: 0) }
     engine.stop()
     lock.lock()
     file = nil
+    if interrupted { failed = true }
     lock.unlock()
     finishAudio?()
     finishAudio = nil

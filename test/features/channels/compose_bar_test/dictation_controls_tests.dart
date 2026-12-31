@@ -184,6 +184,47 @@ class _PartialRecorder extends _FakeVoiceNoteRecorder {
 }
 
 void dictationControlsTests() {
+  testWidgets(
+    'Send requires fresh confirmation when text changes during recognition',
+    (tester) async {
+      final speech = _ComposerSpeech();
+      final sent = <String>[];
+      await tester.pumpWidget(
+        _buildComposeBar(
+          uploadService: _FakeVoiceNoteUploadService(),
+          voiceNoteRecorderFactory: _FakeVoiceNoteRecorder.new,
+          overrides: [
+            composerTranscriptionFilesProvider.overrideWithValue(
+              _ComposerSpeechFiles(),
+            ),
+            deviceTranscriptionProvider.overrideWithValue(() => speech),
+          ],
+          onSend: (text, _, {mediaTags = const []}) async => sent.add(text),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await _expandComposer(tester);
+      final controller = tester
+          .widget<TextField>(find.byType(TextField))
+          .controller!;
+      await _tapComposerControl(tester, 'Dictate');
+      await tester.pumpAndSettle();
+      await _tapComposerControl(tester, 'Send');
+      await tester.pump();
+      await tester.pump();
+      expect(speech.started.isCompleted, isTrue);
+      controller.text = 'Later edit.';
+      speech.result.complete('Dictated.');
+      await tester.pumpAndSettle();
+      expect(sent, isEmpty);
+      expect(controller.text, 'Later edit. Dictated.');
+      await _tapComposerControl(tester, 'Send');
+      await tester.pumpAndSettle();
+      expect(sent, ['Later edit. Dictated.']);
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.iOS),
+  );
+
   for (final action in ['Stop recording', 'Send']) {
     testWidgets(
       'write failure on $action keeps partial audio for manual recovery',
@@ -448,8 +489,18 @@ void dictationControlsTests() {
     await tester.pumpAndSettle();
     expect(sent, isEmpty);
     expect(find.text('Sending…'), findsNothing);
-    expect(find.text('Message'), findsOneWidget);
-    expect(find.text('Transcribing'), findsNothing);
+    expect(find.text('Transcribing'), findsOneWidget);
+    expect(find.byTooltip('Discard transcription'), findsOneWidget);
+    final navigator = Navigator.of(tester.element(find.byType(ComposeBar)));
+    unawaited(
+      navigator.push(MaterialPageRoute<void>(builder: (_) => const Scaffold())),
+    );
+    await tester.pumpAndSettle();
+    navigator.pop();
+    await tester.pumpAndSettle();
+    expect(find.text('Transcribing'), findsOneWidget);
+    expect(find.byTooltip('Dictate'), findsNothing);
+    expect(find.byType(TextField), findsNothing);
     speech.result.complete('Last words.');
     await tester.pumpAndSettle();
     expect(find.text('Sending…'), findsNothing);
@@ -458,6 +509,19 @@ void dictationControlsTests() {
     delivery.complete();
     await tester.pumpAndSettle();
     expect(sent, ['Already typed. Last words.']);
+
+    speech.reset();
+    await _tapComposerControl(tester, 'Dictate');
+    await tester.pumpAndSettle();
+    await _tapComposerControl(tester, 'Send');
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Discard transcription'));
+    await tester.pumpAndSettle();
+    expect(speech.cancelled.isCompleted, isTrue);
+    speech.result.complete('Discarded.');
+    await tester.pumpAndSettle();
+    expect(sent, ['Already typed. Last words.']);
+    expect(find.byTooltip('Dictate'), findsOneWidget);
 
     // An unsuccessful Send must not re-arm itself when the user retries.
     speech.reset();
