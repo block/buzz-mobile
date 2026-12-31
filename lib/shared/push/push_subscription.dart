@@ -497,6 +497,9 @@ class BuzzPushLeaseSubscriptionState {
     _rejectUnknownKeys(json, const {
       'authority',
       'eligibilityInstallationId',
+      // Builds from before [withGroupsLease] saved it here. It's ignored, and
+      // the next lease opts in again.
+      'groupsInstallationId',
       'desired',
       'accepted',
       'acceptedGeneration',

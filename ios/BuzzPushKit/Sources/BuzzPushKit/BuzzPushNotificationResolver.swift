@@ -158,8 +158,14 @@ public final class BuzzPushNotificationResolver: BuzzPushNotificationResolving {
     }
     group.notify(queue: .global(qos: .userInitiated)) {
       lock.lock()
-      let ordinary = candidates
+      var ordinary = candidates
       lock.unlock()
+      // The policies' queries have no `since`, and this push may be for a group mention: a
+      // message too old to have caused it, in any community, would take that mention's place.
+      if communities.contains(where: \.optsIntoGroups) {
+        let oldest = Int(self.now().timeIntervalSince1970) - Self.oldestWakeAge
+        ordinary.removeAll { $0.0.createdAt < oldest }
+      }
       if self.present(ordinary, communities: communities, completion: completion) { return }
       // What isn't found in time stays unclaimed, so a later push shows it.
       let once = Once()
@@ -387,10 +393,7 @@ public final class BuzzPushNotificationResolver: BuzzPushNotificationResolving {
       }
       // Group push: only group candidates need the relay's word, and without it they alone
       // are dropped. What the policies' query found shows as it would without group push.
-      // That query has no `since`, though, and this push may be for a group mention: a message
-      // too old to have caused it would take the group mention's place.
-      let oldest = Int(self.now().timeIntervalSince1970) - Self.oldestWakeAge
-      ordinaryCompletion(candidates.filter { $0.createdAt >= oldest }, assertion)
+      ordinaryCompletion(candidates, assertion)
       findGroupMentions(mentionsRead, assertion)
     }
   }

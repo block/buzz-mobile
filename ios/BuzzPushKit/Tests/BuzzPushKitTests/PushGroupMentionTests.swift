@@ -9,10 +9,12 @@ import XCTest
 extension BuzzPushNotificationResolverTests {
   private static let mutedChannelID = "223e4567-e89b-42d3-a456-426614174000"
 
-  private func groupCommunity(groups: Bool, eligibility: Bool = true) -> PushLeaseCommunity {
+  private func groupCommunity(
+    groups: Bool, eligibility: Bool = true, id: String = "community-id"
+  ) -> PushLeaseCommunity {
     let own = Self.ownPubkey
     var community = PushLeaseCommunity(
-      id: "community-id", name: "Community", relayUrl: "https://relay.example", pubkey: own,
+      id: id, name: "Community", relayUrl: "https://relay.example", pubkey: own,
       policies: [
         PushResolutionPolicy(
           filter: PushLeaseFilter(kinds: [9, 40002, 45001, 45003], pTags: [own]),
@@ -67,16 +69,18 @@ extension BuzzPushNotificationResolverTests {
   }
 
   private func pushes(
-    _ community: PushLeaseCommunity, groupMentionsBudget: TimeInterval = 4
+    _ communities: PushLeaseCommunity..., groupMentionsBudget: TimeInterval = 4
   ) throws -> () -> String? {
-    let snapshot = try snapshotData([community])
+    let snapshot = try snapshotData(communities)
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     addTeardownBlock { try? FileManager.default.removeItem(at: root) }
     let now = Date(timeIntervalSince1970: TimeInterval(Self.now))
     let cache = BuzzNotificationCache(directory: root, now: { now }, isCurrent: { _ in true })
     return {
       let resolver = self.makeResolver(
-        communitiesData: snapshot, cacheOverride: cache, now: now)
+        communitiesData: snapshot,
+        privateKeys: Dictionary(uniqueKeysWithValues: communities.map { ($0.id, Self.privateKey) }),
+        cacheOverride: cache, now: now)
       resolver.groupMentionsBudget = groupMentionsBudget
       return self.resolve(resolver)?.body
     }
@@ -239,7 +243,11 @@ extension BuzzPushNotificationResolverTests {
     let push = try pushes(groupCommunity(groups: true))
     XCTAssertEqual(push(), "The team")
     XCTAssertNil(push())
-    // A lease that didn't opt in shows it, as it always has.
+    // Nor does it come from another community, whose lease didn't opt in.
+    let both = try pushes(groupCommunity(groups: false, id: "other-id"), groupCommunity(groups: true))
+    XCTAssertEqual(both(), "The team")
+    XCTAssertNil(both())
+    // With no lease that opted in, it shows, as it always has.
     XCTAssertEqual(try pushes(groupCommunity(groups: false))(), "Days ago")
   }
 

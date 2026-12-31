@@ -731,14 +731,15 @@ void main() {
     ];
     final busy = relay.channel();
     relay.message(busy, friend, 'you', mention: relay.me);
+    relay.message(busy, friend, 'you again', mention: relay.me);
     for (var i = 0; i < pushWakeMaxPerConversation; i++) {
       relay.groupMention(busy, friend, 'the team $i');
     }
 
-    expect(rooms(await handler.wake()), hasLength(1));
+    expect(rooms(await handler.wake()), hasLength(2));
     // One conversation gets 8 in all.
     final rest = rooms(await handler.wakeGroups());
-    expect(rest, hasLength(pushWakeMaxPerConversation - 1));
+    expect(rest, hasLength(pushWakeMaxPerConversation - 2));
 
     // And the wake gets 20.
     for (var i = 0; i < 15; i++) {
