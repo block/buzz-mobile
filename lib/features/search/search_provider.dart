@@ -189,8 +189,8 @@ class SearchNotifier extends Notifier<SearchState> {
   final _pages = <Object>{};
   Completer<void>? _pageReturns;
 
-  // Completes when the last page leaves or the query changes, which stops a
-  // relay key lookup from being retried.
+  // Completes when the last page leaves or the query changes, which stops the
+  // reads not sent yet.
   var _interrupted = Completer<void>();
 
   // Holds edit reads back after the relay limits one. Kept apart from the
@@ -521,7 +521,7 @@ class SearchNotifier extends Notifier<SearchState> {
             },
             limit: _editsPerMessage,
           ),
-      ], current),
+      ]),
       current,
     );
     if (!current()) return;
@@ -552,7 +552,7 @@ class SearchNotifier extends Notifier<SearchState> {
       await loadEditEvidence(
         ref,
         unsettled(),
-        query: (filter) => _query([filter], current),
+        query: (filter) => _query([filter]),
         whileWanted: <T>(read) =>
             _whileShown<T>(() => read(_interrupted.future), current),
       ),
@@ -616,19 +616,31 @@ class SearchNotifier extends Notifier<SearchState> {
     return edits.full ? null : (edit: null);
   }
 
-  /// Queries the relay over HTTP, off the socket conversations load on. Run it
-  /// with [_whileShown], since it may not be sent once sign-in is done.
-  Future<List<NostrEvent>> _query(
-    List<NostrFilter> filters,
-    bool Function() current,
-  ) => ref
-      .read(relaySessionProvider.notifier)
-      .queryWhileEligible(
-        filters,
-        () => current() && _pages.isNotEmpty && !_editReadLimit.isActive,
-        maxBytes: _maxReadBytes,
-        rateLimit: _editReadLimit,
-      );
+  /// Queries the relay over HTTP, off the socket conversations load on. Call
+  /// it at once in [_whileShown], which checks that the read is wanted.
+  ///
+  /// If the last page leaves or the query changes during sign-in, this fails
+  /// then and is never sent, so nothing waits for it. A query already sent
+  /// goes on.
+  Future<List<NostrEvent>> _query(List<NostrFilter> filters) {
+    final interrupted = _interrupted;
+    var sent = false;
+    final read = ref
+        .read(relaySessionProvider.notifier)
+        .queryWhileEligible(
+          filters,
+          // Asked last, right before the query is sent.
+          () => sent = !interrupted.isCompleted && !_editReadLimit.isActive,
+          maxBytes: _maxReadBytes,
+          rateLimit: _editReadLimit,
+        );
+    return Future.any([
+      read,
+      interrupted.future.then(
+        (_) => sent ? read : throw HostedRequestExpired(),
+      ),
+    ]);
+  }
 
   /// Starts [read] once a search page is on screen and the relay's last limit
   /// has passed, and again if the page left before it finished or an earlier

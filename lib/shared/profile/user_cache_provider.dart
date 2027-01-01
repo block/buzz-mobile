@@ -87,6 +87,9 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
 
   /// Completes when the batch query on the wire has finished.
   Completer<bool>? _flightCompleter;
+
+  /// As [_flightCompleter], for the background batch.
+  Completer<bool>? _backgroundFlight;
   void Function()? _snapshotWriter;
   Timer? _snapshotTimer;
   Map<String, UserProfile> _latest = const {};
@@ -376,56 +379,64 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
     return true;
   }
 
-  /// Stores the profiles of [pubkeys] that are not current ([isCurrent]), as
-  /// [read] gives them. Throws what [read] throws.
+  /// Stores the profiles of [pubkeys] that are not current ([isCurrent]). It
+  /// waits for lookups already on the way, and calls [read] at once for the
+  /// rest. Other lookups of those wait for [read], and ask only for what it
+  /// didn't answer. Throws what [read] throws.
   ///
-  /// It shares reads with the cache's own lookups: it waits for those already
-  /// on the way, except in the background, and a lookup made while [read] runs
-  /// asks only for what that didn't answer.
+  /// A profile whose lookup fails, or takes too long, is not asked for again
+  /// here: it stays as it was.
   Future<void> readMissing(
     Iterable<String> pubkeys,
     Future<List<NostrEvent>> Function(List<String> pubkeys) read,
+  ) {
+    final onTheWay = <Future<bool>>{};
+    final free = <String>[];
+    for (final key in {for (final pubkey in pubkeys) pubkey.toLowerCase()}) {
+      if (isCurrent(key)) continue;
+      final lookup = _lookupOf(key);
+      lookup == null ? free.add(key) : onTheWay.add(lookup);
+    }
+    return Future.wait([
+      if (free.isNotEmpty) _readShared(free, read),
+      // A rate limit can hold these back for minutes.
+      for (final lookup in onTheWay)
+        lookup.timeout(const Duration(seconds: 8), onTimeout: () => false),
+    ]);
+  }
+
+  /// The lookup of [key] that is queued or on the wire. Completes with
+  /// whether the relay answered it.
+  Future<bool>? _lookupOf(String key) =>
+      _sharedReads[key] ??
+      (_pending.contains(key)
+          ? _batchCompleter?.future
+          : _inFlight.contains(key)
+          ? _flightCompleter?.future
+          : _backgroundInFlight.contains(key)
+          ? _backgroundFlight?.future
+          : null);
+
+  Future<void> _readShared(
+    List<String> keys,
+    Future<List<NostrEvent>> Function(List<String> pubkeys) read,
   ) async {
     final generation = _generation;
-    List<String> missing() => [
-      for (final pubkey in pubkeys)
-        if (!isCurrent(pubkey)) pubkey.toLowerCase(),
-    ];
-    final onTheWay = {
-      for (final key in missing())
-        ?_sharedReads[key] ??
-            (_pending.contains(key)
-                ? _batchCompleter?.future
-                : _inFlight.contains(key)
-                ? _flightCompleter?.future
-                : null),
-    };
-    if (onTheWay.isNotEmpty) {
-      // A rate limit can hold those back for minutes.
-      await Future.wait(
-        onTheWay,
-      ).timeout(const Duration(seconds: 8), onTimeout: () => const []);
-    }
-    if (!_isCurrent(generation)) {
-      throw StateError('Profile request belongs to a retired cache');
-    }
-    final asked = missing();
-    if (asked.isEmpty) return;
     final answered = Completer<bool>();
     final shared = answered.future;
-    for (final key in asked) {
+    for (final key in keys) {
       _sharedReads[key] = shared;
     }
     var stored = false;
     try {
       final malformed = <String>{};
       stored = await _verifyAndMerge(
-        await read(asked),
+        await read(keys),
         generation,
         background: true,
         malformed: malformed,
       );
-      if (stored) _noteAnswered(asked, malformed, background: true);
+      if (stored) _noteAnswered(keys, malformed, background: true);
     } finally {
       _sharedReads.removeWhere((_, read) => identical(read, shared));
       answered.complete(stored);
@@ -697,6 +708,7 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
     if (pubkeys.isEmpty) return;
     _backgroundFlushing = true;
     _backgroundInFlight.addAll(pubkeys);
+    final flight = _backgroundFlight = Completer<bool>();
     final generation = _generation;
     var result = (unanswered: pubkeys.toSet(), failed: false);
     try {
@@ -707,6 +719,7 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
         _afterFlight(result.unanswered, failed: result.failed);
       }
       _backgroundFlushing = false;
+      flight.complete(result.unanswered.isEmpty);
       if (ref.mounted) _scheduleBackgroundBatch();
     }
   }

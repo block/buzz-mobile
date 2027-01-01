@@ -108,10 +108,11 @@ Future<EditEvidence> heldEditEvidence(Ref ref, List<NostrEvent> events) async {
 /// [heldEditEvidence] after loading what is not held yet: the relay's key
 /// first, since it decides whose profiles can matter, then those profiles.
 ///
-/// [query] reads the profiles. [whileWanted] runs each read, again if it was
-/// stopped, so a read first looks at what loaded meanwhile. The key lookup
-/// fails once the future it passes completes. The key stays null when it could
-/// not be read or the relay names none.
+/// [query] reads the profiles, and fails if it is stopped before it is sent.
+/// [whileWanted] runs each read, again if it was stopped, so a read first looks
+/// at what loaded meanwhile. The key lookup fails once the future it passes
+/// completes. The key stays null when it could not be read or the relay names
+/// none.
 Future<EditEvidence> loadEditEvidence(
   Ref ref,
   List<NostrEvent> events, {

@@ -343,10 +343,12 @@ void main() {
     final person = nostr.Keys.generate();
     final garbled = nostr.Keys.generate();
     final planner = nostr.Keys.generate();
+    final scribe = nostr.Keys.generate();
     final other = message('9', 'general venue');
     final report = message('7', 'general report', by: agent.public);
     final followUp = message('7a', 'general follow-up', by: agent.public);
     final rota = message('7c', 'general rota', by: planner.public);
+    final memo = message('7e', 'general memo', by: scribe.public);
     final mention = message(
       '4a',
       'general review',
@@ -413,6 +415,7 @@ void main() {
       edit('5b', 'general forecast', 2, by: owner.public, of: '5a'),
       edit('6b', 'general takeover', 2, by: owner.public, of: '6a'),
       edit('7d', 'general shifts', 2, by: owner.public, of: '7c'),
+      edit('7f', 'general stranger', 2, by: 'c' * 64, of: '7e'),
     ];
     // The messages each read of edits asks for, and the people each read of
     // profiles does.
@@ -428,6 +431,7 @@ void main() {
         (garbled, 7, [_authTag(owner, garbled.public)]),
         (sold, 'Helper', const <List<String>>[]),
         (planner, 'Helper', [_authTag(owner, planner.public)]),
+        (scribe, 'Helper', const <List<String>>[]),
       ])
         if (authors.contains(keys.public))
           _profileOf(keys, name, tags, createdAt: 2),
@@ -577,8 +581,9 @@ void main() {
     expect(shows(hit, 'general plan'), findsOneWidget);
     expect(shows(relayed, 'general agenda'), findsOneWidget);
 
-    // A conversation opened over Search doesn't wait for a profile Search has
-    // yet to ask for, and Search waits for what it is loading.
+    // A conversation opened over Search during sign-in doesn't wait for the
+    // profile Search was about to ask for. Back on screen, Search waits for the
+    // conversation's lookup, and its own read is never sent.
     final cache = ProviderScope.containerOf(
       tester.element(find.byType(SearchPage)),
     ).read(userCacheProvider.notifier);
@@ -593,15 +598,16 @@ void main() {
     final lookedUp = Completer<void>();
     holdLookups = lookedUp.future;
     unawaited(cache.preload([planner.public]));
-    signedIn.complete();
-    signIn.hold = null;
-    session.answer = answer;
     await tester.pump(const Duration(milliseconds: 100));
     expect(lookups, contains(planner.public));
     // A check of its owner that is under way or failed settles nothing.
     final checked = Completer<List<String?>>();
     ownerCheck = (_) => checked.future;
     await comeBack();
+    signedIn.complete();
+    signIn.hold = null;
+    session.answer = answer;
+    await tester.pump();
     expect(spinner, findsOneWidget);
     expect(profileReads, isEmpty);
     lookedUp.complete();
@@ -620,6 +626,23 @@ void main() {
     expect(shows(rota, 'general shifts'), findsOneWidget);
     expect(failed, findsNothing);
     expect(profileReads, isEmpty);
+
+    // A profile read already sent goes on, and the conversation shares it.
+    final sent = Completer<void>();
+    holdProfiles = sent.future;
+    await searchFinds('general memo', [memo]);
+    await leave();
+    unawaited(cache.preload([scribe.public]));
+    await tester.pump(const Duration(milliseconds: 100));
+    sent.complete();
+    holdProfiles = null;
+    await comeBack();
+    expect(profileReads, [
+      [scribe.public],
+    ]);
+    expect(lookups, isNot(contains(scribe.public)));
+    expect(shows(memo, 'general memo'), findsOneWidget);
+    profileReads.clear();
 
     // Only the author's owner may edit, so a person the message mentions is not
     // looked up. Nor is a profile already read, with an owner or without, or an
