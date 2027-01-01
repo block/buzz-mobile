@@ -1,4 +1,4 @@
-import BuzzPushKit
+@testable import BuzzPushKit
 import Flutter
 import Intents
 import UserNotifications
@@ -394,13 +394,21 @@ final class BuzzPushSnapshotEnrichmentTests: XCTestCase {
         endpointGrantStore: BuzzPushEndpointGrantKeychainStore(accessGroup: nil),
         keychainAccessGroup: nil,
         containerURL: { path }, replaceSigningKeys: { _, _ in },
-        loadSigningKey: { communityID, _ in communityID == "joined" ? key : nil }
+        makeVerifiedNameWriter: { url, _ in
+          // Keep sweeps and frames on one serial queue, at the same priority as
+          // the bridge. Utility work can stall during the test host's app launch.
+          BuzzVerifiedNameWriter(
+            containerURL: url, loadPrivateKey: { $0 == "joined" ? key : nil },
+            queue: DispatchQueue(label: "test.verified-name-writer", qos: .userInitiated))
+        }
       )
     }
     enum ReplyError: Error {
-      case incomplete(waiterResult: XCTWaiter.Result.RawValue, timeout: TimeInterval)
+      case incomplete(line: UInt, waiterResult: XCTWaiter.Result.RawValue, timeout: TimeInterval)
     }
-    func send(_ bridge: BuzzPushSnapshotBridge, _ arguments: [String: Any]) throws -> Any? {
+    func send(
+      _ bridge: BuzzPushSnapshotBridge, _ arguments: [String: Any], line: UInt = #line
+    ) throws -> Any? {
       let call = FlutterMethodCall(methodName: "syncPushSnapshot", arguments: arguments)
       let completed = expectation(description: "bridge replied")
       var received: Any?
@@ -408,14 +416,13 @@ final class BuzzPushSnapshotEnrichmentTests: XCTestCase {
         received = value
         completed.fulfill()
       })
-      // Encoded frames can queue behind a sign-in sweep on the utility queue.
       // A missing reply must never look like a successful nil result.
       let timeout = arguments["frame"] == nil ? callbackTimeout : 30
       let result = withExtendedLifetime(bridge) {
         XCTWaiter().wait(for: [completed], timeout: timeout)
       }
       guard result == .completed else {
-        throw ReplyError.incomplete(waiterResult: result.rawValue, timeout: timeout)
+        throw ReplyError.incomplete(line: line, waiterResult: result.rawValue, timeout: timeout)
       }
       return received
     }
