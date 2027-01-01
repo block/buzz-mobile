@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 
+import '../../shared/hosted/hosted_relay_auth.dart' show HostedRequestExpired;
 import '../../shared/relay/relay.dart';
 import '../channels/channel.dart';
 import '../channels/channel_management_provider.dart';
@@ -510,16 +511,20 @@ class SearchNotifier extends Notifier<SearchState> {
     ];
     if (messages.isEmpty) return;
     // One filter each, so a much-edited message cannot crowd out another.
-    final read = await _queryWhileShown([
-      for (final message in messages)
-        NostrFilter(
-          kinds: const [EventKind.streamMessageEdit],
-          tags: {
-            '#e': [message.id],
-          },
-          limit: _editsPerMessage,
-        ),
-    ], current);
+    final read = await _whileShown(
+      () => _query([
+        for (final message in messages)
+          NostrFilter(
+            kinds: const [EventKind.streamMessageEdit],
+            tags: {
+              '#e': [message.id],
+            },
+            limit: _editsPerMessage,
+          ),
+      ], current),
+      current,
+    );
+    if (!current()) return;
     final edits = {
       for (final message in messages) message.id: _editsOf(message.id, read),
     };
@@ -547,9 +552,9 @@ class SearchNotifier extends Notifier<SearchState> {
       await loadEditEvidence(
         ref,
         unsettled(),
-        query: (filter) => _queryWhileShown([filter], current),
-        whileWanted: (lookUp) =>
-            _whileShown(() => lookUp(_interrupted.future), current),
+        query: (filter) => _query([filter], current),
+        whileWanted: <T>(read) =>
+            _whileShown<T>(() => read(_interrupted.future), current),
       ),
     );
   }
@@ -611,42 +616,46 @@ class SearchNotifier extends Notifier<SearchState> {
     return edits.full ? null : (edit: null);
   }
 
-  /// Queries the relay over HTTP, off the socket conversations load on, while
-  /// a search page is on screen.
-  Future<List<NostrEvent>> _queryWhileShown(
+  /// Queries the relay over HTTP, off the socket conversations load on. Run it
+  /// with [_whileShown], since it may not be sent once sign-in is done.
+  Future<List<NostrEvent>> _query(
     List<NostrFilter> filters,
     bool Function() current,
-  ) => _whileShown(
-    () => ref
-        .read(relaySessionProvider.notifier)
-        .queryWhileEligible(
-          filters,
-          () => current() && _pages.isNotEmpty,
-          maxBytes: _maxReadBytes,
-          rateLimit: _editReadLimit,
-        ),
-    current,
-  );
+  ) => ref
+      .read(relaySessionProvider.notifier)
+      .queryWhileEligible(
+        filters,
+        () => current() && _pages.isNotEmpty && !_editReadLimit.isActive,
+        maxBytes: _maxReadBytes,
+        rateLimit: _editReadLimit,
+      );
 
   /// Starts [read] once a search page is on screen and the relay's last limit
-  /// has passed, and again if the page left before it finished. Throws once
-  /// the search is not [current].
+  /// has passed, and again if the page left before it finished or an earlier
+  /// search met a limit before it was sent. Throws once the search is not
+  /// [current].
   Future<T> _whileShown<T>(
     Future<T> Function() read,
     bool Function() current,
   ) async {
     while (true) {
-      while (_pages.isEmpty || _editReadLimit.isActive) {
-        await (_pages.isEmpty
-            ? (_pageReturns ??= Completer<void>()).future
-            : _editReadLimit.wait());
+      while (current() && (_pages.isEmpty || _editReadLimit.isActive)) {
+        await Future.any([
+          _pages.isEmpty
+              ? (_pageReturns ??= Completer<void>()).future
+              : _editReadLimit.wait(),
+          // A changed query drops its search at once.
+          _interrupted.future,
+        ]);
       }
       if (!current()) throw StateError('The search changed');
       final interrupted = _interrupted;
       try {
         return await read();
-      } catch (_) {
-        if (!current() || !interrupted.isCompleted) rethrow;
+      } catch (error) {
+        final heldBack =
+            error is HostedRequestExpired && _editReadLimit.isActive;
+        if (!current() || !(interrupted.isCompleted || heldBack)) rethrow;
       }
     }
   }

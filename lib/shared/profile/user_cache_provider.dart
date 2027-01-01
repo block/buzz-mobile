@@ -42,10 +42,15 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
   /// Lookups whose batch query is on the wire.
   final Set<String> _inFlight = {};
 
+  /// The reads [readMissing] has under way, by key. Each completes with
+  /// whether the relay answered it.
+  final Map<String, Future<bool>> _sharedReads = {};
+
   /// Keys the relay confirmed have no profile this scope, with when it said
   /// so: [requestLinked] skips them until [_absentFor] passes, so a link to a
-  /// nameless key costs one query, not one per rebuild.
-  final Map<String, DateTime> _absentSince = {};
+  /// nameless key costs one query, not one per rebuild. One whose profile came
+  /// but couldn't be read counts too, and is marked unreadable.
+  final Map<String, ({DateTime since, bool unreadable})> _absent = {};
   static const _absentFor = Duration(minutes: 5);
 
   /// Keys [requestLinked] asked for that no batch has answered yet. A failed
@@ -94,7 +99,8 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
     _unrevalidated.clear();
     _legacyProfiles.clear();
     _inFlight.clear();
-    _absentSince.clear();
+    _sharedReads.clear();
+    _absent.clear();
     _linkedUnanswered.clear();
     _retryAfterFlight = false;
     _retriedLive.clear();
@@ -189,10 +195,22 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
   bool _isCached(String pubkey) =>
       state.containsKey(pubkey) && !_unrevalidated.contains(pubkey);
 
-  /// Whether the relay has given [pubkey]'s profile in this scope, so what it
-  /// lacks, such as an owner attestation, is known to be missing. A profile
-  /// restored at launch is not current until it is read again.
-  bool isCurrent(String pubkey) => _isCached(pubkey.toLowerCase());
+  /// Whether the relay said in this scope that [pubkey] has no profile the app
+  /// can read, recently enough to believe.
+  bool _isAbsent(String pubkey) {
+    final absent = _absent[pubkey];
+    return absent != null &&
+        DateTime.now().difference(absent.since) < _absentFor;
+  }
+
+  /// Whether the relay has given [pubkey]'s profile in this scope, or said it
+  /// has none, so what is not held, such as an owner attestation, is known to
+  /// be missing. A profile restored at launch is not current until it is read
+  /// again, nor is one that couldn't be read.
+  bool isCurrent(String pubkey) {
+    final key = pubkey.toLowerCase();
+    return _isCached(key) || (_isAbsent(key) && !_absent[key]!.unreadable);
+  }
 
   /// Request a profile for [pubkey]. Returns immediately from cache if
   /// available, otherwise schedules a batch fetch.
@@ -217,8 +235,7 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
     if (_isCached(key)) return false;
     if (_background.contains(key)) return true;
     if (_linkedUnanswered.contains(key)) return false;
-    final absent = _absentSince[key];
-    return absent == null || DateTime.now().difference(absent) >= _absentFor;
+    return !_isAbsent(key);
   }
 
   /// Whether a surface that shows [pubkey]'s cached name should call
@@ -269,7 +286,7 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
   /// the normal retry budget and coalescing.
   Future<bool> refreshMissingProfiles(List<String> pubkeys) {
     for (final key in pubkeys) {
-      _absentSince.remove(key.toLowerCase());
+      _absent.remove(key.toLowerCase());
     }
     requestLinked(pubkeys);
     return preload(pubkeys);
@@ -359,6 +376,74 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
     return true;
   }
 
+  /// Stores the profiles of [pubkeys] that are not current ([isCurrent]), as
+  /// [read] gives them. Throws what [read] throws.
+  ///
+  /// It shares reads with the cache's own lookups: it waits for those already
+  /// on the way, except in the background, and a lookup made while [read] runs
+  /// asks only for what that didn't answer.
+  Future<void> readMissing(
+    Iterable<String> pubkeys,
+    Future<List<NostrEvent>> Function(List<String> pubkeys) read,
+  ) async {
+    final generation = _generation;
+    List<String> missing() => [
+      for (final pubkey in pubkeys)
+        if (!isCurrent(pubkey)) pubkey.toLowerCase(),
+    ];
+    final onTheWay = {
+      for (final key in missing())
+        ?_sharedReads[key] ??
+            (_pending.contains(key)
+                ? _batchCompleter?.future
+                : _inFlight.contains(key)
+                ? _flightCompleter?.future
+                : null),
+    };
+    if (onTheWay.isNotEmpty) {
+      // A rate limit can hold those back for minutes.
+      await Future.wait(
+        onTheWay,
+      ).timeout(const Duration(seconds: 8), onTimeout: () => const []);
+    }
+    if (!_isCurrent(generation)) {
+      throw StateError('Profile request belongs to a retired cache');
+    }
+    final asked = missing();
+    if (asked.isEmpty) return;
+    final answered = Completer<bool>();
+    final shared = answered.future;
+    for (final key in asked) {
+      _sharedReads[key] = shared;
+    }
+    var stored = false;
+    try {
+      final malformed = <String>{};
+      stored = await _verifyAndMerge(
+        await read(asked),
+        generation,
+        background: true,
+        malformed: malformed,
+      );
+      if (stored) _noteAnswered(asked, malformed, background: true);
+    } finally {
+      _sharedReads.removeWhere((_, read) => identical(read, shared));
+      answered.complete(stored);
+    }
+  }
+
+  /// Whether [readMissing] is reading [pubkey]. If that gets no answer,
+  /// [schedule] then looks it up.
+  bool _sharesRead(String pubkey, void Function(String pubkey) schedule) {
+    final read = _sharedReads[pubkey];
+    if (read == null) return false;
+    final generation = _generation;
+    read.then((answered) {
+      if (!answered && _isCurrent(generation)) schedule(pubkey);
+    });
+    return true;
+  }
+
   /// Stores a profile that was fetched or updated outside the batch loader.
   void put(UserProfile profile) {
     state = {...state, profile.pubkey.toLowerCase(): profile};
@@ -403,6 +488,21 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
   Future<bool> preload(List<String> pubkeys) {
     _trackVerified(pubkeys);
     final normalized = pubkeys.map((pk) => pk.toLowerCase()).toSet();
+    final shared = {
+      for (final pk in normalized)
+        if (!state.containsKey(pk)) pk: ?_sharedReads[pk],
+    };
+    if (shared.isNotEmpty) {
+      final generation = _generation;
+      return Future.wait([
+        preload(normalized.difference(shared.keys.toSet()).toList()),
+        for (final MapEntry(:key, value: read) in shared.entries)
+          read.then(
+            (answered) async =>
+                answered || (_isCurrent(generation) && await preload([key])),
+          ),
+      ]).then((results) => results.every((succeeded) => succeeded));
+    }
     // Restored profiles being revalidated already render; don't wait on them.
     final alreadyPending = normalized.any(
       (pk) => _pending.contains(pk) && !state.containsKey(pk),
@@ -509,6 +609,7 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
     // Someone needs it now: it no longer waits for the foreground to idle.
     _backgroundPending.remove(pubkey);
     _background.remove(pubkey);
+    if (_sharesRead(pubkey, _scheduleFetch)) return;
     _pending.add(pubkey);
     _batchCompleter ??= Completer<bool>();
     _scheduleBatch();
@@ -561,7 +662,8 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
     if (_isCached(pubkey) ||
         _pending.contains(pubkey) ||
         _inFlight.contains(pubkey) ||
-        _backgroundInFlight.contains(pubkey)) {
+        _backgroundInFlight.contains(pubkey) ||
+        _sharesRead(pubkey, _scheduleBackground)) {
       return;
     }
     _backgroundPending.add(pubkey);
@@ -586,7 +688,11 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
   Future<void> _flushBackground() async {
     _backgroundTimer = null;
     if (!ref.mounted || _foregroundBusy || _backgroundFlushing) return;
-    final pubkeys = _backgroundPending.where((key) => !_isCached(key)).toList();
+    final pubkeys = _backgroundPending
+        .where(
+          (key) => !_isCached(key) && !_sharesRead(key, _scheduleBackground),
+        )
+        .toList();
     _backgroundPending.clear();
     if (pubkeys.isEmpty) return;
     _backgroundFlushing = true;
@@ -633,29 +739,8 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
         )) {
           break;
         }
-        // Confirmed by the relay, whether or not it still has a profile; a
-        // restored name whose record couldn't be read is checked again.
-        _unrevalidated.removeAll(
-          batch.where((key) => !malformed.contains(key)),
-        );
-        _linkedUnanswered.removeAll(batch);
-        _retriedLive.removeAll(batch);
-        _background.removeAll(batch);
+        _noteAnswered(batch, malformed, background: background);
         unanswered.removeAll(batch);
-        if (background) _noteUntracked(batch);
-        final answered = DateTime.now();
-        for (final pubkey in batch) {
-          if (state.containsKey(pubkey)) continue;
-          // Reinserted at the end, so the oldest answer is evicted first.
-          _absentSince
-            ..remove(pubkey)
-            ..[pubkey] = answered;
-          if (_absentSince.length > _maxAbsent) {
-            final evicted = _absentSince.keys.first;
-            _absentSince.remove(evicted);
-            if (!state.containsKey(evicted)) _untracked.remove(evicted);
-          }
-        }
         remaining -= batch.length;
         if (remaining == 0) onAnswered?.call();
       }
@@ -669,6 +754,35 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
             error is! RelayClosedException ||
             classifyRelayClosed(error.message) != RelayClosedClass.terminal,
       );
+    }
+  }
+
+  /// Records that the relay answered for [keys], with a profile, one that
+  /// couldn't be read ([malformed]), or that there is none.
+  void _noteAnswered(
+    List<String> keys,
+    Set<String> malformed, {
+    required bool background,
+  }) {
+    // Confirmed by the relay, whether or not it still has a profile; a
+    // restored name whose record couldn't be read is checked again.
+    _unrevalidated.removeAll(keys.where((key) => !malformed.contains(key)));
+    _linkedUnanswered.removeAll(keys);
+    _retriedLive.removeAll(keys);
+    _background.removeAll(keys);
+    if (background) _noteUntracked(keys);
+    final answered = DateTime.now();
+    for (final pubkey in keys) {
+      if (state.containsKey(pubkey)) continue;
+      // Reinserted at the end, so the oldest answer is evicted first.
+      _absent
+        ..remove(pubkey)
+        ..[pubkey] = (since: answered, unreadable: malformed.contains(pubkey));
+      if (_absent.length > _maxAbsent) {
+        final evicted = _absent.keys.first;
+        _absent.remove(evicted);
+        if (!state.containsKey(evicted)) _untracked.remove(evicted);
+      }
     }
   }
 

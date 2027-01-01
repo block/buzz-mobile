@@ -61,13 +61,6 @@ EditAuthority readEditAuthority(
   if (needs.owners.isNotEmpty) {
     unawaited(read(userCacheProvider.notifier).preload(needs.owners));
   }
-  return _heldEditAuthority(read, needs);
-}
-
-EditAuthority _heldEditAuthority(
-  T Function<T>(ProviderListenable<T> provider) read,
-  EditAuthorityNeeds needs,
-) {
   final profiles = read(userCacheProvider);
   return (
     owners: {
@@ -85,62 +78,53 @@ String? _heldRelayKey(T Function<T>(ProviderListenable<T> provider) read) =>
 
 /// What is known about who may edit, for text that must not show until its
 /// edits are settled: [unread] lists the authors whose profile the relay has
-/// not given this session, or that could not be read, so an edit only their
-/// owner could make is not settled. [authority] names no owner for them: a
-/// profile restored at launch may name a former one.
+/// not given this session, or that could not be read or checked, so an edit
+/// only their owner could make is not settled. [authority] names no owner for
+/// them: a profile restored at launch may name a former one.
 typedef EditEvidence = ({EditAuthority authority, Set<String> unread});
 
 /// The [EditEvidence] held now for the edits in [events]. Asks the relay for
 /// nothing, and checks owner attestations off the UI isolate.
-///
-/// [absent] lists authors the relay just said it has no profile for. What is
-/// held for them stands, as it does in their channel.
-Future<EditEvidence> heldEditEvidence(
-  Ref ref,
-  List<NostrEvent> events, {
-  Set<String> absent = const {},
-}) async {
+Future<EditEvidence> heldEditEvidence(Ref ref, List<NostrEvent> events) async {
   final relayKey = _heldRelayKey(ref.read);
   final authors = editOwnerCandidates(events, relayKey);
   final profiles = ref.read(userCacheProvider);
   final cache = ref.read(userCacheProvider.notifier);
-  final unread = {
-    for (final author in authors)
-      if (!cache.isCurrent(author) && !absent.contains(author)) author,
+  final unread = authors.where((author) => !cache.isCurrent(author)).toSet();
+  final evidence = {
+    for (final author in authors.difference(unread))
+      author: ?profiles[author]?.ownerEvidence,
   };
-  final read = authors.difference(unread);
-  await ref.read(verifiedOwnersProvider.notifier).verify([
-    for (final author in read) ?profiles[author]?.ownerEvidence,
-  ]);
-  return (
-    authority: _heldEditAuthority(ref.read, (
-      owners: read.toList(),
-      relayKey: editAuthorityNeeds(events).relayKey,
-    )),
-    unread: unread,
-  );
+  await ref.read(verifiedOwnersProvider.notifier).verify(evidence.values);
+  final owners = <String, String>{};
+  for (final MapEntry(key: author, value: profile) in evidence.entries) {
+    final checked = checkedEvidenceOwner(profile, author);
+    if (checked == null) unread.add(author);
+    if (checked?.owner case final owner?) owners[author] = owner;
+  }
+  return (authority: (owners: owners, relayKey: relayKey), unread: unread);
 }
 
 /// [heldEditEvidence] after loading what is not held yet: the relay's key
 /// first, since it decides whose profiles can matter, then those profiles.
 ///
-/// [query] reads the profiles. [whileWanted] runs the key lookup, which fails
-/// once the future passed to it completes. The key stays null when it could
+/// [query] reads the profiles. [whileWanted] runs each read, again if it was
+/// stopped, so a read first looks at what loaded meanwhile. The key lookup
+/// fails once the future it passes completes. The key stays null when it could
 /// not be read or the relay names none.
 Future<EditEvidence> loadEditEvidence(
   Ref ref,
   List<NostrEvent> events, {
   required Future<List<NostrEvent>> Function(NostrFilter filter) query,
-  required Future<String?> Function(
-    Future<String?> Function(Future<void> unwanted) lookUp,
-  )
+  required Future<T> Function<T>(Future<T> Function(Future<void> unwanted) read)
   whileWanted,
 }) async {
   if (editAuthorityNeeds(events).relayKey && _heldRelayKey(ref.read) == null) {
     final learned = ref.read(_learnedRelayKeyProvider);
     try {
       learned.value = await whileWanted(
-        (unwanted) => _lookUpRelayKey(ref, unwanted),
+        (unwanted) async =>
+            _heldRelayKey(ref.read) ?? await _lookUpRelayKey(ref, unwanted),
       );
     } catch (error) {
       debugPrint('Could not read the relay key an edit needs: $error');
@@ -148,23 +132,18 @@ Future<EditEvidence> loadEditEvidence(
   }
   final held = await heldEditEvidence(ref, events);
   if (held.unread.isEmpty) return held;
+  final cache = ref.read(userCacheProvider.notifier);
   try {
-    final found = await query(NostrFilters.profilesBatch([...held.unread]));
-    if (await ref.read(userCacheProvider.notifier).admit(found)) {
-      // A profile that came but could not be read stays unread: it may name
-      // an owner.
-      return await heldEditEvidence(
-        ref,
-        events,
-        absent: held.unread.difference({
-          for (final event in found) event.pubkey.toLowerCase(),
-        }),
-      );
-    }
+    await whileWanted(
+      (_) => cache.readMissing(
+        held.unread,
+        (authors) => query(NostrFilters.profilesBatch(authors)),
+      ),
+    );
   } catch (error) {
     debugPrint('Could not read the profiles an edit needs: $error');
   }
-  return held;
+  return heldEditEvidence(ref, events);
 }
 
 /// Asks the relay for its key. A failed lookup is retried, until [unwanted]

@@ -50,6 +50,9 @@ void main() {
     Future<String?> Function() relayKey = () async =>
         throw http.ClientException('refused');
     var keyReads = 0;
+    Future<List<String?>> checkOwners(List<NostrEvent> batch) async =>
+        batch.map(verifiedProfileOaOwnerPubkey).toList();
+    OwnerEvidenceVerifier ownerCheck = checkOwners;
 
     // The last session saved this agent's profile. Its owner has changed since.
     final viewer = nostr.Keys.generate();
@@ -83,7 +86,7 @@ void main() {
           hostedRelayAuthProvider.overrideWithValue(signIn),
           // Fake async can't run the isolates that check profiles.
           ownerEvidenceVerifierProvider.overrideWithValue(
-            (batch) async => batch.map(verifiedProfileOaOwnerPubkey).toList(),
+            (batch) => ownerCheck(batch),
           ),
           profileEventBatchParserProvider.overrideWithValue(
             (events) async => events.map(parseProfileEvent).toList(),
@@ -95,6 +98,15 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
+    // The people a row or conversation looks up over the socket.
+    final lookups = <String>[];
+    var profilesOf = (List<String> authors) => const <NostrEvent>[];
+    Future<void>? holdLookups;
+    session.lookUp = (authors) async {
+      lookups.addAll(authors);
+      await holdLookups;
+      return profilesOf(authors);
+    };
 
     final spinner = find.byType(BuzzLoadingIndicator);
     final unjoined = find.byKey(
@@ -330,8 +342,11 @@ void main() {
     final agent = nostr.Keys.generate();
     final person = nostr.Keys.generate();
     final garbled = nostr.Keys.generate();
+    final planner = nostr.Keys.generate();
     final other = message('9', 'general venue');
     final report = message('7', 'general report', by: agent.public);
+    final followUp = message('7a', 'general follow-up', by: agent.public);
+    final rota = message('7c', 'general rota', by: planner.public);
     final mention = message(
       '4a',
       'general review',
@@ -397,27 +412,31 @@ void main() {
       edit('2b', 'general stranger', 2, by: 'c' * 64, of: '2a'),
       edit('5b', 'general forecast', 2, by: owner.public, of: '5a'),
       edit('6b', 'general takeover', 2, by: owner.public, of: '6a'),
+      edit('7d', 'general shifts', 2, by: owner.public, of: '7c'),
     ];
     // The messages each read of edits asks for, and the people each read of
     // profiles does.
     final editReads = <List<String>>[];
     final profileReads = <List<String>>[];
     var editsRead = 0;
-    var profileFails = true;
+    final firstProfiles = Completer<void>();
+    Future<void>? holdProfiles = firstProfiles.future;
+    profilesOf = (authors) => [
+      for (final (keys, name, tags) in [
+        (agent, 'Helper', [_authTag(owner, agent.public)]),
+        (person, 'Helper', const <List<String>>[]),
+        (garbled, 7, [_authTag(owner, garbled.public)]),
+        (sold, 'Helper', const <List<String>>[]),
+        (planner, 'Helper', [_authTag(owner, planner.public)]),
+      ])
+        if (authors.contains(keys.public))
+          _profileOf(keys, name, tags, createdAt: 2),
+    ];
     Future<http.Response> answer(List<Map<String, dynamic>> filters) async {
       if (filters.first['authors'] case final List<dynamic> authors) {
         profileReads.add([...authors]);
-        if (profileFails) throw TimeoutException('relay');
-        return _events([
-          for (final (keys, name, tags) in [
-            (agent, 'Helper', [_authTag(owner, agent.public)]),
-            (person, 'Helper', const <List<String>>[]),
-            (garbled, 7, [_authTag(owner, garbled.public)]),
-            (sold, 'Helper', const <List<String>>[]),
-          ])
-            if (authors.contains(keys.public))
-              _profileOf(keys, name, tags, createdAt: 2),
-        ]);
+        await holdProfiles;
+        return _events(profilesOf([...authors]));
       }
       final ids = [for (final filter in filters) filter['#e'][0] as String];
       editReads.add(ids);
@@ -446,20 +465,40 @@ void main() {
     // Retry reads only what is missing. The rows already shown stay. A saved
     // profile settles nothing until the relay gives the current one.
     session.answer = answer;
-    await searchFinds('general report', [other, report, plain, handover]);
+    await searchFinds('general report', [
+      other,
+      report,
+      followUp,
+      plain,
+      handover,
+    ]);
+    // The read of the agent's profile is under way, so its other message waits
+    // for that name, and asks for it only once the read fails.
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(shows(followUp, 'general follow-up'), findsOneWidget);
+    expect(profileReads.single, contains(agent.public));
+    expect(lookups, isNot(contains(agent.public)));
+    firstProfiles.completeError(TimeoutException('relay'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(lookups.where((key) => key == agent.public), hasLength(1));
     expect(failed, findsOneWidget);
     expect(shows(other, 'general office'), findsOneWidget);
     expect(rowOf(report), findsNothing);
     expect(rowOf(plain), findsNothing);
     expect(rowOf(handover), findsNothing);
-    profileFails = false;
+    holdProfiles = null;
     editReads.clear();
+    profileReads.clear();
     await tester.tap(retry);
     await tester.idle();
     expect(session.searches, isEmpty);
     await tester.pump();
     expect(editReads, [
       [report.id, plain.id, handover.id],
+    ]);
+    expect(profileReads, [
+      unorderedEquals([person.public, sold.public]),
     ]);
     expect(failed, findsNothing);
     expect(shows(other, 'general office'), findsOneWidget);
@@ -538,11 +577,56 @@ void main() {
     expect(shows(hit, 'general plan'), findsOneWidget);
     expect(shows(relayed, 'general agenda'), findsOneWidget);
 
-    // Only the author's owner may edit, so a person the message mentions is not
-    // looked up. Nor is a profile already read, with an owner or without.
+    // A conversation opened over Search doesn't wait for a profile Search has
+    // yet to ask for, and Search waits for what it is loading.
+    final cache = ProviderScope.containerOf(
+      tester.element(find.byType(SearchPage)),
+    ).read(userCacheProvider.notifier);
+    var signedIn = Completer<void>();
+    session.answer = (filters) {
+      signIn.hold = signedIn.future;
+      return answer(filters);
+    };
     profileReads.clear();
-    await searchFinds('general review', [mention, plain]);
+    await searchFinds('general rota', [rota]);
+    await leave();
+    final lookedUp = Completer<void>();
+    holdLookups = lookedUp.future;
+    unawaited(cache.preload([planner.public]));
+    signedIn.complete();
+    signIn.hold = null;
+    session.answer = answer;
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(lookups, contains(planner.public));
+    // A check of its owner that is under way or failed settles nothing.
+    final checked = Completer<List<String?>>();
+    ownerCheck = (_) => checked.future;
+    await comeBack();
+    expect(spinner, findsOneWidget);
+    expect(profileReads, isEmpty);
+    lookedUp.complete();
+    await tester.pump();
+    await searchFinds('general rotas', [rota]);
+    expect(spinner, findsOneWidget);
+    expect(rowOf(rota), findsNothing);
+    checked.completeError(StateError('isolate'));
+    ownerCheck = (_) async => throw StateError('isolate');
+    await tester.pump();
+    expect(failed, findsOneWidget);
+    expect(rowOf(rota), findsNothing);
+    ownerCheck = checkOwners;
+    await tester.tap(retry);
+    await tester.pump();
+    expect(shows(rota, 'general shifts'), findsOneWidget);
+    expect(failed, findsNothing);
+    expect(profileReads, isEmpty);
+
+    // Only the author's owner may edit, so a person the message mentions is not
+    // looked up. Nor is a profile already read, with an owner or without, or an
+    // author who has none.
+    await searchFinds('general review', [mention, plain, hit]);
     expect(shows(mention, 'general summary'), findsOneWidget);
+    expect(shows(hit, 'general plan'), findsOneWidget);
     expect(shows(plain, 'general lunch'), findsOneWidget);
     expect(profileReads, isEmpty);
 
@@ -603,6 +687,35 @@ void main() {
     expect(shows(hit, 'general plan'), findsOneWidget);
     expect(failed, findsNothing);
 
+    // An earlier search can meet a limit while the next one signs in. The next
+    // one then waits too.
+    final limited = Completer<http.Response>();
+    session.answer = (_) => limited.future;
+    await searchFinds('general quota', [hit]);
+    signedIn = Completer<void>();
+    signIn.hold = signedIn.future;
+    session.answer = answer;
+    await searchFinds('general quotas', [hit]);
+    limited.complete(
+      http.Response(
+        '{"error":"rate-limited: quota exceeded; retry in 30s"}',
+        429,
+      ),
+    );
+    await tester.pump();
+    signedIn.complete();
+    signIn.hold = null;
+    editReads.clear();
+    await tester.pump();
+    expect(editReads, isEmpty);
+    expect(spinner, findsOneWidget);
+    expect(failed, findsNothing);
+    expect(session.sendLimit.isActive, isFalse);
+    await tester.pump(const Duration(seconds: 30));
+    expect(editReads, hasLength(1));
+    expect(shows(hit, 'general plan'), findsOneWidget);
+    expect(failed, findsNothing);
+
     // Forum posts alone need no edits.
     editReads.clear();
     await searchFinds('general post', [post]);
@@ -626,7 +739,7 @@ void main() {
     session.searches.removeLast().complete([hit]);
     await tester.pump();
     expect(signIn.started, 0);
-    final signedIn = Completer<void>();
+    signedIn = Completer<void>();
     signIn.hold = signedIn.future;
     await comeBack();
     expect(signIn.started, 1);
@@ -1350,6 +1463,10 @@ class _HeldSession extends RelaySessionNotifier {
 
   final searches = <Completer<List<NostrEvent>>>[];
 
+  /// Answers the profiles a row looks up. Without it they go unanswered, as
+  /// does what a row reads about its channel.
+  Future<List<NostrEvent>> Function(List<String> authors)? lookUp;
+
   @override
   SessionState build() => const SessionState(status: SessionStatus.connected);
 
@@ -1358,8 +1475,11 @@ class _HeldSession extends RelaySessionNotifier {
     NostrFilter filter, {
     Duration timeout = const Duration(seconds: 8),
   }) {
+    final authors = filter.authors;
+    if (lookUp case final lookUp? when authors != null) {
+      if (filter.kinds case [0]) return lookUp(authors);
+    }
     final search = Completer<List<NostrEvent>>();
-    // What a row reads about its author or channel goes unanswered.
     if (filter.search != null) searches.add(search);
     return search.future;
   }

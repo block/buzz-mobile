@@ -533,6 +533,28 @@ void main() {
     expect(session.requestCount, 2);
   });
 
+  test('link lookups made during a shared read ask only if it fails', () async {
+    final session = _RecordingProfileSession();
+    final container = ProviderContainer(
+      overrides: [relaySessionProvider.overrideWith(() => session)],
+    );
+    addTearDown(container.dispose);
+    final cache = container.read(userCacheProvider.notifier);
+    for (final fails in [false, true]) {
+      final asked = fails ? ['a', 'b'] : ['x', 'y'];
+      final read = Completer<List<NostrEvent>>();
+      final shared = cache.readMissing(asked, (_) => read.future);
+      cache.requestLinked([asked.first]);
+      cache.requestInBackground([asked.last]);
+      await Future<void>.delayed(const Duration(milliseconds: 150));
+      expect(session.requestCount, 0);
+      fails ? read.completeError(StateError('relay')) : read.complete([]);
+      await (fails ? expectLater(shared, throwsStateError) : shared);
+      await Future<void>.delayed(const Duration(milliseconds: 250));
+      expect(session.requestCount, fails ? 2 : 0);
+    }
+  });
+
   test('a background parse never holds up a preload', () async {
     final heldParse = Completer<void>();
     final parsing = Completer<void>();

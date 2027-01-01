@@ -64,24 +64,35 @@ final ownerEvidenceVerifierProvider = Provider<OwnerEvidenceVerifier>(
 /// object per winning profile, so a batch holds at most one event per cached
 /// profile with an owner attestation.
 class VerifiedOwnersNotifier extends Notifier<int> {
-  final _queued = Expando<bool>();
+  /// The check under way for each signed profile.
+  final _checks = Expando<Future<void>>();
 
   @override
   int build() => 0;
 
-  /// Starts checking each of [evidence] not already checked or queued, and
-  /// completes when that batch finishes. The state changes only then, never
-  /// during this call, so a provider may call it while it builds.
+  /// Starts checking each of [evidence] not already checked or being checked,
+  /// and completes when no check of [evidence] is under way. The state changes
+  /// only when a batch finishes, never during this call, so a provider may
+  /// call it while it builds.
   Future<void> verify(Iterable<NostrEvent> evidence) async {
-    final batch = [
+    final unchecked = [
       for (final event in evidence)
-        if (_verifiedOwners[event] == null && _queued[event] == null) event,
+        if (_verifiedOwners[event] == null) event,
     ];
-    if (batch.isEmpty) return;
-    for (final event in batch) {
-      _queued[event] = true;
+    final underWay = {for (final event in unchecked) ?_checks[event]};
+    final batch = [
+      for (final event in unchecked)
+        if (_checks[event] == null) event,
+    ];
+    if (batch.isNotEmpty) {
+      final check = Completer<void>();
+      for (final event in batch) {
+        _checks[event] = check.future;
+      }
+      await _check(batch);
+      check.complete();
     }
-    await _check(batch);
+    await Future.wait(underWay);
   }
 
   /// A failed batch stays unchecked without a rebuild, so it is tried again
@@ -97,7 +108,7 @@ class VerifiedOwnersNotifier extends Notifier<int> {
       debugPrint('[VerifiedOwners] check failed: $error');
     } finally {
       for (final event in batch) {
-        _queued[event] = null;
+        _checks[event] = null;
       }
     }
   }
