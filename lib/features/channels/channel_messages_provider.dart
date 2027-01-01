@@ -42,6 +42,9 @@ class ChannelMessagesNotifier extends Notifier<AsyncValue<List<NostrEvent>>>
   final String channelId;
   final bool flatTimeline;
   void Function()? _unsubscribe;
+
+  /// Parses notice pages off the UI isolate ([parseNotices]).
+  NoticeParser get _noticeParser => ref.read(noticeParserProvider);
   bool _reachedOldest = false;
   bool _initInFlight = false;
   bool _hasLoadedHistory = false;

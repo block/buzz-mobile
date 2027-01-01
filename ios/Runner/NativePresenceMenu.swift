@@ -10,19 +10,38 @@ final class NativePresenceMenuFactory: NSObject, FlutterPlatformViewFactory {
   }
 }
 
+// UIKit can only anchor the menu once Flutter has attached and sized the pill.
+private final class PresenceMenuContainer: UIView {
+  var onReady: (() -> Void)?
+
+  override func didMoveToWindow() {
+    super.didMoveToWindow()
+    if window != nil { setNeedsLayout() }
+  }
+
+  override func layoutSubviews() {
+    super.layoutSubviews()
+    guard window != nil, !bounds.isEmpty, let show = onReady else { return }
+    onReady = nil
+    DispatchQueue.main.async(execute: show)
+  }
+}
+
 private final class NativePresenceMenu: NSObject, FlutterPlatformView {
-  private let container: UIView
-  private let button = UIButton(type: .system)
+  private let container: PresenceMenuContainer
+  private let button = NavigationGlassButton(type: .system)
   private let channel: FlutterMethodChannel
 
   init(frame: CGRect, id: Int64, args: Any?, messenger: FlutterBinaryMessenger) {
-    container = UIView(frame: frame)
+    container = PresenceMenuContainer(frame: frame)
     channel = FlutterMethodChannel(name: "buzz/presence_menu/\(id)", binaryMessenger: messenger)
     super.init()
     container.backgroundColor = .clear
     container.isOpaque = false
     button.translatesAutoresizingMaskIntoConstraints = false
     button.showsMenuAsPrimaryAction = true
+    // Keep outside taps off the Flutter Settings rows until UIKit finishes dismissing.
+    button.consumeOutsideTap = true
     container.addSubview(button)
     NSLayoutConstraint.activate([
       button.leadingAnchor.constraint(equalTo: container.leadingAnchor),
@@ -30,7 +49,14 @@ private final class NativePresenceMenu: NSObject, FlutterPlatformView {
       button.topAnchor.constraint(equalTo: container.topAnchor),
       button.bottomAnchor.constraint(equalTo: container.bottomAnchor),
     ])
-    update(args as? [String: Any] ?? [:])
+    let data = args as? [String: Any] ?? [:]
+    update(data)
+    if data["openOnEntry"] as? Bool == true {
+      container.onReady = { [weak self] in
+        guard let self, self.button.window != nil else { return }
+        self.button.performPrimaryAction()
+      }
+    }
     channel.setMethodCallHandler { [weak self] call, result in
       guard call.method == "update", let data = call.arguments as? [String: Any] else {
         result(FlutterMethodNotImplemented); return
@@ -65,10 +91,22 @@ private final class NativePresenceMenu: NSObject, FlutterPlatformView {
     let options: [(String, String, UIColor)] = [("online", "Online", .systemGreen), ("away", "Away", .systemOrange), ("offline", "Offline", .systemGray)]
     button.menu = UIMenu(children: options.map { value, title, color in
       UIAction(title: title,
-        image: NativeTabler.image("circle.fill")?.withTintColor(color, renderingMode: .alwaysOriginal),
+        image: Self.presenceDot(color),
         state: presence == value ? .on : .off
-      ) { [weak self] _ in self?.channel.invokeMethod("selected", arguments: value) }
+      ) { [weak self] _ in
+        // Updating the pill replaces its menu. Let the active menu close first.
+        self?.button.afterMenuDismissal { [weak self] in
+          self?.channel.invokeMethod("selected", arguments: value)
+        }
+      }
     })
+  }
+
+  private static func presenceDot(_ color: UIColor) -> UIImage {
+    UIGraphicsImageRenderer(size: CGSize(width: 20, height: 20)).image { renderer in
+      color.setFill()
+      renderer.cgContext.fillEllipse(in: CGRect(x: 2, y: 2, width: 16, height: 16))
+    }.withRenderingMode(.alwaysOriginal)
   }
 
   private static func color(_ value: Any?) -> UIColor {

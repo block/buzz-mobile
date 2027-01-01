@@ -97,9 +97,14 @@ class _MessageImageStack extends HookConsumerWidget {
           final physicalDecodeWidth =
               (cardWidth * MediaQuery.devicePixelRatioOf(context))
                   .ceilToDouble();
+          final dataSaver = ref.watch(dataSaverProvider) ?? false;
           final variants = [
             for (final item in items)
-              MediaVariant.covering(physicalDecodeWidth, item.aspectRatio),
+              MediaVariant.covering(
+                physicalDecodeWidth,
+                item.aspectRatio,
+                dataSaver: dataSaver,
+              ),
           ];
           final providers = [
             for (final (i, item) in items.indexed)
@@ -113,6 +118,7 @@ class _MessageImageStack extends HookConsumerWidget {
                     url: item.isVideo ? item.posterUrl! : item.url,
                     auth: auth,
                     client: ref.watch(mediaHttpClientProvider),
+                    diskCache: ref.watch(mediaDiskCacheProvider),
                     variant: variants[i],
                   ),
                 ),
@@ -146,6 +152,8 @@ class _MessageImageStack extends HookConsumerWidget {
                   client: ref.read(mediaHttpClientProvider),
                   index: selected,
                 );
+                // Unknown counts as on, so a missing answer spends nothing.
+                final dataSaverOn = ref.read(dataSaverProvider) ?? true;
                 await WidgetsBinding.instance.endOfFrame;
                 if (!context.mounted) return;
                 final gallery = await NativePhotoZoomPreview.open(
@@ -159,6 +167,10 @@ class _MessageImageStack extends HookConsumerWidget {
                       videoFiles!.load(index, items[index].url),
                   previewProvider: providers[selected],
                   previewProviders: providers,
+                  // Like the Flutter viewer: originals as soon as the gallery
+                  // opens, or under data saver the large copy, and only on a
+                  // zoom.
+                  loadImagesOnZoom: dataSaverOn,
                   providers: [
                     for (final item in items)
                       ResizeImage.resizeIfNeeded(
@@ -168,6 +180,10 @@ class _MessageImageStack extends HookConsumerWidget {
                           url: item.url,
                           auth: auth,
                           client: ref.read(mediaHttpClientProvider),
+                          diskCache: ref.read(mediaDiskCacheProvider),
+                          variant: dataSaverOn ? MediaVariant.large : null,
+                          // A zoom: a saved smaller copy never stands in.
+                          fullResolution: true,
                         ),
                       ),
                   ],
@@ -243,7 +259,7 @@ class _MessageImageStack extends HookConsumerWidget {
             int i,
             Matrix4 transform,
             double shadow, {
-            Offset? offset,
+            required Offset offset,
           }) {
             final item = items[i];
             Widget photo = item.isVideo && item.posterUrl == null
@@ -296,12 +312,7 @@ class _MessageImageStack extends HookConsumerWidget {
             return _StackPhotoCard(
               key: ValueKey('stack-card:$i'),
               transform: transform,
-              offset:
-                  offset ??
-                  Offset(
-                    mirrored ? -(Grid.xs + Grid.twelve) : Grid.xs + Grid.twelve,
-                    -Grid.half,
-                  ),
+              offset: offset,
               width: cardWidth,
               height: cardHeight,
               radius: radius,
@@ -413,6 +424,37 @@ class _MessageImageStack extends HookConsumerWidget {
                 adjustments: _stackTuningEnabled ? tuning : null,
               ),
           };
+          // Keep the resting inset as a floor so a card tucking behind the
+          // deck cannot pull the front photo with it. Only move farther in
+          // when the fan would otherwise cross the message edge.
+          final cardBounds = Rect.fromCenter(
+            center: Offset.zero,
+            width: cardWidth,
+            height: cardHeight,
+          );
+          double inset(_StackCardPose pose) {
+            final bounds = MatrixUtils.transformRect(pose.matrix, cardBounds);
+            return mirrored
+                ? bounds.right - cardBounds.right
+                : cardBounds.left - bounds.left;
+          }
+
+          var edgeInset = poses.values.map(inset).reduce(math.max);
+          for (var slot = 0; slot < math.min(items.length, 3); slot++) {
+            final resting = _StackCardPose(
+              slot.toDouble(),
+              items.length,
+              cardWidth,
+              mirrored,
+              0,
+              adjustments: _stackTuningEnabled ? tuning : null,
+            );
+            edgeInset = math.max(edgeInset, inset(resting));
+          }
+          final stackOffset = Offset(
+            mirrored ? -edgeInset : edgeInset,
+            Grid.quarter,
+          );
           // Keep the front pair ordered even arbitrarily close to an integer.
           // A transition epsilon briefly put the old photo back on top during
           // the spring's last frames, flashing it before the new index settled.
@@ -526,6 +568,7 @@ class _MessageImageStack extends HookConsumerWidget {
                                   : offsets[i]! < 0
                                   ? (1 + offsets[i]!).clamp(0.0, 1.0)
                                   : (3 - offsets[i]!).clamp(0.0, 1.0),
+                              offset: stackOffset,
                             ),
                           if (_stackTuningEnabled && showTuningControl)
                             Positioned(

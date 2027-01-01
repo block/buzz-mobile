@@ -8,6 +8,7 @@ import 'package:http/http.dart' as http;
 import 'package:buzz/shared/http/app_http_client.dart';
 
 import '../diagnostics/diagnostic_reporter.dart';
+import '../relay/relay_http_query_client.dart' show BoundedRelayRequest;
 import '../relay/relay_provider.dart';
 import 'builderlab_account.dart';
 import 'account_identity_store.dart';
@@ -78,16 +79,21 @@ final hostedRelayAuthProvider = Provider<HostedRelayAuth>((ref) {
 /// drops it with [HostedRequestExpired] rather than sending it late.
 final hostedHttpClientFactoryProvider =
     Provider<
-      http.Client Function({HttpTraffic traffic, bool Function()? canSend})
+      http.Client Function({
+        HttpTraffic traffic,
+        bool Function()? canSend,
+        bool Function()? canPost,
+      })
     >((ref) {
       final auth = ref.watch(hostedRelayAuthProvider);
       final config = ref.watch(relayConfigProvider);
-      return ({HttpTraffic traffic = HttpTraffic.api, canSend}) =>
+      return ({HttpTraffic traffic = HttpTraffic.api, canSend, canPost}) =>
           HostedRelayHttpClient(
             auth,
             config,
             inner: newAppHttpClient(traffic),
             canSend: canSend,
+            canPost: canPost,
           );
     });
 
@@ -233,7 +239,7 @@ class HostedRelayAuth extends ChangeNotifier {
 
   /// Headers for optional reads, without starting account work or changing
   /// recovery state. Null means protected metadata must wait for active auth.
-  Map<String, String>? cachedHeaders(RelayConfig config) {
+  Map<String, String>? cachedHeaders(RelayConfig config, {String? publicKey}) {
     if (_disposed) return null;
     final client = _accountFor(config);
     if (client == null) return const {};
@@ -241,7 +247,7 @@ class HostedRelayAuth extends ChangeNotifier {
         when _required[origin] == false) {
       return const {};
     }
-    final pubkey = pubkeyFromNsec(config.nsec);
+    final pubkey = publicKey ?? pubkeyFromNsec(config.nsec);
     if (pubkey == null) return null;
     final cached = _cached[(relay: _relayScope(config), pubkey: pubkey)];
     if (cached == null ||
@@ -726,11 +732,13 @@ class HostedRelayHttpClient extends http.BaseClient {
     this.config, {
     http.Client? inner,
     this.canSend,
+    this.canPost,
   }) : _inner = inner ?? newAppHttpClient();
   final HostedRelayAuth auth;
   final RelayConfig config;
   final http.Client _inner;
   final bool Function()? canSend;
+  final bool Function()? canPost;
 
   @override
   Future<http.StreamedResponse> send(http.BaseRequest request) async {
@@ -739,6 +747,12 @@ class HostedRelayHttpClient extends http.BaseClient {
     if (scoped) {
       request.followRedirects = false;
       request.headers.addAll(await auth.headers(config));
+    }
+    if (request is BoundedRelayRequest && request.expired) {
+      throw HostedRequestExpired();
+    }
+    if (request.method == 'POST' && canPost?.call() == false) {
+      throw HostedRequestExpired();
     }
     if (canSend != null && !canSend!()) throw HostedRequestExpired();
     final response = await _inner.send(request);

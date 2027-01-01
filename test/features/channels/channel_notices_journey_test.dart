@@ -135,6 +135,79 @@ void main() {
     });
   }
 
+  test('reads reactions only for notices the timeline shows', () {
+    fakeAsync((clock) {
+      final relay = FakeRelay();
+      final messages = [for (var i = 1; i <= 151; i++) _message(relay, i)];
+      // A full page of notices the timeline hides, newer than one it shows.
+      final hidden = [
+        for (var i = 0; i < NostrFilters.channelNoticePageSize; i++)
+          NostrEvent(
+            id: sha256.convert(utf8.encode('hidden:$i')).toString(),
+            pubkey: relay.pubkey,
+            kind: EventKind.systemMessage,
+            content: jsonEncode(
+              i.isEven
+                  ? {'type': 'purpose_changed', 'purpose': 'Purpose $i'}
+                  : {'type': 'not_yet_known'},
+            ),
+            createdAt: 140,
+            sig: '0' * 128,
+            tags: const [
+              ['h', _channelId],
+            ],
+          ),
+      ];
+      final visible = _notice(relay, 120, 'Shown');
+      // Self-joins and voluntary leaves have no row of their own, but older
+      // history paging looks for them, so they stay in the timeline.
+      NostrEvent membership(String type, int second) => NostrEvent(
+        id: sha256.convert(utf8.encode('$type:$second')).toString(),
+        pubkey: relay.pubkey,
+        kind: EventKind.systemMessage,
+        content: jsonEncode({
+          'type': type,
+          'actor': 'a' * 64,
+          'target': 'a' * 64,
+        }),
+        createdAt: second,
+        sig: '0' * 128,
+        tags: const [
+          ['h', _channelId],
+        ],
+      );
+      final quiet = [
+        membership('member_joined', 125),
+        membership('member_left', 126),
+      ];
+      relay.seed([...messages, ...hidden, visible, ...quiet]);
+      final container = ProviderContainer(overrides: relay.overrides);
+      addTearDown(container.dispose);
+      final subscription = container.listen(
+        channelMessagesProvider(_channelId),
+        (_, _) {},
+      );
+      addTearDown(subscription.close);
+      clock.elapse(const Duration(milliseconds: 50));
+
+      expect(_noticeReads(relay), hasLength(2));
+      final targets = relay.queries
+          .expand((filters) => filters)
+          .where((filter) => filter.containsKey('#e'))
+          .expand((filter) => filter['#e'] as List)
+          .toSet();
+      expect(targets, contains(visible.id));
+      expect(
+        targets.intersection({...hidden, ...quiet}.map((e) => e.id).toSet()),
+        isEmpty,
+      );
+      expect(
+        subscription.read().requireValue.map((event) => event.id),
+        containsAll([visible.id, ...quiet.map((event) => event.id)]),
+      );
+    });
+  });
+
   test('same-second message pages reveal cached notices without a gap', () {
     fakeAsync((clock) {
       final relay = FakeRelay();

@@ -141,6 +141,109 @@ void main() {
     await tester.tap(find.text('Channels'));
     await tester.pump();
     expect(find.text("No results for 'ada'"), findsOneWidget);
+    await tester.tap(find.text('All'));
+    await tester.pump();
+
+    // A failed message search must not read as "No results".
+    final failed = find.byKey(const Key('search-messages-failed'));
+    final retry = find.widgetWithText(TextButton, 'Retry messages');
+    final noResults = find.text("No results for 'qqqq'");
+    // Drop the agent read that Ada's row started: only searches are answered.
+    session.searches.clear();
+    await tester.enterText(find.byType(TextField), 'qqqq');
+    await tester.pump(const Duration(milliseconds: 300));
+    session.searches.removeAt(0).completeError(TimeoutException('relay'));
+    await tester.pump();
+    expect(spinner, findsOneWidget);
+    actions.searches.removeAt(0).complete(const []);
+    await tester.pump();
+    expect(spinner, findsNothing);
+    expect(failed, findsOneWidget);
+    expect(noResults, findsNothing);
+    // Screen readers announce the notice when it appears.
+    expect(
+      find.descendant(
+        of: failed,
+        matching: find.byWidgetPredicate(
+          (widget) =>
+              widget is Semantics && widget.properties.liveRegion == true,
+        ),
+      ),
+      findsOneWidget,
+    );
+    // The People tab's own search finished, so it has no notice.
+    await tester.tap(find.text('People'));
+    await tester.pump();
+    expect(failed, findsNothing);
+    expect(noResults, findsOneWidget);
+    await tester.tap(find.text('All'));
+    await tester.pump();
+
+    // A retry that cannot send stays actionable without entering the queue.
+    session.canSendHistoryNow = false;
+    await tester.tap(retry);
+    await tester.pump();
+    expect(
+      find.text('Try again in a moment or after reconnecting.'),
+      findsOneWidget,
+    );
+    expect(retry, findsOneWidget);
+    expect(spinner, findsNothing);
+    expect(session.searches, isEmpty);
+    session.canSendHistoryNow = true;
+
+    // Retry can fail again, and searches only messages.
+    await tester.tap(retry);
+    await tester.pump();
+    expect(spinner, findsOneWidget);
+    expect(failed, findsNothing);
+    expect(actions.searches, isEmpty);
+    session.searches.removeAt(0).completeError(TimeoutException('relay'));
+    await tester.pump();
+    expect(failed, findsOneWidget);
+
+    // A late reply to a retry must not settle the next query's search, which
+    // starts without the notice.
+    await tester.tap(retry);
+    await tester.pump();
+    await tester.enterText(find.byType(TextField), 'general');
+    await tester.pump(const Duration(milliseconds: 300));
+    session.searches.removeAt(0).completeError(TimeoutException('relay'));
+    await tester.pump();
+    expect(spinner, findsOneWidget);
+    expect(failed, findsNothing);
+
+    // The channel match stays beside the notice, and Retry adds the message.
+    actions.searches.removeAt(0).complete(const []);
+    session.searches.removeAt(0).completeError(TimeoutException('relay'));
+    await tester.pump();
+    final general = find.byKey(const ValueKey('search-channel-row-general-id'));
+    expect(general, findsOneWidget);
+    expect(failed, findsOneWidget);
+    await tester.tap(retry);
+    session.searches.removeAt(0).complete([
+      NostrEvent(
+        id: 'a' * 64,
+        pubkey: 'b' * 64,
+        createdAt: 1,
+        kind: 9,
+        tags: const [
+          ['h', 'general-id'],
+        ],
+        content: 'general notes',
+        sig: '',
+      ),
+    ]);
+    await tester.pump();
+    expect(spinner, findsNothing);
+    expect(failed, findsNothing);
+    expect(general, findsOneWidget);
+    expect(
+      find.byKey(ValueKey('search-message-row-${'a' * 64}')),
+      findsOneWidget,
+    );
+    // The row's channel role lookup arms a relay subscription timeout.
+    await tester.pump(const Duration(milliseconds: 500));
   });
 
   testWidgets('live channel events never reorder shown results', (
@@ -501,10 +604,8 @@ void main() {
     await tester.tap(find.byKey(ValueKey('search-message-row-${'a' * 64}')));
     await tester.idle();
     expect(store.tracks('general-id'), isFalse);
-    expect(
-      Navigator.of(tester.element(find.byType(SearchPage))).canPop(),
-      isFalse,
-    );
+    await tester.pump();
+    expect(find.bySemanticsLabel('Opening conversation'), findsOneWidget);
     await tester.pumpWidget(const SizedBox.shrink());
     pending.complete();
     await tester.pump(const Duration(seconds: 1));
@@ -760,6 +861,9 @@ class _Community extends RelayConfigNotifier {
 
 /// Holds every message search open until the test answers it.
 class _HeldSession extends RelaySessionNotifier {
+  @override
+  bool canSendHistoryNow = true;
+
   final searches = <Completer<List<NostrEvent>>>[];
 
   @override

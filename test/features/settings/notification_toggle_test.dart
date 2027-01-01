@@ -3,6 +3,7 @@ import 'dart:convert';
 
 import 'package:buzz/features/settings/settings_page.dart';
 import 'package:buzz/shared/widgets/app_list.dart';
+import 'package:buzz/shared/widgets/app_list_card.dart';
 import 'package:buzz/shared/auth/auth_provider.dart';
 import 'package:buzz/shared/community/community.dart';
 import 'package:buzz/shared/community/community_provider.dart';
@@ -50,6 +51,7 @@ void main() {
     ('still active', null),
     ('scaled', null),
     ('unset preference', null),
+    ('groups refused', null),
   ]) {
     final suffix = timing == null ? '' : ' (failure ${timing.name})';
     testWidgets('off then on remains usable with $outcome cleanup$suffix', (
@@ -84,7 +86,13 @@ void main() {
         ),
       ];
       var discoveries = 0;
-      final session = _Connected();
+      // One run's relay takes group push with preview eligibility; the
+      // others' don't.
+      final groups = outcome == 'accepted';
+      final session = _Connected()
+        // A relay that advertises group push without taking it yet.
+        ..refuseGroups = outcome == 'groups refused';
+      resetBuzzPushGroupsRefusals();
       apnsDeviceToken.value = 'test-apns-token';
       addTearDown(() => apnsDeviceToken.value = null);
       final grant = <String, Object>{
@@ -208,7 +216,12 @@ void main() {
             myPubkeyProvider.overrideWithValue(nostr.Keys('1' * 64).public),
             buzzPushDescriptorFetcherProvider.overrideWithValue((_) async {
               discoveries++;
-              return _descriptor;
+              return switch (outcome) {
+                'accepted' || 'groups refused' => _groupsDescriptor,
+                // Group push without preview eligibility is not opted into.
+                'scaled' => _groupsOnlyDescriptor,
+                _ => _descriptor,
+              };
             }),
             diagnosticReporterProvider.overrideWithValue(reports),
             appLifecycleProvider.overrideWith(_Lifecycle.new),
@@ -252,6 +265,42 @@ void main() {
             '${container.read(activeCommunityProvider)} / ${container.read(communityListProvider)}',
       );
       expect(session.leases.single['active'], isTrue);
+      // Where the relay takes group push, every subscription opts in and the
+      // accepted lease records it, for the wake and the iOS extension.
+      // Elsewhere the lease is exactly what it was before group push.
+      expect(session.leases.single['subscriptions'], [
+        for (final subscription in subscriptions)
+          {...subscription.toJson(), if (groups) 'groups': true},
+      ]);
+      // Otherwise the lease is main's: v1 and never `skip_aware`. The
+      // accepted lease records its address for the group eligibility check.
+      expect(session.leases.single['v'], 1);
+      expect(session.leases.single.containsKey('skip_aware'), isFalse);
+      final accepted = container
+          .read(activeCommunityProvider)
+          .value!
+          .pushSubscriptionState;
+      expect(accepted.groupsInstallationId, groups ? 'd' * 32 : isNull);
+      expect(accepted.eligibilityInstallationId, isNull);
+      expect(
+        buzzPushLeaseOptsIntoGroups(
+          container
+              .read(activeCommunityProvider)
+              .value!
+              .pushSubscriptionState
+              .authoritative,
+        ),
+        groups,
+      );
+      final notificationCard = find.ancestor(
+        of: find.byKey(const ValueKey('push-notifications-setting')),
+        matching: find.byType(AppListCard),
+      );
+      expect(
+        find.descendant(of: notificationCard, matching: find.byType(Divider)),
+        findsOneWidget,
+        reason: 'iOS keeps the separator above the notification switch',
+      );
       // Capability discovery plus the active publication.
       expect(discoveries, 2);
       expect(tester.widget<Switch>(find.byType(Switch)).value, isTrue);
@@ -307,7 +356,8 @@ void main() {
       expect(discoveries, 2);
       if (outcome != 'accepted' &&
           outcome != 'scaled' &&
-          outcome != 'unset preference') {
+          outcome != 'unset preference' &&
+          outcome != 'groups refused') {
         // A failed opt-out shows the confirmed On, with the warning.
         expect(tester.widget<Switch>(find.byType(Switch)).value, isTrue);
         expect(find.text(warning), findsOneWidget);
@@ -485,6 +535,17 @@ void main() {
             're-enabling must publish an active lease before the renewal timer',
       );
       expect(session.leases.last['generation'], greaterThan(tombstones.last!));
+      // A relay that refused `groups` got the plain lease each time, and was
+      // asked for groups only once.
+      if (outcome == 'groups refused') {
+        expect(session.refusals, 1);
+        expect(
+          session.leases.where((lease) => lease['active'] == true).last,
+          containsPair('subscriptions', [
+            for (final subscription in subscriptions) subscription.toJson(),
+          ]),
+        );
+      }
       if (outcome == 'unanswered') {
         cleanup.complete();
         await tester.pumpAndSettle();
@@ -575,6 +636,8 @@ class _Auth extends AuthNotifier {
 
 class _Connected extends RelaySessionNotifier {
   final leases = <Map<String, dynamic>>[];
+  bool refuseGroups = false;
+  int refusals = 0;
 
   @override
   Future<NostrEvent> publish(
@@ -587,7 +650,17 @@ class _Connected extends RelaySessionNotifier {
       getConversationKey('2' * 64, event.pubkey),
       event.content,
     );
-    leases.add(jsonDecode(plaintext) as Map<String, dynamic>);
+    final lease = jsonDecode(plaintext) as Map<String, dynamic>;
+    if (refuseGroups &&
+        (lease['subscriptions'] as List? ?? const []).any(
+          (s) => (s as Map)['groups'] == true,
+        )) {
+      refusals++;
+      throw const RelayEventRejectedException(
+        'Relay rejected event: invalid: groups requires buzz-push-groups',
+      );
+    }
+    leases.add(lease);
     return event;
   }
 
@@ -601,6 +674,35 @@ final _descriptor = BuzzPushLeaseDescriptor(
   origin: 'wss://relay.example',
   executorKeyId: 'relay-v1',
   executorPubkey: nostr.Keys('2' * 64).public,
+  transport: 'apns',
+  maxLeaseTtlSeconds: 3600,
+  maxContentLength: 4096,
+  maxPlaintextLength: 4096,
+  maxEndpointLength: 2048,
+  maxStringLength: 512,
+);
+
+final _groupsDescriptor = BuzzPushLeaseDescriptor(
+  origin: 'wss://relay.example',
+  executorKeyId: 'relay-v1',
+  executorPubkey: nostr.Keys('2' * 64).public,
+  // It takes a skip-aware lease too, which group push never asks for.
+  advertisesEligibility: true,
+  pushEligible: true,
+  pushGroups: true,
+  transport: 'apns',
+  maxLeaseTtlSeconds: 3600,
+  maxContentLength: 4096,
+  maxPlaintextLength: 4096,
+  maxEndpointLength: 2048,
+  maxStringLength: 512,
+);
+
+final _groupsOnlyDescriptor = BuzzPushLeaseDescriptor(
+  origin: 'wss://relay.example',
+  executorKeyId: 'relay-v1',
+  executorPubkey: nostr.Keys('2' * 64).public,
+  pushGroups: true,
   transport: 'apns',
   maxLeaseTtlSeconds: 3600,
   maxContentLength: 4096,

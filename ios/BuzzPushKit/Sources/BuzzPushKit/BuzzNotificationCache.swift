@@ -94,6 +94,9 @@ public final class BuzzNotificationCache: @unchecked Sendable {
     /// `createdAt` capped at the time it was shown, so a future-dated event can't hold
     /// back later messages.
     let watermark: Int
+    /// True for a mention of the reader's group, which never decides how old an ordinary
+    /// message may be. Absent for every other message.
+    var group: Bool?
   }
 
   /// How far before the newest shown message a message may be and still be shown.
@@ -291,10 +294,13 @@ public final class BuzzNotificationCache: @unchecked Sendable {
   /// repeat the same message. One lock covers the whole selection, so concurrent pushes
   /// can't claim against a stale view, and only a claim writes. A revoked scope is
   /// skipped. Broken storage must not hide messages, so a candidate whose store can't
-  /// be read or written is returned without being recorded.
+  /// be read or written is returned without being recorded. `group` says the candidates are
+  /// mentions of the reader's groups: they are held to everything shown, but showing one
+  /// never makes an ordinary message too old, so those show as without group push.
   public func claimFirstUnpresented(
     _ candidates: [(event: VerifiedNostrEvent, scope: BuzzNotificationCacheScope)],
     scopes: [BuzzNotificationCacheScope],
+    group: Bool = false,
     canClaim: () -> Bool = { true }
   ) throws -> Int? {
     guard !candidates.isEmpty else { return nil }
@@ -308,7 +314,9 @@ public final class BuzzNotificationCache: @unchecked Sendable {
         return result
       }
       let newestShown = (scopes + candidates.map(\.scope))
-        .compactMap { try? presented($0).get().map(\.watermark).max() }.max()
+        .compactMap { scope in
+          try? presented(scope).get().filter { group || $0.group != true }.map(\.watermark).max()
+        }.max()
       let now = Int(now().timeIntervalSince1970)
       for (index, candidate) in candidates.enumerated() {
         let watermark = min(candidate.event.createdAt, now)
@@ -329,7 +337,7 @@ public final class BuzzNotificationCache: @unchecked Sendable {
             state.presented =
               [PresentedMessage(
                 id: candidate.event.id, createdAt: candidate.event.createdAt,
-                watermark: watermark)] + (state.presented ?? [])
+                watermark: watermark, group: group ? true : nil)] + (state.presented ?? [])
           }
         } catch is CancellationError {
           return nil
@@ -420,19 +428,25 @@ public final class BuzzNotificationCache: @unchecked Sendable {
       let profileAuthors = Set(
         state.metadata.filter { $0.event.kind == 0 }.map { $0.event.pubkey })
       state.avatarRequests = state.avatarRequests?.filter { profileAuthors.contains($0.key) }
-      if let presented = state.presented, let newest = presented.map(\.watermark).max() {
+      if let presented = state.presented {
         // The age check rejects anything older than the window, so those entries can
         // go. A future-dated entry stays while the relay may still rank it first.
-        let cutoff = Self.presentationCutoff(after: newest)
+        // Group mentions don't move it, and each kind has its own allowance, so they
+        // never cost an ordinary message its entry.
+        let cutoff = presented.filter { $0.group != true }.map(\.watermark).max()
+          .map(Self.presentationCutoff(after:))
         // Entries are newest claim first, so ties keep the most recent claims.
-        let current = Array(presented.filter { $0.createdAt >= cutoff }.enumerated())
-        func newestIDs(by key: (PresentedMessage) -> Int) -> [String] {
-          current.sorted {
+        let current = Array(presented.filter { $0.createdAt >= cutoff ?? .min }.enumerated())
+        func newestIDs(group: Bool, by key: (PresentedMessage) -> Int) -> [String] {
+          current.filter { ($0.element.group == true) == group }.sorted {
             key($0.element) == key($1.element)
               ? $0.offset < $1.offset : key($0.element) > key($1.element)
           }.prefix(Self.maximumPresentedMessages).map(\.element.id)
         }
-        let retained = Set(newestIDs(by: \.watermark)).union(newestIDs(by: \.createdAt))
+        let retained = Set(
+          [false, true].flatMap {
+            newestIDs(group: $0, by: \.watermark) + newestIDs(group: $0, by: \.createdAt)
+          })
         state.presented = current.map(\.element).filter { retained.contains($0.id) }
       }
       let encoder = JSONEncoder()

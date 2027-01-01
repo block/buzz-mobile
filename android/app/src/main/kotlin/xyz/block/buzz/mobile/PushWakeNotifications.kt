@@ -1,5 +1,6 @@
 package xyz.block.buzz.mobile
 
+import android.app.Notification
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
@@ -105,7 +106,7 @@ internal data class WakeNotification(
  * Posts what a push wake found: one `MessagingStyle` notification per
  * conversation, and the generic one for a wake that found nothing in time.
  */
-internal class WakeNotifier(private val context: Context) {
+internal class WakeNotifier(private val context: Context) : GenericNotifier {
     private val manager = NotificationManagerCompat.from(context)
 
     companion object {
@@ -183,7 +184,8 @@ internal class WakeNotifier(private val context: Context) {
             val oldestFirst = messages.sortedWith(compareBy({ it.createdAtMillis }, { it.eventId }))
             val newest = oldestFirst.last()
             val tag = conversationTag(conversationId)
-            val existing = existingStyle(tag)
+            val active = activeConversation(tag)
+            val existing = active?.let { NotificationCompat.MessagingStyle.extractMessagingStyleFromNotification(it) }
             val style = NotificationCompat.MessagingStyle(
                 existing?.user ?: Person.Builder().setName(context.getString(R.string.notification_you)).build(),
             )
@@ -198,8 +200,13 @@ internal class WakeNotifier(private val context: Context) {
                 NotificationCompat.MessagingStyle.Message(message.body, message.createdAtMillis, sender(message))
                     .also { it.extras.putString(EVENT_ID_EXTRA, message.eventId) }
             }
-            for (message in withRunIcons(retained + added, ::icon)) style.addMessage(message)
-            val tap = PendingIntent.getActivity(
+            // A wake can find a message older than one already showing. Each goes
+            // in its place, and the conversation keeps the time and the tap
+            // target of its newest.
+            val behind = retained.any { it.timestamp > newest.createdAtMillis }
+            val messages = (retained + added).sortedBy { it.timestamp }
+            for (message in withRunIcons(messages, ::icon)) style.addMessage(message)
+            val tap = active?.contentIntent?.takeIf { behind } ?: PendingIntent.getActivity(
                 context,
                 0,
                 NotificationOpen.intent(context, tag, newest.target),
@@ -210,7 +217,7 @@ internal class WakeNotifier(private val context: Context) {
                 .setStyle(style)
                 .setCategory(NotificationCompat.CATEGORY_MESSAGE)
                 .setGroup(GROUP_KEY)
-                .setWhen(newest.createdAtMillis)
+                .setWhen(if (behind) retained.maxOf { it.timestamp } else newest.createdAtMillis)
                 .setAutoCancel(true)
                 .setContentIntent(tap)
                 // Only a group's summary alerts, and conversations here have
@@ -276,7 +283,7 @@ internal class WakeNotifier(private val context: Context) {
      * [lost] marks it as standing in for a message no wake can name, so
      * [cancelGeneric] leaves it. Re-posting a marked one keeps the mark.
      */
-    fun postGeneric(silent: Boolean = false, lost: Boolean = false) {
+    override fun postGeneric(silent: Boolean, lost: Boolean) {
         val tap = PendingIntent.getActivity(
             context,
             GENERIC_ID,
@@ -298,7 +305,7 @@ internal class WakeNotifier(private val context: Context) {
     }
 
     /** Leaves a generic notification that stands in for a lost message. */
-    fun cancelGeneric() {
+    override fun cancelGeneric() {
         if (!genericLost()) manager.cancel(GENERIC_TAG, GENERIC_ID)
     }
 
@@ -307,7 +314,7 @@ internal class WakeNotifier(private val context: Context) {
      * card this wake already showed ([shownThisWake]), and the user has since
      * cleared, stays cleared. Returns whether it is showing.
      */
-    fun keepGeneric(shownThisWake: Boolean, silent: Boolean): Boolean {
+    override fun keepGeneric(shownThisWake: Boolean, silent: Boolean): Boolean {
         if (shownThisWake && activeGeneric() == null) return false
         postGeneric(silent, lost = true)
         return true
@@ -318,9 +325,8 @@ internal class WakeNotifier(private val context: Context) {
     private fun activeGeneric() =
         manager.activeNotifications.firstOrNull { it.tag == GENERIC_TAG && it.id == GENERIC_ID }
 
-    private fun existingStyle(tag: String): NotificationCompat.MessagingStyle? =
+    private fun activeConversation(tag: String): Notification? =
         manager.activeNotifications
             .firstOrNull { it.tag == tag && it.id == CONVERSATION_ID }
             ?.notification
-            ?.let { NotificationCompat.MessagingStyle.extractMessagingStyleFromNotification(it) }
 }
