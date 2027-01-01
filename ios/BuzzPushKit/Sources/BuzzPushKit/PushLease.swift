@@ -18,7 +18,18 @@ public struct PushLeaseCommunity: Codable, Equatable, Sendable {
   /// Identity of this local sign-in, renewed after account removal.
   public var notificationSessionID: String?
   public var eligibilityInstallationId: String?
+  /// Lease address of a lease opted into group push, under which its group candidates alone
+  /// are checked for preview eligibility.
+  public var groupsInstallationId: String?
   public let policies: [PushResolutionPolicy]
+
+  /// Whether a push recovers group mentions for this community: its lease opted into group
+  /// push (every policy carries `groups`) and into preview eligibility, which decides which
+  /// of them the relay actually woke this installation for.
+  public var optsIntoGroups: Bool {
+    groupsInstallationId != nil && !policies.isEmpty
+      && policies.allSatisfy { $0.groups == true }
+  }
 
   public init(
     id: String,
@@ -43,15 +54,20 @@ public struct PushResolutionPolicy: Codable, Equatable, Sendable {
   public let filter: PushLeaseFilter
   public let ignore: [PushLeaseFilter]
   public let suppress: PushLeaseSuppression?
+  /// Whether the lease subscription opted into group mentions (`buzz-push-groups`).
+  /// Absent in snapshots written before group push.
+  public let groups: Bool?
 
   public init(
     filter: PushLeaseFilter,
     ignore: [PushLeaseFilter] = [],
-    suppress: PushLeaseSuppression? = nil
+    suppress: PushLeaseSuppression? = nil,
+    groups: Bool? = nil
   ) {
     self.filter = filter
     self.ignore = ignore
     self.suppress = suppress
+    self.groups = groups
   }
 }
 
@@ -117,18 +133,44 @@ public struct PushLeaseFilter: Codable, Equatable, Sendable {
 }
 
 public enum PushLeaseMatcher {
+  /// Without `countingPTags` the hellthread limit is left to the relay, as for a lease opted
+  /// into group push: the relay counts each group's members, and preview eligibility carries
+  /// its decision.
   public static func matches(
     event: VerifiedNostrEvent,
-    policy: PushResolutionPolicy
+    policy: PushResolutionPolicy,
+    countingPTags: Bool = true
   ) -> Bool {
     guard policy.filter.matches(event) else { return false }
     if policy.ignore.contains(where: { $0.matches(event) }) { return false }
-    if let maximum = policy.suppress?.pTagsMax,
+    if countingPTags, let maximum = policy.suppress?.pTagsMax,
       event.tagCount(named: "p") > maximum
     {
       return false
     }
     return true
+  }
+}
+
+extension PushLeaseMatcher {
+  /// Whether `policy` selects a mention of `reader` that the relay returned for a lease
+  /// opted into group push, which may tag `reader` only through a group (`g`). It matches as
+  /// a `p` mention does: as if the event tagged `reader` with `p`, under the policy's kinds
+  /// and ignore filters (the reader's own messages, muted conversations). The hellthread
+  /// limit is not counted: preview eligibility carries the relay's count of every member.
+  /// Port of `pushSubscriptionMatchesMentioning`.
+  public static func matchesMentioning(
+    event: VerifiedNostrEvent,
+    reader: String,
+    policy: PushResolutionPolicy
+  ) -> Bool {
+    let tagged =
+      event.hasAnyTag(named: "p", values: [reader])
+      ? event
+      : VerifiedNostrEvent(
+        id: event.id, pubkey: event.pubkey, createdAt: event.createdAt, kind: event.kind,
+        tags: event.tags + [["p", reader]], content: event.content, sig: event.sig)
+    return matches(event: tagged, policy: policy, countingPTags: false)
   }
 }
 

@@ -25,6 +25,7 @@ import '../push/push_bridge.dart';
 import '../push/push_lease_revocation_outbox.dart';
 import '../push/push_subscription.dart';
 import '../push/shown_message_store.dart';
+import '../relay/buzz_v1/activity_mute_edits.dart' show removeReadQueue;
 import '../relay/buzz_v1/activity_store.dart'
     show activityStorageKey, removeOrphanActivityLists;
 import '../relay/media_disk_cache.dart';
@@ -516,6 +517,7 @@ class CommunityListNotifier extends AsyncNotifier<List<Community>> {
               : '${account.accountOrigin.origin}\n$subject',
         );
         state = AsyncData(updatedList);
+        if (removedIndex >= 0) await _cleanReadQueue(current[removedIndex]);
         try {
           await outbox.removeCommunity(id);
         } catch (error) {
@@ -674,6 +676,36 @@ class CommunityListNotifier extends AsyncNotifier<List<Community>> {
     }
   }
 
+  Future<void> _cleanReadQueue(Community removed) async {
+    try {
+      // A build can hide a saved membership without removing it.
+      final saved = await ref
+          .read(communityStorageProvider)
+          .loadPersistedMemberships();
+      if (!ref.mounted) return;
+      final pubkey = _channelSnapshotPubkey(removed);
+      if (pubkey == null || pubkey.isEmpty) return;
+      final key = activityStorageKey(pubkey, removed.relayUrl);
+      // A membership without a known signer could still share this queue.
+      for (final community in saved) {
+        final signer = _channelSnapshotPubkey(community);
+        if (activityStorageKey(
+              signer == null || signer.isEmpty ? pubkey : signer,
+              community.relayUrl,
+            ) ==
+            key) {
+          return;
+        }
+      }
+      await removeReadQueue(ref, key);
+    } catch (error) {
+      developer.log(
+        'Read queue cleanup failed: ${error.runtimeType}',
+        name: 'buzz.community',
+      );
+    }
+  }
+
   /// The saved relay unread lists [communities] keep.
   Set<String> _activityKeys(List<Community> communities) => {
     for (final community in communities)
@@ -770,6 +802,8 @@ class CommunityListNotifier extends AsyncNotifier<List<Community>> {
   Future<bool> markPushLeaseAccepted(
     String id, {
     required List<BuzzPushSubscription> subscriptions,
+    List<BuzzPushSubscription>? leased,
+    String? groupsInstallationId,
     required int generation,
   }) => _serializePushMutation(() async {
     final storage = ref.read(communityStorageProvider);
@@ -791,8 +825,11 @@ class CommunityListNotifier extends AsyncNotifier<List<Community>> {
     }
     final updated = community.copyWith(
       pushSubscriptionState: community.pushSubscriptionState.withAccepted(
-        subscriptions: subscriptions,
+        // What the relay took, which may carry the group opt-in [subscriptions]
+        // (the desired set) never has.
+        subscriptions: leased ?? subscriptions,
         generation: generation,
+        groupsInstallationId: groupsInstallationId,
       ),
     );
     await storage.save(updated);

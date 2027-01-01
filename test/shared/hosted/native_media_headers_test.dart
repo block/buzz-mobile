@@ -19,9 +19,8 @@ class _CachedHostedRelayAuth extends HostedRelayAuth {
   _CachedHostedRelayAuth() : super(BuilderlabAccountClient(), enabled: false);
 
   @override
-  Map<String, String>? cachedHeaders(RelayConfig config) => {
-    'Nostr-Federated-Identity': 'Bearer hosted-token',
-  };
+  Map<String, String>? cachedHeaders(RelayConfig config, {String? publicKey}) =>
+      {'Nostr-Federated-Identity': 'Bearer hosted-token'};
 }
 
 /// A hosted relay whose cached assertion has expired: only a fresh request
@@ -34,7 +33,8 @@ class _ExpiredHostedRelayAuth extends HostedRelayAuth {
   final requested = <Uri>[];
 
   @override
-  Map<String, String>? cachedHeaders(RelayConfig config) => null;
+  Map<String, String>? cachedHeaders(RelayConfig config, {String? publicKey}) =>
+      null;
 
   @override
   Future<Map<String, String>> headersForUrl(RelayConfig config, Uri url) async {

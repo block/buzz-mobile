@@ -403,6 +403,7 @@ void main() {
     );
     final container = ProviderContainer(
       overrides: [
+        _inlineNotices,
         relaySessionProvider.overrideWith(() => relay),
         savedMessageScopeProvider.overrideWithValue(scope),
         savedMessageStoreProvider.overrideWithValue(store),
@@ -486,6 +487,7 @@ void main() {
     final relay = _RecordingRelaySessionNotifier(queryResults: [denial]);
     final container = ProviderContainer(
       overrides: [
+        _inlineNotices,
         relaySessionProvider.overrideWith(() => relay),
         savedMessageRootProvider.overrideWith((ref) async => root),
         savedMessageScopeProvider.overrideWithValue(scope),
@@ -555,6 +557,7 @@ void main() {
       }) {
         final container = ProviderContainer(
           overrides: [
+            _inlineNotices,
             relaySessionProvider.overrideWith(() => session),
             savedMessageRootProvider.overrideWith(
               (ref) async => blockedRoot == null ? root : await blockedRoot,
@@ -661,6 +664,7 @@ void main() {
       ProviderContainer makeContainer(_RecordingRelaySessionNotifier session) {
         final container = ProviderContainer(
           overrides: [
+            _inlineNotices,
             relaySessionProvider.overrideWith(() => session),
             savedMessageRootProvider.overrideWith((ref) async => root),
             savedMessageScopeProvider.overrideWithValue(scope),
@@ -3170,7 +3174,10 @@ void main() {
       );
       final container = ProviderContainer(
         retry: (_, _) => null,
-        overrides: [relaySessionProvider.overrideWith(() => relaySession)],
+        overrides: [
+          _inlineNotices,
+          relaySessionProvider.overrideWith(() => relaySession),
+        ],
       );
       addTearDown(container.dispose);
 
@@ -3267,7 +3274,10 @@ void main() {
     }) async {
       final container = ProviderContainer(
         retry: retry,
-        overrides: [relaySessionProvider.overrideWith(() => relay)],
+        overrides: [
+          _inlineNotices,
+          relaySessionProvider.overrideWith(() => relay),
+        ],
       );
       addTearDown(container.dispose);
       container.listen(channelMessagesProvider(_channelId), (_, _) {});
@@ -5827,7 +5837,10 @@ void main() {
         );
         final container = ProviderContainer(
           retry: (_, _) => null,
-          overrides: [relaySessionProvider.overrideWith(() => session)],
+          overrides: [
+            _inlineNotices,
+            relaySessionProvider.overrideWith(() => session),
+          ],
         );
         addTearDown(container.dispose);
         container.listen(channelMessagesProvider(_channelId), (_, _) {});
@@ -6064,7 +6077,10 @@ void main() {
         );
         final container = ProviderContainer(
           retry: (_, _) => null,
-          overrides: [relaySessionProvider.overrideWith(() => session)],
+          overrides: [
+            _inlineNotices,
+            relaySessionProvider.overrideWith(() => session),
+          ],
         );
         addTearDown(container.dispose);
         container.listen(channelMessagesProvider(_channelId), (_, _) {});
@@ -8317,9 +8333,19 @@ class _IdReadTrackingEvent extends NostrEvent {
   }
 }
 
+/// Parses notices inline: fake async can't run the production isolate.
+final _inlineNotices = noticeParserProvider.overrideWithValue(
+  (contents) async => [
+    for (final content in contents) SystemEvent.fromContent(content),
+  ],
+);
+
 ProviderContainer _buildContainer(_RecordingRelaySessionNotifier relaySession) {
   return ProviderContainer(
-    overrides: [relaySessionProvider.overrideWith(() => relaySession)],
+    overrides: [
+      _inlineNotices,
+      relaySessionProvider.overrideWith(() => relaySession),
+    ],
   );
 }
 

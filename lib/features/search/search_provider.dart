@@ -50,6 +50,8 @@ class SearchHit {
   );
 }
 
+enum MessageSearchFailure { none, failed, retryUnavailable }
+
 @immutable
 class SearchState {
   final String query;
@@ -57,7 +59,9 @@ class SearchState {
   final List<DirectoryUser> userResults;
   final List<Channel> channelResults;
   final bool isLoading;
-  final String? error;
+
+  /// Distinguishes an empty result from a failed search or a blocked retry.
+  final MessageSearchFailure messageSearchFailure;
 
   /// The open-channel directory failed to load, so channel results may be
   /// missing open channels the user has not joined.
@@ -69,7 +73,7 @@ class SearchState {
     this.userResults = const [],
     this.channelResults = const [],
     this.isLoading = false,
-    this.error,
+    this.messageSearchFailure = MessageSearchFailure.none,
     this.channelSearchFailed = false,
   });
 
@@ -79,7 +83,7 @@ class SearchState {
       userResults = const [],
       channelResults = const [],
       isLoading = false,
-      error = null,
+      messageSearchFailure = MessageSearchFailure.none,
       channelSearchFailed = false;
 
   SearchState copyWith({
@@ -88,7 +92,7 @@ class SearchState {
     List<DirectoryUser>? userResults,
     List<Channel>? channelResults,
     bool? isLoading,
-    String? error,
+    MessageSearchFailure? messageSearchFailure,
     bool? channelSearchFailed,
   }) => SearchState(
     query: query ?? this.query,
@@ -96,7 +100,7 @@ class SearchState {
     userResults: userResults ?? this.userResults,
     channelResults: channelResults ?? this.channelResults,
     isLoading: isLoading ?? this.isLoading,
-    error: error ?? this.error,
+    messageSearchFailure: messageSearchFailure ?? this.messageSearchFailure,
     channelSearchFailed: channelSearchFailed ?? this.channelSearchFailed,
   );
 }
@@ -294,6 +298,26 @@ class SearchNotifier extends Notifier<SearchState> {
     _refreshChannels();
   }
 
+  /// Searches messages again after the search for the current query failed.
+  void retryMessages() {
+    if (state.messageSearchFailure == MessageSearchFailure.none) return;
+    // A queued retry could send after the user changes or clears the query.
+    if (!ref.read(relaySessionProvider.notifier).canSendHistoryNow) {
+      if (state.messageSearchFailure != MessageSearchFailure.retryUnavailable) {
+        state = state.copyWith(
+          messageSearchFailure: MessageSearchFailure.retryUnavailable,
+        );
+      }
+      return;
+    }
+    _messagesPending = true;
+    state = state.copyWith(
+      messageSearchFailure: MessageSearchFailure.none,
+      isLoading: true,
+    );
+    _searchMessages(state.query, _generation);
+  }
+
   /// Loads the open-channel directory so search also finds open channels the
   /// user has not joined, as desktop search does.
   void _loadDirectory() {
@@ -374,7 +398,11 @@ class SearchNotifier extends Notifier<SearchState> {
     } catch (e) {
       if (!ref.mounted || generation != _generation) return;
       _messagesPending = false;
-      state = state.copyWith(isLoading: _isLoading, error: e.toString());
+      debugPrint('Message search failed: $e');
+      state = state.copyWith(
+        isLoading: _isLoading,
+        messageSearchFailure: MessageSearchFailure.failed,
+      );
     }
   }
 

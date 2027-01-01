@@ -6,6 +6,32 @@ import XCTest
 
 final class ProfileSetupRecoveryTests: XCTestCase {
   @MainActor
+  func testPresenceMenuBlocksSettingsOnlyWhilePresented() async throws {
+    let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+    let host = UIViewController()
+    window.rootViewController = host
+    window.isHidden = false
+    defer { window.isHidden = true }
+    let menu = NativePresenceMenuFactory(messenger: ProfileSetupTestMessenger()).create(
+      withFrame: CGRect(x: 150, y: 100, width: 90, height: 44),
+      viewIdentifier: 913, arguments: ["presence": "online"])
+    host.view.addSubview(menu.view())
+    defer { withExtendedLifetime(menu) {} }
+    let button = try XCTUnwrap(descendants(menu.view()).compactMap { $0 as? UIButton }.first)
+    let interaction = try XCTUnwrap(button.contextMenuInteraction)
+    let configuration = UIContextMenuConfiguration(identifier: nil, previewProvider: nil)
+    let outside = CGPoint(x: 100, y: 500)
+    XCTAssertTrue(window.hitTest(outside, with: nil) === host.view)
+    button.contextMenuInteraction(interaction, willDisplayMenuFor: configuration, animator: nil)
+    XCTAssertTrue(window.hitTest(outside, with: nil) is UIControl)
+    button.contextMenuInteraction(interaction, willEndFor: configuration, animator: nil)
+    await withCheckedContinuation { continuation in
+      DispatchQueue.main.async { continuation.resume() }
+    }
+    XCTAssertTrue(window.hitTest(outside, with: nil) === host.view)
+  }
+
+  @MainActor
   func testNativeEditorsPreferRightPaneOnlyWithDuoRail() async throws {
     for duo in [false, true] {
       for method in ["presentStatus", "present"] {

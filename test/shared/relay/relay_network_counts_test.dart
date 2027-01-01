@@ -135,6 +135,9 @@ void main() {
     );
     s.run(() => s.session.fetchHistory(const NostrFilter(kinds: [5])));
     s.settle();
+    expect(s.session.canSendHistoryNow, isFalse);
+    s.settle(const Duration(seconds: 1));
+    expect(s.session.canSendHistoryNow, isTrue);
 
     expect(s.counts.outcomes, [
       (_query, null),
@@ -213,6 +216,7 @@ void main() {
     expect(s.counts.events.first.duration, const Duration(seconds: 2));
     // The renewed attempt is its own measurement.
     expect(s.counts.events.last.duration, lessThan(const Duration(seconds: 1)));
+    expect(s.session.canSendHistoryNow, isTrue);
 
     // When the renewal is refused too, both refusals are counted and the
     // session gives up.
@@ -220,6 +224,7 @@ void main() {
     s.relay.holdAuth();
     s.run(() => s.session.reconnect());
     s.settle(const Duration(seconds: 3));
+    expect(s.session.canSendHistoryNow, isFalse);
     s.relay.holdAuth();
     s.relay.drop(const WebSocketException('refused', 403));
     s.settle(const Duration(seconds: 1));

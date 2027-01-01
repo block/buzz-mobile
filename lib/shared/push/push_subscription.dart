@@ -108,11 +108,18 @@ class BuzzPushSubscription {
   final List<BuzzPushFilter> ignore;
   final BuzzPushSuppression? suppress;
 
+  /// Whether this subscription opts into group mentions (`buzz-push-groups`):
+  /// the relay counts each member of a group the event tags with `g` as
+  /// `p`-tagged. A lease opts in only when every subscription does, so it is
+  /// set only on what was leased, never on [BuzzPushLeaseSubscriptionState.desired].
+  final bool groups;
+
   BuzzPushSubscription({
     required this.filter,
     required this.notificationClass,
     Iterable<BuzzPushFilter> ignore = const [],
     this.suppress,
+    this.groups = false,
   }) : ignore = List.unmodifiable(ignore) {
     if (!_supportedNotificationClasses.contains(notificationClass)) {
       throw const FormatException('Unsupported push notification class.');
@@ -135,7 +142,17 @@ class BuzzPushSubscription {
     if (ignore.isNotEmpty)
       'ignore': [for (final filter in ignore) filter.toJson()],
     if (suppress != null) 'suppress': suppress!.toJson(),
+    if (groups) 'groups': true,
   };
+
+  /// This subscription opted into group mentions.
+  BuzzPushSubscription withGroups() => BuzzPushSubscription(
+    filter: filter,
+    notificationClass: notificationClass,
+    ignore: ignore,
+    suppress: suppress,
+    groups: true,
+  );
 
   factory BuzzPushSubscription.fromJson(Map<String, dynamic> json) {
     _rejectUnknownKeys(json, const {
@@ -143,11 +160,16 @@ class BuzzPushSubscription {
       'class',
       'ignore',
       'suppress',
+      'groups',
     }, 'push subscription');
     final filter = json['filter'];
     final notificationClass = json['class'];
     final ignore = json['ignore'];
     final suppress = json['suppress'];
+    final groups = json['groups'] ?? false;
+    if (groups is! bool) {
+      throw const FormatException('Push subscription groups must be a bool.');
+    }
     if (filter is! Map || notificationClass is! String) {
       throw const FormatException('Malformed push subscription.');
     }
@@ -172,9 +194,22 @@ class BuzzPushSubscription {
       suppress: suppress == null
           ? null
           : BuzzPushSuppression.fromJson(Map<String, dynamic>.from(suppress)),
+      groups: groups,
     );
   }
 }
+
+/// Whether a lease with [subscriptions] gets group wakes: the relay counts
+/// it opted in only when every subscription carries `groups`.
+bool buzzPushLeaseOptsIntoGroups(List<BuzzPushSubscription> subscriptions) =>
+    subscriptions.isNotEmpty && subscriptions.every((s) => s.groups);
+
+/// Whether a wake recovers group mentions for a community in [state]: its
+/// accepted lease opted into group push and into preview eligibility, which
+/// decides which of them the relay actually woke this phone for.
+bool buzzPushRecoversGroupMentions(BuzzPushLeaseSubscriptionState state) =>
+    state.groupsInstallationId != null &&
+    buzzPushLeaseOptsIntoGroups(state.authoritative);
 
 /// Desired and relay-accepted lease subscriptions are intentionally separate.
 /// Keeping both sets makes relay rejection or expiry detectable instead of
@@ -190,6 +225,11 @@ class BuzzPushLeaseSubscriptionState {
   /// Exact lease d tag for a confirmed skip-aware lease. An ordinary lease
   /// never sets it, even when a relay advertises support.
   final String? eligibilityInstallationId;
+
+  /// Exact lease d tag of a lease opted into group push, which a wake checks
+  /// the group mentions it reads under with preview eligibility. Only group
+  /// candidates are checked: it never opts the lease into `skip_aware`.
+  final String? groupsInstallationId;
 
   /// Highest lease generation durably reserved by the client. This advances
   /// before relay publication so a relay commit followed by a local failure
@@ -208,6 +248,7 @@ class BuzzPushLeaseSubscriptionState {
     this.accepted,
     this.acceptedGeneration,
     this.eligibilityInstallationId,
+    this.groupsInstallationId,
     this.generationCursor,
     this.pendingTombstoneGeneration,
   }) : assert(
@@ -223,6 +264,7 @@ class BuzzPushLeaseSubscriptionState {
     required Iterable<BuzzPushSubscription> acceptedSubscriptions,
     required this.acceptedGeneration,
     this.eligibilityInstallationId,
+    this.groupsInstallationId,
     this.generationCursor,
     this.pendingTombstoneGeneration,
   }) : authority = BuzzPushLeaseSubscriptionAuthority.accepted,
@@ -269,6 +311,7 @@ class BuzzPushLeaseSubscriptionState {
           accepted: accepted,
           acceptedGeneration: acceptedGeneration,
           eligibilityInstallationId: eligibilityInstallationId,
+          groupsInstallationId: groupsInstallationId,
           generationCursor: generationCursor,
           pendingTombstoneGeneration: pendingTombstoneGeneration,
         ),
@@ -278,6 +321,7 @@ class BuzzPushLeaseSubscriptionState {
           acceptedSubscriptions: accepted!,
           acceptedGeneration: acceptedGeneration,
           eligibilityInstallationId: eligibilityInstallationId,
+          groupsInstallationId: groupsInstallationId,
           generationCursor: generationCursor,
           pendingTombstoneGeneration: pendingTombstoneGeneration,
         ),
@@ -288,8 +332,10 @@ class BuzzPushLeaseSubscriptionState {
     required Iterable<BuzzPushSubscription> subscriptions,
     required int generation,
     String? eligibilityInstallationId,
+    String? groupsInstallationId,
   }) => BuzzPushLeaseSubscriptionState.accepted(
     eligibilityInstallationId: eligibilityInstallationId,
+    groupsInstallationId: groupsInstallationId,
     desired: desired,
     acceptedSubscriptions: subscriptions,
     acceptedGeneration: generation,
@@ -316,6 +362,7 @@ class BuzzPushLeaseSubscriptionState {
           accepted: accepted,
           acceptedGeneration: acceptedGeneration,
           eligibilityInstallationId: eligibilityInstallationId,
+          groupsInstallationId: groupsInstallationId,
           generationCursor: generation,
           pendingTombstoneGeneration: pendingTombstoneGeneration,
         ),
@@ -325,6 +372,7 @@ class BuzzPushLeaseSubscriptionState {
           acceptedSubscriptions: accepted!,
           acceptedGeneration: acceptedGeneration,
           eligibilityInstallationId: eligibilityInstallationId,
+          groupsInstallationId: groupsInstallationId,
           generationCursor: generation,
           pendingTombstoneGeneration: pendingTombstoneGeneration,
         ),
@@ -342,6 +390,7 @@ class BuzzPushLeaseSubscriptionState {
       accepted: accepted,
       acceptedGeneration: acceptedGeneration,
       eligibilityInstallationId: eligibilityInstallationId,
+      groupsInstallationId: groupsInstallationId,
       generationCursor: generation,
       pendingTombstoneGeneration: generation,
     );
@@ -359,6 +408,7 @@ class BuzzPushLeaseSubscriptionState {
       accepted: accepted,
       acceptedGeneration: acceptedGeneration,
       eligibilityInstallationId: eligibilityInstallationId,
+      groupsInstallationId: groupsInstallationId,
       generationCursor: generation,
       pendingTombstoneGeneration: generation,
     );
@@ -374,6 +424,7 @@ class BuzzPushLeaseSubscriptionState {
       accepted: accepted,
       acceptedGeneration: acceptedGeneration,
       eligibilityInstallationId: eligibilityInstallationId,
+      groupsInstallationId: groupsInstallationId,
       generationCursor: generationCursor,
     );
   }
@@ -393,13 +444,49 @@ class BuzzPushLeaseSubscriptionState {
     );
   }
 
+  /// This state with its accepted lease opted into group push under
+  /// [installationId], as [toJson] leaves out.
+  BuzzPushLeaseSubscriptionState withGroupsLease(String? installationId) {
+    final leased = accepted;
+    if (installationId == null || leased == null) return this;
+    final accepting = [for (final s in leased) s.withGroups()];
+    return switch (authority) {
+      BuzzPushLeaseSubscriptionAuthority.desired =>
+        BuzzPushLeaseSubscriptionState.desired(
+          desired: desired,
+          accepted: accepting,
+          acceptedGeneration: acceptedGeneration,
+          eligibilityInstallationId: eligibilityInstallationId,
+          groupsInstallationId: installationId,
+          generationCursor: generationCursor,
+          pendingTombstoneGeneration: pendingTombstoneGeneration,
+        ),
+      BuzzPushLeaseSubscriptionAuthority.accepted =>
+        BuzzPushLeaseSubscriptionState.accepted(
+          desired: desired,
+          acceptedSubscriptions: accepting,
+          acceptedGeneration: acceptedGeneration,
+          eligibilityInstallationId: eligibilityInstallationId,
+          groupsInstallationId: installationId,
+          generationCursor: generationCursor,
+          pendingTombstoneGeneration: pendingTombstoneGeneration,
+        ),
+    };
+  }
+
+  /// The saved form, without the group opt-in: apps from before group push
+  /// reject a field they don't know, and one rejected record keeps every
+  /// community from loading. The opt-in is saved beside it (see `Community`).
   Map<String, dynamic> toJson() => {
     'authority': authority.name,
     if (eligibilityInstallationId != null)
       'eligibilityInstallationId': eligibilityInstallationId,
     'desired': [for (final subscription in desired) subscription.toJson()],
     if (accepted != null)
-      'accepted': [for (final subscription in accepted!) subscription.toJson()],
+      'accepted': [
+        for (final subscription in accepted!)
+          subscription.toJson()..remove('groups'),
+      ],
     if (acceptedGeneration != null) 'acceptedGeneration': acceptedGeneration,
     if (generationCursor != null) 'generationCursor': generationCursor,
     if (pendingTombstoneGeneration != null)
@@ -410,6 +497,9 @@ class BuzzPushLeaseSubscriptionState {
     _rejectUnknownKeys(json, const {
       'authority',
       'eligibilityInstallationId',
+      // Builds from before [withGroupsLease] saved it here. It's ignored, and
+      // the next lease opts in again.
+      'groupsInstallationId',
       'desired',
       'accepted',
       'acceptedGeneration',
@@ -555,7 +645,7 @@ String buzzPushSubscriptionsFingerprint(
 
 String buzzPushSubscriptionStateFingerprint(
   BuzzPushLeaseSubscriptionState state,
-) => jsonEncode(state.toJson());
+) => jsonEncode([state.toJson(), state.groupsInstallationId]);
 
 List<List<String>> _chunks(List<String> values, int size) => [
   for (var offset = 0; offset < values.length; offset += size)

@@ -13,6 +13,7 @@ import 'channel.dart';
 import 'channel_identity_names_provider.dart';
 import 'channel_management_provider.dart';
 import 'channels_provider.dart';
+import 'owned_agent_removal.dart';
 
 /// Channel-scoped management rows embedded below a member's profile actions.
 class ChannelMemberProfileActions extends HookConsumerWidget {
@@ -48,6 +49,7 @@ class ChannelMemberProfileActions extends HookConsumerWidget {
       String? currentActor,
       Channel current,
       IdentityNameSources sources,
+      String? Function() verifiedOwner,
     ) {
       if (current.isArchived ||
           snapshot.isLoading ||
@@ -72,8 +74,14 @@ class ChannelMemberProfileActions extends HookConsumerWidget {
             ? member
             : null;
       }
-      if (viewer?.isElevated != true || member.isOwner) return null;
-      return member;
+      if (viewer?.isElevated == true && !member.isOwner) return member;
+      // The relay lets a person remove an agent they own, even an owner.
+      return ownedAgentRemovable(
+        snapshot,
+        viewer: currentActor,
+        target: target,
+        verifiedOwner: verifiedOwner,
+      );
     }
 
     final message = error.value;
@@ -91,9 +99,22 @@ class ChannelMemberProfileActions extends HookConsumerWidget {
               ),
             ),
           );
-    final member = manageableMember(roster, actor, currentChannel, names);
+    final member = manageableMember(
+      roster,
+      actor,
+      currentChannel,
+      names,
+      () =>
+          ref.watch(checkedAgentOwnerProvider((agent: target, viewer: actor!))),
+    );
     // A failure stays visible even while the rows wait on a reload.
     if (member == null) return errorText ?? const SizedBox.shrink();
+    final canEditRoles =
+        !isDm &&
+        !member.isOwner &&
+        roster.asData!.value.any(
+          (m) => m.pubkey.toLowerCase() == actor && m.isElevated,
+        );
 
     bool stillAllowed() {
       final latest =
@@ -110,6 +131,9 @@ class ChannelMemberProfileActions extends HookConsumerWidget {
                 actor,
                 latest,
                 ref.read(identityNameSourcesProvider),
+                () => ref.read(
+                  checkedAgentOwnerProvider((agent: target, viewer: actor!)),
+                ),
               )?.role ==
               member.role;
     }
@@ -154,7 +178,7 @@ class ChannelMemberProfileActions extends HookConsumerWidget {
           error.value = role == null
               ? isDm
                     ? 'Could not remove this agent. Please try again.'
-                    : 'Could not remove this person. Please try again.'
+                    : 'Could not remove this member. Please try again.'
               : 'Could not change this role. Please try again.';
         }
       } finally {
@@ -169,13 +193,14 @@ class ChannelMemberProfileActions extends HookConsumerWidget {
           profileGlass: true,
           horizontalPadding: 0,
           children: [
-            if (!isDm && member.role != 'admin')
+            if (canEditRoles && member.role != 'admin')
               AppListRow(
                 icon: BuzzIcons.shieldCheck,
                 title: 'Make conversation admin',
                 onTap: busy.value ? null : () => perform(role: 'admin'),
               ),
-            if (!isDm && (member.role == 'admin' || member.role == 'guest'))
+            if (canEditRoles &&
+                (member.role == 'admin' || member.role == 'guest'))
               AppListRow(
                 icon: BuzzIcons.user,
                 title: member.role == 'guest'
