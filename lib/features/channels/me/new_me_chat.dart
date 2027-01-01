@@ -178,6 +178,10 @@ Future<Channel> _createMeChat(
   bool canSkipPlacement() =>
       channel?.isPersonalChat(sync.pubkey, const []) == true;
 
+  if (full && channel != null && !canSkipPlacement()) {
+    throw const MeGroupsFull();
+  }
+
   var filedInLegacy = false;
   MeGroups placeChat(MeGroups current) {
     final group = filing();
