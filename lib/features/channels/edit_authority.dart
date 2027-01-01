@@ -85,7 +85,8 @@ String? _heldRelayKey(T Function<T>(ProviderListenable<T> provider) read) =>
 
 /// What is known about who may edit, for text that must not show until its
 /// edits are settled: [unread] lists the authors whose profile the relay has
-/// not given, so an edit only their owner could make is not settled.
+/// not given, or that could not be read, so an edit only their owner could
+/// make is not settled.
 typedef EditEvidence = ({EditAuthority authority, Set<String> unread});
 
 /// The [EditEvidence] held now for the edits in [events]. Asks the relay for
@@ -140,9 +141,13 @@ Future<EditEvidence> loadEditEvidence(
   try {
     final found = await query(NostrFilters.profilesBatch([...held.unread]));
     if (await ref.read(userCacheProvider.notifier).admit(found)) {
-      final (:authority, unread: _) = await heldEditEvidence(ref, events);
-      // An author the relay has no profile for has no owner either.
-      return (authority: authority, unread: const <String>{});
+      final (:authority, :unread) = await heldEditEvidence(ref, events);
+      // An author the relay has no profile for has no owner either. One whose
+      // profile came but could not be read may have one.
+      final absent = held.unread.difference({
+        for (final event in found) event.pubkey.toLowerCase(),
+      });
+      return (authority: authority, unread: unread.difference(absent));
     }
   } catch (error) {
     debugPrint('Could not read the profiles an edit needs: $error');

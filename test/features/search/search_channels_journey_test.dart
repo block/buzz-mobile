@@ -310,6 +310,7 @@ void main() {
     final owner = nostr.Keys.generate();
     final agent = nostr.Keys.generate();
     final person = nostr.Keys.generate();
+    final garbled = nostr.Keys.generate();
     final other = message('9', 'general venue');
     final report = message('7', 'general report', by: agent.public);
     final mention = message(
@@ -331,6 +332,7 @@ void main() {
     final crowded = message('6', 'general secret');
     final tied = message('1', 'general secret');
     final plain = message('2a', 'general lunch', by: person.public);
+    final budget = message('5a', 'general budget', by: garbled.public);
     NostrEvent edit(
       String id,
       String content,
@@ -373,6 +375,7 @@ void main() {
       edit('4', 'general public', 2, of: '6'),
       for (var i = 0; i < 6; i++) edit('d$i', 'general draft', 3, of: '1'),
       edit('2b', 'general stranger', 2, by: 'c' * 64, of: '2a'),
+      edit('5b', 'general forecast', 2, by: owner.public, of: '5a'),
     ];
     // The messages each read of edits asks for, and the people each read of
     // profiles does.
@@ -385,9 +388,10 @@ void main() {
         profileReads.add([...authors]);
         if (profileFails) throw TimeoutException('relay');
         return _events([
-          for (final (keys, tags) in [
-            (agent, [_authTag(owner, agent.public)]),
-            (person, const <List<String>>[]),
+          for (final (keys, name, tags) in [
+            (agent, 'Helper', [_authTag(owner, agent.public)]),
+            (person, 'Helper', const <List<String>>[]),
+            (garbled, 7, [_authTag(owner, garbled.public)]),
           ])
             if (authors.contains(keys.public))
               signedBy(
@@ -398,7 +402,7 @@ void main() {
                   createdAt: 1,
                   kind: 0,
                   tags: tags,
-                  content: jsonEncode({'name': 'Helper'}),
+                  content: jsonEncode({'name': name}),
                   sig: '',
                 ),
               ),
@@ -448,6 +452,19 @@ void main() {
     expect(shows(other, 'general office'), findsOneWidget);
     expect(shows(report, 'general summary'), findsOneWidget);
     expect(shows(plain, 'general lunch'), findsOneWidget);
+
+    // A profile that can't be read may still name the owner who made the edit.
+    await searchFinds('general budget', [budget, other]);
+    // Skipping it runs in an isolate, which needs real time.
+    for (var i = 0; i < 500 && spinner.evaluate().isNotEmpty; i++) {
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 10)),
+      );
+      await tester.pump();
+    }
+    expect(failed, findsOneWidget);
+    expect(rowOf(budget), findsNothing);
+    expect(shows(other, 'general office'), findsOneWidget);
 
     // Without the relay's key, only the message that needs it is left out,
     // since its newest edit may count. A key lookup that keeps failing ends.
