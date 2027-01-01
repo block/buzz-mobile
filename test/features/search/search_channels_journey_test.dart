@@ -16,6 +16,7 @@ import 'package:buzz/shared/hosted/builderlab_account.dart';
 import 'package:buzz/shared/hosted/hosted_relay_auth.dart';
 import 'package:buzz/shared/identity_archives/identity_archives.dart';
 import 'package:buzz/shared/profile/profile_event_parser.dart';
+import 'package:buzz/shared/profile/profile_snapshot.dart';
 import 'package:buzz/shared/profile/user_cache_provider.dart';
 import 'package:buzz/shared/profile/user_profile.dart';
 import 'package:buzz/shared/profile/verified_profile_owner.dart';
@@ -30,6 +31,7 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:nostr/nostr.dart' as nostr;
 import 'package:pointycastle/digests/sha256.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../helpers/signed_event.dart';
 import '../../helpers/widget_helpers.dart';
@@ -49,10 +51,28 @@ void main() {
         throw http.ClientException('refused');
     var keyReads = 0;
 
+    // The last session saved this agent's profile. Its owner has changed since.
+    final viewer = nostr.Keys.generate();
+    final owner = nostr.Keys.generate();
+    final sold = nostr.Keys.generate();
+    SharedPreferences.setMockInitialValues({});
+    final profiles = ProfileSnapshotStorage(
+      await SharedPreferences.getInstance(),
+    );
+    await profiles.write(
+      profiles.capture(viewer.public, 'http://community.test'),
+      [
+        parseProfileEvent(
+          _profileOf(sold, 'Helper', [_authTag(owner, sold.public)]),
+        ),
+      ],
+    );
+
     await tester.pumpWidget(
       WidgetHelpers.testable(
         overrides: [
-          relayConfigProvider.overrideWith(_Community.signedIn),
+          relayConfigProvider.overrideWith(() => _Community.signedIn(viewer)),
+          profileSnapshotStorageProvider.overrideWithValue(profiles),
           relaySessionProvider.overrideWith(() => session),
           channelActionsProvider.overrideWith((ref) => actions),
           channelsProvider.overrideWith(() => channels),
@@ -307,7 +327,6 @@ void main() {
     // many edits another one has. The owner of an agent may edit its messages,
     // which only the agent's signed profile proves, and the author the relay
     // names may edit a message the relay signed for them.
-    final owner = nostr.Keys.generate();
     final agent = nostr.Keys.generate();
     final person = nostr.Keys.generate();
     final garbled = nostr.Keys.generate();
@@ -333,6 +352,7 @@ void main() {
     final tied = message('1', 'general secret');
     final plain = message('2a', 'general lunch', by: person.public);
     final budget = message('5a', 'general budget', by: garbled.public);
+    final handover = message('6a', 'general handover', by: sold.public);
     NostrEvent edit(
       String id,
       String content,
@@ -376,6 +396,7 @@ void main() {
       for (var i = 0; i < 6; i++) edit('d$i', 'general draft', 3, of: '1'),
       edit('2b', 'general stranger', 2, by: 'c' * 64, of: '2a'),
       edit('5b', 'general forecast', 2, by: owner.public, of: '5a'),
+      edit('6b', 'general takeover', 2, by: owner.public, of: '6a'),
     ];
     // The messages each read of edits asks for, and the people each read of
     // profiles does.
@@ -392,20 +413,10 @@ void main() {
             (agent, 'Helper', [_authTag(owner, agent.public)]),
             (person, 'Helper', const <List<String>>[]),
             (garbled, 7, [_authTag(owner, garbled.public)]),
+            (sold, 'Helper', const <List<String>>[]),
           ])
             if (authors.contains(keys.public))
-              signedBy(
-                keys,
-                NostrEvent(
-                  id: '',
-                  pubkey: keys.public,
-                  createdAt: 1,
-                  kind: 0,
-                  tags: tags,
-                  content: jsonEncode({'name': name}),
-                  sig: '',
-                ),
-              ),
+              _profileOf(keys, name, tags, createdAt: 2),
         ]);
       }
       final ids = [for (final filter in filters) filter['#e'][0] as String];
@@ -432,13 +443,15 @@ void main() {
       await tester.pump();
     }
 
-    // Retry reads only what is missing. The rows already shown stay.
+    // Retry reads only what is missing. The rows already shown stay. A saved
+    // profile settles nothing until the relay gives the current one.
     session.answer = answer;
-    await searchFinds('general report', [other, report, plain]);
+    await searchFinds('general report', [other, report, plain, handover]);
     expect(failed, findsOneWidget);
     expect(shows(other, 'general office'), findsOneWidget);
     expect(rowOf(report), findsNothing);
     expect(rowOf(plain), findsNothing);
+    expect(rowOf(handover), findsNothing);
     profileFails = false;
     editReads.clear();
     await tester.tap(retry);
@@ -446,12 +459,13 @@ void main() {
     expect(session.searches, isEmpty);
     await tester.pump();
     expect(editReads, [
-      [report.id, plain.id],
+      [report.id, plain.id, handover.id],
     ]);
     expect(failed, findsNothing);
     expect(shows(other, 'general office'), findsOneWidget);
     expect(shows(report, 'general summary'), findsOneWidget);
     expect(shows(plain, 'general lunch'), findsOneWidget);
+    expect(shows(handover, 'general handover'), findsOneWidget);
 
     // A profile that can't be read may still name the owner who made the edit.
     await searchFinds('general budget', [budget, other]);
@@ -743,7 +757,9 @@ void main() {
     await tester.pumpWidget(
       WidgetHelpers.testable(
         overrides: [
-          relayConfigProvider.overrideWith(_Community.signedIn),
+          relayConfigProvider.overrideWith(
+            () => _Community.signedIn(nostr.Keys.generate()),
+          ),
           relaySessionProvider.overrideWith(() => session),
           channelActionsProvider.overrideWith((ref) => actions),
           channelsProvider.overrideWith(() => channels),
@@ -1251,14 +1267,33 @@ List<String> _authTag(nostr.Keys owner, String agentPubkey) {
   ];
 }
 
+/// [keys]'s signed profile.
+NostrEvent _profileOf(
+  nostr.Keys keys,
+  Object name,
+  List<List<String>> tags, {
+  int createdAt = 1,
+}) => signedBy(
+  keys,
+  NostrEvent(
+    id: '',
+    pubkey: keys.public,
+    createdAt: createdAt,
+    kind: 0,
+    tags: tags,
+    content: jsonEncode({'name': name}),
+    sig: '',
+  ),
+);
+
 class _Community extends RelayConfigNotifier {
   _Community() : _nsec = null;
 
-  /// With a key that signs HTTP reads.
-  _Community.signedIn()
+  /// Signed in as [viewer], whose key signs HTTP reads.
+  _Community.signedIn(nostr.Keys viewer)
     : _nsec = nostr.Nip19.encode(
         prefix: nostr.Nip19Prefix.nsec,
-        data: nostr.Keys.generate().secret,
+        data: viewer.secret,
       );
 
   final String? _nsec;
