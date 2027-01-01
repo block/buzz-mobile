@@ -190,7 +190,7 @@ class SearchNotifier extends Notifier<SearchState> {
   Completer<void>? _pageReturns;
 
   // Completes when the last page leaves or the query changes, which stops the
-  // reads not sent yet.
+  // reads not sent yet, and when a message search ends.
   var _interrupted = Completer<void>();
 
   // Holds edit reads back after the relay limits one. Kept apart from the
@@ -454,6 +454,8 @@ class SearchNotifier extends Notifier<SearchState> {
       if (current()) debugPrint('Message search failed: $error');
     }
     if (!current()) return;
+    // The reads are done. While they listen for this, it keeps their replies.
+    _interrupt();
     final finished =
         _found?.every((event) => _settled.containsKey(event.id)) ?? false;
     state = state.copyWith(
@@ -643,9 +645,9 @@ class SearchNotifier extends Notifier<SearchState> {
   }
 
   /// Starts [read] once a search page is on screen and the relay's last limit
-  /// has passed, and again if the page left before it finished or an earlier
-  /// search met a limit before it was sent. Throws once the search is not
-  /// [current].
+  /// has passed, and again if the page left before it finished or it was held
+  /// back before it was sent, as when an earlier search met a limit. Throws
+  /// once the search is not [current].
   Future<T> _whileShown<T>(
     Future<T> Function() read,
     bool Function() current,
@@ -665,9 +667,8 @@ class SearchNotifier extends Notifier<SearchState> {
       try {
         return await read();
       } catch (error) {
-        final heldBack =
-            error is HostedRequestExpired && _editReadLimit.isActive;
-        if (!current() || !(interrupted.isCompleted || heldBack)) rethrow;
+        final again = interrupted.isCompleted || error is HostedRequestExpired;
+        if (!current() || !again) rethrow;
       }
     }
   }

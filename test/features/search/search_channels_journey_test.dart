@@ -344,11 +344,15 @@ void main() {
     final garbled = nostr.Keys.generate();
     final planner = nostr.Keys.generate();
     final scribe = nostr.Keys.generate();
+    final clerk = nostr.Keys.generate();
+    final guide = nostr.Keys.generate();
     final other = message('9', 'general venue');
     final report = message('7', 'general report', by: agent.public);
     final followUp = message('7a', 'general follow-up', by: agent.public);
     final rota = message('7c', 'general rota', by: planner.public);
     final memo = message('7e', 'general memo', by: scribe.public);
+    final ledger = message('8a', 'general ledger', by: clerk.public);
+    final guidebook = message('8c', 'general guidebook', by: guide.public);
     final mention = message(
       '4a',
       'general review',
@@ -416,6 +420,8 @@ void main() {
       edit('6b', 'general takeover', 2, by: owner.public, of: '6a'),
       edit('7d', 'general shifts', 2, by: owner.public, of: '7c'),
       edit('7f', 'general stranger', 2, by: 'c' * 64, of: '7e'),
+      edit('8b', 'general stranger', 2, by: 'c' * 64, of: '8a'),
+      edit('8d', 'general stranger', 2, by: 'c' * 64, of: '8c'),
     ];
     // The messages each read of edits asks for, and the people each read of
     // profiles does.
@@ -431,7 +437,8 @@ void main() {
         (garbled, 7, [_authTag(owner, garbled.public)]),
         (sold, 'Helper', const <List<String>>[]),
         (planner, 'Helper', [_authTag(owner, planner.public)]),
-        (scribe, 'Helper', const <List<String>>[]),
+        for (final keys in [scribe, clerk, guide])
+          (keys, 'Helper', const <List<String>>[]),
       ])
         if (authors.contains(keys.public))
           _profileOf(keys, name, tags, createdAt: 2),
@@ -711,32 +718,42 @@ void main() {
     expect(failed, findsNothing);
 
     // An earlier search can meet a limit while the next one signs in. The next
-    // one then waits too.
+    // one then waits too, and still goes on if the limit ends while it waits
+    // for a profile a conversation is loading.
     final limited = Completer<http.Response>();
     session.answer = (_) => limited.future;
     await searchFinds('general quota', [hit]);
     signedIn = Completer<void>();
-    signIn.hold = signedIn.future;
-    session.answer = answer;
-    await searchFinds('general quotas', [hit]);
+    session.answer = (filters) {
+      signIn.hold = signedIn.future;
+      return answer(filters);
+    };
+    final clerkLoaded = Completer<void>();
+    holdLookups = clerkLoaded.future;
+    unawaited(cache.preload([clerk.public]));
+    await searchFinds('general quotas', [ledger, guidebook]);
     limited.complete(
       http.Response(
-        '{"error":"rate-limited: quota exceeded; retry in 30s"}',
+        '{"error":"rate-limited: quota exceeded; retry in 2s"}',
         429,
       ),
     );
     await tester.pump();
     signedIn.complete();
     signIn.hold = null;
-    editReads.clear();
-    await tester.pump();
-    expect(editReads, isEmpty);
+    session.answer = answer;
+    await tester.pump(const Duration(seconds: 3));
+    expect(profileReads, isEmpty);
     expect(spinner, findsOneWidget);
     expect(failed, findsNothing);
     expect(session.sendLimit.isActive, isFalse);
-    await tester.pump(const Duration(seconds: 30));
-    expect(editReads, hasLength(1));
-    expect(shows(hit, 'general plan'), findsOneWidget);
+    clerkLoaded.complete();
+    await tester.pump();
+    expect(profileReads, [
+      [guide.public],
+    ]);
+    expect(shows(ledger, 'general ledger'), findsOneWidget);
+    expect(shows(guidebook, 'general guidebook'), findsOneWidget);
     expect(failed, findsNothing);
 
     // Forum posts alone need no edits.
