@@ -67,13 +67,27 @@ class RelayHttpQueryClient {
           timeout,
         );
 
+  /// POSTs a query. With [maxBytes], bounds the response as [sendBounded] does.
   Future<http.Response> post(
     Uri url, {
     required Map<String, String> headers,
     required List<int> body,
     required Duration timeout,
+    int? maxBytes,
     http.Client Function(http.Client, bool Function())? decorate,
   }) async {
+    if (maxBytes != null) {
+      return sendBounded(
+        http.Request('POST', url)
+          ..headers['Accept-Encoding'] = 'gzip'
+          ..headers.addAll(headers)
+          ..bodyBytes = body,
+        maxBytes: maxBytes,
+        timeout: timeout,
+        call: RelayCall.query,
+        decorate: decorate,
+      );
+    }
     final callSite = StackTrace.current;
     final generation = _injectedClient == null
         ? (_currentGeneration ??= _createGeneration())

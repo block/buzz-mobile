@@ -297,10 +297,12 @@ class ConnectedRelaySession extends RelaySessionNotifier {
     super.socketFactory,
   }) : super(
          snapshotDecoder: (input) async => validateReadStateSnapshot(input),
-         queryDecoder: (response) async => parseRelayQueryEvents(
-           response.bodyBytes,
-           response.headers['content-type'],
-         ),
+         queryDecoder: (response, {maxInflatedBytes}) async =>
+             parseRelayQueryEvents(
+               response.bodyBytes,
+               response.headers['content-type'],
+               maxInflatedBytes: maxInflatedBytes,
+             ),
        );
 
   void setStatus(SessionStatus status) => state = SessionState(status: status);

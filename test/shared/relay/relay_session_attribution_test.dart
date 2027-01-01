@@ -114,7 +114,7 @@ Future<_Harness> _connectedSession() async {
   final connected = Completer<void>();
   final session = RelaySessionNotifier(
     httpClient: http_testing.MockClient((_) async => http.Response('[]', 200)),
-    queryDecoder: (_) async {
+    queryDecoder: (_, {maxInflatedBytes}) async {
       await decode.future;
       throw const FormatException('bad body');
     },

@@ -206,15 +206,22 @@ class RelaySessionNotifier extends Notifier<SessionState> {
     timeout: timeout,
   );
 
-  /// Optional migration reads may lose eligibility during hosted sign-in.
+  /// An optional read, which can stop being [eligible] during hosted sign-in.
+  /// A reply over [maxBytes], as received or once inflated, throws
+  /// [RelayResponseTooLarge]. A rate limit opens [rateLimit] when given, so the
+  /// read does not hold back the session's own requests.
   Future<List<NostrEvent>> queryWhileEligible(
     List<NostrFilter> filters,
-    bool Function() eligible,
-  ) => _postForEvents(
+    bool Function() eligible, {
+    int? maxBytes,
+    RelayRateLimitGate? rateLimit,
+  }) => _postForEvents(
     '/query',
     filters.map((f) => f.toJson()).toList(),
     timeout: const Duration(seconds: 8),
     eligible: eligible,
+    maxBytes: maxBytes,
+    rateLimit: rateLimit,
   );
 
   RelayConfig get _snapshotConfig => ref.read(relayConfigProvider);
@@ -290,6 +297,8 @@ class RelaySessionNotifier extends Notifier<SessionState> {
     Object payload, {
     required Duration timeout,
     bool Function()? eligible,
+    int? maxBytes,
+    RelayRateLimitGate? rateLimit,
   }) async {
     if (_disposed || _ageRestricted) {
       throw StateError('Relay session is unavailable');
@@ -314,6 +323,7 @@ class RelaySessionNotifier extends Notifier<SessionState> {
       },
       body: bodyBytes,
       timeout: timeout,
+      maxBytes: maxBytes,
       decorate: (client, active) => HostedRelayHttpClient(
         ref.read(hostedRelayAuthProvider),
         config,
@@ -331,22 +341,21 @@ class RelaySessionNotifier extends Notifier<SessionState> {
       throw StateError('Relay query belongs to a retired session');
     }
     if (response.statusCode < 200 || response.statusCode >= 300) {
-      final body = relayResponseText(
-        response.bodyBytes,
-        response.headers['content-type'],
-      );
-      _activateRateLimitGateFromHttpError(body);
+      final gate = rateLimit ?? _rateLimitGate;
+      final body = _httpErrorText(response, gate, maxBytes: maxBytes);
       throw RelayQueryException(response.statusCode, body);
     }
     // Decoding runs off the UI isolate, so the session can retire meanwhile.
     // A retired session reports that, not whatever its bytes decoded to.
     final List<NostrEvent> events;
     try {
-      events = await _queryDecoder(response);
+      events = await _queryDecoder(response, maxInflatedBytes: maxBytes);
     } catch (error, stackTrace) {
       if (retired()) {
         throw StateError('Relay query belongs to a retired session');
       }
+      // Going over the caller's cap is an outcome it handles, not a fault.
+      if (error is RelayResponseTooLarge) rethrow;
       _diagnostics.reportError(
         error,
         stackTrace,

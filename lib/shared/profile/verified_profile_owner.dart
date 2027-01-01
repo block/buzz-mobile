@@ -69,10 +69,10 @@ class VerifiedOwnersNotifier extends Notifier<int> {
   @override
   int build() => 0;
 
-  /// Starts checking each of [evidence] not already checked or queued. The
-  /// state changes only once a batch finishes, never during this call, so a
-  /// provider may call it while it builds.
-  void verify(Iterable<NostrEvent> evidence) {
+  /// Starts checking each of [evidence] not already checked or queued, and
+  /// completes when that batch finishes. The state changes only then, never
+  /// during this call, so a provider may call it while it builds.
+  Future<void> verify(Iterable<NostrEvent> evidence) async {
     final batch = [
       for (final event in evidence)
         if (_verifiedOwners[event] == null && _queued[event] == null) event,
@@ -81,7 +81,7 @@ class VerifiedOwnersNotifier extends Notifier<int> {
     for (final event in batch) {
       _queued[event] = true;
     }
-    unawaited(_check(batch));
+    await _check(batch);
   }
 
   /// A failed batch stays unchecked without a rebuild, so it is tried again

@@ -189,6 +189,11 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
   bool _isCached(String pubkey) =>
       state.containsKey(pubkey) && !_unrevalidated.contains(pubkey);
 
+  /// Whether the relay has given [pubkey]'s profile in this scope, so what it
+  /// lacks, such as an owner attestation, is known to be missing. A profile
+  /// restored at launch is not current until it is read again.
+  bool isCurrent(String pubkey) => _isCached(pubkey.toLowerCase());
+
   /// Request a profile for [pubkey]. Returns immediately from cache if
   /// available, otherwise schedules a batch fetch.
   UserProfile? get(String pubkey) {

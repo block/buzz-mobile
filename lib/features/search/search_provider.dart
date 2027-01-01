@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:math';
 
 import 'package:flutter/foundation.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
@@ -189,6 +188,20 @@ class SearchNotifier extends Notifier<SearchState> {
   final _pages = <Object>{};
   Completer<void>? _pageReturns;
 
+  // Completes when the last page leaves or the query changes, which stops a
+  // relay key lookup from being retried.
+  var _interrupted = Completer<void>();
+
+  // Holds edit reads back after the relay limits one. Kept apart from the
+  // session's own gate, so search never delays what a conversation sends.
+  final _editReadLimit = RelayRateLimitGate();
+
+  // The messages the current query found, or null until the relay answers,
+  // and the edit each one shows once that is settled: null for its own text.
+  // A retry reads only the rest.
+  List<NostrEvent>? _found;
+  final _settled = <String, TimelineMessage?>{};
+
   // The directory load this search started, until its future completes. The
   // shared directory status is not enough: production marks it loading only
   // after memberships arrive, and loaded before the new list is installed.
@@ -210,7 +223,7 @@ class SearchNotifier extends Notifier<SearchState> {
     // Watch relayConfig so search state resets on a community or identity
     // switch: myPubkeyProvider derives from its nsec.
     ref.watch(relayConfigProvider);
-    _generation++;
+    _startOver();
     _directoryLoad = null;
     _directoryAttempted = false;
     // Channel rows are ranked once per query, so live channel events never
@@ -243,8 +256,23 @@ class SearchNotifier extends Notifier<SearchState> {
     });
     ref.onDispose(() {
       _debounce?.cancel();
+      _interrupt();
+      _editReadLimit.reset();
     });
     return const SearchState.initial();
+  }
+
+  /// Drops what the last query found and retires its lookups.
+  int _startOver() {
+    _interrupt();
+    _found = null;
+    _settled.clear();
+    return ++_generation;
+  }
+
+  void _interrupt() {
+    _interrupted.complete();
+    _interrupted = Completer<void>();
   }
 
   /// Marks a search page as on screen until the returned callback runs.
@@ -257,7 +285,10 @@ class SearchNotifier extends Notifier<SearchState> {
     _pages.add(page);
     _pageReturns?.complete();
     _pageReturns = null;
-    return () => _pages.remove(page);
+    return () {
+      _pages.remove(page);
+      if (_pages.isEmpty) _interrupt();
+    };
   }
 
   void search(String query) {
@@ -269,7 +300,7 @@ class SearchNotifier extends Notifier<SearchState> {
       return;
     }
 
-    final generation = ++_generation;
+    final generation = _startOver();
     // Loading from the keystroke, so no filter shows "No results" before the
     // lookups start.
     state = SearchState(
@@ -333,11 +364,13 @@ class SearchNotifier extends Notifier<SearchState> {
     _refreshChannels();
   }
 
-  /// Searches messages again after the search for the current query failed.
+  /// Finishes the message search for the current query after it failed: reads
+  /// what its missing messages need, or searches again if it found none.
   void retryMessages() {
     if (state.messageSearchFailure == MessageSearchFailure.none) return;
     // A queued retry could send after the user changes or clears the query.
-    if (!ref.read(relaySessionProvider.notifier).canSendHistoryNow) {
+    if (!ref.read(relaySessionProvider.notifier).canSendHistoryNow ||
+        (_found != null && _editReadLimit.isActive)) {
       if (state.messageSearchFailure != MessageSearchFailure.retryUnavailable) {
         state = state.copyWith(
           messageSearchFailure: MessageSearchFailure.retryUnavailable,
@@ -398,159 +431,222 @@ class SearchNotifier extends Notifier<SearchState> {
   Future<void> _searchMessages(String query, int generation) async {
     bool current() => ref.mounted && generation == _generation;
     try {
-      final events = await ref
-          .read(relaySessionProvider.notifier)
-          .fetchHistory(
-            NostrFilter(
-              kinds: const [9, 40002, 45001, 45003],
-              search: query,
-              limit: 20,
-            ),
-          );
-      if (!current()) return;
-
-      // Read before the hits show, so none shows text its author has removed.
-      final (:edited, :unknown) = await _readEdits([
-        for (final event in events)
-          if (_editedKinds.contains(event.kind)) event,
-      ], current);
-      if (!current()) return;
-
-      // Channel-name lookup from the cached channels list — not all hits
-      // will have a known channel (e.g. ones we're not a member of).
-      final channelsById = {
-        for (final c
-            in ref.read(channelsProvider).asData?.value ?? const <Channel>[])
-          c.id: c.name,
-      };
-
-      final hits = events
-          .where((e) => !unknown.contains(e.id))
-          .map(
-            (e) => SearchHit(
-              eventId: e.id,
-              content: edited[e.id]?.content ?? e.content,
-              kind: e.kind,
-              pubkey: e.pubkey,
-              channelId: e.channelId,
-              channelName: e.channelId != null
-                  ? channelsById[e.channelId!]
-                  : null,
-              createdAt: e.createdAt,
-              score: 0.0,
-              tags: e.tags,
-              editTags: edited[e.id]?.tags,
-            ),
-          )
-          .toList();
-
-      state = state.copyWith(
-        messageResults: hits,
-        messagesLoading: false,
-        messageSearchFailure: unknown.isEmpty
-            ? MessageSearchFailure.none
-            : MessageSearchFailure.failed,
-      );
-    } catch (e) {
-      if (!current()) return;
-      debugPrint('Message search failed: $e');
-      state = state.copyWith(
-        messagesLoading: false,
-        messageSearchFailure: MessageSearchFailure.failed,
-      );
+      if (_found == null) {
+        final found = await ref
+            .read(relaySessionProvider.notifier)
+            .fetchHistory(
+              NostrFilter(
+                kinds: const [9, 40002, 45001, 45003],
+                search: query,
+                limit: 20,
+              ),
+            );
+        if (!current()) return;
+        _found = found;
+        for (final event in found) {
+          if (!_editedKinds.contains(event.kind)) _settled[event.id] = null;
+        }
+        _showMessages();
+      }
+      await _settleMessages(current);
+    } catch (error) {
+      if (current()) debugPrint('Message search failed: $error');
     }
+    if (!current()) return;
+    final finished =
+        _found?.every((event) => _settled.containsKey(event.id)) ?? false;
+    state = state.copyWith(
+      messagesLoading: false,
+      messageSearchFailure: finished
+          ? MessageSearchFailure.none
+          : MessageSearchFailure.failed,
+    );
+  }
+
+  /// Publishes the settled messages, in the order the relay ranked them.
+  void _showMessages() {
+    // Channel-name lookup from the cached channels list — not all hits
+    // will have a known channel (e.g. ones we're not a member of).
+    final channelsById = {
+      for (final c
+          in ref.read(channelsProvider).asData?.value ?? const <Channel>[])
+        c.id: c.name,
+    };
+    state = state.copyWith(
+      messageResults: [
+        for (final event in _found ?? const <NostrEvent>[])
+          if (_settled.containsKey(event.id))
+            SearchHit(
+              eventId: event.id,
+              content: _settled[event.id]?.content ?? event.content,
+              kind: event.kind,
+              pubkey: event.pubkey,
+              channelId: event.channelId,
+              channelName: channelsById[event.channelId],
+              createdAt: event.createdAt,
+              score: 0.0,
+              tags: event.tags,
+              editTags: _settled[event.id]?.tags,
+            ),
+      ],
+    );
   }
 
   /// The most edits read for one message. The newest nearly always holds its
   /// latest text. The rest settle edits made in the same second.
   static const _editsPerMessage = 5;
 
-  /// The latest edit of each of [messages] by someone who may edit it, as its
-  /// channel shows it, and the messages whose latest text is unknown: the read
-  /// failed or stopped at [_editsPerMessage], or what an edit is judged by
-  /// could not be found.
-  Future<({Map<String, TimelineMessage> edited, Set<String> unknown})>
-  _readEdits(List<NostrEvent> messages, bool Function() current) async {
-    const none = <String, TimelineMessage>{};
-    final ids = {for (final message in messages) message.id};
-    if (ids.isEmpty) return (edited: none, unknown: ids);
-    try {
-      // One filter each, so a much-edited message cannot crowd out another.
-      final read = await _queryWhileShown([
-        for (final id in ids)
-          NostrFilter(
-            kinds: const [EventKind.streamMessageEdit],
-            tags: {
-              '#e': [id],
-            },
-            limit: _editsPerMessage,
-          ),
-      ], current);
-      if (read.isEmpty) return (edited: none, unknown: <String>{});
-      final edits = <String?, List<NostrEvent>>{};
-      for (final edit in read) {
-        (edits[edit.getTagValue('e')?.toLowerCase()] ??= []).add(edit);
-      }
-      final full = <String?>{};
-      for (final MapEntry(key: id, value: found) in edits.entries) {
-        if (found.length < _editsPerMessage) continue;
-        full.add(id);
-        // The read can stop partway through its oldest second, so the edit
-        // that wins that second may be one it left out.
-        final oldest = found.map((edit) => edit.createdAt).reduce(min);
-        found.removeWhere((edit) => edit.createdAt == oldest);
-      }
-      final events = [...messages, for (final found in edits.values) ...found];
-      final (:authority, :unread) = await loadEditAuthority(
-        ref,
-        events,
-        query: (filter) => _queryWhileShown([filter], current),
-      );
-      final edited = {
-        for (final message in formatTimeline(
-          events,
-          agentOwners: authority.owners,
-          relayPubkey: authority.relayKey,
-        ))
-          if (message.edited) message.id: message,
-      };
-      bool isUnknown(NostrEvent message) {
-        final needs = editAuthorityNeeds([message, ...?edits[message.id]]);
-        // Even with an edit that counts, a later one may come from the owner.
-        if (needs.owners.any(unread.contains)) return true;
-        return edited[message.id] == null &&
-            (full.contains(message.id) ||
-                needs.relayKey && authority.relayKey == null);
-      }
+  /// The most bytes one read of edits or profiles may take. The relay allows
+  /// 256 KiB of text in each.
+  static const _maxReadBytes = 4 * 1024 * 1024;
 
-      return (
-        edited: edited,
-        unknown: {
-          for (final message in messages)
-            if (isUnknown(message)) message.id,
-        },
-      );
-    } catch (error) {
-      if (current()) debugPrint('Search could not read edits: $error');
-      return (edited: none, unknown: ids);
+  /// Reads the edits of the messages found but not settled, and shows each
+  /// message once its latest text is known. None shows before that, since its
+  /// author may have removed the text it was sent with.
+  Future<void> _settleMessages(bool Function() current) async {
+    final messages = [
+      for (final event in _found!)
+        if (!_settled.containsKey(event.id)) event,
+    ];
+    if (messages.isEmpty) return;
+    // One filter each, so a much-edited message cannot crowd out another.
+    final read = await _queryWhileShown([
+      for (final message in messages)
+        NostrFilter(
+          kinds: const [EventKind.streamMessageEdit],
+          tags: {
+            '#e': [message.id],
+          },
+          limit: _editsPerMessage,
+        ),
+    ], current);
+    final edits = {
+      for (final message in messages) message.id: _editsOf(message.id, read),
+    };
+    List<NostrEvent> unsettled() => [
+      for (final message in messages)
+        if (!_settled.containsKey(message.id)) ...[
+          message,
+          ...edits[message.id]!.newestFirst,
+        ],
+    ];
+    void settle(EditEvidence evidence) {
+      if (!current()) return;
+      for (final message in messages) {
+        if (_settled.containsKey(message.id)) continue;
+        final latest = _latestEdit(message, edits[message.id]!, evidence);
+        if (latest != null) _settled[message.id] = latest.edit;
+      }
+      _showMessages();
     }
+
+    // Most messages need nothing more, so they don't wait for the rest.
+    settle(await heldEditEvidence(ref, unsettled()));
+    if (!current() || unsettled().isEmpty) return;
+    settle(
+      await loadEditEvidence(
+        ref,
+        unsettled(),
+        query: (filter) => _queryWhileShown([filter], current),
+        whileWanted: (lookUp) =>
+            _whileShown(() => lookUp(_interrupted.future), current),
+      ),
+    );
+  }
+
+  /// The edits of message [id] in [read], newest first as the relay orders
+  /// them, and whether there may be older ones it left out.
+  ({List<NostrEvent> newestFirst, bool full}) _editsOf(
+    String id,
+    List<NostrEvent> read,
+  ) {
+    final found = [
+      for (final edit in read)
+        if (edit.tags.any((t) => t.length > 1 && t[0] == 'e' && t[1] == id))
+          edit,
+    ]..sort(_newestFirst);
+    final full = found.length >= _editsPerMessage;
+    final oldest = found.lastOrNull?.createdAt;
+    return (
+      newestFirst: [
+        for (final edit in found)
+          // A full read can stop partway through its oldest second, so the
+          // edit that wins that second may be one it left out.
+          if (firstEditTarget(edit.tags) == id.toLowerCase() &&
+              !(full && edit.createdAt == oldest))
+            edit,
+      ],
+      full: full,
+    );
+  }
+
+  /// The order in which edits win (docs/effective-message-edits.md).
+  static int _newestFirst(NostrEvent a, NostrEvent b) {
+    final byTime = b.createdAt.compareTo(a.createdAt);
+    return byTime != 0 ? byTime : b.id.compareTo(a.id);
+  }
+
+  /// The edit [message] shows in its channel, null inside the record when none
+  /// replaced its text. Null when [evidence] can't tell, or the edits read
+  /// left out the one that counts.
+  ({TimelineMessage? edit})? _latestEdit(
+    NostrEvent message,
+    ({List<NostrEvent> newestFirst, bool full}) edits,
+    EditEvidence evidence,
+  ) {
+    final (:authority, :unread) = evidence;
+    for (final edit in edits.newestFirst) {
+      final pair = [message, edit];
+      final shown = formatTimeline(
+        pair,
+        agentOwners: authority.owners,
+        relayPubkey: authority.relayKey,
+      ).single;
+      if (shown.edited) return (edit: shown);
+      final mayCount =
+          editOwnerCandidates(pair, authority.relayKey).any(unread.contains) ||
+          (authority.relayKey == null && editAuthorityNeeds(pair).relayKey);
+      if (mayCount) return null;
+    }
+    return edits.full ? null : (edit: null);
   }
 
   /// Queries the relay over HTTP, off the socket conversations load on, while
-  /// a search page is on screen. Waits for one to return, and asks again if
-  /// the page left before the answer. Throws once the search is not [current].
+  /// a search page is on screen.
   Future<List<NostrEvent>> _queryWhileShown(
     List<NostrFilter> filters,
     bool Function() current,
+  ) => _whileShown(
+    () => ref
+        .read(relaySessionProvider.notifier)
+        .queryWhileEligible(
+          filters,
+          () => current() && _pages.isNotEmpty,
+          maxBytes: _maxReadBytes,
+          rateLimit: _editReadLimit,
+        ),
+    current,
+  );
+
+  /// Starts [read] once a search page is on screen and the relay's last limit
+  /// has passed, and again if the page left before it finished. Throws once
+  /// the search is not [current].
+  Future<T> _whileShown<T>(
+    Future<T> Function() read,
+    bool Function() current,
   ) async {
     while (true) {
-      if (_pages.isEmpty) await (_pageReturns ??= Completer()).future;
+      while (_pages.isEmpty || _editReadLimit.isActive) {
+        await (_pages.isEmpty
+            ? (_pageReturns ??= Completer<void>()).future
+            : _editReadLimit.wait());
+      }
+      if (!current()) throw StateError('The search changed');
+      final interrupted = _interrupted;
       try {
-        return await ref
-            .read(relaySessionProvider.notifier)
-            .queryWhileEligible(filters, () => current() && _pages.isNotEmpty);
+        return await read();
       } catch (_) {
-        if (!current() || _pages.isNotEmpty) rethrow;
+        if (!current() || !interrupted.isCompleted) rethrow;
       }
     }
   }
@@ -617,7 +713,7 @@ class SearchNotifier extends Notifier<SearchState> {
 
   void clear() {
     _debounce?.cancel();
-    _generation++;
+    _startOver();
     state = const SearchState.initial();
   }
 }

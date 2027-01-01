@@ -45,12 +45,11 @@ extension on RelaySessionNotifier {
       );
       checkContext();
       if (response.statusCode < 200 || response.statusCode >= 300) {
-        final text = relayResponseText(
-          response.bodyBytes,
-          response.headers['content-type'],
-          maxInflatedBytes: maxBytes,
+        final text = _httpErrorText(
+          response,
+          _rateLimitGate,
+          maxBytes: maxBytes,
         );
-        _activateRateLimitGateFromHttpError(text);
         throw query
             ? RelayQueryException(response.statusCode, text)
             : RelayException(response.statusCode, text);
@@ -128,19 +127,29 @@ extension on RelaySessionNotifier {
     return events;
   }
 
-  void _activateRateLimitGateFromHttpError(String body) {
+  /// The body of an error [response]. Opens [gate] when it reports a rate
+  /// limit.
+  String _httpErrorText(
+    http.Response response,
+    RelayRateLimitGate gate, {
+    int? maxBytes,
+  }) {
+    final body = relayResponseText(
+      response.bodyBytes,
+      response.headers['content-type'],
+      maxInflatedBytes: maxBytes,
+    );
     final dynamic decoded;
     try {
       decoded = jsonDecode(body);
     } on FormatException {
-      return;
+      return body;
     }
-    if (decoded is! Map<String, dynamic>) return;
-    final message = decoded['error'];
-    if (message is! String ||
-        classifyRelayClosed(message) != RelayClosedClass.rateLimited) {
-      return;
+    final message = decoded is Map<String, dynamic> ? decoded['error'] : null;
+    if (message is String &&
+        classifyRelayClosed(message) == RelayClosedClass.rateLimited) {
+      gate.activate(parseRateLimitRetrySeconds(message));
     }
-    _rateLimitGate.activate(parseRateLimitRetrySeconds(message));
+    return body;
   }
 }
