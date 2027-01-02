@@ -117,6 +117,11 @@ void main() {
     return container;
   }
 
+  PendingShare waiting(ProviderContainer container, String channelId) {
+    final key = composerShareKey(_community.id, channelId);
+    return container.read(composerShareInboxProvider)[key]!.single;
+  }
+
   testWidgets('a share to a suggested channel opens it with the items', (
     tester,
   ) async {
@@ -137,9 +142,7 @@ void main() {
 
     expect(find.text('opened channel-1'), findsOneWidget);
     expect(container.read(pendingDeepLinkProvider), isNull);
-    final share = container
-        .read(composerShareInboxProvider)['channel-1']!
-        .single;
+    final share = waiting(container, 'channel-1');
     expect(share.composerText, 'https://example.org/a\nLook');
     expect(share.files, ['${shares.path}/$_shareId/shot.png']);
   });
@@ -177,13 +180,7 @@ void main() {
       find.text('Go back to that conversation to finish sharing'),
       findsOneWidget,
     );
-    expect(
-      container
-          .read(composerShareInboxProvider)['channel-1']!
-          .single
-          .composerText,
-      'Look',
-    );
+    expect(waiting(container, 'channel-1').composerText, 'Look');
   });
 
   testWidgets(
@@ -223,7 +220,7 @@ void main() {
       expect(find.text('Recording'), findsOneWidget);
       expect(find.text(voiceNoteHeldNotice), findsOneWidget);
       expect(container.read(channelByIdProvider('new'))?.id, 'new');
-      final share = container.read(composerShareInboxProvider)['new']!.single;
+      final share = waiting(container, 'new');
       expect(File(share.files.single).existsSync(), isTrue);
     },
   );

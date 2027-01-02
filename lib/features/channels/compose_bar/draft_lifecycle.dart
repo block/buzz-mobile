@@ -247,6 +247,7 @@ Future<void> _sendTextOnlyDraft({
 }
 
 _ComposerOutbox _useComposeDraftLifecycle({
+  required bool soloDraft,
   required String? queuedEditText,
   required List<dynamic> queuedBindings,
   required ValueChanged<List<Map<String, dynamic>>>? onQueuedBindingsChanged,
@@ -451,6 +452,7 @@ _ComposerOutbox _useComposeDraftLifecycle({
     };
   }, [controller, draftKey, draftIdentity, onDraftIdentityChanged]);
   _useComposerShareDelivery(
+    soloDraft: soloDraft,
     context: context,
     ref: ref,
     draftKey: draftKey,

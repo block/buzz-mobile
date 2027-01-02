@@ -8,6 +8,7 @@ import 'package:flutter/material.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 
 import '../../shared/agents/agents_surface.dart';
+import '../../shared/channels/conversation_guard.dart';
 import '../../shared/deeplink/deep_link.dart';
 import '../../shared/deeplink/pending_deep_link_provider.dart';
 import '../../shared/share/pending_share.dart';
@@ -266,11 +267,19 @@ class _DeepLinkDispatcherState extends ConsumerState<DeepLinkDispatcher> {
       return;
     }
     if (share.target == null) {
+      final opening = ConversationCommunity.capture(context);
       ref.read(pendingDeepLinkProvider.notifier).consume();
       _shares.remove(link);
       ref
           .read(composerShareInboxProvider.notifier)
-          .deliver(composeDraftKey(newSoloComposerKey), share);
+          .deliver(
+            composerShareKey(
+              opening.communityId,
+              composeDraftKey(newSoloComposerKey),
+              soloDraft: true,
+            ),
+            share,
+          );
       // Completes only when the chat closes; later links needn't wait.
       unawaited(openNewSoloChat(context, ref));
       _maybeDispatch(ref.read(pendingDeepLinkProvider));
@@ -381,9 +390,16 @@ class _DeepLinkDispatcherState extends ConsumerState<DeepLinkDispatcher> {
   }
 
   void _deliverShare(Channel channel, ShareDeepLink link) {
+    final share = _shares.remove(link)!;
     ref
         .read(composerShareInboxProvider.notifier)
-        .deliver(composeDraftKey(channel.id), _shares.remove(link)!);
+        .deliver(
+          composerShareKey(
+            share.target!.communityId,
+            composeDraftKey(channel.id),
+          ),
+          share,
+        );
   }
 
   void _pushChannel(Channel channel, BuzzDeepLink link) {

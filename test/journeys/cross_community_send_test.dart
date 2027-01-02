@@ -14,7 +14,9 @@ import 'package:buzz/shared/drafts/compose_drafts_provider.dart';
 import 'package:buzz/shared/outbox/text_outbox_store.dart';
 import 'package:buzz/shared/push/push_bridge.dart';
 import 'package:buzz/shared/relay/relay.dart';
+import 'package:buzz/shared/share/pending_share.dart';
 import 'package:buzz/shared/theme/buzz_icons.dart';
+import 'package:buzz/shared/widgets/adaptive_conversation_pane.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
@@ -150,6 +152,96 @@ void main() {
       },
     );
   }
+
+  testWidgets(
+    'a covered channel keeps its share when another account shares to the same channel',
+    (tester) async {
+      final phone = await _Phone.start(tester, _Open.channel, sameRelay: true);
+      final app = phone.app;
+      final container = phone.container;
+      final dir = Directory.systemTemp.createTempSync('pending-shares-');
+      addTearDown(() => dir.deleteSync(recursive: true));
+      const bridge = MethodChannel('buzz/app_group');
+      final messenger = tester.binding.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(bridge, (_) async => dir.path);
+      addTearDown(() => messenger.setMockMethodCallHandler(bridge, null));
+
+      Future<Directory> share(String id, Community? target, String text) async {
+        final folder = Directory('${dir.path}/$id')..createSync();
+        File('${folder.path}/share.json').writeAsStringSync(
+          jsonEncode({
+            'version': 1,
+            if (target != null)
+              'target': shareConversationIdentifier(
+                communityId: target.id,
+                channelId: _channel,
+              ),
+            'text': [text],
+            'files': <String>[],
+          }),
+        );
+        container
+            .read(pendingDeepLinkProvider.notifier)
+            .open(Uri.parse('buzz://share?id=$id'));
+        await phone.waitForDisk(
+          () => container.read(pendingDeepLinkProvider) == null,
+        );
+        await app.settle();
+        return folder;
+      }
+
+      Route<dynamic> channelRoute() => ModalRoute.of(
+        tester.element(find.text('The plan', findRichText: true).first),
+      )!;
+      final first = channelRoute();
+      expect(routeHoldsWork(first), isFalse);
+      await tester.longPress(find.text('The plan', findRichText: true).first);
+      await app.settle();
+      await app.tapText('Reply');
+      expect(first.isCurrent, isFalse);
+      final a = await share(
+        '55555555-5555-4555-8555-555555555555',
+        phone.first,
+        'For A',
+      );
+      expect(a.existsSync(), isTrue);
+      expect(routeHoldsWork(first), isTrue);
+
+      final b = await share(
+        '66666666-6666-4666-8666-666666666666',
+        phone.second,
+        'For B',
+      );
+      expect(
+        container.read(activeCommunityProvider).value?.id,
+        phone.second.id,
+      );
+      expect(a.existsSync(), isTrue);
+      app.expectSees(['The plan']);
+      await phone.checkDraft('For B');
+      await phone.waitForDisk(() => !b.existsSync());
+      expect(routeHoldsWork(channelRoute()), isFalse);
+      await app.back();
+      phone.expectPaused();
+      await app.back();
+      phone.expectPaused();
+      await phone.switchTo(phone.first);
+      await phone.checkDraft('For A');
+      await phone.waitForDisk(() => !a.existsSync());
+
+      // The plain app icon has no target and opens a fresh Solo composer.
+      final solo = await share(
+        '77777777-7777-4777-8777-777777777777',
+        null,
+        'For Solo',
+      );
+      await phone.checkDraft('For Solo');
+      await phone.waitForDisk(() => !solo.existsSync());
+      await app.back();
+      await phone.checkDraft('For A');
+      await app.quit();
+    },
+  );
 
   for (final sameRelay in [false, true]) {
     for (final queue in [false, true]) {
@@ -717,7 +809,8 @@ class _Phone {
       beforeLaunch: (app) {
         final relay = app.relay;
         final other = FakeRelay(keys: sameKey ? relay.keys : null);
-        if (picked) {
+        if (picked || (sameRelay && !sameKey)) {
+          // Both accounts must belong to the channel to have a composer.
           final teammate = FakeRelay().keys;
           relay.stored.removeWhere((e) => e.kind == 39002);
           relay.seed([
@@ -877,12 +970,12 @@ class _Phone {
     await app.settle();
   }
 
-  Future<void> checkDraft() async {
+  Future<void> checkDraft([String expected = _typed]) async {
     if (draft == null) {
       await tester.tap(find.byKey(const ValueKey('collapsed-composer-input')));
       await app.settle();
     }
-    expect(draft, _typed);
+    expect(draft, expected);
   }
 
   /// The composer's text, or null while it is collapsed and empty.
@@ -956,7 +1049,7 @@ class _Phone {
 
   Future<void> waitForDisk(bool Function() done) async {
     for (var i = 0; !done(); i++) {
-      if (i > 6000) fail('Timed out reading the outbox');
+      if (i > 6000) fail('Timed out waiting for disk work');
       await tester.runAsync(
         () => Future<void>.delayed(const Duration(milliseconds: 5)),
       );

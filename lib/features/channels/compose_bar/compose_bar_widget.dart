@@ -138,8 +138,7 @@ class ComposeBar extends HookConsumerWidget {
       uploadError,
       queuedEdit: queuedEditText != null,
     );
-    final lockedNow = useRef(interactionLocked);
-    lockedNow.value = interactionLocked;
+    final lockedNow = useRef(interactionLocked)..value = interactionLocked;
     bool rejectsAttachment() =>
         !attachments.current ||
         draftMembers != null &&
@@ -185,6 +184,7 @@ class ComposeBar extends HookConsumerWidget {
     );
     final prefillText = useRef<String?>(null);
     final outbox = _useComposeDraftLifecycle(
+      soloDraft: draftMembers != null,
       queuedEditText: queuedEditText,
       queuedBindings: queuedBindings,
       onQueuedBindingsChanged: onQueuedBindingsChanged,

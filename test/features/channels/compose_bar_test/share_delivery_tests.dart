@@ -35,9 +35,9 @@ void shareDeliveryTests() {
     }
 
     Future<void> deliver(PendingShare pending) async {
-      ProviderScope.containerOf(
-        tester.element(find.byType(ComposeBar)),
-      ).read(composerShareInboxProvider.notifier).deliver('channel-1', pending);
+      ProviderScope.containerOf(tester.element(find.byType(ComposeBar)))
+          .read(composerShareInboxProvider.notifier)
+          .deliver(composerShareKey(null, 'channel-1'), pending);
       // The composer deletes the pending share once its files are copied.
       final pendingDirectory = Directory('${shares.path}/${pending.id}');
       for (var i = 0; i < 100 && pendingDirectory.existsSync(); i++) {
@@ -394,6 +394,7 @@ void shareDeliveryTests() {
         },
       ),
     );
+    await tester.pumpAndSettle();
     await _expandComposer(tester);
     await tester.enterText(find.byType(TextField), 'My draft');
     await tester.pumpAndSettle();
@@ -533,14 +534,11 @@ class _OpenChannelPage extends HookConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     // A signed-in channel registers with its opening membership.
-    useOpenChannelRoute(
-      ref,
-      'channel-1',
-      registers: ref.watch(
-        activeCommunityProvider.select((s) => s.value != null),
-      ),
+    final ready = ref.watch(
+      activeCommunityProvider.select((s) => s.value != null),
     );
-    return child;
+    useOpenChannelRoute(ref, 'channel-1', registers: ready);
+    return ready ? child : const SizedBox.shrink();
   }
 }
 
