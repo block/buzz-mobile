@@ -971,6 +971,7 @@ class _ActivityBinding {
   // Retire both answers and requests before a tap or queued write can
   // observe another connection's capabilities.
   void invalidateSupport() {
+    _store?.invalidateImportList();
     _discoveryGeneration++;
     _checkingSupport = true;
     _absent = false;

@@ -418,6 +418,17 @@ class ActivityStore extends ChangeNotifier {
   int _readsStarted = 0;
   int get readsStarted => _readsStarted;
 
+  // A reply to a request started before the drop can still update the
+  // display, but may omit a channel joined and muted during the gap.
+  int _lastSuccessfulRead = 0;
+  int _readsBeforeConnection = 0;
+
+  void invalidateImportList() {
+    _readsBeforeConnection = readsStarted;
+  }
+
+  bool get importListReady => _lastSuccessfulRead > _readsBeforeConnection;
+
   // Only the latest successful delta can cover a follow read.
   ({int after, int next})? _unchangedFollows;
   ({int after, int next})? get unchangedFollows => _unchangedFollows;
@@ -738,6 +749,7 @@ class ActivityStore extends ChangeNotifier {
       _status = ActivityStatus.ready;
       if (changed || _markerDue) _persist(changes);
       _answered = true;
+      _lastSuccessfulRead = readsStarted;
       if (changed || before != _status) _state = null;
       _readSucceeded = !paused;
       onRead?.call();

@@ -898,6 +898,84 @@ void main() {
     });
   });
 
+  for (final listedMute in [false, true]) {
+    test('reconnect transfers unreads before refresh when every mute is '
+        'listed (listed mute $listedMute)', () {
+      fakeAsync((clock) {
+        relay.put(channelRow(room, at: 2));
+        carry.mutes = listedMute ? {room} : {};
+        carry.carryInputs = const CarryInputs(
+          contexts: {'general': 5},
+          overridden: {},
+          channels: [CarryChannel(id: 'general', dm: false, rowUnread: true)],
+        );
+        start();
+        clock.elapse(const Duration(milliseconds: 100));
+        final refresh = holdActivity = Completer<void>();
+        reconnect();
+        clock.elapse(const Duration(milliseconds: 100));
+        settled.set(true);
+        clock.elapse(const Duration(milliseconds: 100));
+        expect(relay.intents, [
+          if (listedMute)
+            const ReadIntent.carryState(room, muted: true).toWire(),
+          const ReadIntent.carryUnread('general').toWire(),
+        ]);
+        refresh.complete();
+        clock.elapse(const Duration(seconds: 11));
+      });
+    });
+  }
+
+  for (final lateReply in [false, true]) {
+    test('reconnect imports a channel joined and muted during the gap '
+        '(late reply $lateReply)', () {
+      fakeAsync((clock) {
+        final container = start();
+        clock.flushMicrotasks();
+        expect(saved.values.single.rows.single.channelId, 'general');
+        final flags = container.read(buzzV1ActivityFlagsProvider)(
+          saved.keys.single,
+        );
+        final previous = Completer<http.Response>();
+        if (lateReply) {
+          relay.queued.add(previous.future);
+          unawaited(
+            container.read(buzzV1ActivityProvider.notifier).syncActivity(),
+          );
+          clock.flushMicrotasks();
+          expect(relay.queued, isEmpty);
+        }
+
+        session.set(SessionStatus.reconnecting);
+        relay.put(channelRow(room, at: 2, unread: true));
+        carry.mutes = {room};
+        final refresh = holdActivity = Completer<void>();
+        session.set(SessionStatus.connected);
+        clock.flushMicrotasks();
+        if (lateReply) {
+          previous.complete(_delta(1, 1, changed: false));
+          clock.flushMicrotasks();
+        }
+        settled.set(true);
+        clock.elapse(const Duration(seconds: 11));
+        expect(holdActivity, isNull);
+        expect(flags.load()!.carried, isFalse);
+
+        refresh.complete();
+        clock.flushMicrotasks();
+        expect(
+          saved.values.single.rows.map((row) => row.channelId),
+          contains(room),
+        );
+        expect(flags.load()!.carried, isTrue);
+        expect(relay.intents, [
+          const ReadIntent.carryState(room, muted: true).toWire(),
+        ]);
+      });
+    });
+  }
+
   test('unfinished transfer rechecks support before reconnect jitter', () {
     fakeAsync((clock) {
       start();
