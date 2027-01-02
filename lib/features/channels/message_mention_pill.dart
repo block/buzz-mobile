@@ -95,10 +95,10 @@ class MessageMentionPill extends ConsumerWidget {
         : coloredBubble || isSelf
         ? chat.foreground
         : context.colors.onSurface;
-    final fill = composer
-        ? context.colors.primary.withValues(alpha: 0.16)
-        : quiet
+    final fill = quiet
         ? Colors.transparent
+        : composer
+        ? context.colors.primary.withValues(alpha: 0.16)
         : coloredBubble
         ? chatCodeTint(chat.foreground, 0.18)
         : isSelf

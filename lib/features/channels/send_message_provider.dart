@@ -253,6 +253,14 @@ class SendMessage {
       for (final tag in additionalTags)
         if (isReference(tag)) tag[1],
     ];
+    // The composer refuses a quiet name for a one-to-one DM's other member
+    // from the roster it holds, which can be older than this delivery one.
+    if (dmRecipientPubkeys?.length == 1 &&
+        references.any(
+          (key) => dmRecipientPubkeys!.contains(key.toLowerCase()),
+        )) {
+      throw const MentionTagException(MentionTagError.partnerReference);
+    }
     final mentionTags = writeMentionTags(
       recipients: normalizedMentions,
       references: references,

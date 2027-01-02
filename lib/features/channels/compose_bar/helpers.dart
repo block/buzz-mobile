@@ -455,10 +455,8 @@ void _expandComposer({
 Widget _composerSuggestionPanel({
   required List<Channel> channelSuggestions,
   required List<MentionCandidate> mentionSuggestions,
-  required Set<String> unavailableMentions,
+  required _MentionRows mentionRows,
   required bool mentionSearchFailed,
-  required bool reserveMentionHeight,
-  required bool mentionSearching,
   required VoidCallback onMentionSearchRetry,
   required Map<String, UserProfile> userCache,
   required String? currentPubkey,
@@ -487,10 +485,11 @@ Widget _composerSuggestionPanel({
         child: TextFieldTapRegion(
           child: _MentionSuggestions(
             suggestions: mentionSuggestions,
-            unavailable: unavailableMentions,
+            unavailable: mentionRows.unavailable,
             searchFailed: mentionSearchFailed,
-            reserveHeight: reserveMentionHeight,
-            searching: mentionSearching,
+            reserveHeight: mentionRows.reserveHeight,
+            searching: mentionRows.searching,
+            quiet: mentionRows.quiet,
             onRetry: onMentionSearchRetry,
             userCache: userCache,
             currentPubkey: currentPubkey,
@@ -658,6 +657,13 @@ String _composeSendErrorMessage(Object error) {
 /// Describes why a text send failed. A community switch is reported
 /// separately by [_reportSendCancelledByCommunitySwitch]. Failures after the
 /// EVENT went out say "Not confirmed": the relay may have accepted it.
+/// Reports a send refused before it went out; the draft stays.
+void _showSendRefusal(ScaffoldMessengerState? messenger, String reason) =>
+    messenger?.showFeedbackSnackBar(
+      SnackBar(content: Text(reason)),
+      kind: ToastKind.error,
+    );
+
 String _sendFailureMessage(Object error) => switch (error) {
   RelayNotConnectedError() => 'Not sent. No connection.',
   RelayAckTimeoutError() => "Not confirmed. The relay didn't respond.",
@@ -977,13 +983,38 @@ Future<_NonMemberMentionScan> _scanNonMemberMentions(
 /// `mergeOutgoingTagsWithReferenceMentions`.
 class _OutgoingMentions {
   List<String> pubkeys;
-  final List<List<String>> referenceTags = [];
   List<MentionCandidate> _invited = const [];
 
-  _OutgoingMentions(List<MentionCandidate> selectedMentions)
-    : pubkeys = LinkedHashSet<String>.from(
-        selectedMentions.map((candidate) => candidate.pubkey.toLowerCase()),
-      ).toList();
+  /// Keys named without notifying them: quiet chips, then demoted recipients.
+  final Set<String> _references;
+
+  /// Whether the draft notified anyone before invites and demotions.
+  final bool _addressed;
+
+  _OutgoingMentions(
+    List<MentionCandidate> selectedMentions, {
+    List<String> quiet = const [],
+  }) : pubkeys = LinkedHashSet<String>.from(
+         selectedMentions.map((candidate) => candidate.pubkey.toLowerCase()),
+       ).toList(),
+       _references = LinkedHashSet.of(quiet),
+       _addressed = selectedMentions.isNotEmpty;
+
+  /// Why the message can't go as it now stands, or null. Every path appends
+  /// [referenceTags] as they are, so more than [maxQuietMentions] is refused
+  /// here. Once every recipient is a reference, a Solo chat's agent gets the
+  /// message after all, and [unaddressed] says whether that is refused.
+  String? refusal(String? Function() unaddressed) {
+    if (referenceTags.length > maxQuietMentions) return quietMentionLimit;
+    return _addressed && pubkeys.isEmpty ? unaddressed() : null;
+  }
+
+  /// The two-field `mention` tags. A key the message also notifies gets only
+  /// its `p` tag.
+  List<List<String>> get referenceTags => [
+    for (final pubkey in _references)
+      if (!pubkeys.contains(pubkey)) ['mention', pubkey],
+  ];
 
   void demote(Iterable<String> demoted) {
     final excluded = {for (final pubkey in demoted) pubkey.toLowerCase()};
@@ -992,9 +1023,7 @@ class _OutgoingMentions {
       for (final pubkey in pubkeys)
         if (!excluded.contains(pubkey)) pubkey,
     ];
-    referenceTags.addAll([
-      for (final pubkey in excluded) ['mention', pubkey],
-    ]);
+    _references.addAll(excluded);
   }
 
   /// Applies the mention prompt's outcome: invite everyone outside, or send

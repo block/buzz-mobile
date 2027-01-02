@@ -53,7 +53,7 @@ class _MarkdownEditingController extends TextEditingController {
   /// it again ([replaceDraft]). Undo and Redo restore text
   /// alone, and identical neighbouring text (`@Sam @Sam`) cannot say whose
   /// chip came back, so the restored text takes its bindings from here.
-  final List<({String text, List<_ComposerMention> mentions})> _history = [];
+  final List<_ComposerHistoryEntry> _history = [];
   int _historyAt = -1;
   static const _maxHistory = 200;
   TextSpan? _cachedTextSpan;
@@ -101,10 +101,6 @@ class _MarkdownEditingController extends TextEditingController {
   );
   static final _linkTrailingPunctuation = RegExp(r'[.,!?:;)\]}*]+$');
 
-  /// Text that already ends a link: whitespace, or closing punctuation and
-  /// Markdown delimiters followed by whitespace or the end of the text.
-  static final _existingBoundary = RegExp(r'[.,!?:;)\]}*_~]*(?:\s|$)');
-
   /// Snaps a selection that would land inside a chip out to the chip's
   /// edges, so a chip is always wholly inside or outside the selection. A
   /// caret inside a chip moves to its nearer edge; at a link's end the link
@@ -115,6 +111,8 @@ class _MarkdownEditingController extends TextEditingController {
     if (text != value.text) {
       if (_mentionsInvalid && !text.contains('@')) _mentionsInvalid = false;
       if (_history.isEmpty) _recordHistory(value.text);
+      // An erased draft is done with: a name typed into it next notifies.
+      if (text.trim().isEmpty) _quietKeys = const [];
       if (_historyDirection == 0) {
         _carryMentions(value, newValue);
         _recordHistory(text);
@@ -140,6 +138,12 @@ class _MarkdownEditingController extends TextEditingController {
 
   /// Whether a restored draft's bindings were unreadable; see [replaceDraft].
   bool get mentionsInvalid => _mentionsInvalid;
+
+  /// Everyone this draft has named quietly, by lowercase key and sorted,
+  /// including those whose chip an edit has since broken; see
+  /// [ComposeDraft.quietKeys].
+  List<QuietKey> get quietKeys => _quietKeys;
+  List<QuietKey> _quietKeys = const [];
 
   /// Moves every binding across the edit from [old] to [next]: a mention
   /// the edit reached into is gone, as is one a name character now
@@ -205,12 +209,14 @@ class _MarkdownEditingController extends TextEditingController {
   /// The value starts a different draft unless [sameDraft] is set, as a
   /// command editing the current one sets it: the binding history is
   /// dropped, so an Undo that brings back the text of a sent, cleared or
-  /// other draft brings back no pick made there.
+  /// other draft brings back no pick made there. Who a different draft has
+  /// named quietly is [quietKeys] and its quiet [mentions].
   void replaceDraft(
     TextEditingValue newValue, {
     required List<_ComposerMention> mentions,
     bool mentionsInvalid = false,
     bool sameDraft = false,
+    List<QuietKey> quietKeys = const [],
   }) {
     if (!sameDraft) {
       _history.clear();
@@ -220,6 +226,19 @@ class _MarkdownEditingController extends TextEditingController {
     }
     _mentions = List.unmodifiable(
       mentions.toList()..sort((a, b) => a.start.compareTo(b.start)),
+    );
+    final text = newValue.text;
+    _quietKeys = List.unmodifiable(
+      {
+        for (final quiet in sameDraft ? _quietKeys : quietKeys)
+          quiet.key.toLowerCase(): quiet,
+        for (final mention in _mentions)
+          if (mention.quiet)
+            mention.pubkey.toLowerCase(): (
+              key: mention.pubkey.toLowerCase(),
+              name: text.substring(mention.start + 1, mention.end),
+            ),
+      }.values.toList()..sort((a, b) => a.key.compareTo(b.key)),
     );
     _live = _inProse(newValue.text, _mentions);
     _mentionsInvalid = mentionsInvalid;
@@ -234,12 +253,14 @@ class _MarkdownEditingController extends TextEditingController {
   /// Replaces the `@query` at `[start, end)` with `@Label` and [separator]
   /// (a space, or the closing punctuation that selected the name) bound to
   /// [candidate], caret after the separator. Mentions after it move with
-  /// the text in the same notification.
+  /// the text in the same notification. A [quiet] chip names [candidate]
+  /// without notifying them.
   void insertMention({
     required int start,
     required int end,
     required MentionCandidate candidate,
     String separator = ' ',
+    bool quiet = false,
   }) {
     final label = candidate.label;
     final replacement = '@$label$separator';
@@ -252,6 +273,7 @@ class _MarkdownEditingController extends TextEditingController {
         start: start,
         end: start + 1 + label.length,
         candidate: candidate,
+        quiet: quiet,
       ),
     );
   }
@@ -274,6 +296,15 @@ class _MarkdownEditingController extends TextEditingController {
       text: text.replaceRange(start, end, replacement),
       selection: TextSelection.collapsed(offset: caret),
     );
+    // Picking someone normally means to notify them, even once that chip
+    // breaks, unless a quiet chip still names them.
+    if (added case final pick? when !pick.quiet) {
+      final key = pick.pubkey.toLowerCase();
+      _quietKeys = [
+        for (final quiet in _quietKeys)
+          if (quiet.key != key) quiet,
+      ];
+    }
     final carried = remapMentionRanges(
       [for (final mention in _mentions) mention.range],
       replaced: TextRange(start: start, end: end),
@@ -523,51 +554,6 @@ class _MarkdownEditingController extends TextEditingController {
     return _spaceAfterPastedLink(
       oldValue,
       expandChipDeletion(oldValue, newValue),
-    );
-  }
-
-  /// Adds a space after a link pasted on its own, so it becomes a chip
-  /// straight away. Pasted text with anything besides one link that renders
-  /// as a chip, a link that already has a boundary after it (including a
-  /// closing Markdown delimiter), and Undo or Redo back to an earlier value
-  /// are unchanged.
-  TextEditingValue _spaceAfterPastedLink(
-    TextEditingValue oldValue,
-    TextEditingValue newValue,
-  ) {
-    final oldSelection = oldValue.selection;
-    if (!oldSelection.isValid ||
-        (newValue.composing.isValid && !newValue.composing.isCollapsed)) {
-      return newValue;
-    }
-    final oldText = oldValue.text;
-    final newText = newValue.text;
-    final start = oldSelection.start;
-    final end = oldSelection.end;
-    final insertedEnd = newText.length - (oldText.length - end);
-    if (insertedEnd - start < 2 ||
-        !newText.startsWith(oldText.substring(0, start)) ||
-        !newText.endsWith(oldText.substring(end))) {
-      return newValue;
-    }
-    final inserted = newText.substring(start, insertedEnd);
-    final match = _linkPattern.matchAsPrefix(inserted);
-    if (match == null ||
-        _composerLinkPresentation(inserted) == null ||
-        _isInCode(newText, start, insertedEnd) ||
-        match.end != inserted.length ||
-        _linkTrailingPunctuation.hasMatch(inserted) ||
-        (insertedEnd < newText.length &&
-            (_existingBoundary.matchAsPrefix(newText, insertedEnd) != null ||
-                _renderedLinkRanges(
-                  newText,
-                  0,
-                ).contains(TextRange(start: start, end: insertedEnd))))) {
-      return newValue;
-    }
-    return TextEditingValue(
-      text: newText.replaceRange(insertedEnd, insertedEnd, ' '),
-      selection: TextSelection.collapsed(offset: insertedEnd + 1),
     );
   }
 
@@ -959,6 +945,9 @@ class _MarkdownEditingController extends TextEditingController {
             label:
                 _mentionQualifiers[mention.pubkey] ?? mention.candidate.label,
             isAgent: mention.candidate.isAgent,
+            // Dashed unless the draft also notifies the same key.
+            quiet:
+                mention.quiet && !_notifiedKeys(_live).contains(mention.pubkey),
             textStyle: style,
           ),
         ),

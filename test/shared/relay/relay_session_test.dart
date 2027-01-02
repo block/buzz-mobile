@@ -930,21 +930,27 @@ void main() {
       },
     );
 
-    test('falls back to NIP-50 on 405', () async {
-      final h = harness(
-        (request) => request.url.path == '/profiles/search'
-            ? http.Response('', 405)
-            : http.Response('[]', 200),
-      );
+    test('falls back to NIP-50 on 405 only while still wanted', () async {
+      var wanted = true;
+      final h = harness((request) {
+        if (request.url.path != '/profiles/search') {
+          return http.Response('[]', 200);
+        }
+        // The chooser that asked closes while the endpoint answers.
+        wanted = false;
+        return http.Response('', 405);
+      });
+      final session = h.container.read(relaySessionProvider.notifier);
 
-      await h.container
-          .read(relaySessionProvider.notifier)
-          .searchProfiles('wes');
-
+      expect(await session.searchProfiles('wes', eligible: () => wanted), []);
       expect(h.requests.map((request) => request.url.path), [
         '/profiles/search',
-        '/query',
       ]);
+
+      // The relay is still known to lack the endpoint.
+      h.requests.clear();
+      await session.searchProfiles('wes');
+      expect(h.requests.map((request) => request.url.path), ['/query']);
     });
 
     test('surfaces other endpoint errors without a fallback', () async {

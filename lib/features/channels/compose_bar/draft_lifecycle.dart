@@ -39,6 +39,7 @@ Future<void> _sendTextOnlyDraft({
   TextEditingValue? clearedDraftText;
   List<_ComposerMention>? clearedDraftMentions;
   var clearedDraftMentionsInvalid = false;
+  var clearedDraftQuietKeys = const <QuietKey>[];
   int? clearedDraftRevision;
   List<List<String>>? sentTags;
   List<String>? sentDmPartners;
@@ -64,6 +65,7 @@ Future<void> _sendTextOnlyDraft({
       text,
       mentions: mentions,
       mentionsInvalid: clearedDraftMentionsInvalid,
+      quietKeys: clearedDraftQuietKeys,
     );
     focusNode.requestFocus();
     return true;
@@ -151,6 +153,7 @@ Future<void> _sendTextOnlyDraft({
       clearedDraftText = controller.value;
       clearedDraftMentions = controller.bindings;
       clearedDraftMentionsInvalid = controller.mentionsInvalid;
+      clearedDraftQuietKeys = controller.quietKeys;
       clearComposer();
       clearedDraftRevision = draftRevision.value;
     }
@@ -203,8 +206,8 @@ Future<void> _sendTextOnlyDraft({
 
 _ComposerOutbox _useComposeDraftLifecycle({
   required String? queuedEditText,
-  required List<dynamic> queuedBindings,
-  required ValueChanged<List<Map<String, dynamic>>>? onQueuedBindingsChanged,
+  required QueuedEditBindings queuedBindings,
+  required ValueChanged<QueuedEditBindings>? onQueuedBindingsChanged,
   required ValueChanged<String>? onQueuedEditChanged,
   required FocusNode focusNode,
   required BuildContext context,
@@ -263,6 +266,7 @@ _ComposerOutbox _useComposeDraftLifecycle({
       TextEditingValue(text: text),
       mentions: restored,
       mentionsInvalid: saved?.mentionsInvalid ?? false,
+      quietKeys: saved?.quietKeys ?? const [],
     );
     if (identityChanged) {
       prefillText.value = null;
@@ -319,6 +323,7 @@ _ComposerOutbox _useComposeDraftLifecycle({
             attachments: attachments.saved,
             mentions: bindings,
             mentionsInvalid: invalid,
+            quietKeys: controller.quietKeys,
             transcriptionId: voiceNote.value.insertedTranscriptionId.value,
           );
     }
@@ -396,6 +401,7 @@ _ComposerOutbox _useComposeDraftLifecycle({
           TextEditingValue(text: saved.text),
           mentions: controller.restoredMentions(saved),
           mentionsInvalid: saved.mentionsInvalid,
+          quietKeys: saved.quietKeys,
         );
       },
     );
@@ -485,8 +491,8 @@ void _useQueuedEdit(
   _MarkdownEditingController controller,
   FocusNode focusNode,
   String? queuedEditText,
-  List<dynamic> queuedBindings,
-  ValueChanged<List<Map<String, dynamic>>>? onQueuedBindingsChanged,
+  QueuedEditBindings queuedBindings,
+  ValueChanged<QueuedEditBindings>? onQueuedBindingsChanged,
   ValueChanged<String>? onQueuedEditChanged,
 ) {
   useEffect(() {
@@ -498,18 +504,20 @@ void _useQueuedEdit(
           selection: TextSelection.collapsed(offset: text.length),
         ),
         mentions: [
-          for (final raw in queuedBindings)
+          for (final raw in queuedBindings.bindings)
             if (ComposeDraftMention.fromJson(raw, text) case final binding?)
               _ComposerMention.restored(binding, text),
         ],
+        quietKeys: queuedBindings.quietKeys,
       );
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (context.mounted) focusNode.requestFocus();
       });
       void recordEdit() {
-        onQueuedBindingsChanged?.call([
-          for (final m in controller.bindings) m.toDraft().toJson(),
-        ]);
+        onQueuedBindingsChanged?.call((
+          bindings: [for (final m in controller.bindings) m.toDraft().toJson()],
+          quietKeys: controller.quietKeys,
+        ));
         onQueuedEditChanged?.call(controller.text);
       }
 
@@ -541,7 +549,7 @@ ComposeBarOnSend _withSubmittedDraft(
   ComposeBarOnSend send,
   Rect? origin,
   String draft,
-  List<Map<String, dynamic>> bindings,
+  ({List<Map<String, dynamic>> bindings, List<QuietKey> quietKeys}) picks,
   String wireText,
   String? fingerprint,
 ) =>
@@ -549,8 +557,9 @@ ComposeBarOnSend _withSubmittedDraft(
       origin,
       () => ComposerSendOrigin.withDraft(
         draft,
-        bindings,
+        picks.bindings,
         wireText,
+        quietKeys: picks.quietKeys,
         () => send(content, recipients, mediaTags: mediaTags),
         mediaFingerprint: fingerprint,
       ),

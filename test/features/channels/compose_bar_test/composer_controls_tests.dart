@@ -1435,11 +1435,20 @@ void iosControlsTests() {
   testWidgets('selected text opens native Format after edit menu dismissal', (
     tester,
   ) async {
-    final menus = _captureNativeComposerMenus();
+    final copied = <String>[];
+    final menus = _captureNativeComposerMenus(copied: copied);
     await tester.pumpWidget(
       _buildComposeBar(
         uploadService: _TrayPickerService(),
         supportsShowingSystemContextMenu: true,
+        members: [
+          ChannelMember(
+            pubkey: 'a' * 64,
+            displayName: 'Mary',
+            role: 'member',
+            joinedAt: DateTime(2025),
+          ),
+        ],
         onSend: (_, _, {mediaTags = const []}) async {},
       ),
     );
@@ -1499,6 +1508,31 @@ void iosControlsTests() {
     editable.showToolbar();
     await tester.pumpAndSettle();
     expect(menus.last.where((item) => item['title'] == 'Format'), isEmpty);
+
+    // Copy spells a quiet chip as it was picked, `@.Mary`, as on desktop.
+    await tester.enterText(find.byType(TextField), 'cc @.Ma');
+    await tester.pumpAndSettle();
+    await tester.tap(
+      find.descendant(
+        of: find.byKey(const ValueKey('mention-suggestions-popover')),
+        matching: find.text('Mary'),
+      ),
+    );
+    await tester.pumpAndSettle();
+    controller.selection = TextSelection(
+      baseOffset: 0,
+      extentOffset: controller.text.length,
+    );
+    await tester.pump();
+    editable.showToolbar();
+    await tester.pumpAndSettle();
+    final copy = menus.last.singleWhere((item) => item['title'] == 'Copy');
+    await _nativeComposerMenuEvent('ContextMenu.onPerformCustomAction', [
+      null,
+      copy['id'] as String,
+    ]);
+    await tester.pumpAndSettle();
+    expect(copied, ['cc @.Mary ']);
     await tester.pumpWidget(const SizedBox.shrink());
   }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
 

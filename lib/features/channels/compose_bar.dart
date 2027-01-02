@@ -42,6 +42,7 @@ import '../../shared/mentions/bound_mentions.dart';
 import '../../shared/mentions/mention_bindings.dart';
 import '../../shared/mentions/mention_identity_links.dart';
 import '../../shared/mentions/mention_rules.dart';
+import '../../shared/mentions/quiet_mentions.dart';
 import '../../shared/huddle/huddle_session.dart';
 import '../../shared/relay/relay.dart';
 import '../../shared/shortcuts/keyboard_shortcuts.dart';
@@ -103,6 +104,8 @@ part 'compose_bar/mention_chooser.dart';
 part 'compose_bar/attachments.dart';
 part 'compose_bar/attachment_motion.dart';
 part 'compose_bar/binding_history.dart';
+part 'compose_bar/pasted_links.dart';
+part 'compose_bar/quiet_clipboard.dart';
 part 'compose_bar/video_thumbnail.dart';
 part 'compose_bar/upload_progress_pill.dart';
 part 'compose_bar/photo_gallery_picker.dart';
@@ -137,6 +140,23 @@ typedef ComposeBarOnQueueText =
       bool failed,
       List<String>? dmPartners,
     });
+
+/// A queued Solo edit's picked mentions, as saved JSON, and everyone its
+/// draft named quietly ([ComposeDraft.quietKeys]), saved with the edit.
+typedef QueuedEditBindings = ({
+  List<dynamic> bindings,
+  List<QuietKey> quietKeys,
+});
+
+/// The [QueuedEditBindings] a queued Solo [row] saved. A row saved before
+/// quiet names were remembered has none.
+QueuedEditBindings queuedEditBindings(Map<String, dynamic>? row) => (
+  bindings: switch (row?['bindings']) {
+    final List bindings => bindings,
+    _ => const [],
+  },
+  quietKeys: readQuietKeys(row?['quietKeys']),
+);
 
 typedef ComposeBarOnSend =
     Future<void> Function(

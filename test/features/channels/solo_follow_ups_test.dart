@@ -9,6 +9,7 @@ import 'package:buzz/features/channels/queued_follow_up_row.dart';
 import 'package:buzz/features/channels/agent_activity/observer_models.dart';
 import 'package:buzz/features/channels/agent_activity/observer_subscription.dart';
 import 'package:buzz/features/channels/solo_follow_ups.dart';
+import 'package:buzz/features/channels/compose_bar.dart';
 import 'package:buzz/shared/me/me_sync.dart';
 import 'package:buzz/shared/theme/theme_provider.dart';
 import 'package:flutter/material.dart';
@@ -95,6 +96,47 @@ void main() {
       final reopened = SoloQueueStore(scope, prefs, () => key, db);
       expect(reopened.rows.single, legacy);
       expect(reopened.editing!['text'], 'changed');
+
+      // An edit saved midway is saved as a draft is: a build that predates
+      // quiet names, restarted mid-edit, reads `@.Sam @.Bob` as text and
+      // binds no chip, so it can't notify Sam or the Bob in his label. Nor
+      // Ned, whose quiet chip broke: his typed name is text here.
+      final quiet = {'start': 3, 'end': 12, 'pubkey': 'a' * 64, 'quiet': true};
+      final ned = [
+        {'key': 'b' * 64, 'name': 'Ned'},
+      ];
+      store.editing = {
+        ...legacy,
+        'text': 'cc @Sam @Bob @Ned',
+        'bindings': [quiet],
+        'quietKeys': ned,
+      };
+      await store.save();
+      expect(store.editing!['text'], 'cc @Sam @Bob @Ned');
+      final ids =
+          jsonDecode(db.select('SELECT ids FROM queue_order').single['ids'])
+              as List;
+      final chunks =
+          jsonDecode(
+                db.select('SELECT chunks FROM queue_records WHERE id=?', [
+                  ids.last,
+                ]).single['chunks'],
+              )
+              as List;
+      final saved = jsonDecode(
+        utf8.decode(
+          base64Decode(
+            chunks.map((c) => nip44Decrypt(key, c as String)).join(),
+          ),
+        ),
+      )['row'];
+      expect(saved['text'], 'cc @.Sam @.Bob @.Ned');
+      expect(saved['bindings'], isEmpty);
+      // This build reopens his quiet chip.
+      final restored = SoloQueueStore(scope, prefs, () => key, db).editing!;
+      expect(restored['text'], 'cc @Sam @Bob @Ned');
+      expect(restored['bindings'], [quiet]);
+      expect(restored.containsKey('quietBindings'), isFalse);
     },
   );
   testWidgets(
@@ -111,9 +153,15 @@ void main() {
         ],
       );
       addTearDown(container.dispose);
+      final mary = 'a' * 64;
+      final quietChip = {'start': 10, 'end': 15, 'pubkey': mary, 'quiet': true};
+      // Ann's chip broke, but her typed name is text here.
+      final quiet = [(key: mary, name: 'Mary'), (key: 'c' * 64, name: 'Ann')];
       final origins = <Rect?>[];
       final sent = <String>[];
       final destinations = <String>[];
+      // The agent each edit composer was built for.
+      final editAgents = <String?>[];
       var number = 0;
       Future<void> showAgent(String agent) => tester.pumpWidget(
         UncontrolledProviderScope(
@@ -128,30 +176,51 @@ void main() {
                 connected: true,
                 busy: false,
                 composer:
-                    (submit, [text, queue, onEditChanged, removeEmptyEdit]) =>
-                        Column(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            ?queue,
-                            if (text == '' && removeEmptyEdit != null)
-                              TextButton(
-                                onPressed: removeEmptyEdit,
-                                child: const Text('Remove queued message'),
-                              ),
-                            if (text != null)
-                              TextFormField(
-                                initialValue: text,
-                                onChanged: onEditChanged,
-                                onFieldSubmitted: (v) => submit(v, []),
-                              )
-                            else
-                              TextButton(
-                                onPressed: () =>
-                                    submit('message ${++number}', []),
-                                child: const Text('Submit'),
-                              ),
-                          ],
-                        ),
+                    (
+                      submit, [
+                      text,
+                      queue,
+                      onEditChanged,
+                      removeEmptyEdit,
+                      editAgent,
+                    ]) {
+                      if (text != null) editAgents.add(editAgent);
+                      return Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          ?queue,
+                          if (text == '' && removeEmptyEdit != null)
+                            TextButton(
+                              onPressed: removeEmptyEdit,
+                              child: const Text('Remove queued message'),
+                            ),
+                          if (text != null)
+                            TextFormField(
+                              initialValue: text,
+                              onChanged: onEditChanged,
+                              onFieldSubmitted: (v) => submit(v, []),
+                            )
+                          else
+                            TextButton(
+                              // As the composer submits: with the draft,
+                              // whose fourth message has a quiet chip.
+                              onPressed: () {
+                                final text = ++number == 4
+                                    ? 'message 4 @Mary cc @Ann'
+                                    : 'message $number';
+                                ComposerSendOrigin.withDraft(
+                                  text,
+                                  [if (number == 4) quietChip],
+                                  text,
+                                  () => submit(text, []),
+                                  quietKeys: quiet,
+                                );
+                              },
+                              child: const Text('Submit'),
+                            ),
+                        ],
+                      );
+                    },
                 send: (text, mentions, {mediaTags = const []}) async {
                   origins.add(ComposerSendOrigin.current);
                   ComposerSendOrigin.didInsertLocalMessage();
@@ -221,12 +290,24 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(find.text('Submit'));
       await tester.pumpAndSettle();
-      await tester.tap(find.text('message 4'));
+      // Saved as a draft is, so a build that predates quiet names reads text
+      // that notifies nobody and binds no chip.
+      final store = container.read(soloQueueStore('identity/chat'));
+      expect(store.rows.single['editText'], 'message 4 @.Mary cc @.Ann');
+      expect(store.rows.single['bindings'], isEmpty);
+      expect(store.rows.single['quietBindings'], [
+        {...quietChip, 'end': 16},
+      ]);
+      await tester.tap(find.text('message 4 @Mary cc @Ann'));
       await tester.pumpAndSettle();
       expect(
         tester.widget<TextFormField>(find.byType(TextFormField)).initialValue,
-        'message 4',
+        'message 4 @Mary cc @Ann',
       );
+      // The edit reopens the chip and who its draft named quietly.
+      final editing = store.editing;
+      expect(queuedEditBindings(editing).bindings, [quietChip]);
+      expect(queuedEditBindings(editing).quietKeys, quiet);
       expect(find.text('Editing queued message'), findsNothing);
       expect(find.text('Cancel'), findsNothing);
       expect(find.bySemanticsLabel('Queued follow-ups'), findsNothing);
@@ -290,6 +371,8 @@ void main() {
       expect(sent.last, 'message 9');
       await tester.tap(find.text('message 8'));
       await tester.pumpAndSettle();
+      // The second agent is shown, but the edit still goes to the first.
+      expect(editAgents.last, 'agent');
       await tester.enterText(
         find.byType(TextFormField),
         'edited for first agent',

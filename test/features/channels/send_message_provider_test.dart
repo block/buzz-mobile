@@ -13,6 +13,7 @@ import 'package:buzz/features/channels/channel_management_provider.dart';
 import 'package:buzz/features/channels/send_message_provider.dart';
 import 'package:buzz/features/channels/composer_send_origin.dart';
 import 'package:buzz/shared/mentions/agent_identity_provider.dart';
+import 'package:buzz/shared/mentions/mention_tags.dart';
 import 'package:buzz/shared/outbox/text_outbox_store.dart';
 import 'package:buzz/shared/profile/user_cache_provider.dart';
 import 'package:buzz/shared/profile/user_profile.dart';
@@ -398,6 +399,28 @@ void main() {
 
     session.accept();
     await result;
+
+    // Metadata from before the refresh still reads as a group, so the
+    // composer let the agent be named quietly. Delivery finds them the only
+    // other member, who gets every message, and sends nothing.
+    await expectLater(
+      send(
+        channelId: _channelId,
+        content: 'hello @Agent',
+        channel: _dmChannel([sender, staleAgent, activeAgent]),
+        mentionPubkeys: const [],
+        mediaTags: [
+          ['mention', activeAgent],
+        ],
+      ),
+      throwsA(
+        isA<MentionTagException>().having(
+          (error) => error.error,
+          'error',
+          MentionTagError.partnerReference,
+        ),
+      ),
+    );
   });
 
   test('a known human DM partner is tagged only by a typed mention, even '
@@ -539,14 +562,19 @@ void main() {
 
     final result = send(
       channelId: _channelId,
-      content: 'hello everyone',
+      content: 'hello everyone, cc @Agent',
       channel: _dmChannel([sender, unknown, human, agent, declared]),
       mentionPubkeys: const [],
+      mediaTags: [
+        ['mention', agent],
+      ],
     );
     await session.published;
 
-    // Like desktop, a group DM tags only typed mentions.
+    // Like desktop, a group DM tags only typed mentions, so a member there
+    // can be named quietly.
     expect(session.event.tags.where((tag) => tag.first == 'p'), isEmpty);
+    expect(session.event.tags, contains(equals(['mention', agent])));
     expect(directoryReads, 0);
 
     session.accept();

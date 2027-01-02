@@ -23,6 +23,7 @@ const MentionChooserArgs _args = (
   channelId: _channelId,
   query: 'al',
   opening: 1,
+  quiet: false,
 );
 
 final _stream = Channel(
@@ -52,6 +53,13 @@ class _HeldSearchSession extends RelaySessionNotifier {
   final searches = <Completer<List<NostrEvent>>>[];
   final queries = <String>[];
 
+  /// Whether each search is still wanted, as the relay requests check it.
+  final wanted = <bool Function()?>[];
+
+  /// Whether the latest search for [query] is still wanted.
+  bool Function() wantedFor(String query) =>
+      wanted[queries.lastIndexOf(query)]!;
+
   /// The open search for [query].
   Completer<List<NostrEvent>> searchFor(String query) =>
       searches[queries.lastIndexOf(query)];
@@ -70,10 +78,12 @@ class _HeldSearchSession extends RelaySessionNotifier {
     String query, {
     int limit = 50,
     Duration timeout = const Duration(seconds: 8),
+    bool Function()? eligible,
   }) {
     final search = Completer<List<NostrEvent>>();
     searches.add(search);
     queries.add(query);
+    wanted.add(eligible);
     return search.future;
   }
 
@@ -257,10 +267,36 @@ void main() {
       expect(shownPubkeys(), [_alice]);
     });
 
+    test('a chooser that closes mid-search stops wanting it', () async {
+      const args = (
+        channelId: _channelId,
+        query: 'bo',
+        opening: 2,
+        quiet: true,
+      );
+      final close = open(args);
+      await passTypingPause();
+      expect(session.wantedFor('bo')(), isTrue);
+      close();
+      await passTypingPause();
+      // A late 404 or 405 therefore starts no NIP-50 search, and a late
+      // answer is not kept.
+      expect(session.wantedFor('bo')(), isFalse);
+      session.searchFor('bo').complete([_profile(_bob, 'Bob')]);
+      await container.pump();
+      open(args);
+      expect(shownFor(args), isEmpty);
+    });
+
     test(
       'a new opening of a searched query shows its people at once',
       () async {
-        const first = (channelId: _channelId, query: 'bo', opening: 2);
+        const first = (
+          channelId: _channelId,
+          query: 'bo',
+          opening: 2,
+          quiet: false,
+        );
         final close = open(first);
         await passTypingPause();
         session.searchFor('bo').complete([_profile(_bob, 'Bob')]);
@@ -269,7 +305,12 @@ void main() {
         close();
         await container.pump();
 
-        const again = (channelId: _channelId, query: 'bo', opening: 3);
+        const again = (
+          channelId: _channelId,
+          query: 'bo',
+          opening: 3,
+          quiet: false,
+        );
         open(again);
         expect(shownFor(again), [_bob]);
         // It still searches again in the background, which can add people,
@@ -291,7 +332,12 @@ void main() {
       /// recipient pickers (New DM, Add members) search through
       /// [recipientSearchPendingProvider].
       Future<void> searchesAndFindsNobody(String query) async {
-        final args = (channelId: _channelId, query: query, opening: opening++);
+        final args = (
+          channelId: _channelId,
+          query: query,
+          opening: opening++,
+          quiet: false,
+        );
         final close = open(args);
         final recipients = container.listen(
           recipientSearchPendingProvider(query),
@@ -342,7 +388,12 @@ void main() {
       ]);
       await container.pump();
 
-      const longer = (channelId: _channelId, query: 'ali', opening: 1);
+      const longer = (
+        channelId: _channelId,
+        query: 'ali',
+        opening: 1,
+        quiet: false,
+      );
       open(longer);
       expect(shownFor(longer), [_alice]);
       // Its own search can still add people, so it is pending.

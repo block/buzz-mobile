@@ -43,6 +43,13 @@ class _ComposerSelectionMenu extends HookWidget {
       ('Code', '`', '`'),
       ('Code block', '```\n', '\n```'),
     ];
+    // Copy and Cut spell a selected quiet chip `@.Name`, as on desktop.
+    final quiet = _quietCopySource(editable);
+    void copyQuietly({required bool cut}) {
+      quiet?.copyQuietly(cut: cut);
+      editable.hideToolbar(false);
+    }
+
     void apply(String prefix, String suffix) {
       editable.hideToolbar(false);
       if (!editable.mounted || editable.textEditingValue != value) return;
@@ -74,7 +81,20 @@ class _ComposerSelectionMenu extends HookWidget {
                     title: 'Paste Image',
                     onPressed: onPasteImage,
                   ),
-                ...SystemContextMenu.getDefaultItems(editable),
+                for (final item in SystemContextMenu.getDefaultItems(editable))
+                  switch (item) {
+                    IOSSystemContextMenuItemCopy() when quiet != null =>
+                      IOSSystemContextMenuItemCustom(
+                        title: WidgetsLocalizations.of(context).copyButtonLabel,
+                        onPressed: () => copyQuietly(cut: false),
+                      ),
+                    IOSSystemContextMenuItemCut() when quiet != null =>
+                      IOSSystemContextMenuItemCustom(
+                        title: WidgetsLocalizations.of(context).cutButtonLabel,
+                        onPressed: () => copyQuietly(cut: true),
+                      ),
+                    _ => item,
+                  },
               ],
       );
       if (menu.items.isEmpty) return const SizedBox.shrink();
@@ -106,7 +126,15 @@ class _ComposerSelectionMenu extends HookWidget {
                 label: 'Paste Image',
                 onPressed: onPasteImage,
               ),
-            ...editable.contextMenuButtonItems,
+            for (final item in editable.contextMenuButtonItems)
+              switch (item.type) {
+                ContextMenuButtonType.copy ||
+                ContextMenuButtonType.cut when quiet != null => item.copyWith(
+                  onPressed: () =>
+                      copyQuietly(cut: item.type == ContextMenuButtonType.cut),
+                ),
+                _ => item,
+              },
           ];
     return AdaptiveTextSelectionToolbar.buttonItems(
       anchors: editable.contextMenuAnchors,

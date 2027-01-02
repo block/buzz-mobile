@@ -5,6 +5,8 @@
 /// `mention` tag is display metadata for an addressed agent, not a reference.
 library;
 
+import 'quiet_mentions.dart';
+
 /// The most keys in one list.
 const maxMentionTagKeys = 32;
 
@@ -66,7 +68,16 @@ Set<String> addressedKeys(Iterable<List<String>> tags) {
 }
 
 /// Why a writer refused a message's mention tags.
-enum MentionTagError { notMember, invalid, tooMany }
+enum MentionTagError {
+  notMember,
+  invalid,
+  tooMany,
+  tooManyReferences,
+
+  /// A one-to-one DM's other member, who gets every message there, named
+  /// without notifying them.
+  partnerReference,
+}
 
 class MentionTagException implements Exception {
   final MentionTagError error;
@@ -78,18 +89,22 @@ class MentionTagException implements Exception {
       'A mentioned person is not in this conversation',
     MentionTagError.invalid => 'A mention has an invalid key',
     MentionTagError.tooMany => 'A message can mention at most 32 people',
+    MentionTagError.tooManyReferences => quietMentionLimit,
+    MentionTagError.partnerReference =>
+      "The other member of this DM already gets every message here, so you can't name them without notifying them.",
   };
 }
 
 /// The ordered `p` and `mention` tags for one message. [members] must hold
-/// the channel members, including the sender. Throws [MentionTagException]
+/// the channel members, including the sender. A key in both lists is
+/// addressed, so it gets only its `p` tag. Throws [MentionTagException]
 /// instead of dropping or converting a bad key.
 List<List<String>> writeMentionTags({
   required Iterable<String> recipients,
   required Iterable<String> references,
   required Set<String> members,
 }) {
-  List<String> unique(Iterable<String> keys) {
+  List<String> unique(Iterable<String> keys, MentionTagError tooMany) {
     final list = <String>[];
     for (final key in keys) {
       if (!isMentionKey(key)) {
@@ -97,14 +112,15 @@ List<List<String>> writeMentionTags({
       }
       if (!list.contains(key)) list.add(key);
     }
-    if (list.length > maxMentionTagKeys) {
-      throw const MentionTagException(MentionTagError.tooMany);
-    }
+    if (list.length > maxMentionTagKeys) throw MentionTagException(tooMany);
     return list;
   }
 
-  final p = unique(recipients);
-  final mention = unique(references);
+  final p = unique(recipients, MentionTagError.tooMany);
+  final mention = unique(
+    references.where((key) => !p.contains(key)),
+    MentionTagError.tooManyReferences,
+  );
   if (p.any((key) => !members.contains(key))) {
     throw const MentionTagException(MentionTagError.notMember);
   }

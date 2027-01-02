@@ -8,6 +8,7 @@ _MarkdownEditingController _retryInput(ComposeDraft draft) {
     TextEditingValue(text: draft.text),
     mentions: input.restoredMentions(draft),
     mentionsInvalid: draft.mentionsInvalid,
+    quietKeys: draft.quietKeys,
   );
   return input;
 }

@@ -74,6 +74,7 @@ import 'package:buzz/shared/drafts/compose_drafts_provider.dart';
 import 'package:buzz/shared/drafts/draft_attachments.dart';
 import 'package:buzz/shared/outbox/text_outbox_store.dart';
 import 'package:buzz/shared/profile/user_cache_provider.dart';
+import 'package:buzz/shared/mentions/quiet_mentions.dart';
 import 'package:buzz/shared/profile/user_profile.dart';
 import 'package:buzz/shared/theme/theme.dart';
 import 'package:buzz/shared/utils/string_utils.dart';
@@ -94,6 +95,7 @@ part 'compose_bar_test/share_delivery_tests.dart';
 part 'compose_bar_test/mention_chip_tests.dart';
 part 'compose_bar_test/mention_search_tests.dart';
 part 'compose_bar_test/large_roster_tests.dart';
+part 'compose_bar_test/quiet_mention_tests.dart';
 
 /// A complete 1x1 PNG, for tests that need a frame to decode.
 final _decodablePngBytes = base64Decode(
@@ -242,6 +244,8 @@ late SharedPreferences _testPrefs;
 Widget _buildComposeBar({
   Widget? aboveComposer,
   String? queuedEditText,
+  QueuedEditBindings queuedBindings = (bindings: const [], quietKeys: const []),
+  ValueChanged<QueuedEditBindings>? onQueuedBindingsChanged,
   VoidCallback? removeEmptyEdit,
   String? hintText,
   required MediaUploadService uploadService,
@@ -280,6 +284,7 @@ Widget _buildComposeBar({
   bool prefillWholeLevel = false,
   List<Override> overrides = const [],
   Widget Function(Widget page)? wrapPage,
+  String? soloAgent,
 }) {
   final page = Scaffold(
     body: SafeArea(
@@ -289,6 +294,8 @@ Widget _buildComposeBar({
           builder: (context) {
             final composeBar = ComposeBar(
               queuedEditText: queuedEditText,
+              queuedBindings: queuedBindings,
+              onQueuedBindingsChanged: onQueuedBindingsChanged,
               removeEmptyEdit: removeEmptyEdit,
               aboveComposer: aboveComposer,
               hintText: hintText,
@@ -304,6 +311,7 @@ Widget _buildComposeBar({
               prefillWholeLevel: prefillWholeLevel,
               onSend: onSend,
               onQueueText: onQueueText,
+              soloAgent: soloAgent,
             );
             if (viewPadding == null) return composeBar;
             return MediaQuery(
@@ -838,6 +846,7 @@ void main() {
   mentionChipTests();
   mentionSearchTests();
   largeRosterTests();
+  quietMentionTests();
   TestWidgetsFlutterBinding.ensureInitialized();
 
   setUp(() async {
@@ -9818,12 +9827,17 @@ Future<void> _inviteOutside(WidgetTester tester) async {
   await tester.tap(find.widgetWithText(TextButton, 'Invite'));
 }
 
-List<List<Map<dynamic, dynamic>>> _captureNativeComposerMenus() {
+List<List<Map<dynamic, dynamic>>> _captureNativeComposerMenus({
+  List<String>? copied,
+}) {
   final menus = <List<Map<dynamic, dynamic>>>[];
   TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
       .setMockMethodCallHandler(SystemChannels.platform, (call) async {
         if (call.method == 'ContextMenu.showSystemContextMenu') {
           menus.add(((call.arguments as Map)['items'] as List).cast<Map>());
+        }
+        if (call.method == 'Clipboard.setData') {
+          copied?.add((call.arguments as Map)['text'] as String);
         }
         return null;
       });

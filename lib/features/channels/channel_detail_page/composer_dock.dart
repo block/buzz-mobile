@@ -146,8 +146,11 @@ extension on _ResolvedChannelDetailPage {
       Widget? queue,
       ValueChanged<String>? onEditChanged,
       VoidCallback? removeEmptyEdit,
+      String? editAgent,
     ]) => ComposeBar(
       soloDestination: personalChat ? selectedAssistant ?? '' : null,
+      // A queued edit still goes to the agent its row was queued for.
+      soloAgent: personalChat ? editAgent ?? selectedAssistant : null,
       focusOnOpen:
           focusComposer && (personalChat || initialThreadRootId == null),
       onMissingRecipient:
@@ -157,16 +160,15 @@ extension on _ResolvedChannelDetailPage {
       onQueuedEditChanged: onEditChanged,
       removeEmptyEdit: removeEmptyEdit,
       queuedEditText: editText,
-      queuedBindings: editText == null
-          ? const []
-          : ref.read(soloQueueStore(queueScope)).editing?['bindings']
-                    as List? ??
-                const [],
+      queuedBindings: queuedEditBindings(
+        editText == null ? null : ref.read(soloQueueStore(queueScope)).editing,
+      ),
       onQueuedBindingsChanged: editText == null
           ? null
-          : (bindings) {
+          : (edit) {
               final store = ref.read(soloQueueStore(queueScope));
-              store.editing?['bindings'] = bindings;
+              store.editing?['bindings'] = edit.bindings;
+              store.editing?['quietKeys'] = quietKeysToJson(edit.quietKeys);
             },
       aboveComposer: queue,
       channelId: channel.id,

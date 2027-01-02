@@ -4,8 +4,8 @@ class ComposeBar extends HookConsumerWidget {
   final Widget? aboveComposer;
   final VoidCallback? removeEmptyEdit;
   final String? queuedEditText;
-  final List<dynamic> queuedBindings;
-  final ValueChanged<List<Map<String, dynamic>>>? onQueuedBindingsChanged;
+  final QueuedEditBindings queuedBindings;
+  final ValueChanged<QueuedEditBindings>? onQueuedBindingsChanged;
   final ValueChanged<String>? onQueuedEditChanged;
   final String channelId;
   final String channelName;
@@ -13,6 +13,9 @@ class ComposeBar extends HookConsumerWidget {
   final ComposeBarOnSend onSend;
   final ComposeBarOnQueueText? onQueueText;
   final String? soloDestination;
+
+  /// The agent a Solo chat sends to, which no quiet name can name.
+  final String? soloAgent;
   final Future<void> Function()? onMissingRecipient;
 
   /// Temporarily freezes composition while its destination is being changed.
@@ -58,7 +61,7 @@ class ComposeBar extends HookConsumerWidget {
     super.key,
     required this.channelId,
     this.queuedEditText,
-    this.queuedBindings = const [],
+    this.queuedBindings = (bindings: const [], quietKeys: const []),
     this.onQueuedBindingsChanged,
     this.onQueuedEditChanged,
     this.aboveComposer,
@@ -80,6 +83,7 @@ class ComposeBar extends HookConsumerWidget {
     required this.onSend,
     this.onQueueText,
     this.soloDestination,
+    this.soloAgent,
     this.onMissingRecipient,
   });
   @override
@@ -299,31 +303,12 @@ class ComposeBar extends HookConsumerWidget {
       userCache: userCache,
       agentOwners: agentOwners,
     );
-    // Bindings migrated from a label-keyed draft give way to longer member
-    // names as the roster arrives, and are ordinary once it has loaded.
-    final hasLegacyMentions = mentions.any((mention) => mention.legacy);
-    final membersLoaded = membersAsync.hasValue;
-    useEffect(
-      () {
-        if (!hasLegacyMentions) return null;
-        // After the frame: the change is saved, which a build must not do.
-        WidgetsBinding.instance.addPostFrameCallback((_) {
-          if (!context.mounted) return;
-          controller.settleLegacyMentions(
-            memberMentions,
-            complete: membersLoaded,
-          );
-        });
-        return null;
-      },
-      [
-        controller,
-        hasLegacyMentions,
-        membersLoaded,
-        membersAsync.asData?.value,
-        cachedMembers,
-        userCache,
-      ],
+    _useLegacyMentionSettling(
+      context,
+      controller,
+      memberMentions,
+      hasLegacyMentions: mentions.any((mention) => mention.legacy),
+      roster: (members: membersAsync, cached: cachedMembers, users: userCache),
     );
     useEffect(
       () {
@@ -369,6 +354,8 @@ class ComposeBar extends HookConsumerWidget {
       focusNode: focusNode,
       isModifyingText: isModifyingText,
       viewer: currentPubkey,
+      soloAgent: soloAgent,
+      tagsAddress: draftMembers == null,
     );
 
     _useAgentMentionPrefill(
@@ -553,6 +540,7 @@ class ComposeBar extends HookConsumerWidget {
       final invalid = input.mentionsInvalid;
       final originalText = input.value;
       final originalBindings = input.bindings;
+      final quietKeys = input.quietKeys;
       if (retry != null) input.dispose();
       final cleanupStoredDraft = attachments.drafts.cleanupAfterSend(draftKey);
       // Resolved before any await: see
@@ -561,14 +549,21 @@ class ComposeBar extends HookConsumerWidget {
 
       // The recipients: every chip, then typed names the fallback resolves.
       final List<MentionCandidate> selectedMentions;
-      final Map<int, int> nameEnds;
+      final List<String> quiet;
+      final Map<int, String> qualify;
       try {
-        (recipients: selectedMentions, :nameEnds) = _resolveComposerMentions(
+        (
+          recipients: selectedMentions,
+          :quiet,
+          :qualify,
+        ) = _resolveComposerMentions(
           draft,
           mentions,
           mentionsInvalid: invalid,
           members: memberMentions(),
           code: code,
+          quietRefusal: mentionChooser.quietRefusal,
+          namedQuietly: quietKeys,
           restoredCandidates: buildMentionCandidates(
             members: membersAsync.asData?.value ?? const [],
             relayAgents: relayAgents ?? const [],
@@ -588,28 +583,21 @@ class ComposeBar extends HookConsumerWidget {
           ),
         );
       } on FormatException catch (error) {
-        messenger?.showFeedbackSnackBar(
-          SnackBar(content: Text(error.message)),
-          kind: ToastKind.error,
-        );
+        _showSendRefusal(messenger, error.message);
         return;
       }
       // Namesakes of different keys are told apart on the wire; the
       // composer itself never showed the key.
-      final text = _qualifiedMentionContent(
-        draft,
-        mentions,
-        nameEnds: nameEnds,
-      ).trim();
+      final text = _qualifiedMentionContent(draft, qualify).trim();
       final sendWithOrigin = _withSubmittedDraft(
         onSend,
         submittedOrigin,
         draft,
-        bindings,
+        (bindings: bindings, quietKeys: quietKeys),
         text,
         fingerprint,
       );
-      final outgoing = _OutgoingMentions(selectedMentions);
+      final outgoing = _OutgoingMentions(selectedMentions, quiet: quiet);
       // Read before any await. These actions belong to this community and
       // refuse to run after a switch, so an Invite answered after a switch
       // cannot add people in the new community.
@@ -658,6 +646,14 @@ class ComposeBar extends HookConsumerWidget {
       }
 
       if (!context.mounted || !attachments.current) return;
+      String? unaddressed() => mentionChooser.quietRefusal(
+        _quietPeople(draft, mentions),
+        addressed: false,
+      );
+      if (outgoing.refusal(unaddressed) case final reason?) {
+        _showSendRefusal(messenger, reason);
+        return;
+      }
       if (outgoing.pubkeys.isEmpty && onMissingRecipient != null) {
         await onMissingRecipient!();
         return;
@@ -682,11 +678,18 @@ class ComposeBar extends HookConsumerWidget {
         }
       }
 
-      Future<void> addMentionedNonMembers() => outgoing.addNonMembers(
-        channelActions,
-        scan: scan,
-        messenger: messenger,
-      );
+      // An invite refused or only requested demotes its recipient, so the
+      // send is checked again; throwing keeps the draft.
+      Future<void> addMentionedNonMembers() async {
+        await outgoing.addNonMembers(
+          channelActions,
+          scan: scan,
+          messenger: messenger,
+        );
+        if (outgoing.refusal(unaddressed) case final reason?) {
+          throw Exception(reason);
+        }
+      }
 
       // Another submission may have finished the same asynchronous checks.
       if (!context.mounted || isSending.value) return;
@@ -751,6 +754,7 @@ class ComposeBar extends HookConsumerWidget {
               originalText,
               mentions: originalBindings,
               mentionsInvalid: invalid,
+              quietKeys: quietKeys,
             );
             focusNode.requestFocus();
           }
@@ -969,15 +973,9 @@ class ComposeBar extends HookConsumerWidget {
         : _composerSuggestionPanel(
             channelSuggestions: chooserOpen ? channelSuggestions : const [],
             mentionSuggestions: chooserOpen ? suggestions : const [],
-            unavailableMentions: mentionRows.unavailable,
+            mentionRows: mentionRows,
             mentionSearchFailed: chooserOpen && mentionRows.searchFailed,
-            reserveMentionHeight: mentionRows.reserveHeight,
-            mentionSearching: mentionRows.searching,
-            onMentionSearchRetry: () {
-              if (mentionChooser.query case final query?) {
-                ref.invalidate(mentionUserSearchProvider(query));
-              }
-            },
+            onMentionSearchRetry: mentionChooser.retrySearch,
             userCache: userCache,
             currentPubkey: currentPubkey,
             onChannelSelect: insertChannel,

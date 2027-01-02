@@ -217,6 +217,202 @@ void main() {
     }
   });
 
+  test('a draft keeps who it named quietly once their chip is gone', () {
+    final mary = 'a' * 64;
+    final ann = 'c' * 64;
+    const text = 'cc @Mary @Ann, @Mary and @Annie';
+    final draft = ComposeDraft(
+      key: 'ch1',
+      channelId: 'ch1',
+      threadHeadId: null,
+      text: text,
+      updatedAt: 1,
+      mentions: [
+        ComposeDraftMention(start: 3, end: 8, pubkey: mary, quiet: true),
+      ],
+      quietKeys: [(key: mary, name: 'Mary'), (key: ann, name: 'Ann')],
+    );
+    final json = draft.toJson();
+    // Their typed names notify nobody here, so they are saved dotted as a
+    // chip is, and a build that ignores `quiet_keys` binds neither. Annie
+    // is another name.
+    expect(json['text'], 'cc @.Mary @.Ann, @.Mary and @Annie');
+    // Mary's quiet binding already names her.
+    expect(json['quiet_keys'], [
+      {'key': ann, 'name': 'Ann'},
+    ]);
+    final read = ComposeDraft.fromJson(json)!;
+    expect(read.text, text);
+    expect(read.quietKeys, draft.quietKeys);
+    // An entry that is no key and name is skipped, and a draft without any
+    // has none: its dotted name stays as saved and notifies nobody.
+    expect(
+      ComposeDraft.fromJson({
+        ...json,
+        'quiet_keys': [
+          {'key': ann, 'name': 'Ann'},
+          ann,
+          {'key': ann.toUpperCase(), 'name': 'Ann'},
+          {'key': ann},
+          7,
+        ],
+      })!.quietKeys,
+      draft.quietKeys,
+    );
+    final unnamed = ComposeDraft.fromJson({...json, 'quiet_keys': 'Ann'})!;
+    expect(unnamed.quietKeys, [(key: mary, name: 'Mary')]);
+    expect(unnamed.text, 'cc @Mary @.Ann, @Mary and @Annie');
+    final plain = ComposeDraft(
+      key: 'ch1',
+      channelId: 'ch1',
+      threadHeadId: null,
+      text: 'hi',
+      updatedAt: 1,
+    ).toJson();
+    expect(plain.containsKey('quiet_keys'), isFalse);
+  });
+
+  test('quiet names are saved apart and as picked', () {
+    final mary = 'a' * 64;
+    final ned = 'b' * 64;
+    ComposeDraft? read(String text, Map<String, Object?> mentions) =>
+        ComposeDraft.fromJson({
+          'key': 'ch1',
+          'channel_id': 'ch1',
+          'text': text,
+          'updated_at': 1,
+          ...mentions,
+        });
+    final draft = ComposeDraft(
+      key: 'ch1',
+      channelId: 'ch1',
+      threadHeadId: null,
+      text: 'cc @Mary @Ned',
+      updatedAt: 1,
+      mentions: [
+        ComposeDraftMention(start: 3, end: 8, pubkey: mary, quiet: true),
+        ComposeDraftMention(start: 9, end: 13, pubkey: ned),
+      ],
+    );
+    final json = draft.toJson();
+    // A build that predates quiet names reads only `text` and `mentions`: it
+    // shows `@.Mary` as text and notifies only Ned.
+    expect(json['text'], 'cc @.Mary @Ned');
+    expect(json['mentions'], [
+      {'start': 10, 'end': 14, 'pubkey': ned},
+    ]);
+    expect(json['quiet_mentions'], [
+      {'start': 3, 'end': 9, 'pubkey': mary, 'quiet': true},
+    ]);
+    final restored = ComposeDraft.fromJson(json)!;
+    expect(restored.text, draft.text);
+    expect(restored.mentions, draft.mentions);
+
+    // Every name inside a quiet label is dotted too, so a build that
+    // predates quiet names reads no typed `@Bob` in `Sam @Bob` to notify.
+    final sam = 'e' * 64;
+    final label = ComposeDraft(
+      key: 'ch1',
+      channelId: 'ch1',
+      threadHeadId: null,
+      text: 'hi @Sam @Bob @Ned',
+      updatedAt: 1,
+      mentions: [
+        ComposeDraftMention(start: 3, end: 12, pubkey: sam, quiet: true),
+        ComposeDraftMention(start: 13, end: 17, pubkey: ned),
+      ],
+    );
+    final labelJson = label.toJson();
+    expect(labelJson['text'], 'hi @.Sam @.Bob @Ned');
+    expect(labelJson['mentions'], [
+      {'start': 15, 'end': 19, 'pubkey': ned},
+    ]);
+    expect(labelJson['quiet_mentions'], [
+      {'start': 3, 'end': 14, 'pubkey': sam, 'quiet': true},
+    ]);
+    expect(ComposeDraft.fromJson(labelJson)!.text, label.text);
+    expect(ComposeDraft.fromJson(labelJson)!.mentions, label.mentions);
+    // A label saved with only its first dot, as an earlier build of this
+    // change wrote it, still reads back whole.
+    final firstDotOnly = read('hi @.Sam @Bob', {
+      'quiet_mentions': [
+        {'start': 3, 'end': 13, 'pubkey': sam},
+      ],
+    })!;
+    expect(firstDotOnly.text, 'hi @Sam @Bob');
+    expect(firstDotOnly.mentions, [
+      ComposeDraftMention(start: 3, end: 12, pubkey: sam, quiet: true),
+    ]);
+
+    // Many quiet names round-trip, each dot placed and removed in turn.
+    final many = ComposeDraft(
+      key: 'ch1',
+      channelId: 'ch1',
+      threadHeadId: null,
+      text: List.filled(512, '@Mary').join(' '),
+      updatedAt: 1,
+      mentions: [
+        for (var i = 0; i < 512; i++)
+          ComposeDraftMention(
+            start: i * 6,
+            end: i * 6 + 5,
+            pubkey: mary,
+            quiet: true,
+          ),
+      ],
+    );
+    final manyJson = many.toJson();
+    expect(manyJson['text'], List.filled(512, '@.Mary').join(' '));
+    expect(ComposeDraft.fromJson(manyJson)!.mentions, many.mentions);
+
+    final undotted = {'start': 3, 'end': 8, 'pubkey': mary};
+    for (final (text, bindings) in <(String, Map<String, Object?>)>[
+      ('cc @.Mary @Ned', {'mentions': <Object>[], 'quiet_mentions': 'Mary'}),
+      (
+        'cc @.Mary @Ned',
+        {
+          'mentions': <Object>[],
+          'quiet_mentions': [
+            {'start': 3, 'end': 6, 'pubkey': mary},
+          ],
+        },
+      ),
+      // Saved without its dot, as an older build of this change wrote it.
+      (
+        'cc @Mary @Ned',
+        {
+          'mentions': <Object>[],
+          'quiet_mentions': [undotted],
+        },
+      ),
+      // Marked quiet among the recipients: still no dot to drop, so `@Mary`
+      // never reads `@ary`.
+      (
+        'cc @Mary @Ned',
+        {
+          'mentions': [
+            {...undotted, 'quiet': true},
+          ],
+        },
+      ),
+      (
+        'cc @. @Ned',
+        {
+          'mentions': <Object>[],
+          'quiet_mentions': [
+            {'start': 3, 'end': 5, 'pubkey': mary},
+          ],
+        },
+      ),
+    ]) {
+      final restored = read(text, bindings);
+      expect(restored!.mentionsInvalid, isTrue, reason: '$bindings');
+      expect(restored.mentions, isEmpty);
+      // The dot stays, so the text still notifies nobody.
+      expect(restored.text, text);
+    }
+  });
+
   test('composeDraftKey separates channel and thread composers', () {
     expect(composeDraftKey('ch1'), 'ch1');
     expect(composeDraftKey('ch1', threadHeadId: 't1'), 'ch1:t1');

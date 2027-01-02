@@ -46,7 +46,12 @@ final mentionUserSearchProvider = FutureProvider.autoDispose
       if (disposed) return const [];
 
       final session = ref.read(relaySessionProvider.notifier);
-      final events = await session.searchProfiles(trimmed);
+      final events = await session.searchProfiles(
+        trimmed,
+        eligible: () => !disposed,
+      );
+      // A chooser that closed meanwhile wants nothing more.
+      if (disposed) return const [];
 
       // Each person once, by their newest kind:0; someone with none, by
       // their verified head.
@@ -81,7 +86,19 @@ UserProfile _profileFromEvent(NostrEvent event) {
 }
 
 /// One chooser opening: an inline `@` token or one open picker.
-typedef MentionChooserArgs = ({String channelId, String query, int opening});
+/// One open chooser: its channel, query and opening. [quiet] marks an
+/// `@.name` query, which may name anyone: a new conversation with no channel
+/// yet, such as a New Solo chat, searches the directory for it, as desktop.
+typedef MentionChooserArgs = ({
+  String channelId,
+  String query,
+  int opening,
+  bool quiet,
+});
+
+/// Whether [args]'s chooser searches the directory in [channel].
+bool _searchesDirectory(Channel? channel, MentionChooserArgs args) =>
+    channel?.mentionsOutsidePeople ?? args.quiet;
 
 /// Finished directory searches by query, for the current community and
 /// signer. A query searched before shows its people at once while a fresh
@@ -197,7 +214,7 @@ final mentionCandidatesProvider = Provider.family
         ref,
         members: members,
         query: args.query,
-        directory: channel?.mentionsOutsidePeople ?? false,
+        directory: _searchesDirectory(channel, args),
         // Desktop offers the owner's agents where they can be added.
         offerOwnedAgents:
             channel != null && (channel.isStream || channel.isForum),
@@ -505,9 +522,7 @@ IdentityNames mentionPickerNames(
 final mentionSearchFailedProvider = Provider.family
     .autoDispose<bool, MentionChooserArgs>((ref, args) {
       final channel = ref.watch(channelByIdProvider(args.channelId));
-      if (channel == null ||
-          channel.isArchived ||
-          !channel.mentionsOutsidePeople) {
+      if (channel?.isArchived == true || !_searchesDirectory(channel, args)) {
         return false;
       }
       final search = ref.watch(mentionUserSearchProvider(args.query));
@@ -520,9 +535,8 @@ final mentionSearchFailedProvider = Provider.family
 final mentionSearchPendingProvider = Provider.family
     .autoDispose<bool, MentionChooserArgs>((ref, args) {
       final channel = ref.watch(channelByIdProvider(args.channelId));
-      if (channel == null ||
-          channel.isArchived ||
-          !channel.mentionsOutsidePeople ||
+      if (channel?.isArchived == true ||
+          !_searchesDirectory(channel, args) ||
           args.query.trim().isEmpty) {
         return false;
       }

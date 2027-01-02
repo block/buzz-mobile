@@ -40,6 +40,7 @@ part 'relay_session_auth.dart';
 part 'relay_session_background.dart';
 part 'relay_session_delivery.dart';
 part 'relay_session_diagnostics.dart';
+part 'relay_session_http.dart';
 part 'relay_session_liveness.dart';
 part 'relay_session_test_hooks.dart';
 part 'relay_session_subscriptions.dart';
@@ -201,6 +202,7 @@ class RelaySessionNotifier extends Notifier<SessionState> {
     List<NostrFilter> filters, {
     Duration timeout = const Duration(seconds: 8),
   }) => _postForEvents(
+    ref,
     '/query',
     filters.map((filter) => filter.toJson()).toList(),
     timeout: timeout,
@@ -211,6 +213,7 @@ class RelaySessionNotifier extends Notifier<SessionState> {
     List<NostrFilter> filters,
     bool Function() eligible,
   ) => _postForEvents(
+    ref,
     '/query',
     filters.map((f) => f.toJson()).toList(),
     timeout: const Duration(seconds: 8),
@@ -240,10 +243,18 @@ class RelaySessionNotifier extends Notifier<SessionState> {
   /// A query or limit the endpoint does not accept also uses NIP-50. The
   /// endpoint's verified heads (kind:30382) are kept: [searchedPeople] finds
   /// people with no kind:0 by them.
+  ///
+  /// [eligible] says whether the search is still wanted, such as while the
+  /// chooser that asked stays open. Each request checks it once its sign-in
+  /// headers are ready and throws [HostedRequestExpired] instead of sending,
+  /// as when the chooser closes during hosted sign-in. Only the fallback
+  /// check answers empty: once it says no, a 404 or 405 from the endpoint
+  /// starts no NIP-50 search.
   Future<List<NostrEvent>> searchProfiles(
     String query, {
     int limit = 50,
     Duration timeout = const Duration(seconds: 8),
+    bool Function()? eligible,
   }) async {
     final text = query.trim();
     final relay = ref.read(relayConfigProvider).baseUrl;
@@ -256,10 +267,13 @@ class RelaySessionNotifier extends Notifier<SessionState> {
             fallback.relay != relay ||
             !_now().isBefore(fallback.until))) {
       try {
-        final events = await _postForEvents('/profiles/search', {
-          'query': text,
-          'limit': limit,
-        }, timeout: timeout);
+        final events = await _postForEvents(
+          ref,
+          '/profiles/search',
+          {'query': text, 'limit': limit},
+          timeout: timeout,
+          eligible: eligible,
+        );
         return [
           for (final event in events)
             if (event.kind == 0 || event.kind == verifiedProfileKind) event,
@@ -270,11 +284,16 @@ class RelaySessionNotifier extends Notifier<SessionState> {
           relay: relay,
           until: _now().add(profileSearchRetry),
         );
+        if (eligible != null && !eligible()) return const [];
       }
     }
-    return queryRelay([
-      NostrFilters.searchUsers(text, limit: limit),
-    ], timeout: timeout);
+    return _postForEvents(
+      ref,
+      '/query',
+      [NostrFilters.searchUsers(text, limit: limit).toJson()],
+      timeout: timeout,
+      eligible: eligible,
+    );
   }
 
   /// How long a relay's 404 or 405 keeps [searchProfiles] on NIP-50.
@@ -282,83 +301,6 @@ class RelaySessionNotifier extends Notifier<SessionState> {
   static const _profileSearchQueryMax = 100;
   static const _profileSearchLimitMax = 100;
   ({String relay, DateTime until})? _profileSearchFallback;
-
-  /// POSTs [payload] as JSON to relay [path] with NIP-98 auth and decodes
-  /// the event array it answers.
-  Future<List<NostrEvent>> _postForEvents(
-    String path,
-    Object payload, {
-    required Duration timeout,
-    bool Function()? eligible,
-  }) async {
-    if (_disposed || _ageRestricted) {
-      throw StateError('Relay session is unavailable');
-    }
-    final generation = _contextGeneration;
-    final config = ref.read(relayConfigProvider);
-    final url = Uri.parse(config.baseUrl).resolve(path).toString();
-    final bodyBytes = utf8.encode(jsonEncode(payload));
-    // Reuse the session transport on success. A timeout rotates immediately
-    // for new queries, then closes the retired client after its peers finish.
-    final response = await _httpQueryClient.post(
-      Uri.parse(url),
-      headers: {
-        'Authorization': buildNip98AuthHeader(
-          method: 'POST',
-          url: url,
-          bodyBytes: bodyBytes,
-          nsec: config.nsec,
-          pubkey: ref.read(myPubkeyProvider),
-        ),
-        'Content-Type': 'application/json',
-      },
-      body: bodyBytes,
-      timeout: timeout,
-      decorate: (client, active) => HostedRelayHttpClient(
-        ref.read(hostedRelayAuthProvider),
-        config,
-        inner: client,
-        canSend: () =>
-            active() &&
-            !_disposed &&
-            generation == _contextGeneration &&
-            (eligible == null || eligible()),
-      ),
-    );
-    bool retired() =>
-        _disposed || _ageRestricted || generation != _contextGeneration;
-    if (retired()) {
-      throw StateError('Relay query belongs to a retired session');
-    }
-    if (response.statusCode < 200 || response.statusCode >= 300) {
-      final body = relayResponseText(
-        response.bodyBytes,
-        response.headers['content-type'],
-      );
-      _activateRateLimitGateFromHttpError(body);
-      throw RelayQueryException(response.statusCode, body);
-    }
-    // Decoding runs off the UI isolate, so the session can retire meanwhile.
-    // A retired session reports that, not whatever its bytes decoded to.
-    final List<NostrEvent> events;
-    try {
-      events = await _queryDecoder(response);
-    } catch (error, stackTrace) {
-      if (retired()) {
-        throw StateError('Relay query belongs to a retired session');
-      }
-      _diagnostics.reportError(
-        error,
-        stackTrace,
-        operation: DiagnosticOperation.relayQuery,
-      );
-      rethrow;
-    }
-    if (retired()) {
-      throw StateError('Relay query belongs to a retired session');
-    }
-    return events;
-  }
 
   /// Fetch historical events matching [filter]. Sends REQ, collects events
   /// until EOSE, then resolves. One-shot subscription.

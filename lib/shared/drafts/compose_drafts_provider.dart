@@ -33,11 +33,15 @@ class ComposeDraftMention {
   /// known where drafts are read.
   final bool legacy;
 
+  /// Picked with `@.`: the message names this key without notifying it.
+  final bool quiet;
+
   const ComposeDraftMention({
     required this.start,
     required this.end,
     required this.pubkey,
     this.legacy = false,
+    this.quiet = false,
   });
 
   Map<String, dynamic> toJson() => {
@@ -45,11 +49,16 @@ class ComposeDraftMention {
     'end': end,
     'pubkey': pubkey,
     if (legacy) 'legacy': true,
+    if (quiet) 'quiet': true,
   };
 
   /// The mention [raw] describes inside [text], or null when it is not a
   /// well-formed, bound `@Label` ending at a name boundary.
-  static ComposeDraftMention? fromJson(Object? raw, String text) {
+  static ComposeDraftMention? fromJson(
+    Object? raw,
+    String text, {
+    bool quiet = false,
+  }) {
     if (raw is! Map<String, dynamic>) return null;
     final start = raw['start'];
     final end = raw['end'];
@@ -70,8 +79,18 @@ class ComposeDraftMention {
       end: end,
       pubkey: pubkey.toLowerCase(),
       legacy: raw['legacy'] == true,
+      quiet: quiet || raw['quiet'] == true,
     );
   }
+
+  /// This binding with both ends mapped through [to].
+  ComposeDraftMention _moved(int Function(int) to) => ComposeDraftMention(
+    start: to(start),
+    end: to(end),
+    pubkey: pubkey,
+    legacy: legacy,
+    quiet: quiet,
+  );
 
   @override
   bool operator ==(Object other) =>
@@ -79,14 +98,16 @@ class ComposeDraftMention {
       other.start == start &&
       other.end == end &&
       other.pubkey == pubkey &&
-      other.legacy == legacy;
+      other.legacy == legacy &&
+      other.quiet == quiet;
 
   @override
-  int get hashCode => Object.hash(start, end, pubkey, legacy);
+  int get hashCode => Object.hash(start, end, pubkey, legacy, quiet);
 
   @override
   String toString() =>
-      'ComposeDraftMention($start, $end, $pubkey${legacy ? ', legacy' : ''})';
+      'ComposeDraftMention($start, $end, $pubkey'
+      '${legacy ? ', legacy' : ''}${quiet ? ', quiet' : ''})';
 }
 
 /// A locally persisted, unsent composer draft.
@@ -133,6 +154,7 @@ class ComposeDraft {
     soloDestination: destination == editorKey ? null : solo ?? soloDestination,
     mentions: mentions,
     mentionsInvalid: mentionsInvalid,
+    quietKeys: quietKeys,
     transcriptionId: transcriptionId,
     updatedAt: updatedAt,
     outboxId: outboxId,
@@ -152,6 +174,11 @@ class ComposeDraft {
   /// the text still holds an `@`, since nothing says who it was for.
   final bool mentionsInvalid;
 
+  /// Everyone the draft has named quietly, by lowercase key, including those
+  /// whose chip an edit has since broken: a typed name for one of them stays
+  /// text, as on desktop, rather than notifying them.
+  final List<QuietKey> quietKeys;
+
   /// Recording whose transcript is included in this same persisted snapshot.
   final String? transcriptionId;
 
@@ -170,26 +197,37 @@ class ComposeDraft {
     this.soloDestination,
     this.mentions = const [],
     this.mentionsInvalid = false,
+    this.quietKeys = const [],
     this.transcriptionId,
     this.outboxId,
   });
 
-  Map<String, dynamic> toJson() => {
-    'key': key,
-    'channel_id': channelId,
-    if (soloDestination != null) 'solo_destination': soloDestination,
-    if (threadHeadId != null) 'thread_head_id': threadHeadId,
-    'text': text,
-    if (attachments.isNotEmpty)
-      'attachments': [for (final item in attachments) item.toJson()],
-    // A null list is the unreadable-record tombstone.
-    'mentions': mentionsInvalid
-        ? null
-        : [for (final mention in mentions) mention.toJson()],
-    if (transcriptionId != null) 'transcription_id': transcriptionId,
-    'updated_at': updatedAt,
-    if (outboxId != null) 'outbox_id': outboxId,
-  };
+  /// The saved text spells each quiet name as it was picked, `@.Name`, so a
+  /// build that predates quiet names reads it as text that notifies nobody.
+  /// Every saved offset moves past the dots before it.
+  Map<String, dynamic> toJson() {
+    final saved = mentionsInvalid
+        ? savedDraftMentions(text, const [], const [])
+        : savedDraftMentions(text, mentions, quietKeys);
+    return {
+      'key': key,
+      'channel_id': channelId,
+      if (soloDestination != null) 'solo_destination': soloDestination,
+      if (threadHeadId != null) 'thread_head_id': threadHeadId,
+      'text': saved.text,
+      if (attachments.isNotEmpty)
+        'attachments': [for (final item in attachments) item.toJson()],
+      // A null list is the unreadable-record tombstone.
+      'mentions': mentionsInvalid ? null : saved.mentions,
+      if (saved.quiet.isNotEmpty) 'quiet_mentions': saved.quiet,
+      // Only those no quiet binding names; reading adds the bound ones back.
+      if (_unbound(quietKeys, mentions) case final keys when keys.isNotEmpty)
+        'quiet_keys': quietKeysToJson(keys),
+      if (transcriptionId != null) 'transcription_id': transcriptionId,
+      'updated_at': updatedAt,
+      if (outboxId != null) 'outbox_id': outboxId,
+    };
+  }
 
   static ComposeDraft? fromJson(Object? raw) {
     if (raw is! Map<String, dynamic>) return null;
@@ -206,7 +244,8 @@ class ComposeDraft {
         DraftAttachment.unreadable(raw['attachments']),
     ];
     if (text.trim().isEmpty && attachments.isEmpty) return null;
-    final (mentions, invalid) = _readMentions(raw, text);
+    final saved = readQuietKeys(raw['quiet_keys']);
+    final (mentions, invalid, editorText) = _readMentions(raw, text, saved);
     return ComposeDraft(
       key: key,
       channelId: channelId,
@@ -219,7 +258,8 @@ class ComposeDraft {
           : null,
       mentions: mentions,
       mentionsInvalid: invalid,
-      text: text,
+      quietKeys: _withBound(saved, mentions, editorText),
+      text: editorText,
       transcriptionId: raw['transcription_id'] is String
           ? raw['transcription_id'] as String
           : null,
@@ -240,23 +280,40 @@ class ComposeDraft {
   /// goes, and one after a backtick that closes no code is dropped. Member
   /// names competed in the old pass too; each migrated binding is marked
   /// [ComposeDraftMention.legacy] until the composer has checked it against
-  /// the roster.
-  static (List<ComposeDraftMention>, bool) _readMentions(
+  /// the roster. Names picked with `@.` are saved apart, in `quiet_mentions`,
+  /// with their dot kept in the saved text; the editor text drops each kept
+  /// quiet name's dot, and a quiet binding without one leaves the record
+  /// unreadable. A typed name of anyone named quietly, [quietKeys] or a
+  /// quiet binding, was saved dotted as well (see [savedDraftMentions]) and
+  /// reads back without its dots.
+  static (List<ComposeDraftMention>, bool, String) _readMentions(
     Map<String, dynamic> raw,
     String text,
+    List<QuietKey> quietKeys,
   ) {
     final found = <ComposeDraftMention>[];
-    if (raw.containsKey('mentions')) {
-      final list = raw['mentions'];
-      if (list is! List) return (const [], true);
+    bool read(String field, {bool quiet = false}) {
+      final list = raw[field];
+      if (list is! List) return false;
       for (final item in list) {
-        final mention = ComposeDraftMention.fromJson(item, text);
-        if (mention == null) return (const [], true);
+        final mention = ComposeDraftMention.fromJson(item, text, quiet: quiet);
+        if (mention == null || mention.quiet && !_dotted(text, mention)) {
+          return false;
+        }
         found.add(mention);
       }
+      return true;
+    }
+
+    if (raw.containsKey('quiet_mentions') &&
+        !read('quiet_mentions', quiet: true)) {
+      return (const [], true, text);
+    }
+    if (raw.containsKey('mentions')) {
+      if (!read('mentions')) return (const [], true, text);
     } else if (raw.containsKey('mention_keys')) {
       final bindings = raw['mention_keys'];
-      if (bindings is! Map<String, dynamic>) return (const [], true);
+      if (bindings is! Map<String, dynamic>) return (const [], true, text);
       final keys = <String, String>{};
       for (final entry in bindings.entries) {
         final value = entry.value;
@@ -266,7 +323,7 @@ class ComposeDraft {
             value is! String ||
             !isHexPubkey(value) ||
             keys.containsKey(label)) {
-          return (const [], true);
+          return (const [], true, text);
         }
         keys[label] = value.toLowerCase();
       }
@@ -291,8 +348,252 @@ class ComposeDraft {
         mentions.add(mention);
       }
     }
-    return (List.unmodifiable(mentions), false);
+    final typed = _typedNames(text, mentions, {
+      for (final quiet in _unbound(quietKeys, mentions))
+        if (quiet.name.isNotEmpty) '.${quiet.name.replaceAll('@', '@.')}',
+      for (final mention in mentions)
+        if (mention.quiet) text.substring(mention.start + 1, mention.end),
+    });
+    final dots = [
+      for (final range in [..._quietRanges(mentions), ...typed])
+        ..._savedQuietDots(text, range.start, range.end),
+    ]..sort();
+    int editor(int offset) => offset - _dotsBefore(dots, offset);
+    return (
+      List.unmodifiable([
+        for (final mention in mentions) mention._moved(editor),
+      ]),
+      false,
+      _withoutDots(text, dots),
+    );
   }
+}
+
+/// [text] and its [mentions] as a draft saves them: each quiet name spelled
+/// as it was picked, `@.Name` (see [quietNameDots]), and its binding kept
+/// apart in [quiet], so a build that predates quiet names never binds it and
+/// reads text that notifies nobody. Every saved offset moves past the dots
+/// before it. Queued Solo follow-ups and the edit open on one save the same
+/// way.
+///
+/// A typed name of anyone the draft names quietly is saved dotted too: see
+/// [quietTextRanges].
+({
+  String text,
+  List<Map<String, dynamic>> mentions,
+  List<Map<String, dynamic>> quiet,
+})
+savedDraftMentions(
+  String text,
+  List<ComposeDraftMention> mentions,
+  List<QuietKey> quietKeys,
+) {
+  final dots = [
+    for (final range in quietTextRanges(text, mentions, quietKeys))
+      ...quietNameDots(text, range.start, range.end),
+  ]..sort();
+  int saved(int offset) => offset + _dotsBefore(dots, offset);
+  return (
+    text: _withDots(text, dots),
+    mentions: [
+      for (final mention in mentions)
+        if (!mention.quiet) mention._moved(saved).toJson(),
+    ],
+    quiet: [
+      for (final mention in mentions)
+        if (mention.quiet) mention._moved(saved).toJson(),
+    ],
+  );
+}
+
+/// The editor text and bindings [savedDraftMentions] saved as [text],
+/// [mentions], [quiet] and [quietKeys], or null when they can't be read.
+({String text, List<ComposeDraftMention> mentions})? readSavedDraftMentions(
+  String text,
+  Object? mentions,
+  Object? quiet,
+  List<QuietKey> quietKeys,
+) {
+  final (found, invalid, editorText) = ComposeDraft._readMentions(
+    {'mentions': mentions ?? const [], 'quiet_mentions': ?quiet},
+    text,
+    quietKeys,
+  );
+  return invalid ? null : (text: editorText, mentions: found);
+}
+
+/// Someone a draft has named quietly: their lowercase [key], and the [name]
+/// their chip read, which is how a typed mention of them is spelled.
+typedef QuietKey = ({String key, String name});
+
+/// [keys] as drafts and queued follow-ups save them.
+List<Map<String, String>> quietKeysToJson(Iterable<QuietKey> keys) => [
+  for (final quiet in keys) {'key': quiet.key, 'name': quiet.name},
+];
+
+/// The quiet keys [quietKeysToJson] saved as [raw]. An entry that isn't one
+/// is skipped: at worst a typed name notifies.
+List<QuietKey> readQuietKeys(Object? raw) => [
+  if (raw is List)
+    for (final item in raw)
+      if (item case {
+        'key': final String key,
+        'name': final String name,
+      } when _hexKey.hasMatch(key))
+        (key: key, name: name),
+];
+
+/// The entries of [quiet] whose key no quiet binding in [mentions] names.
+List<QuietKey> _unbound(
+  List<QuietKey> quiet,
+  List<ComposeDraftMention> mentions,
+) {
+  final bound = {
+    for (final mention in mentions)
+      if (mention.quiet) mention.pubkey.toLowerCase(),
+  };
+  return [
+    for (final entry in quiet)
+      if (!bound.contains(entry.key)) entry,
+  ];
+}
+
+/// The saved [quiet] keys and the quiet bindings' keys, named as their chip
+/// in the editor [text] reads, sorted by key.
+List<QuietKey> _withBound(
+  List<QuietKey> quiet,
+  List<ComposeDraftMention> mentions,
+  String text,
+) => {
+  for (final entry in quiet) entry.key: entry,
+  for (final mention in mentions)
+    if (mention.quiet)
+      mention.pubkey.toLowerCase(): (
+        key: mention.pubkey.toLowerCase(),
+        name: text.substring(mention.start + 1, mention.end),
+      ),
+}.values.toList()..sort((a, b) => a.key.compareTo(b.key));
+
+/// Where [text] names someone quietly: each quiet binding in [mentions],
+/// and each typed name of anyone in [quietKeys] or a quiet binding. A typed
+/// name of theirs notifies nobody here, even once their chip broke, but an
+/// older build, or a draft it is pasted into, would bind it to the member
+/// of that name. So every plain-text copy of a draft, saved or on the
+/// clipboard, dots all of these ([quietNameDots]).
+List<MentionRange> quietTextRanges(
+  String text,
+  List<ComposeDraftMention> mentions,
+  List<QuietKey> quietKeys,
+) => [
+  ..._quietRanges(mentions),
+  ..._typedNames(text, mentions, {
+    for (final quiet in quietKeys)
+      if (quiet.name.isNotEmpty) quiet.name,
+    for (final mention in mentions)
+      if (mention.quiet) text.substring(mention.start + 1, mention.end),
+  }),
+];
+
+/// Where the quiet bindings among [mentions] are.
+Iterable<MentionRange> _quietRanges(List<ComposeDraftMention> mentions) => [
+  for (final mention in mentions)
+    if (mention.quiet) (start: mention.start, end: mention.end),
+];
+
+/// The typed names in [text] that read as one of [names] and end where a
+/// typed mention does, outside every binding in [mentions]. One scan of
+/// [text] and one walk through the sorted [mentions].
+List<MentionRange> _typedNames(
+  String text,
+  List<ComposeDraftMention> unsorted,
+  Set<String> names,
+) {
+  if (names.isEmpty) return const [];
+  final mentions = unsorted.toList()
+    ..sort((a, b) => a.start.compareTo(b.start));
+  final found = <MentionRange>[];
+  var chip = 0;
+  for (final range in mentionOccurrences(text, names)) {
+    while (chip < mentions.length && mentions[chip].end <= range.start) {
+      chip++;
+    }
+    if (chip < mentions.length && mentions[chip].start < range.end) continue;
+    if (!typedMentionNotifies(text, range.start, range.end)) continue;
+    found.add((start: range.start, end: range.end));
+  }
+  return found;
+}
+
+final _hexKey = RegExp(r'^[0-9a-f]{64}$');
+
+/// How many of the ascending [dots] come before [offset]. No binding starts
+/// or ends on a dot, so this maps offsets both ways. A binary search, so a
+/// save of many quiet names stays near-linear in them.
+int _dotsBefore(List<int> dots, int offset) {
+  var low = 0;
+  var high = dots.length;
+  while (low < high) {
+    final mid = (low + high) >> 1;
+    final dot = dots[mid];
+    if (dot < offset) {
+      low = mid + 1;
+    } else {
+      high = mid;
+    }
+  }
+  return low;
+}
+
+/// Where the quiet name bound at `[start, end)` of [text] takes a dot
+/// whenever it is written out as plain text, in a saved draft, a queued
+/// follow-up or the clipboard: after every `@` in it that a character of
+/// the name follows. A name such as `Sam @Bob` then reads `@.Sam @.Bob`, so
+/// no reader finds a typed `@Bob` in it to notify.
+Iterable<int> quietNameDots(String text, int start, int end) sync* {
+  for (var at = start; at < end - 1; at++) {
+    if (text.codeUnitAt(at) == 0x40 /* @ */ ) yield at + 1;
+  }
+}
+
+/// The dots [quietNameDots] put in the saved quiet name at `[start, end)`
+/// of the saved [text]. A name saved before every `@` was dotted has only
+/// its first dot, which [_dotted] checks.
+Iterable<int> _savedQuietDots(String text, int start, int end) sync* {
+  for (var at = start; at < end - 1; at++) {
+    if (text.codeUnitAt(at) == 0x40 /* @ */ &&
+        text.codeUnitAt(at + 1) == 0x2E /* . */ ) {
+      yield at + 1;
+    }
+  }
+}
+
+/// Whether the saved quiet [mention] reads `@.` and a name.
+bool _dotted(String text, ComposeDraftMention mention) =>
+    mention.end > mention.start + 2 &&
+    text.codeUnitAt(mention.start + 1) == 0x2E /* . */;
+
+/// [text] with a dot inserted at each of the ascending [dots].
+String _withDots(String text, List<int> dots) {
+  final out = StringBuffer();
+  var from = 0;
+  for (final dot in dots) {
+    out
+      ..write(text.substring(from, dot))
+      ..write('.');
+    from = dot;
+  }
+  return (out..write(text.substring(from))).toString();
+}
+
+/// [text] without the dots at the ascending [dots].
+String _withoutDots(String text, List<int> dots) {
+  final out = StringBuffer();
+  var from = 0;
+  for (final dot in dots) {
+    out.write(text.substring(from, dot));
+    from = dot + 1;
+  }
+  return (out..write(text.substring(from))).toString();
 }
 
 String composeDraftKey(String channelId, {String? threadHeadId}) =>
@@ -435,6 +736,7 @@ class ComposeDraftsNotifier extends Notifier<List<ComposeDraft>> {
       attachments: existing?.attachments ?? const [],
       mentions: existing?.mentions ?? const [],
       mentionsInvalid: existing?.mentionsInvalid ?? false,
+      quietKeys: existing?.quietKeys ?? const [],
       transcriptionId: existing?.transcriptionId,
       updatedAt: DateTime.now().millisecondsSinceEpoch ~/ 1000,
     );
@@ -458,9 +760,12 @@ class ComposeDraftsNotifier extends Notifier<List<ComposeDraft>> {
     List<DraftAttachment>? attachments,
     List<ComposeDraftMention> mentions = const [],
     bool mentionsInvalid = false,
+    List<QuietKey>? quietKeys,
     String? transcriptionId,
   }) {
     final existing = draftFor(key);
+    // A save that doesn't say keeps who the draft named quietly.
+    final quiet = quietKeys ?? existing?.quietKeys ?? const <QuietKey>[];
     final media =
         attachments ?? existing?.attachments ?? const <DraftAttachment>[];
     if (text.trim().isEmpty && media.isEmpty) {
@@ -472,7 +777,8 @@ class ComposeDraftsNotifier extends Notifier<List<ComposeDraft>> {
         listEquals(existing?.attachments, media) &&
         existing?.mentionsInvalid == mentionsInvalid &&
         existing?.transcriptionId == insertion &&
-        listEquals(existing?.mentions, mentions)) {
+        listEquals(existing?.mentions, mentions) &&
+        listEquals(existing?.quietKeys, quiet)) {
       return;
     }
     final draft = ComposeDraft(
@@ -483,6 +789,7 @@ class ComposeDraftsNotifier extends Notifier<List<ComposeDraft>> {
       attachments: media,
       mentions: List.unmodifiable(mentions),
       mentionsInvalid: mentionsInvalid,
+      quietKeys: List.unmodifiable(quiet),
       transcriptionId: insertion,
       updatedAt: DateTime.now().millisecondsSinceEpoch ~/ 1000,
     );
@@ -665,6 +972,7 @@ class ComposeDraftsNotifier extends Notifier<List<ComposeDraft>> {
               text: item.text,
               mentions: item.mentions,
               mentionsInvalid: item.mentionsInvalid,
+              quietKeys: item.quietKeys,
               transcriptionId: item.transcriptionId,
               updatedAt: item.updatedAt,
               outboxId: id,

@@ -600,13 +600,15 @@ void main() {
       of: popover,
       matching: find.textContaining('Sam · '),
     );
+    // An edit notifies nobody, so `@.` picks a plain name, as on desktop.
     for (final pick in [0, 1]) {
       await tester.enterText(
         field,
-        '${controller.text}${pick == 0 ? ' ' : ''}@sam',
+        '${controller.text}${pick == 0 ? ' @sam' : '@.sam'}',
       );
       await tester.pumpAndSettle();
       expect(sams, findsNWidgets(2));
+      expect(find.textContaining("won't be notified"), findsNothing);
       await tester.tap(sams.at(pick));
       await tester.pumpAndSettle();
     }
@@ -614,7 +616,10 @@ void main() {
     await tester.tap(find.text('Save'));
     await tester.pumpAndSettle();
     final edit = actions.edits.single;
-    expect(edit.tags.where((tag) => tag.first == 'p'), isEmpty);
+    expect(
+      edit.tags.where((tag) => tag.first == 'p' || tag.first == 'mention'),
+      isEmpty,
+    );
     expect(edit.content, isNot(contains(samA)));
     expect(edit.content, isNot(contains(samB)));
     final keys = {
