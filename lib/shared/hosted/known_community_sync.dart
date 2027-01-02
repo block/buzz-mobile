@@ -36,6 +36,7 @@ class KnownCommunitySync extends ChangeNotifier {
     required this.account,
     required this.localCommunities,
     this.acknowledgeRemoval,
+    this.claimUnowned,
     FlutterSecureStorage? storage,
     this.retryDelay = const Duration(seconds: 2),
   }) : _storage = storage ?? accountSecureStorage {
@@ -51,6 +52,10 @@ class KnownCommunitySync extends ChangeNotifier {
 
   /// Removes a credential-free local tombstone only after server acknowledgment.
   final Future<void> Function(String revision)? acknowledgeRemoval;
+
+  /// Stamps device records that have no account stamp with the given owner, so
+  /// this pass uploads their addresses. Null leaves them on the device only.
+  final Future<void> Function(String owner)? claimUnowned;
   final FlutterSecureStorage _storage;
 
   /// Initial transient retry delay; subsequent failures back off up to 32x.
@@ -67,6 +72,12 @@ class KnownCommunitySync extends ChangeNotifier {
   bool _again = false;
   String? _blockedSubject;
   int _failures = 0;
+
+  /// Edits the service refused for the current account, as address and
+  /// direction. Each waits by itself while the rest of the queue goes out. It
+  /// is sent again after the next sign-in or an explicit retry, or once it is
+  /// withdrawn and made again. Its durable intent is never dropped.
+  final _refused = <(String, bool)>{};
 
   String _key(String subject) =>
       'buzz_known_communities_v1_${base64Url.encode(utf8.encode('${account.accountOrigin.origin}\n$subject'))}';
@@ -85,6 +96,7 @@ class KnownCommunitySync extends ChangeNotifier {
   void _sessionChanged() {
     _failure = null;
     _blockedSubject = null;
+    _refused.clear();
     _failures = 0;
     _retry?.cancel();
     notifyListeners();
@@ -130,8 +142,9 @@ class KnownCommunitySync extends ChangeNotifier {
 
   /// Stamp only explicit additions. Saving this returned record atomically with
   /// credentials is the durable add intent; a later journal failure cannot turn
-  /// a completed join into an authentication failure. Unclaimed legacy records
-  /// and another account's retained records are never automatically uploaded.
+  /// a completed join into an authentication failure. Another account's
+  /// retained records are never uploaded. A record with no stamp is uploaded
+  /// only once [claimUnowned] has stamped it for a verified account.
   Future<Community> prepareAddition(Community community) async {
     final subject = await account.localEditSubject();
     if (subject == null &&
@@ -149,6 +162,7 @@ class KnownCommunitySync extends ChangeNotifier {
   /// An explicit retry clears a refused request without dropping its intent.
   void retry() {
     _blockedSubject = null;
+    _refused.clear();
     _failure = null;
     _failures = 0;
     notifyListeners();
@@ -206,6 +220,12 @@ class KnownCommunitySync extends ChangeNotifier {
       final subject = session.subject;
       attemptSubject = subject;
       if (_blockedSubject == subject) return;
+      // A record saved with no account goes to the first verified one. Only
+      // its address is ever sent, by the reconcile below.
+      await claimUnowned?.call(_owner(subject));
+      // An early exit only: each send and each journal write below checks the
+      // account for itself.
+      if (!_current(subject)) return;
       // Local deletion and this intent share a single storage commit. Drain it
       // independently of the older account-only journal, even if that is broken.
       final committed = await localCommunities();
@@ -213,20 +233,16 @@ class KnownCommunitySync extends ChangeNotifier {
         (c) => c.accountSyncRemoved && c.accountSyncOwner == _owner(subject),
       )) {
         if (!_current(subject)) return;
-        await account.updateKnownCommunity(
-          item.relayUrl,
-          removed: true,
-          expectedSubject: subject,
-        );
+        if (_refused.contains((item.relayUrl, true))) continue;
+        if (!await _send(subject, item.relayUrl, removed: true)) continue;
         if (!_current(subject)) return;
         await acknowledgeRemoval?.call(item.accountSyncRevision!);
         if (!_disposed) notifyListeners();
       }
       var local = <String>{};
       await _queue.run(() async {
-        final records = (await localCommunities())
-            .where((c) => !c.accountSyncRemoved)
-            .toList();
+        final stored = await localCommunities();
+        final records = stored.where((c) => !c.accountSyncRemoved).toList();
         local = records
             .where((c) => c.accountSyncOwner == _owner(subject))
             .map((c) => knownCommunityAddress(c.relayUrl))
@@ -269,20 +285,38 @@ class KnownCommunitySync extends ChangeNotifier {
           }
         }
         await _write(subject, state);
+        // A refused edit that was withdrawn or replaced no longer waits, so
+        // the same edit made again later is sent.
+        _refused.removeWhere((edit) {
+          final (url, removed) = edit;
+          if (state.pending[url] == removed) return false;
+          return !removed ||
+              !stored.any(
+                (c) =>
+                    c.accountSyncRemoved &&
+                    c.accountSyncOwner == _owner(subject) &&
+                    c.relayUrl == url,
+              );
+        });
       });
+      // One pass sends each edit at most once, so this loop ends after one
+      // round of the queue whatever [_refused] holds by then. An edit that is
+      // made again, or retried, during the pass goes out in the next one,
+      // which the retry or the edit itself starts.
+      final attempted = <(String, bool)>{};
       while (_current(subject) && _active) {
         final pending = await _queue.run(() => _read(subject));
         final entries = pending.pending.entries.where(
-          (entry) => !entry.value || !local.contains(entry.key),
+          (entry) =>
+              (!entry.value || !local.contains(entry.key)) &&
+              !_refused.contains((entry.key, entry.value)) &&
+              !attempted.contains((entry.key, entry.value)),
         );
         if (entries.isEmpty) break;
         final op = entries.first;
+        attempted.add((op.key, op.value));
         if (!_current(subject)) return;
-        await account.updateKnownCommunity(
-          op.key,
-          removed: op.value,
-          expectedSubject: subject,
-        );
+        if (!await _send(subject, op.key, removed: op.value)) continue;
         if (!_current(subject)) return;
         await _queue.run(() async {
           final latest = await _read(subject);
@@ -295,8 +329,10 @@ class KnownCommunitySync extends ChangeNotifier {
         if (!_disposed) notifyListeners();
       }
       _failures = 0;
-      if (_failure != null) {
-        _failure = null;
+      // A refused edit keeps the status failed for as long as it waits.
+      final failure = _refused.isEmpty ? null : AccountFailure.rejected;
+      if (_failure != failure) {
+        _failure = failure;
         notifyListeners();
       }
     } catch (error) {
@@ -316,6 +352,31 @@ class KnownCommunitySync extends ChangeNotifier {
         _retry = Timer(retryDelay * multiplier, trigger);
       }
       debugPrint('Account community sync deferred: $error');
+    }
+  }
+
+  /// Sends one edit. False when the service refused it: that edit then waits
+  /// in [_refused] and the pass carries on with the next one.
+  Future<bool> _send(
+    String subject,
+    String url, {
+    required bool removed,
+  }) async {
+    try {
+      await account.updateKnownCommunity(
+        url,
+        removed: removed,
+        expectedSubject: subject,
+      );
+      return true;
+    } on AccountFailure catch (failure) {
+      if (failure != AccountFailure.rejected || !_current(subject)) rethrow;
+      _refused.add((url, removed));
+      // The count only: an address never goes to the log.
+      debugPrint(
+        'Account community sync: ${_refused.length} refused edit(s) waiting',
+      );
+      return false;
     }
   }
 
