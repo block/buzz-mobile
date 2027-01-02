@@ -592,8 +592,6 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
     // paging past them; [inboxItemsProvider] applies the rule again as
     // agents become known.
     final quiet = _quietTest();
-    bool dropped(NostrEvent event) =>
-        isQuietAgentMessage(event.tags) || quiet(event);
     final generation = _subscriptionGeneration;
     // What the feed showed, or let fall off ([_fellOff]), before this
     // read began, from earlier reads only.
@@ -614,9 +612,13 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
       known,
       generation,
     );
+    // A read a newer one retired is never shown, so it remembers nothing as
+    // quiet.
+    final current = generation == _subscriptionGeneration;
     final events = [
       for (final event in [...fetched.events, ...refill.events])
-        if (!dropped(event)) event,
+        if (!isQuietAgentMessage(event.tags) && !(current && quiet(event)))
+          event,
     ];
 
     bool isFromOther(NostrEvent e) =>
