@@ -13,7 +13,6 @@ import 'package:buzz/shared/identity_names/identity_names.dart';
 import 'package:buzz/shared/identity_names/identity_names_provider.dart';
 import 'package:buzz/shared/read_state/read_state_provider.dart';
 import 'package:buzz/shared/relay/relay.dart';
-import 'package:buzz/shared/profile/verified_profile_owner.dart';
 import 'package:buzz/shared/profile/user_cache_provider.dart';
 import 'package:buzz/shared/theme/theme.dart';
 import 'package:buzz/shared/theme/buzz_icons.dart';
@@ -633,92 +632,6 @@ void main() {
         tester.getSemantics(_mark(first)).label,
         contains('3 minimized messages'),
       );
-      await chat.close();
-    },
-  );
-
-  testWidgets(
-    'live work budget: one burst refreshes only the tail mark, duplicate traffic does no work',
-    (tester) async {
-      final chat = _Chat(tester);
-      final first = chat.post(
-            1,
-            title: false,
-            extra: [
-              ['relayed-from', _agent.public],
-            ],
-          ),
-          tail = chat.post(3);
-      final profile = chat.relay.sign(
-        kind: 0,
-        author: _agent,
-        createdAt: chat.now - 30,
-        tags: [agentAuthTag(_author, _agent.public)],
-        content: '{"name":"Fern"}',
-      );
-      await chat.open([
-        profile,
-        first,
-        chat.post(2, title: false),
-        tail,
-      ], through: tail.createdAt);
-      await tester.pump(const Duration(milliseconds: 500));
-      await tester.pumpAndSettle();
-      final top = tester.getTopLeft(_mark(first));
-      final height = tester.getSize(_mark(tail)).height;
-      final previous = debugOnRebuildDirtyWidget;
-      var lists = 0, rows = 0, pages = 0;
-      addTearDown(() => debugOnRebuildDirtyWidget = previous);
-      debugOnRebuildDirtyWidget = (element, builtOnce) {
-        if (element.widget.runtimeType.toString() ==
-            '_ResolvedChannelDetailPage') {
-          pages++;
-        }
-        if (element.widget.runtimeType.toString() == '_MessageList') lists++;
-        if (element.widget.runtimeType.toString() == '_MarkRow') rows++;
-        previous?.call(element, builtOnce);
-      };
-      final unrelated = nostr.Keys('c' * 64);
-      final checked = chat.scope.read(verifiedOwnersProvider);
-      chat.scope.read(verifiedOwnersProvider.notifier).verify([
-        chat.relay.sign(
-          kind: 0,
-          author: unrelated,
-          createdAt: chat.now - 10,
-          tags: [agentAuthTag(_author, unrelated.public)],
-          content: '{"name":"Pine"}',
-        ),
-      ]);
-      await tester.pumpAndSettle();
-      expect(chat.scope.read(verifiedOwnersProvider), checked + 1);
-      expect((pages, lists, rows), (0, 0, 0));
-      final burst = List.generate(7, (i) => chat.post(201 + i));
-      for (final event in burst) {
-        chat.relay.deliver(event);
-      }
-      await tester.pump(const Duration(milliseconds: 100));
-      await tester.pumpAndSettle();
-      expect(
-        tester.getSemantics(_mark(tail)).label,
-        contains('8 minimized messages'),
-      );
-      expect(tester.getSemantics(_mark(tail)).label, contains('Trail 207'));
-      expect(tester.getTopLeft(_mark(first)), top);
-      expect(tester.getSize(_mark(tail)).height, height);
-      expect(rows, 1);
-      expect(lists, 1);
-      expect(pages, 1);
-      // Let the independent 300ms reading dwell settle before replay.
-      await tester.pump(const Duration(milliseconds: 350));
-      await tester.pumpAndSettle();
-      rows = 0;
-      lists = 0;
-      for (final event in burst) {
-        chat.relay.deliver(event);
-      }
-      await tester.pump(const Duration(milliseconds: 100));
-      await tester.pumpAndSettle();
-      expect((lists, rows), (0, 0));
       await chat.close();
     },
   );

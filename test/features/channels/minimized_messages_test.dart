@@ -4,6 +4,7 @@ import 'package:buzz/features/channels/minimized_messages/grouping.dart';
 import 'package:buzz/features/channels/minimized_messages/preference.dart';
 import 'package:buzz/features/channels/timeline_message.dart';
 import 'package:buzz/shared/relay/channel_event_order.dart';
+import 'package:buzz/shared/relay/channel_window.dart';
 import 'package:buzz/shared/relay/relay.dart';
 import 'package:buzz/shared/theme/theme_provider.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -65,7 +66,109 @@ class _Relay extends RelayConfigNotifier {
   RelayConfig build() => RelayConfig(baseUrl: url);
 }
 
+// Count reads of parent links and ordering keys, independent of machine speed.
+class _CountedReply extends TimelineMessage {
+  _CountedReply(int index, this.onParent, this.onTime)
+    : super(
+        id: _id(index),
+        parentId: _id(index - 1),
+        pubkey: 'user${index % 5}',
+        createdAt: index ~/ 2,
+        content: 'Reply',
+      );
+
+  final void Function() onParent;
+  final void Function() onTime;
+
+  @override
+  String? get parentId {
+    onParent();
+    return super.parentId;
+  }
+
+  @override
+  int get createdAt {
+    onTime();
+    return super.createdAt;
+  }
+}
+
 void main() {
+  test('Solo counts nested replies with linear work in both modes', () {
+    const depth = 1024;
+    var parents = 0, times = 0;
+    final roots = TimelineFormatter().format([
+      _post(0),
+      _post(depth + 1),
+      _post(depth + 2, tags: [_relay]),
+      _post(depth + 3),
+    ]);
+    NostrEvent reply(int offset, String author, {int parent = 2}) => _post(
+      depth + offset,
+      signer: author,
+      tags: [
+        ['e', _id(depth + parent), '', 'reply'],
+      ],
+    );
+    final messages = [
+      ...roots,
+      // Children can precede parents. Later input wins timestamp ties.
+      for (var i = depth; i > 0; i--)
+        _CountedReply(i, () => parents++, () => times++),
+      ...TimelineFormatter().format([
+        // Siblings are visited newest first. An older duplicate must
+        // not displace its author, and a nested reply can promote one.
+        reply(4, 'a' * 64),
+        reply(5, 'b' * 64),
+        reply(6, 'd' * 64),
+        reply(7, 'd' * 64),
+        reply(8, 'c' * 64),
+        reply(9, 'c' * 64, parent: 6),
+      ]),
+    ];
+    final entries = buildMainTimelineEntries(
+      messages,
+      flat: true,
+      relaySummaries: {
+        roots.last.id: const ChannelWindowThreadSummary(
+          replyCount: 1,
+          descendantCount: 8,
+          lastReplyAt: 42,
+          participantPubkeys: ['someone'],
+          isCountPending: true,
+        ),
+      },
+    );
+    expect(parents, lessThanOrEqualTo(2 * depth));
+    expect(times, lessThanOrEqualTo(4 * depth));
+    expect(entries.map((e) => e.message), messages);
+    final title = entries.first.summary!;
+    expect(title.replyCount, depth);
+    expect(title.lastReplyAt, depth ~/ 2);
+    expect(title.participantPubkeys, ['user3', 'user2', 'user4']);
+    expect(entries[1].summary, isNull);
+    final relay = entries[2].summary!;
+    expect(relay.replyCount, 6);
+    expect(relay.lastReplyAt, _start + depth + 9);
+    expect(relay.participantPubkeys, ['b' * 64, 'd' * 64, 'c' * 64]);
+    expect(entries[3].summary!.replyCount, 8);
+    expect(entries[3].summary!.isCountPending, isTrue);
+    expect(entries.skip(4).every((entry) => entry.summary == null), isTrue);
+    for (final mode in MinimizedMode.values) {
+      final folded = foldMinimizedRuns(
+        groupMembershipTimelineEntries(entries),
+        mode: mode,
+        verifiedOwners: {_agent: _owner},
+      );
+      expect(folded.marks, {
+        roots.first.id,
+        if (mode == MinimizedMode.rows) roots[1].id,
+        roots.last.id,
+      });
+      expect(folded.rows.expand((group) => group), entries);
+    }
+  });
+
   test(
     'older pages, late notices, deletes and midnight preserve order and member lookup',
     () {

@@ -34,6 +34,8 @@ import 'package:buzz/shared/http/data_saver.dart';
 import 'package:buzz/shared/identity_names/identity_names.dart';
 import 'package:buzz/shared/identity_names/identity_names_provider.dart';
 import 'package:buzz/shared/outbox/text_outbox_store.dart';
+import 'package:buzz/features/channels/pending_local_messages_provider.dart';
+import 'package:buzz/shared/profile/verified_profile_owner.dart';
 import 'package:buzz/shared/read_state/read_state_provider.dart';
 import 'package:buzz/shared/relay/relay.dart';
 import 'package:buzz/shared/theme/theme.dart';
@@ -571,6 +573,7 @@ void main() {
           ...relay.overrides,
           savedPrefsProvider.overrideWithValue(prefs),
           appLifecycleProvider.overrideWith(_Resumed.new),
+          ...quietAgentOverrides(QuietTestExtension()),
           textOutboxSupportedProvider.overrideWithValue(true),
           textOutboxScopeProvider.overrideWithValue((
             communityId: 'test-community',
@@ -648,6 +651,7 @@ void main() {
     var composeBuilds = 0;
     var headerBuilds = 0;
     var messageListBuilds = 0;
+    var markBuilds = 0;
     var channelPageBuilds = 0;
     var timelineBuilds = 0;
 
@@ -684,6 +688,7 @@ void main() {
       final widgetType = element.widget.runtimeType.toString();
       if (widgetType == '_ResolvedChannelDetailPage') channelPageBuilds++;
       if (widgetType == '_MessageList') timelineBuilds++;
+      if (widgetType == '_MarkRow') markBuilds++;
       previousRebuildHook?.call(element, builtOnce);
     };
 
@@ -1234,6 +1239,162 @@ void main() {
     final composer = find.byType(ComposeBar);
     expect(tester.widget<Text>(header).data, 'general');
     expect(composer, findsOneWidget);
+
+    // Exercise all three minimized-message subscriptions together. Keep
+    // the burst on one local day even if the live REQ was near midnight.
+    final start = DateTime.fromMillisecondsSinceEpoch(liveTs * 1000);
+    liveTs =
+        DateTime(
+          start.year,
+          start.month,
+          start.day,
+          start.hour + 1,
+          1,
+        ).millisecondsSinceEpoch ~/
+        1000;
+    final agent = nostr.Keys('c' * 64);
+    NostrEvent profile(nostr.Keys key) => relay.sign(
+      kind: EventKind.profile,
+      author: key,
+      createdAt: baseTime,
+      tags: [agentAuthTag(alice, key.public)],
+      content: '{"name":"Fern"}',
+    );
+    NostrEvent title(String text, nostr.Keys author, {bool relayed = false}) =>
+        relay.sign(
+          kind: EventKind.streamMessage,
+          author: author,
+          content: text,
+          createdAt: liveTs++,
+          tags: [
+            ['h', _channelId],
+            if (relayed)
+              ['relayed-from', agent.public]
+            else
+              ['thread-title', '1'],
+          ],
+        );
+    Finder mark(NostrEvent event) =>
+        find.byKey(ValueKey('minimized-${event.id}'));
+    void resetBuilds() {
+      channelPageBuilds = timelineBuilds = markBuilds = 0;
+    }
+
+    (int, int, int) builds() => (channelPageBuilds, timelineBuilds, markBuilds);
+    Future<void> flush(Iterable<NostrEvent> events) async {
+      for (final event in events) {
+        relay.deliver(event);
+      }
+      await tester.pump(const Duration(milliseconds: 20));
+      await tester.pumpAndSettle();
+    }
+
+    final first = title('Relayed', alice, relayed: true);
+    relay.seed([profile(agent)]);
+    await flush([first, post('Separator', liveTs++)]);
+    final messages = container.read(
+      channelMessagesProvider(_channelId).notifier,
+    );
+    final tail = title('My title', relay.keys);
+    final pending = pendingLocalMessagesProvider(_channelId);
+    messages.addLocalMessage(tail);
+    await tester.pump(const Duration(milliseconds: 500));
+    await tester.pumpAndSettle();
+    expect(mark(first), findsOneWidget);
+    expect(container.read(pending), contains(tail.id));
+    expect(mark(tail), findsNothing);
+    expect(find.text('My title'), findsOneWidget);
+
+    // Confirmation alone must fold the row without a timeline publication.
+    resetBuilds();
+    timelinePublishes = 0;
+    messages.completeLocalMessage(tail.id);
+    await tester.pumpAndSettle();
+    expect(container.read(pending), isEmpty);
+    expect(mark(tail), findsOneWidget);
+    expect(timelinePublishes, 0);
+    expect(builds(), (1, 1, 1), reason: 'only the confirmed title folds');
+    final top = tester.getTopLeft(mark(first));
+    final height = tester.getSize(mark(tail)).height;
+
+    resetBuilds();
+    final burst = [for (var i = 1; i <= 7; i++) title('Trail $i', alice)];
+    await flush(burst);
+    expect(
+      tester.getSemantics(mark(tail)).label,
+      contains('8 minimized messages'),
+    );
+    expect(tester.getSemantics(mark(tail)).label, contains('Trail 7'));
+    expect(tester.getTopLeft(mark(first)), within(distance: 0.5, from: top));
+    expect(tester.getSize(mark(tail)).height, height);
+    expect(builds(), (1, 1, 1), reason: 'one flush updates only the tail mark');
+    await tester.pump(const Duration(milliseconds: 500));
+    await tester.pumpAndSettle();
+    resetBuilds();
+    await flush(burst.map((event) => NostrEvent.fromJson(event.toJson())));
+    expect(builds(), (0, 0, 0), reason: 'replayed titles');
+
+    final checked = container.read(verifiedOwnersProvider);
+    container.read(verifiedOwnersProvider.notifier).verify([
+      profile(nostr.Keys('d' * 64)),
+    ]);
+    await tester.pumpAndSettle();
+    expect(container.read(verifiedOwnersProvider), checked + 1);
+    expect(builds(), (0, 0, 0), reason: 'unrelated agent verification');
+
+    final other = post('Elsewhere', liveTs++, channelId: _otherChannelId);
+    await flush([other]);
+    expect(
+      container
+          .read(channelsProvider)
+          .requireValue
+          .singleWhere((c) => c.id == _otherChannelId)
+          .lastMessageAt,
+      DateTime.fromMillisecondsSinceEpoch(other.createdAt * 1000, isUtc: true),
+    );
+    expect(builds(), (0, 0, 0), reason: 'another channel received a message');
+
+    final reads = container.read(readStateProvider.notifier);
+    reads.markContextRead(_otherChannelId, other.createdAt);
+    await tester.pumpAndSettle();
+    expect(
+      container.read(readStateProvider).effectiveTimestamp(_otherChannelId),
+      other.createdAt,
+    );
+    expect(builds(), (0, 0, 0), reason: 'another channel was read');
+    // The latest visible title may have completed reading dwell. Establish
+    // a known baseline before marking one hidden member unread.
+    reads.markMessagesRead({for (final e in burst) e.id: e.createdAt});
+    await tester.pumpAndSettle();
+    expect(tester.getSemantics(mark(tail)).label, isNot(contains(' new')));
+    resetBuilds();
+    expect(
+      reads.markContextUnread('msg:${burst.first.id}', channelId: _channelId),
+      isTrue,
+    );
+    await tester.pumpAndSettle();
+    expect(tester.getSemantics(mark(tail)).label, contains('1 new'));
+    expect(builds(), (
+      0,
+      0,
+      1,
+    ), reason: 'only the changed unread count rebuilds');
+
+    // A new bubble changes the timeline. Confirming it changes only the
+    // pending map, even while the reader's own minimized title is present.
+    final plain = post('Ordinary send', liveTs++, author: relay.keys);
+    messages.addLocalMessage(plain);
+    await tester.pump(const Duration(milliseconds: 500));
+    await tester.pumpAndSettle();
+    expect(container.read(pending), contains(plain.id));
+    expect(find.text(plain.content), findsOneWidget);
+    resetBuilds();
+    timelinePublishes = 0;
+    messages.completeLocalMessage(plain.id);
+    await tester.pumpAndSettle();
+    expect(container.read(pending), isEmpty);
+    expect(timelinePublishes, 0);
+    expect(builds(), (0, 0, 0), reason: 'ordinary send confirmation');
 
     Future<void> refreshChannelMetadata({bool archived = false}) async {
       relay.stored.removeWhere(

@@ -16,6 +16,8 @@ import 'message_content/bubble_segments.dart';
 
 export '../../shared/relay/thread_summary.dart';
 
+part 'minimized_messages/solo_summaries.dart';
+
 enum SystemEventType {
   memberJoined,
   memberLeft,
@@ -789,10 +791,7 @@ List<MainTimelineEntry> buildMainTimelineEntries(
     return true;
   }());
   if (flat) {
-    // Solo cannot start a thread, but existing threads can still open.
-    final stats = messages.any((m) => m.minimized != null)
-        ? _buildDescendantStats(messages)
-        : const <String, _DescendantStats>{};
+    final stats = _soloDescendantStats(messages);
     return [
       for (final message in messages)
         MainTimelineEntry(

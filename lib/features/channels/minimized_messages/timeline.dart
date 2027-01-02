@@ -237,6 +237,20 @@ void _useReleaseOnComposerFocus(_Marks marks, VoidCallback release) {
   );
 }
 
+// Compare only the pending IDs that can change a mark. Confirming an
+// ordinary send leaves the fold and its subscribers untouched.
+class _PendingMarks {
+  const _PendingMarks(this.ids);
+  final Set<String> ids;
+
+  @override
+  bool operator ==(Object other) =>
+      other is _PendingMarks && setEquals(ids, other.ids);
+
+  @override
+  int get hashCode => Object.hashAllUnordered(ids);
+}
+
 FoldedTimeline _useFoldedTimeline(
   WidgetRef ref,
   List<MainTimelineEntry> entries,
@@ -270,21 +284,29 @@ FoldedTimeline _useFoldedTimeline(
     return null;
   }, [connected, agents]);
   final mode = ref.watch(minimizedModeProvider(conversation));
-  final mine = useMemoized(
-    () => entries.any(
-      (e) => e.message.pubkey == me && e.message.minimized != null,
-    ),
+  final ownMinimizedIds = useMemoized(
+    () => {
+      for (final entry in entries)
+        if (entry.message.pubkey == me && entry.message.minimized != null)
+          entry.message.id,
+    },
     [entries, me],
   );
-  final pending = mine
-      ? ref.watch(pendingLocalMessagesProvider(conversation.channelId))
-      : const <String, NostrEvent>{};
+  final pending = ownMinimizedIds.isEmpty
+      ? const _PendingMarks({})
+      : ref.watch(
+          pendingLocalMessagesProvider(conversation.channelId).select(
+            (messages) => _PendingMarks(
+              messages.keys.where(ownMinimizedIds.contains).toSet(),
+            ),
+          ),
+        );
   return useMemoized(
     () => foldMinimizedRuns(
       groups,
       mode: mode,
       verifiedOwners: owners,
-      unconfirmed: pending.keys.toSet(),
+      unconfirmed: pending.ids,
     ),
     [groups, mode, owners, pending],
   );
