@@ -985,20 +985,22 @@ void main() {
     final database = sqlite3.open(path);
     database
       ..execute('ALTER TABLE outbox DROP COLUMN dm_partners')
-      ..execute('ALTER TABLE outbox DROP COLUMN mentions');
+      ..execute('ALTER TABLE outbox DROP COLUMN mentions')
+      ..execute('ALTER TABLE outbox DROP COLUMN origin_relay');
     database.userVersion = 3;
     database.close();
 
     final upgraded = (await store.list(_scope)).single;
     expect(upgraded.draft.text, 'saved before upgrading');
     expect(upgraded.draft.dmPartners, isNull);
+    expect(upgraded.originRelay, isNull);
     final reopened = sqlite3.open(path);
     expect(reopened.userVersion, 3);
     expect(
       reopened
           .select('PRAGMA table_info(outbox)')
           .map((column) => column['name']),
-      containsAll(['dm_partners', 'mentions']),
+      containsAll(['dm_partners', 'mentions', 'origin_relay']),
     );
     reopened.close();
   });

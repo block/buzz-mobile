@@ -48,7 +48,15 @@ final class TextOutboxDelivery {
       // from the saved conversation can confirm that destination.
       final origin = message.originRelay;
       if (origin == null ? holdUnstamped : origin != community?.baseUrl) {
-        await store.setStatus(scope, message.id, TextOutboxStatus.failed);
+        // The relay may already have accepted a signed row. Preserve its
+        // bytes for idempotent replay if the person chooses Send again.
+        await store.setStatus(
+          scope,
+          message.id,
+          message.signedEvent == null
+              ? TextOutboxStatus.failed
+              : TextOutboxStatus.unconfirmed,
+        );
         continue;
       }
       final retry = await _send(scope, message, isCurrent);

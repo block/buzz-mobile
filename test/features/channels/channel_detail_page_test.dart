@@ -2488,8 +2488,9 @@ void main() {
               ),
           ],
           extraOverrides: [
+            // The DM opens in this already selected community.
             activeCommunityProvider.overrideWith(
-              (ref) async => Community(
+              (ref) => Community(
                 id: 'community',
                 name: 'Community',
                 relayUrl: 'wss://relay.example',
@@ -24998,8 +24999,10 @@ void main() {
           await tester.pump();
           relayConfig.switchTo('https://other.example');
           await tester.pump();
+          expect(link, findsNothing);
           relayConfig.switchTo('https://relay.example');
-          await tester.pump();
+          // The chat remounts. Wait for the link to clear the composer dock.
+          await tester.pumpAndSettle();
         } else {
           final page = find.byType(ChannelDetailPage);
           final channel = tester.widget<ChannelDetailPage>(page).channel;

@@ -199,6 +199,78 @@ void main() {
     await phone.app.quit();
   });
 
+  testWidgets('switching while the relay answer is pending recovers the text', (
+    tester,
+  ) async {
+    final phone = await _Phone.start(tester, _Open.channel);
+    final refused = Completer<void>();
+    phone.app.relay.rejectNext(
+      'restricted: refused',
+      after: refused.future,
+      match: (event) => event.kind == EventKind.streamMessage,
+    );
+    await phone.type(_typed);
+    await phone.app.send(_typed);
+    await tester.pump();
+    expect(phone.messagesTo(phone.app.relay).single.content, _typed);
+    expect(phone.draft, isNot(_typed));
+    await phone.switchTo(phone.second);
+    refused.complete();
+    await phone.app.settle();
+    phone.expectPaused();
+    await phone.expectIsolated();
+    await phone.switchTo(phone.first);
+    await phone.checkDraft();
+    await phone.app.quit();
+  });
+
+  for (final single in [false, true]) {
+    testWidgets(
+      'old outbox text ${single ? 'sends with one membership' : 'waits for Retry with several memberships'}',
+      (tester) async {
+        final phone = await _Phone.start(tester, _Open.channel, single: single);
+        final app = phone.app;
+        final scope = phone.container.read(textOutboxScopeProvider)!;
+        final store = phone.container.read(textOutboxStoreProvider);
+        TextOutboxDraft row(String text) => (
+          channelId: _channel,
+          parentId: null,
+          rootId: null,
+          text: text,
+          content: text,
+          recipients: const [],
+          tags: const [],
+          implicitSoloAgent: null,
+          personal: false,
+          dmPartners: null,
+          mentions: null,
+        );
+        unawaited(store.enqueue(scope, 'legacy', row('old text')));
+        if (!single) {
+          unawaited(
+            store.enqueue(
+              scope,
+              'wrong',
+              row('wrong relay'),
+              originRelay: phone.second.relayUrl,
+            ),
+          );
+          await phone.waitForDisk(
+            () => find.text('Not sent').evaluate().length == 2,
+          );
+          expect(phone.messagesTo(app.relay), isEmpty);
+          expect(find.text('Retry'), findsOneWidget);
+          await app.tapText('Retry');
+        }
+        await phone.waitForDisk(() => phone.messagesTo(app.relay).isNotEmpty);
+        expect(phone.messagesTo(app.relay).single.content, 'old text');
+        expect(phone.messagesTo(phone.other), isEmpty);
+        await phone.waitForDisk(() => find.text('Pending').evaluate().isEmpty);
+        await app.quit();
+      },
+    );
+  }
+
   testWidgets('one community types and sends as usual', (tester) async {
     final phone = await _Phone.start(tester, _Open.channel, single: true);
     final app = phone.app;

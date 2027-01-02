@@ -1201,7 +1201,21 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      expect(find.text('Reply to this post\u2026'), findsOneWidget);
+      final reply = find.text('Reply to this post\u2026');
+      expect(reply, findsOneWidget);
+      final container = ProviderScope.containerOf(
+        tester.element(reply),
+        listen: false,
+      );
+      final config = container.read(relayConfigProvider);
+      final relay = container.read(relayConfigProvider.notifier);
+      relay.update(baseUrl: 'https://elsewhere.example.org');
+      await tester.pumpAndSettle();
+      expect(find.textContaining('Switch back to'), findsOneWidget);
+      expect(reply, findsNothing);
+      relay.update(baseUrl: config.baseUrl, nsec: config.nsec);
+      await tester.pumpAndSettle();
+      expect(reply, findsOneWidget);
     });
 
     testWidgets('renders media previews for forum posts', (tester) async {

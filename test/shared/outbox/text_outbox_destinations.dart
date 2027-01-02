@@ -37,6 +37,16 @@ Future<void> _checkDestinations(
   ]);
   await runner.drain(_scope, () => true);
   expect(relay.published.map((e) => e.content), ['new text', 'old text']);
+  final uncertain = _draft('lost acknowledgement');
+  final event = _sign(uncertain);
+  await store.enqueue(_scope, 'signed', uncertain, possiblySent: event);
+  await runner.drain(_scope, () => true);
+  final heldSigned = (await store.list(_scope)).last;
+  expect(heldSigned.status, TextOutboxStatus.unconfirmed);
+  expect(heldSigned.signedEvent?.id, event.id);
+  await store.retry(_scope, 'signed', originRelay: here);
+  await runner.drain(_scope, () => true);
+  expect(relay.published.last.id, event.id);
   await store.enqueue(_scope, 'only', _draft('one membership'));
   await delivery(relay, holdUnstamped: false).drain(_scope, () => true);
   expect(relay.published.last.content, 'one membership');

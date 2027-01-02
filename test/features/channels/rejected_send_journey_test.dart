@@ -527,7 +527,7 @@ void main() {
         personal: false,
         dmPartners: null,
         mentions: null,
-      )),
+      ), originRelay: container.read(relayConfigProvider).baseUrl),
     );
     await chat.waitFor(() => attempts() == 1, 'the first attempt');
     await tester.pump(const Duration(milliseconds: 2100));

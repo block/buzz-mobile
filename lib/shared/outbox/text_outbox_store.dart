@@ -283,7 +283,7 @@ final class TextOutboxStore {
     scope: scope,
   );
 
-  /// Persists a pending or failed status.
+  /// Changes the status without clearing a saved signature.
   Future<void> setStatus(
     TextOutboxScope scope,
     String id,
