@@ -107,8 +107,74 @@ final class BuzzRootController: UIViewController {
   }
 }
 
-/// Owns scanner visibility without replacing Flutter's normal status-bar policy.
+/// Handles composer image paste and scanner status-bar visibility.
 class BuzzFlutterViewController: FlutterViewController {
+  private var imagePasteChannel: FlutterMethodChannel?
+  private var pasteSession: Int?
+
+  func configureImagePaste(_ messenger: FlutterBinaryMessenger) {
+    let channel = FlutterMethodChannel(name: "buzz/composerPaste", binaryMessenger: messenger)
+    _ = BuzzFlutterViewController.installKeyboardPasteOnce
+    imagePasteChannel = channel
+    channel.setMethodCallHandler { [weak self] call, result in
+      guard call.method == "focus" else {
+        result(FlutterMethodNotImplemented)
+        return
+      }
+      self?.pasteSession = call.arguments as? Int
+      result(nil)
+    }
+  }
+
+  // The keyboard asks Flutter's first responder directly. Its string-only
+  // check stops image paste before UIKit can walk the responder chain.
+  private static let installKeyboardPasteOnce: Void = {
+    guard let type = NSClassFromString("FlutterTextInputView") as? UIView.Type,
+      let canPerform = class_getInstanceMethod(type, #selector(UIResponder.canPerformAction(_:withSender:))),
+      let paste = class_getInstanceMethod(type, #selector(UIResponder.paste(_:))),
+      canPerform != class_getInstanceMethod(UIView.self, method_getName(canPerform)),
+      paste != class_getInstanceMethod(UIView.self, method_getName(paste))
+    else { return }
+
+    typealias CanPerform = @convention(c) (UIView, Selector, Selector, AnyObject?) -> Bool
+    typealias Paste = @convention(c) (UIView, Selector, AnyObject?) -> Void
+    let originalCanPerform = unsafeBitCast(method_getImplementation(canPerform), to: CanPerform.self)
+    let originalPaste = unsafeBitCast(method_getImplementation(paste), to: Paste.self)
+    let canSelector = method_getName(canPerform)
+    let pasteSelector = method_getName(paste)
+    let canBlock: @convention(block) (UIView, Selector, AnyObject?) -> Bool = { view, action, sender in
+      originalCanPerform(view, canSelector, action, sender)
+        || (action == pasteSelector && imageTarget(for: view) != nil)
+    }
+    let pasteBlock: @convention(block) (UIView, AnyObject?) -> Void = { view, sender in
+      guard let target = imageTarget(for: view), let session = target.pasteSession else {
+        originalPaste(view, pasteSelector, sender)
+        return
+      }
+      let provider = UIPasteboard.general.itemProviders.first {
+        $0.hasItemConformingToTypeIdentifier("public.image")
+      }
+      KeyboardPasteImage.load(provider) { [weak target] data in
+        guard let target, target.pasteSession == session else { return }
+        // Empty bytes use the composer's existing unreadable-image error.
+        target.imagePasteChannel?.invokeMethod("image", arguments: [
+          "session": session, "bytes": FlutterStandardTypedData(bytes: data ?? Data()),
+        ])
+      }
+    }
+    method_setImplementation(paste, imp_implementationWithBlock(pasteBlock))
+    method_setImplementation(canPerform, imp_implementationWithBlock(canBlock))
+  }()
+
+  private static func imageTarget(for view: UIView) -> BuzzFlutterViewController? {
+    guard view.isFirstResponder,
+      let root = view.window?.rootViewController as? BuzzRootController,
+      root.surface.pasteSession != nil,
+      !UIPasteboard.general.hasStrings, UIPasteboard.general.hasImages
+    else { return nil }
+    return root.surface
+  }
+
   private var scannerHidesStatusBar = false
 
   override var prefersStatusBarHidden: Bool {
@@ -128,6 +194,36 @@ class BuzzFlutterViewController: FlutterViewController {
       options: [.beginFromCurrentState, .curveEaseInOut]
     ) {
       self.setNeedsStatusBarAppearanceUpdate()
+    }
+  }
+}
+
+/// Keep the channel copy within the image loader's 20 MiB response budget.
+enum KeyboardPasteImage {
+  static let byteLimit = 20 * 1024 * 1024
+
+  static func load(_ provider: NSItemProvider?, completion: @escaping (Data?) -> Void) {
+    func deliver(_ data: Data?) {
+      let bounded = data.flatMap { $0.count <= byteLimit ? $0 : nil }
+      DispatchQueue.main.async { completion(bounded) }
+    }
+    guard let provider else { return deliver(nil) }
+    // Preserve the original encoding, including animated images.
+    let types = [
+      "public.png", "public.jpeg", "public.heic", "public.heif",
+      "org.webmproject.webp", "com.compuserve.gif",
+    ]
+    if let type = types.first(where: provider.registeredTypeIdentifiers.contains) {
+      provider.loadDataRepresentation(forTypeIdentifier: type) { data, _ in
+        deliver(data)
+      }
+    } else {
+      provider.loadObject(ofClass: UIImage.self) { object, _ in
+        guard let image = object as? UIImage else { return deliver(nil) }
+        DispatchQueue.global(qos: .userInitiated).async {
+          deliver(image.pngData())
+        }
+      }
     }
   }
 }

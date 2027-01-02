@@ -150,6 +150,7 @@ import os.log
   func makeFlutterViewController() -> BuzzFlutterViewController {
     let engine = ensureEngine()
     let controller = BuzzFlutterViewController(engine: engine, nibName: nil, bundle: nil)
+    controller.configureImagePaste(engine.binaryMessenger)
     // A controller made with an engine shows black until the first frame;
     // the launch screen covers that gap, as the storyboard's controller did.
     _ = controller.loadDefaultSplashScreenView()
