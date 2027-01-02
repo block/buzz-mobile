@@ -18,6 +18,7 @@ class _InboxRow extends HookConsumerWidget {
   final String section;
   final BorderRadius? segmentRadius;
   final InboxItem item;
+  final bool visible;
   final DateTime today;
   final Channel? channel;
   final String? currentPubkey;
@@ -35,6 +36,7 @@ class _InboxRow extends HookConsumerWidget {
     required this.section,
     required this.segmentRadius,
     required this.item,
+    required this.visible,
     required this.today,
     required this.channel,
     required this.currentPubkey,
@@ -48,6 +50,7 @@ class _InboxRow extends HookConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    final message = useEditedFeedItem(ref, item.item, visible: visible);
     final date = DateTime.fromMillisecondsSinceEpoch(
       item.latestActivityAt * 1000,
     );
@@ -59,12 +62,12 @@ class _InboxRow extends HookConsumerWidget {
           DateTime(today.year, today.month, today.day - 7, 23, 59, 59),
         );
     final senderPubkey = item.item.pubkey.toLowerCase();
-    final mentionPubkeys = mentionedPubkeysFromTags(item.item.tags);
+    final mentionPubkeys = mentionedPubkeysFromTags(message.tags);
     // Identity links name their own keys: resolve those for display only.
     // Resolve links in both visible preview lines.
     final linkedPubkeys = useMemoized(
-      () => messagePreviewIdentityKeys(item.item.displayContent, maxLines: 2),
-      [item.item.displayContent],
+      () => messagePreviewIdentityKeys(message.displayContent, maxLines: 2),
+      [message.displayContent],
     );
     final relevantPubkeys = {senderPubkey, ...mentionPubkeys, ...linkedPubkeys};
     final profiles = <String, UserProfile?>{
@@ -167,7 +170,7 @@ class _InboxRow extends HookConsumerWidget {
           key: ValueKey('inbox-row-${item.id}'),
           borderRadius: splitDuo ? radius : null,
           onTap: onTap,
-          onLongPress: () => _showRowActions(context, ref),
+          onLongPress: () => _showRowActions(context, ref, message),
           child: Stack(
             children: [
               if (selected == true)
@@ -309,11 +312,11 @@ class _InboxRow extends HookConsumerWidget {
                           // Message preview.
                           MessagePreview(
                             plainReferences: true,
-                            content: item.item.displayContent,
+                            content: message.displayContent,
                             mentionNames: mentionNames,
                             mentionLabels: contextualLabels,
                             agentMentionPubkeys: agentMentionPubkeys,
-                            tags: item.item.tags,
+                            tags: message.tags,
                             maxLines: 2,
                             baseStyle: chatBodyTextStyle.copyWith(
                               color: mutedColor,
@@ -339,15 +342,15 @@ class _InboxRow extends HookConsumerWidget {
   }
 
   /// Messages, not other inbox activity, can start a Solo chat.
-  bool get _canStartSoloChat =>
-      item.item.channelId != null &&
-      item.item.content.trim().isNotEmpty &&
+  bool _canStartSoloChat(FeedItem message) =>
+      message.channelId != null &&
+      message.content.trim().isNotEmpty &&
       const {
         EventKind.streamMessage,
         EventKind.streamMessageV2,
         EventKind.forumPost,
         EventKind.forumComment,
-      }.contains(item.item.kind);
+      }.contains(message.kind);
 
   /// Thread root that Follow acts on: the conversation's root for thread
   /// rows, the message itself for top-level rows (matching the message
@@ -359,7 +362,8 @@ class _InboxRow extends HookConsumerWidget {
     return item.conversationId;
   }
 
-  void _showRowActions(BuildContext context, WidgetRef ref) {
+  /// [message] is the row's message as shown, with its latest edit.
+  void _showRowActions(BuildContext context, WidgetRef ref, FeedItem message) {
     final followRootId = _followRootId;
     final following =
         followRootId != null &&
@@ -432,7 +436,12 @@ class _InboxRow extends HookConsumerWidget {
                       onTap: () {
                         Navigator.of(sheetContext).pop();
                         unawaited(
-                          _remindMe(context, ref, channelId: reminderChannelId),
+                          _remindMe(
+                            context,
+                            ref,
+                            message,
+                            channelId: reminderChannelId,
+                          ),
                         );
                       },
                     ),
@@ -444,13 +453,12 @@ class _InboxRow extends HookConsumerWidget {
                       onTap();
                     },
                   ),
-                  if (_canStartSoloChat)
+                  if (_canStartSoloChat(message))
                     ListTile(
                       leading: const AppListRowIcon(BuzzIcons.messageCircle),
                       title: const Text('Start Solo chat'),
                       onTap: () {
                         Navigator.of(sheetContext).pop();
-                        final message = item.item;
                         unawaited(
                           openSoloChatFromMessage(
                             context,
@@ -459,7 +467,7 @@ class _InboxRow extends HookConsumerWidget {
                             channelId: message.channelId!,
                             messageId: message.id,
                             threadRootId: parseThreadReference(
-                              message.tags,
+                              item.item.tags,
                             ).rootId,
                             content: message.content,
                           ),
@@ -481,7 +489,8 @@ class _InboxRow extends HookConsumerWidget {
   /// Reminders filter).
   Future<void> _remindMe(
     BuildContext context,
-    WidgetRef ref, {
+    WidgetRef ref,
+    FeedItem message, {
     required String channelId,
   }) async {
     final List<Reminder> reminders;
@@ -510,7 +519,7 @@ class _InboxRow extends HookConsumerWidget {
       target: ReminderTarget(
         eventId: item.item.id,
         channelId: channelId,
-        preview: item.item.displayContent.characters
+        preview: message.displayContent.characters
             .take(_inboxReminderPreviewLength)
             .toString(),
         authorPubkey: item.item.pubkey,

@@ -80,6 +80,7 @@ import '../channels/thread_follows/thread_follows_provider.dart';
 import '../../shared/read_state/read_state_provider.dart';
 import '../../shared/profile/user_cache_provider.dart';
 import '../../shared/profile/user_profile.dart';
+import 'activity_edits.dart';
 import 'activity_provider.dart';
 import '../../shared/drafts/compose_drafts_provider.dart';
 import 'dm_resurface.dart';
@@ -875,6 +876,7 @@ class ActivityPage extends HookConsumerWidget {
 
     Future<void> refresh() async {
       if (opened.value.isNotEmpty) opened.value = const {};
+      ref.read(activityEditsProvider.notifier).refresh();
       await Future.wait([
         ref.read(activityProvider.notifier).refresh(),
         ref.read(remindersProvider.notifier).refresh(),
@@ -993,6 +995,7 @@ class ActivityPage extends HookConsumerWidget {
           today: today,
           key: ValueKey(item.id),
           item: item,
+          visible: visible,
           channel: channelById[item.item.channelId],
           currentPubkey: myPk,
           chronological: display == ActivitySort.chronological,
