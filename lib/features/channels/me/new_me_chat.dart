@@ -173,6 +173,15 @@ Future<Channel> _createMeChat(
   } on MeGroupsFull {
     full = true;
   }
+  var channel = preflight[2] as Channel?;
+  // Older streams need the legacy entry to appear in Solo and allow sends.
+  bool canSkipPlacement() =>
+      channel?.isPersonalChat(sync.pubkey, const []) == true;
+
+  if (full && channel != null && !canSkipPlacement()) {
+    throw const MeGroupsFull();
+  }
+
   var filedInLegacy = false;
   MeGroups placeChat(MeGroups current) {
     final group = filing();
@@ -219,8 +228,8 @@ Future<Channel> _createMeChat(
         );
       }
     },
-    findChannel: () async => preflight[2] as Channel?,
-    createChannel: () => actions.createChannel(
+    findChannel: () async => channel,
+    createChannel: () async => channel = await actions.createChannel(
       channelId: channelId,
       name: name,
       channelType: 'stream',
@@ -236,9 +245,11 @@ Future<Channel> _createMeChat(
     addAgent: () =>
         actions.addMembers(channelId: channelId, pubkeys: [assistant]),
     isPlaced: () async {
-      if (full) return true;
-      final groups = await readGroups();
-      if (groups == null) return true;
+      final groups = full ? null : await readGroups();
+      if (groups == null) {
+        if (!canSkipPlacement()) throw const MeGroupsFull();
+        return true;
+      }
       final group = filing();
       filedInLegacy =
           project != null && groups.assignments[channelId] == project;
@@ -258,6 +269,7 @@ Future<Channel> _createMeChat(
         }
       } on MeGroupsFull {
         // Another device filled the record after preflight.
+        if (!canSkipPlacement()) rethrow;
         full = true;
         filedInLegacy = false;
       }
