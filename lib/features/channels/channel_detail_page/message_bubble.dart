@@ -2,6 +2,7 @@ part of '../channel_detail_page.dart';
 
 class _MessageBubble extends HookConsumerWidget {
   final TimelineMessage message;
+  final ValueChanged<String> openSource;
   final String? sourceId;
   final String? sourceText;
   final bool showAuthor;
@@ -22,6 +23,7 @@ class _MessageBubble extends HookConsumerWidget {
 
   const _MessageBubble({
     required this.message,
+    required this.openSource,
     required this.sourceId,
     required this.sourceText,
     required this.showAuthor,
@@ -350,18 +352,11 @@ class _MessageBubble extends HookConsumerWidget {
                                     ),
                                   if (sourceId != null)
                                     Semantics(
+                                      container: true,
                                       link: true,
                                       child: GestureDetector(
                                         behavior: HitTestBehavior.opaque,
-                                        onTap: () => openConversationLink(
-                                          context,
-                                          ref,
-                                          MessageDeepLink(
-                                            channelId: currentChannelId,
-                                            messageId: sourceId,
-                                            threadRootId: sourceId,
-                                          ),
-                                        ),
+                                        onTap: () => openSource(sourceId),
                                         child: Container(
                                           constraints: BoxConstraints(
                                             maxWidth:

@@ -116,4 +116,120 @@ extension on _MessageList {
       return () => cancelled = true;
     }, [head, channelHead, allMessages, target, shown]);
   }
+
+  // A source tap belongs to the displayed page. Never install a pending
+  // channel target that can be placed by a later scroll or reconnect.
+  ValueChanged<String> _useOpenThreadSource(
+    BuildContext context,
+    WidgetRef ref,
+  ) {
+    final latest = useRef(this)..value = this;
+    final attempt = useRef<Object?>(null);
+    final route = ModalRoute.of(context);
+    final outer = CenteredConversationRoute.ofFirstPage(context);
+    useEffect(
+      () =>
+          () => attempt.value = null,
+      [channelId, messageTarget, route?.isCurrent, outer?.isCurrent],
+    );
+
+    return (id) async {
+      final token = Object();
+      attempt.value = token;
+      bool current() =>
+          context.mounted &&
+          attempt.value == token &&
+          route?.isCurrent == true &&
+          outer?.isCurrent != false &&
+          !latest.value.notifier.isAccessDenied;
+      if (!current()) return;
+      var head = latest.value.allMessages.where((m) => m.id == id).firstOrNull;
+      var saved = false;
+      if (head == null) {
+        saved =
+            ref.read(relaySessionProvider).status != SessionStatus.connected;
+        try {
+          final events = await latest.value._readSource(
+            ref,
+            id,
+            saved,
+            current,
+          );
+          if (!current()) return;
+          if (events != null && events.isNotEmpty) {
+            final authority = readEditAuthority(ref.read, events);
+            head = formatTimeline(
+              events
+                  .where((e) => e.channelId == latest.value.channelId)
+                  .toList(),
+              currentPubkey: latest.value.currentPubkey,
+              agentOwners: authority.owners,
+              relayPubkey: authority.relayKey,
+            ).where((m) => m.id == id).firstOrNull;
+          }
+        } on Exception {
+          // A failed lookup is terminal for this tap. A later tap may retry.
+        } on StateError {
+          // The relay session retired during the read.
+        }
+        if (!current()) return;
+      }
+      attempt.value = null;
+      if (!context.mounted) return;
+      if (head == null) {
+        ScaffoldMessenger.of(context).showFeedbackSnackBar(
+          const SnackBar(content: Text('Original thread unavailable')),
+          kind: ToastKind.error,
+        );
+        return;
+      }
+      final page = latest.value;
+      pushThreadPage(
+        context,
+        ThreadDetailPage(
+          threadHead: head,
+          headFromSavedPage: saved,
+          allMessages: page.allMessages,
+          channelId: page.channelId,
+          currentPubkey: page.currentPubkey,
+          isMember: page.isMember,
+          isArchived: page.isArchived,
+          initialMessageId: id,
+        ),
+      );
+    };
+  }
+
+  Future<List<NostrEvent>?> _readSource(
+    WidgetRef ref,
+    String id,
+    bool saved,
+    bool Function() current,
+  ) async {
+    if (saved) {
+      // Keep the auto-disposed disk preview alive only for this read.
+      final page = savedThreadPreviewProvider((
+        channelId: channelId,
+        rootId: id,
+      ));
+      final hold = ref.listenManual(page, (_, _) {});
+      try {
+        return await ref.read(page.future);
+      } finally {
+        hold.close();
+      }
+    }
+    // Unlike a history subscription, a one-shot query cannot queue a REQ
+    // for the next socket. Recheck eligibility after sign-in as well.
+    return ref.read(relaySessionProvider.notifier).queryWhileEligible([
+      NostrFilter(
+        kinds: EventKind.channelTimelineContentKinds,
+        ids: [id],
+        tags: {
+          '#h': [channelId],
+        },
+        limit: 1,
+      ),
+    ], current);
+  }
 }

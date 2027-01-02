@@ -762,6 +762,7 @@ class _MessageList extends HookConsumerWidget {
     }, [itemScrollController]);
 
     _useInitialThreadRoute(context, ref);
+    final openSource = _useOpenThreadSource(context, ref);
 
     // Pages and live posts move the target's index; re-place it until released.
     final target = (messageTarget, initialMessageId, initialThreadRootId);
@@ -1111,6 +1112,7 @@ class _MessageList extends HookConsumerWidget {
                             )
                           else ...[
                             _MessageBubble(
+                              openSource: openSource,
                               sourceId: sourceId,
                               sourceText: sourceText,
                               message: message,

@@ -1,5 +1,4 @@
 import 'package:flutter_svg/flutter_svg.dart';
-import 'package:buzz/shared/deeplink/deep_link.dart';
 import 'message_content/preview_text.dart' show messagePreviewSource;
 import '../../shared/relay/thread_reference.dart' show isBroadcastReply;
 import 'package:buzz/shared/relay/buzz_v1/activity_api.dart' show ReadIntent;

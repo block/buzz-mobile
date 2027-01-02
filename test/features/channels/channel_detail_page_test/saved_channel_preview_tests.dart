@@ -26,6 +26,59 @@ void _savedChannelPreviewTests() {
   );
 
   testWidgets(
+    'a saved source opens offline without requesting channel history',
+    (tester) async {
+      final root = _textMsg(
+        id: 'a' * 64,
+        pubkey: 'author',
+        content: 'Saved original',
+      );
+      final reply = _textMsg(
+        id: 'b' * 64,
+        pubkey: 'author',
+        content: 'Shared answer',
+        createdAt: 1001,
+        extraTags: [
+          ['e', root.id, '', 'reply'],
+          ['broadcast', '1'],
+        ],
+      );
+      final messages = _FakeMessagesNotifier([], hasLoadedMessages: false);
+      await tester.pumpWidget(
+        _buildTestable(
+          messages: [],
+          messagesNotifier: messages,
+          relaySessionNotifier: _ReconnectingRelaySession(),
+          savedPreview: Future.value((
+            events: [root, reply],
+            summaries: preview.summaries,
+            gapless: true,
+            revision: _anyRevision,
+          )),
+          threadReplies: {
+            root.id: [reply],
+          },
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.bySemanticsLabel('Sent from Thread — Saved original'),
+      );
+      await tester.pumpAndSettle();
+      expect(find.byType(ThreadDetailPage), findsOneWidget);
+      expect(find.text(root.content), findsOneWidget);
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+      messages.setMessages([reply]);
+      await tester.pumpAndSettle();
+      await tester.tap(find.bySemanticsLabel('Sent from Thread'));
+      await tester.pumpAndSettle();
+      expect(find.text('Original thread unavailable'), findsOneWidget);
+      expect(messages.loadedEventIds, isEmpty);
+    },
+  );
+
+  testWidgets(
     'a saved channel shows live updates and sends until relay history arrives',
     (tester) async {
       final relayMessages = _FakeMessagesNotifier([], hasLoadedMessages: false);

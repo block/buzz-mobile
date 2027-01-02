@@ -23,16 +23,81 @@ void main() {
         ],
       ),
     );
+    final older = app.relay.sign(
+      kind: root.kind,
+      content: 'Earlier discussion',
+      createdAt: root.createdAt - 100,
+      tags: [
+        ['h', channel],
+      ],
+    );
+    final missing = older.id;
+    app.relay.deliver(
+      app.relay.sign(
+        kind: root.kind,
+        content: 'Orphaned update',
+        createdAt: root.createdAt + 3,
+        tags: [
+          ['h', channel],
+          ['e', missing, '', 'reply'],
+          ['broadcast', '1'],
+        ],
+      ),
+    );
+    app.teammatePosts(
+      channel,
+      '[Original](buzz://message?channel=$channel&id=${root.id})',
+    );
     await app.openTab('Messages');
     await app.tapText('general');
     const label = 'Sent from Thread — Review the icons';
     app.expectSees(['Shared update', label]);
     expect(app.sees('Thread only'), isFalse);
+    await tester.tap(find.bySemanticsLabel('Sent from Thread'));
+    await app.settle();
+    expect(find.text('Original thread unavailable'), findsOneWidget);
+    await app.settle(const Duration(seconds: 5));
+    await tester.tapAt(linkCenter(tester, 'Original'));
+    await app.settle();
+    // Leave while a retry is in flight. Its result cannot take over the next page.
+    app.relay.seed([older]);
+    final held = app.relay.holdQuery(
+      matching: (filter) => filter['ids']?.contains(missing) == true,
+    );
+    await tester.tap(find.bySemanticsLabel('Sent from Thread'));
+    await tester.pump();
+    expect(
+      app.relay.queries
+          .expand((batch) => batch)
+          .where((f) => f['ids']?.contains(missing) == true),
+      hasLength(2),
+    );
+    await app.back();
+    held.complete();
+    await app.settle();
+    app.expectSees(['general']);
+    expect(find.text('Original thread unavailable'), findsNothing);
+    expect(app.sees('Shared update'), isFalse);
+    await app.tapText('general');
+    final auth = app.relay.holdAuth();
+    app.relay.drop();
+    await app.settle(const Duration(seconds: 2));
+    final before = app.relay.reqs.length;
     await tester.tap(find.bySemanticsLabel(label));
     await app.settle();
     app.expectSees(['Thread only', 'Shared update']);
     await app.back();
     app.expectSees([label, 'Shared update']);
+    await app.back();
+    auth.complete();
+    await app.settle();
+    app.expectSees(['general']);
+    for (final request in app.relay.reqs.skip(before)) {
+      for (final filter in request.skip(2).whereType<Map>()) {
+        expect(filter['ids'] ?? const [], isNot(contains(missing)));
+        expect(filter['ids'] ?? const [], isNot(contains(root.id)));
+      }
+    }
     await app.quit();
   });
 
