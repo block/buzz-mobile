@@ -18,6 +18,7 @@ import '../relay/relay_session.dart' show buildNip98AuthHeader;
 import '../relay/thread_reference.dart' show isBroadcastReply;
 import '../utils/string_utils.dart';
 import 'notification_body.dart';
+import 'push_subscription.dart' show buzzPushRecoversGroupMentions;
 import 'push_wake_avatars.dart';
 import 'push_wake_eligibility.dart';
 import 'shown_message_store.dart';
@@ -102,6 +103,7 @@ class PushWakeNotification {
     required this.target,
     this.sender,
     this.avatar,
+    this.toGroup = false,
   });
 
   final String eventId;
@@ -129,6 +131,10 @@ class PushWakeNotification {
   /// cache the open app fills, or null when the sender has none there.
   final Uint8List? avatar;
 
+  /// Whether it mentions one of my groups and would not alert without group
+  /// push, so it never takes the place of one that would.
+  final bool toGroup;
+
   PushWakeNotification named({
     String? title,
     String? conversationTitle,
@@ -145,6 +151,7 @@ class PushWakeNotification {
     target: target,
     sender: sender ?? this.sender,
     avatar: avatar,
+    toGroup: toGroup,
   );
 }
 
@@ -156,13 +163,15 @@ class PushWakeResult {
     this.interrupted = false,
     this.unreported = false,
     this.relayBusy = false,
+    this.groupsPending = false,
   });
 
   /// Every eligible unshown message, newest first, within the caps.
   final List<PushWakeNotification> notifications;
 
-  /// Communities whose messages could not be read in time. Their messages are
-  /// not recorded as shown, so the next wake retries them.
+  /// Communities whose messages could not be read in time, or, when there is
+  /// nothing to show, whose group mentions could not. Nothing of theirs is
+  /// recorded as shown, so the next wake retries them.
   final List<String> failedCommunityIds;
 
   /// Whether a pass failed before it could look anywhere, so the wake can't
@@ -181,6 +190,11 @@ class PushWakeResult {
   /// notification beside them until a later wake reads it.
   final bool relayBusy;
 
+  /// Whether the wake answered without waiting for a group mention it may
+  /// still find. Nothing was claimed for it, so a `groupsOnly` pass, or a
+  /// later wake, shows it.
+  final bool groupsPending;
+
   /// Whether the wake could not look everywhere. With no [notifications] the
   /// caller shows its generic notification, so the wake is never silent.
   bool get incomplete => interrupted || failedCommunityIds.isNotEmpty;
@@ -188,18 +202,32 @@ class PushWakeResult {
 
 /// Sorts newest first and applies [pushWakeMaxPerConversation] and
 /// [pushWakeMaxNotifications].
+///
+/// [beside] is what the same wake already returned, which counts toward both.
 List<PushWakeNotification> capPushWakeNotifications(
-  Iterable<PushWakeNotification> notifications,
-) {
-  final newestFirst = notifications.toList()
-    ..sort(
-      (a, b) => a.createdAt != b.createdAt
-          ? b.createdAt.compareTo(a.createdAt)
-          : a.eventId.compareTo(b.eventId),
-    );
+  Iterable<PushWakeNotification> notifications, {
+  List<PushWakeNotification> beside = const [],
+}) {
+  int newestFirst(PushWakeNotification a, PushWakeNotification b) =>
+      a.createdAt != b.createdAt
+      ? b.createdAt.compareTo(a.createdAt)
+      : a.eventId.compareTo(b.eventId);
+  final all = notifications.toList()..sort(newestFirst);
   final perConversation = <String, int>{};
+  for (final shown in beside) {
+    perConversation.update(
+      shown.conversationId,
+      (n) => n + 1,
+      ifAbsent: () => 1,
+    );
+  }
   final kept = <PushWakeNotification>[];
-  for (final notification in newestFirst) {
+  // Group mentions only fill the places the others leave.
+  for (final notification in [
+    ...all.where((n) => !n.toGroup),
+    ...all.where((n) => n.toGroup),
+  ]) {
+    if (beside.length + kept.length >= pushWakeMaxNotifications) break;
     final count = perConversation.update(
       notification.conversationId,
       (count) => count + 1,
@@ -207,9 +235,8 @@ List<PushWakeNotification> capPushWakeNotifications(
     );
     if (count > pushWakeMaxPerConversation) continue;
     kept.add(notification);
-    if (kept.length == pushWakeMaxNotifications) break;
   }
-  return kept;
+  return kept..sort(newestFirst);
 }
 
 /// Time limits of a wake. The native watchdog ends the work at about 8 s
@@ -223,6 +250,8 @@ class PushWakeTimeouts {
     this.avatars = const Duration(milliseconds: 300),
     this.untilGeneric,
     this.reserve = Duration.zero,
+    this.waitForGroups = true,
+    this.joined,
   });
 
   /// Longest one HTTP request to a relay may take, including its body.
@@ -254,12 +283,25 @@ class PushWakeTimeouts {
   /// The part of [total] the avatar read leaves, so a wake that joined the
   /// run still gets its pass (see `PushWakeRunner.minimumPass`).
   final Duration reserve;
+
+  /// Whether a pass that finds nothing else may wait for group mentions. Not
+  /// when an earlier pass of the run already has something to report.
+  final bool waitForGroups;
+
+  /// Completes when another wake joins the run, which ends that wait, since
+  /// the next pass must look for its message.
+  final Future<void>? joined;
 }
 
 /// The time an answer needs to reach the native handler, which the avatar
 /// read leaves before the generic notification and before [PushWakeTimeouts]'s
 /// reserve.
 const pushWakeAnswerMargin = Duration(milliseconds: 100);
+
+/// Longest a wake that read every community and found nothing to show waits
+/// for its group mentions. Short, because FCM hands the app one wake at a
+/// time, so this wait also holds back the next one.
+const pushWakeGroupWait = Duration(milliseconds: 1500);
 
 /// Reads the configured communities and returns every eligible message not
 /// yet shown, claiming each in [store] before returning it.
@@ -276,6 +318,14 @@ const pushWakeAnswerMargin = Duration(milliseconds: 100);
 /// that has none) gets no titles. With [avatars], each notification also gets
 /// its sender's profile picture when the open app has saved it.
 ///
+/// Group mentions never hold anything else up: the wake answers with its
+/// other messages as if there were none, and says [PushWakeResult.groupsPending]
+/// when one may still come. Only a wake with nothing else to report waits for
+/// them, at most [pushWakeGroupWait], ending before the generic notification.
+/// A [groupsOnly] pass follows an answer that left some pending: it asks only
+/// the communities that opted into group push, and shows group mentions and
+/// nothing else.
+///
 /// It runs headless, with no UI and no Riverpod state, so it is safe to run
 /// in a background engine. Callers run it one at a time per process; see
 /// `PushWakeRunner`.
@@ -288,10 +338,13 @@ Future<PushWakeResult> resolvePushWake({
   PushWakeAvatars? avatars,
   PushWakeTimeouts timeouts = const PushWakeTimeouts(),
   DateTime Function()? now,
+  bool groupsOnly = false,
+  // Times the wake's budget. Tests in fake time pass one that follows it.
+  Stopwatch Function() stopwatch = Stopwatch.new,
 }) async {
   final clock = now ?? DateTime.now;
   // The budget starts here, so reading the community list spends it too.
-  final run = _WakeRun();
+  final run = _WakeRun(stopwatch());
   final deadline = Completer<void>();
   final timer = Timer(timeouts.total, deadline.complete);
   final client = RelayHttpQueryClient(client: httpClient);
@@ -308,7 +361,9 @@ Future<PushWakeResult> resolvePushWake({
       for (final community in communities)
         if (community.pushNotificationsEnabled &&
             (community.nsec?.isNotEmpty ?? false) &&
-            community.pushSubscriptionState.authoritative.isNotEmpty)
+            community.pushSubscriptionState.authoritative.isNotEmpty &&
+            (!groupsOnly ||
+                buzzPushRecoversGroupMentions(community.pushSubscriptionState)))
           community,
     ];
     final tasks = [
@@ -323,6 +378,7 @@ Future<PushWakeResult> resolvePushWake({
           avatars: avatars,
           timeouts: timeouts,
           clock: clock,
+          groupsOnly: groupsOnly,
         ).catchError((Object error) {
           run.failed.add(community.id);
           if (error is RelayException && error.statusCode == 503) {
@@ -331,6 +387,27 @@ Future<PushWakeResult> resolvePushWake({
         }),
     ];
     await Future.any([Future.wait(tasks), deadline.future]);
+    var groupsPending = false;
+    if (!groupsOnly && run.groups.isNotEmpty) {
+      final nothingToReport =
+          timeouts.waitForGroups &&
+          run.failed.isEmpty &&
+          run.done.length == eligible.length &&
+          run.notifications.isEmpty;
+      final wait = run.groupWait(timeouts);
+      if (nothingToReport && wait > Duration.zero) {
+        await Future.any([
+          // Covers their names too: what is claimed by then goes with short
+          // keys for titles.
+          Future.wait([
+            for (final step in run.groups) step.tryShow(),
+          ]).timeout(wait, onTimeout: () => const []),
+          ?timeouts.joined,
+          deadline.future,
+        ]);
+      }
+      groupsPending = run.groups.any((step) => step.pending);
+    }
     // From here no task may start claiming. A claim already running gets a
     // short grace to finish, so its message is returned, but a stalled one
     // (storage that never answers) can't hold back the other communities.
@@ -353,11 +430,17 @@ Future<PushWakeResult> resolvePushWake({
     for (final claimed in run.claimed.values) {
       run.notifications.addAll(claimed);
     }
+    // A lookup that is still to come speaks for all of them.
+    if (run.notifications.isEmpty && !groupsPending) {
+      final failed = run.groups.where((step) => step.failed);
+      run.failed.addAll(failed.map((step) => step.communityId));
+    }
     return PushWakeResult(
       notifications: capPushWakeNotifications(run.notifications),
       failedCommunityIds: run.failed.toSet().toList()..sort(),
       unreported: unreported,
-      relayBusy: run.relayBusy,
+      relayBusy: run.relayBusy && !groupsOnly,
+      groupsPending: groupsPending,
     );
   } finally {
     timer.cancel();
@@ -371,11 +454,64 @@ Future<PushWakeResult> resolvePushWake({
 /// spent. Bounded, so a claim that never answers can't hold the wake.
 const _claimGrace = Duration(milliseconds: 250);
 
+/// A message a wake may show.
+typedef _Selected = ({
+  NostrEvent event,
+  PushWakeCategory category,
+  Duration window,
+});
+
+/// One community's group mentions, looked for beside its other messages.
+class _GroupStep {
+  _GroupStep(this.communityId, this._found, this._show) {
+    unawaited(
+      _found.then((found) {
+        pending = found?.isNotEmpty ?? false;
+        failed = found == null;
+      }),
+    );
+  }
+
+  final String communityId;
+
+  /// The group mentions the relay woke this phone for, or null when it could
+  /// not be asked. Never throws.
+  final Future<List<_Selected>?> _found;
+  final Future<bool> Function(List<_Selected> found) _show;
+
+  /// Whether it may still have a group mention to show.
+  bool pending = true;
+
+  /// Whether the relay could not be asked, or one it named not claimed.
+  bool failed = false;
+
+  Future<void> show() async {
+    final found = await _found;
+    if (found != null) failed = !await _show(found);
+  }
+
+  /// Shows them once found. A failure costs only them.
+  Future<void> tryShow() async {
+    try {
+      await _found;
+      pending = false;
+      await show();
+    } on Object {
+      // Not claimed, so a later look finds them.
+    }
+  }
+}
+
 class _WakeRun {
+  _WakeRun(this._clock) {
+    _clock.start();
+  }
+
   final notifications = <PushWakeNotification>[];
   final failed = <String>[];
   final done = <String>{};
   final claims = <Future<void>>[];
+  final groups = <_GroupStep>[];
 
   /// The message each community is claiming now, until its claim answers.
   /// A community claims one message at a time.
@@ -386,7 +522,9 @@ class _WakeRun {
   final claimed = <String, List<PushWakeNotification>>{};
   bool closed = false;
   bool relayBusy = false;
-  final _clock = Stopwatch()..start();
+
+  /// Monotonic by default; fake-time tests pass one that follows their clock.
+  final Stopwatch _clock;
 
   /// Whether the wake's budget is spent, by [PushWakeTimeouts.total] or
   /// because the wake already stopped waiting for its tasks.
@@ -397,6 +535,17 @@ class _WakeRun {
   Duration remaining(PushWakeTimeouts timeouts) {
     final left = timeouts.total - _clock.elapsed;
     return left.isNegative ? Duration.zero : left;
+  }
+
+  /// How long the wake may wait for group mentions now: at most
+  /// [pushWakeGroupWait], ending early enough for the grace and the answer to
+  /// beat the advertised generic notification, which would sound for nothing.
+  Duration groupWait(PushWakeTimeouts timeouts) {
+    final generic = timeouts.untilGeneric;
+    if (generic == null) return pushWakeGroupWait;
+    final left = generic - _clock.elapsed - pushWakeAnswerMargin - _claimGrace;
+    if (left.isNegative) return Duration.zero;
+    return left < pushWakeGroupWait ? left : pushWakeGroupWait;
   }
 
   /// How long an avatar read may take now: at most
@@ -434,6 +583,7 @@ Future<void> _resolveCommunity(
   required PushWakeAvatars? avatars,
   required PushWakeTimeouts timeouts,
   required DateTime Function() clock,
+  required bool groupsOnly,
 }) async {
   final nsec = community.nsec!;
   final mine = (community.pubkey ?? pubkeyFromNsec(nsec))?.toLowerCase();
@@ -625,51 +775,78 @@ Future<void> _resolveCommunity(
       ),
     );
   }
-  final fetch = await fetchMessages();
-  final selected = <({NostrEvent event, PushWakeCategory category})>[];
-  for (final event in fetch.events) {
-    if (event.pubkey.toLowerCase() == mine) continue;
-    final matching = [
-      for (final subscription in subscriptions)
-        if (pushSubscriptionMatches(subscription, event)) subscription,
-    ];
-    // Verify last, so events this wake discards cost no signature check.
-    if (matching.isEmpty ||
-        event.channelId == null ||
-        !_hasValidIdAndSignature(event)) {
-      continue;
+  // A lease that opted into group push is woken for mentions of a group I'm
+  // in, which name no `p`, so no subscription's fetch finds them. They come
+  // from a read of mentions of me, made alongside the fetch and reaching
+  // further back, and preview eligibility below keeps only those the relay
+  // woke this phone for. Neither one failing or being slow stops the other.
+  //
+  // The read always covers every message that can still cause a wake, so
+  // nothing shown meanwhile moves it past a group mention an earlier read
+  // failed to find. Nor does a group mention move the messages' next fetch:
+  // it could go back, to messages too old to show, or past ones a failed page
+  // left unread.
+  final groups = buzzPushRecoversGroupMentions(community.pushSubscriptionState);
+  // The messages of [events] this wake may show. [group] candidates are the
+  // mentions of me that no subscription's fetch asks for: the read also
+  // returns those by name and in DMs, which stay the fetch's to find.
+  List<_Selected> select(Iterable<NostrEvent> events, {required bool group}) {
+    final selected = <_Selected>[];
+    for (final event in events) {
+      if (event.pubkey.toLowerCase() == mine) continue;
+      if (group &&
+          subscriptions.any((s) => pushFilterMatches(s.filter, event))) {
+        continue;
+      }
+      // A group candidate matches as a `p` mention does, but the relay's
+      // count of each group's members decides the hellthread limit, and
+      // eligibility carries it. Everything else matches exactly as without
+      // group push.
+      final matching = [
+        for (final subscription in subscriptions)
+          if (group
+              ? pushSubscriptionMatchesMentioning(subscription, event, mine)
+              : pushSubscriptionMatches(subscription, event))
+            subscription,
+      ];
+      if (matching.isEmpty || event.channelId == null) continue;
+      selected.add((
+        event: event,
+        category: matching.any((s) => s.filter.hTags != null)
+            ? PushWakeCategory.directMessage
+            : PushWakeCategory.mention,
+        window: group
+            ? shownGroupMentionReorderWindow
+            : shownMessageReorderWindow,
+      ));
     }
-    selected.add((
-      event: event,
-      category: matching.any((s) => s.filter.hTags != null)
-          ? PushWakeCategory.directMessage
-          : PushWakeCategory.mention,
-    ));
+    // Claim oldest first. Each claim can advance the store's watermark, and a
+    // claim below the watermark's reorder window is rejected, so claiming a
+    // newer message first would reject older unshown ones fetched in the same
+    // wake.
+    return selected..sort(
+      (a, b) => a.event.createdAt != b.event.createdAt
+          ? a.event.createdAt.compareTo(b.event.createdAt)
+          : a.event.id.compareTo(b.event.id),
+    );
   }
-  // Claim oldest first. Each claim can advance the store's watermark, and a
-  // claim below the watermark's reorder window is rejected, so claiming a
-  // newer message first would reject older unshown ones fetched in the same
-  // wake.
-  selected.sort(
-    (a, b) => a.event.createdAt != b.event.createdAt
-        ? a.event.createdAt.compareTo(b.event.createdAt)
-        : a.event.id.compareTo(b.event.id),
-  );
 
   final installation =
       community.pushSubscriptionState.eligibilityInstallationId;
-  if (installation != null && selected.isNotEmpty) {
+  // Which of [ids] the relay may preview for this installation (preview
+  // eligibility). Throws when it can't say.
+  Future<Set<String>> eligible(String installation, List<String> ids) async {
     if (!RegExp(r'^[0-9a-f]{32}$').hasMatch(installation)) {
       throw const FormatException('Invalid lease installation');
     }
     final allowed = <String>{};
     // Validate every batch before the first claim. An error in a later
     // batch must not leave a partially presented community.
-    for (var i = 0; i < selected.length; i += 64) {
-      final ids = selected.skip(i).take(64).map((e) => e.event.id).toList();
+    for (var i = 0; i < ids.length; i += 64) {
+      final batch = ids.skip(i).take(64).toList();
       final response = await post(
         url.resolve('/buzz/v1/push/eligible'),
-        {'installation_id': installation, 'event_ids': ids},
+        {'installation_id': installation, 'event_ids': batch},
         timeouts.request,
         8192,
       );
@@ -681,190 +858,275 @@ Future<void> _resolveCommunity(
       }
       var previous = -1;
       for (final id in body['eligible_event_ids'] as List) {
-        final index = id is String ? ids.indexOf(id) : -1;
+        final index = id is String ? batch.indexOf(id) : -1;
         if (index <= previous) {
           throw const FormatException('Invalid eligibility subset');
         }
         previous = index;
-        allowed.add(ids[index]);
+        allowed.add(batch[index]);
       }
     }
-    selected.removeWhere((e) => !allowed.contains(e.event.id));
+    return allowed;
   }
 
-  if (run.closed) return;
-  final work = () async {
-    // Claim first, so a message already shown costs no further requests: the
-    // fetch overlaps the last shown messages by the reorder window, so most
-    // wakes see messages they have already shown.
-    final claimed = run.claimed[community.id] = <PushWakeNotification>[];
-    final senders = <String, String>{};
-    var complete = fetch.complete;
-    for (final (:event, :category) in selected) {
-      // Stop at the deadline. Messages not yet claimed stay unclaimed, so the
-      // next wake gets them, and the ones already claimed are still returned.
-      if (run.expired(timeouts)) {
-        complete = false;
-        break;
-      }
-      final createdAt = DateTime.fromMillisecondsSinceEpoch(
-        event.createdAt * 1000,
-        isUtc: true,
-      );
-      // A claim that fails (storage full, say) ends this community's run.
-      // The messages claimed before it are returned, since they are already
-      // recorded as shown, and the community is reported as incomplete.
-      final bool won;
-      run.claiming[community.id] = event;
-      try {
-        won = await store.claim(community.id, event.id, createdAt);
-      } on Object {
-        complete = false;
-        break;
-      } finally {
-        // Nothing awaits between here and adding the message to `claimed`,
-        // so a claim the wake has stopped waiting for is still counted.
-        run.claiming.remove(community.id);
-      }
-      if (!won) continue;
-      final body = notificationBody(event.content);
-      // A message with no text (only markup) has nothing to show, but it is
-      // recorded so it is not looked at again.
-      if (body.isEmpty) continue;
-      final channelId = event.channelId!;
-      final sender = senders[event.id] = event.pubkey.toLowerCase();
-      claimed.add(
-        PushWakeNotification(
-          eventId: event.id,
-          // Set now, so a wake cut short before naming still keys the sender.
-          sender: sender,
-          createdAt: createdAt,
-          title: shortPubkey(event.pubkey),
-          body: body,
-          conversationId: '${community.id}:$channelId',
-          category: category,
-          target: PushWakeTarget(
-            communityId: community.id,
-            channelId: channelId,
+  // Claims [selected] and records what it won for the wake to return.
+  // [group] says they are group mentions, which never move where the next
+  // message fetch starts. Returns whether every claim answered, or false
+  // when the read behind [selected] was not [complete].
+  Future<bool> show(
+    List<_Selected> selected, {
+    required bool group,
+    bool complete = true,
+  }) async {
+    if (run.closed) return false;
+    // A community's group mentions are recorded beside its other messages.
+    final key = group ? 'groups:${community.id}' : community.id;
+    final work = () async {
+      // Claim first, so a message already shown costs no further requests: the
+      // fetch overlaps the last shown messages by the reorder window, so most
+      // wakes see messages they have already shown.
+      final claimed = run.claimed[key] = <PushWakeNotification>[];
+      final senders = <String, String>{};
+      for (final (:event, :category, :window) in selected) {
+        // Stop at the deadline. Messages not yet claimed stay unclaimed, so the
+        // next wake gets them, and the ones already claimed are still returned.
+        if (run.expired(timeouts)) {
+          complete = false;
+          break;
+        }
+        final createdAt = _createdAt(event);
+        // A claim that fails (storage full, say) ends this community's run.
+        // The messages claimed before it are returned, since they are already
+        // recorded as shown, and the community is reported as incomplete.
+        final bool won;
+        run.claiming[key] = event;
+        try {
+          won = await store.claim(
+            community.id,
+            event.id,
+            createdAt,
+            window: window,
+            movesNewest: !group,
+          );
+        } on Object {
+          complete = false;
+          break;
+        } finally {
+          // Nothing awaits between here and adding the message to `claimed`,
+          // so a claim the wake has stopped waiting for is still counted.
+          run.claiming.remove(key);
+        }
+        if (!won) continue;
+        final body = notificationBody(event.content);
+        // A message with no text (only markup) has nothing to show, but it is
+        // recorded so it is not looked at again.
+        if (body.isEmpty) continue;
+        final channelId = event.channelId!;
+        final sender = senders[event.id] = event.pubkey.toLowerCase();
+        claimed.add(
+          PushWakeNotification(
             eventId: event.id,
-            // A reply opens its direct parent's thread, as the in-app inbox
-            // does, and a broadcast reply is a top-level message.
-            threadRootId: isBroadcastReply(event.tags)
-                ? null
-                : event.threadReference.parentId,
+            // Set now, so a wake cut short before naming still keys the sender.
+            sender: sender,
+            createdAt: createdAt,
+            title: shortPubkey(event.pubkey),
+            body: body,
+            toGroup: group,
+            conversationId: '${community.id}:$channelId',
+            category: category,
+            target: PushWakeTarget(
+              communityId: community.id,
+              channelId: channelId,
+              eventId: event.id,
+              // A reply opens its direct parent's thread, as the in-app inbox
+              // does, and a broadcast reply is a top-level message.
+              threadRootId: isBroadcastReply(event.tags)
+                  ? null
+                  : event.threadReference.parentId,
+            ),
           ),
-        ),
-      );
-    }
-    // Names are presentation, and only the messages that will show need
-    // them. A failed or slow lookup leaves a short key as the title instead of
-    // hiding a message that is already recorded as shown.
-    final kept = capPushWakeNotifications(claimed);
-    var names = <String, String>{};
-    var pictures = <String, String>{};
-    var channels = <String, String>{};
-    final metadataBudget = timeouts.metadata < run.remaining(timeouts)
-        ? timeouts.metadata
-        : run.remaining(timeouts);
-    if (kept.isNotEmpty && metadataBudget > Duration.zero) {
-      // Only a mention shows a channel title.
-      final titleKey =
-          kept.any((n) => n.category != PushWakeCategory.directMessage)
-          ? relayKey
-          : null;
-      try {
-        final people = {for (final n in kept) senders[n.eventId]!}.toList();
-        final channelIds = {for (final n in kept) n.target.channelId}.toList();
-        // A channel's kind 39000 is signed by the relay, so its titles are
-        // asked of the relay's own key only. Without that key there is
-        // nobody to trust for them, and the profile lookup goes alone.
-        final metadata = await query([
-          {
-            'kinds': [EventKind.profile],
-            'authors': people,
-            'limit': people.length,
-          },
-          if (titleKey != null)
+        );
+      }
+      // Names are presentation, and only the messages that will show need
+      // them. A failed or slow lookup leaves a short key as the title instead of
+      // hiding a message that is already recorded as shown.
+      final kept = capPushWakeNotifications(claimed);
+      var names = <String, String>{};
+      var pictures = <String, String>{};
+      var channels = <String, String>{};
+      final metadataBudget = timeouts.metadata < run.remaining(timeouts)
+          ? timeouts.metadata
+          : run.remaining(timeouts);
+      if (kept.isNotEmpty && metadataBudget > Duration.zero) {
+        // Only a mention shows a channel title.
+        final titleKey =
+            kept.any((n) => n.category != PushWakeCategory.directMessage)
+            ? relayKey
+            : null;
+        try {
+          final people = {for (final n in kept) senders[n.eventId]!}.toList();
+          final channelIds = {
+            for (final n in kept) n.target.channelId,
+          }.toList();
+          // A channel's kind 39000 is signed by the relay, so its titles are
+          // asked of the relay's own key only. Without that key there is
+          // nobody to trust for them, and the profile lookup goes alone.
+          final metadata = await query([
             {
-              'kinds': [39000],
-              'authors': [titleKey],
-              '#d': channelIds,
-              'limit': channelIds.length,
+              'kinds': [EventKind.profile],
+              'authors': people,
+              'limit': people.length,
             },
-        ], timeout: metadataBudget);
-        // A relay can't put words in a person's mouth: a profile must be
-        // signed by its author. A channel's title must be signed by the
-        // relay's key, whatever the relay answered the filter with.
-        final verified = metadata
-            .where(
-              (event) =>
-                  _hasValidIdAndSignature(event) &&
-                  (event.kind != 39000 ||
-                      event.pubkey.toLowerCase() == titleKey),
-            )
-            .toList();
-        final profiles = _profiles(verified);
-        names = {
-          for (final MapEntry(:key, :value) in profiles.entries)
-            if (value.name != null) key: value.name!,
-        };
-        pictures = {
-          for (final MapEntry(:key, :value) in profiles.entries)
-            if (value.picture != null) key: value.picture!,
-        };
-        channels = _channelNames(verified);
+            if (titleKey != null)
+              {
+                'kinds': [39000],
+                'authors': [titleKey],
+                '#d': channelIds,
+                'limit': channelIds.length,
+              },
+          ], timeout: metadataBudget);
+          // A relay can't put words in a person's mouth: a profile must be
+          // signed by its author. A channel's title must be signed by the
+          // relay's key, whatever the relay answered the filter with.
+          final verified = metadata
+              .where(
+                (event) =>
+                    _hasValidIdAndSignature(event) &&
+                    (event.kind != 39000 ||
+                        event.pubkey.toLowerCase() == titleKey),
+              )
+              .toList();
+          final profiles = _profiles(verified);
+          names = {
+            for (final MapEntry(:key, :value) in profiles.entries)
+              if (value.name != null) key: value.name!,
+          };
+          pictures = {
+            for (final MapEntry(:key, :value) in profiles.entries)
+              if (value.picture != null) key: value.picture!,
+          };
+          channels = _channelNames(verified);
+        } on Object {
+          // Keep the fallback labels.
+        }
+      }
+      PushWakeNotification named(PushWakeNotification n, Uint8List? avatar) =>
+          n.named(
+            title: names[senders[n.eventId]],
+            conversationTitle: n.category == PushWakeCategory.directMessage
+                ? null
+                : channels[n.target.channelId],
+            sender: senders[n.eventId],
+            avatar: avatar,
+          );
+      // The names are recorded, and the community counts as read, before the
+      // avatars: a wake that ends during the read returns them with letters,
+      // and reports the community complete.
+      run.claimed[key] = [for (final n in kept) named(n, null)];
+      if (complete && group == groupsOnly) run.done.add(community.id);
+      // Avatars are only read from the cache, newest sender first, and for at
+      // most [PushWakeTimeouts.avatars], so a picture never holds a
+      // notification up.
+      Map<String, Uint8List>? thumbnails;
+      final left = run.avatarTime(timeouts);
+      if (avatars != null &&
+          pictures.isNotEmpty &&
+          !run.expired(timeouts) &&
+          left > Duration.zero) {
+        thumbnails =
+            await cachedPushAvatars(
+                  pictures: {
+                    for (final n in kept)
+                      senders[n.eventId]!: ?pictures[senders[n.eventId]],
+                  },
+                  avatars: avatars,
+                  community: community,
+                )
+                .then<Map<String, Uint8List>?>((c) => c)
+                .timeout(left, onTimeout: () => null);
+      }
+      // A wake that already ended has returned the names recorded above.
+      if (run.closed) return;
+      run.notifications.addAll([
+        for (final n in kept) named(n, thumbnails?[senders[n.eventId]]),
+      ]);
+      run.claimed.remove(key);
+    }();
+    // The wake waits for this without its error, which reaches the community's
+    // own handler through the await below, so one community can't discard the
+    // others' notifications.
+    run.claims.add(work.then((_) {}, onError: (Object _) {}));
+    await work;
+    return complete;
+  }
+
+  if (groups) {
+    // Only group candidates need the relay's word, and without it they alone
+    // are dropped. Those already shown are not asked about again.
+    Future<List<_Selected>?> findGroupMentions() async {
+      try {
+        final mentions = await query([
+          pushWakeMentionsFilter(
+            mine,
+            from.millisecondsSinceEpoch ~/ 1000 -
+                shownGroupMentionReorderWindow.inSeconds,
+          ),
+        ], timeout: timeouts.request);
+        final found = select(mentions, group: true);
+        final unshown = [
+          for (final e in found)
+            if (!await store.wasShown(
+              community.id,
+              e.event.id,
+              _createdAt(e.event),
+            ))
+              e,
+        ];
+        if (unshown.isEmpty) return const [];
+        final allowed = await eligible(
+          community.pushSubscriptionState.groupsInstallationId!,
+          [for (final e in unshown) e.event.id],
+        );
+        return [
+          for (final e in unshown)
+            if (allowed.contains(e.event.id)) e,
+        ];
       } on Object {
-        // Keep the fallback labels.
+        return null;
       }
     }
-    PushWakeNotification named(PushWakeNotification n, Uint8List? avatar) =>
-        n.named(
-          title: names[senders[n.eventId]],
-          conversationTitle: n.category == PushWakeCategory.directMessage
-              ? null
-              : channels[n.target.channelId],
-          sender: senders[n.eventId],
-          avatar: avatar,
-        );
-    // The names are recorded, and the community counts as read, before the
-    // avatars: a wake that ends during the read returns them with letters,
-    // and reports the community complete.
-    run.claimed[community.id] = [for (final n in kept) named(n, null)];
-    if (complete) run.done.add(community.id);
-    // Avatars are only read from the cache, newest sender first, and for at
-    // most [PushWakeTimeouts.avatars], so a picture never holds a
-    // notification up.
-    Map<String, Uint8List>? thumbnails;
-    final left = run.avatarTime(timeouts);
-    if (avatars != null &&
-        pictures.isNotEmpty &&
-        !run.expired(timeouts) &&
-        left > Duration.zero) {
-      thumbnails =
-          await cachedPushAvatars(
-                pictures: {
-                  for (final n in kept)
-                    senders[n.eventId]!: ?pictures[senders[n.eventId]],
-                },
-                avatars: avatars,
-                community: community,
-              )
-              .then<Map<String, Uint8List>?>((c) => c)
-              .timeout(left, onTimeout: () => null);
-    }
-    // A wake that already ended has returned the names recorded above.
-    if (run.closed) return;
-    run.notifications.addAll([
-      for (final n in kept) named(n, thumbnails?[senders[n.eventId]]),
+
+    final step = _GroupStep(
+      community.id,
+      findGroupMentions(),
+      // Verified only here, so checking them never competes with showing the
+      // other messages.
+      (found) => show([
+        for (final e in found)
+          if (_hasValidIdAndSignature(e.event)) e,
+      ], group: true),
+    );
+    if (groupsOnly) return step.show();
+    run.groups.add(step);
+  }
+
+  final fetch = await fetchMessages();
+  final selected = [
+    for (final e in select(fetch.events, group: false))
+      // Verify last, so events this wake discards cost no signature check.
+      if (_hasValidIdAndSignature(e.event)) e,
+  ];
+  if (!groups && installation != null && selected.isNotEmpty) {
+    final allowed = await eligible(installation, [
+      for (final e in selected) e.event.id,
     ]);
-    run.claimed.remove(community.id);
-  }();
-  // The wake waits for this without its error, which reaches the community's
-  // own handler through the await below, so one community can't discard the
-  // others' notifications.
-  run.claims.add(work.then((_) {}, onError: (Object _) {}));
-  await work;
+    selected.removeWhere((e) => !allowed.contains(e.event.id));
+  }
+  await show(selected, group: false, complete: fetch.complete);
 }
+
+DateTime _createdAt(NostrEvent event) =>
+    DateTime.fromMillisecondsSinceEpoch(event.createdAt * 1000, isUtc: true);
 
 bool _hasValidIdAndSignature(NostrEvent event) {
   try {

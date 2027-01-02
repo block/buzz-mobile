@@ -802,6 +802,8 @@ class CommunityListNotifier extends AsyncNotifier<List<Community>> {
   Future<bool> markPushLeaseAccepted(
     String id, {
     required List<BuzzPushSubscription> subscriptions,
+    List<BuzzPushSubscription>? leased,
+    String? groupsInstallationId,
     required int generation,
   }) => _serializePushMutation(() async {
     final storage = ref.read(communityStorageProvider);
@@ -823,8 +825,11 @@ class CommunityListNotifier extends AsyncNotifier<List<Community>> {
     }
     final updated = community.copyWith(
       pushSubscriptionState: community.pushSubscriptionState.withAccepted(
-        subscriptions: subscriptions,
+        // What the relay took, which may carry the group opt-in [subscriptions]
+        // (the desired set) never has.
+        subscriptions: leased ?? subscriptions,
         generation: generation,
+        groupsInstallationId: groupsInstallationId,
       ),
     );
     await storage.save(updated);

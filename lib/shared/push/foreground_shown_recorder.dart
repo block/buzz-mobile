@@ -43,6 +43,7 @@ class ForegroundShownRecorder {
     required this.communityId,
     required this.myPubkey,
     required this.subscriptions,
+    this.groups = false,
     required bool Function() isForeground,
     required Future<ShownMessageStore> Function() openStore,
     required this.reporter,
@@ -53,6 +54,10 @@ class ForegroundShownRecorder {
   final String myPubkey;
   final List<BuzzPushSubscription> subscriptions;
   final DiagnosticReporter reporter;
+
+  /// Whether the community's wakes recover group mentions
+  /// ([buzzPushRecoversGroupMentions]), and so match as they do.
+  final bool groups;
   final bool Function() _isForeground;
   final Future<ShownMessageStore> Function() _openStore;
 
@@ -86,7 +91,18 @@ class ForegroundShownRecorder {
     if (!_isForeground()) return;
     if (event.pubkey.toLowerCase() == myPubkey.toLowerCase()) return;
     if (event.channelId == null) return;
-    if (!subscriptions.any((s) => pushSubscriptionMatches(s, event))) return;
+    // A lease opted into group push also wakes for a group mention, which the
+    // wake matches as if it tagged me with `p`. Any `g` is taken as one of my
+    // groups: recording a message the wake would never show costs nothing.
+    final mentioned =
+        groups && event.tags.any((t) => t.length > 1 && t[0] == 'g');
+    if (!subscriptions.any(
+      (s) => mentioned
+          ? pushSubscriptionMatchesMentioning(s, event, myPubkey.toLowerCase())
+          : pushSubscriptionMatches(s, event),
+    )) {
+      return;
+    }
     final id = event.id;
     if (!_eventId.hasMatch(id)) return;
     if (!_handled.add(id)) return;
@@ -151,6 +167,7 @@ final foregroundShownRecorderProvider = Provider.autoDispose<void>((ref) {
     communityId: community.id,
     myPubkey: myPubkey,
     subscriptions: subscriptions,
+    groups: buzzPushRecoversGroupMentions(community.pushSubscriptionState),
     // Read at each delivery: the provider outlives the foreground by turns.
     isForeground: () => ref.read(appForegroundProvider),
     openStore: ref.watch(shownMessageStoreOpenerProvider),

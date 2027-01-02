@@ -507,9 +507,7 @@ class ComposeBar extends HookConsumerWidget {
       focusNode.requestFocus();
     }
 
-    void removeAttachment(int id) {
-      _removePendingAttachment(attachments, draftRevision, id);
-    }
+    final previews = _usePreviews(attachments, draftRevision, reducedMotion);
 
     bool canSend() =>
         preparingAttachments.value == 0 &&
@@ -864,6 +862,7 @@ class ComposeBar extends HookConsumerWidget {
     }, [clipboardHasImage, pasteClipboardImage, controller, focusNode]);
     void uploadPastedImage(KeyboardInsertedContent content) =>
         _queuePastedImage(content, queueAttachment, uploadError);
+    _useIosKeyboardPaste(focusNode, attachments, uploadPastedImage);
 
     void chooseAttachment(
       Future<void> Function() choose, {
@@ -1164,8 +1163,7 @@ class ComposeBar extends HookConsumerWidget {
                     inputTool.value = null;
                     attachmentSurface.value = _AttachmentSurface.closed;
                   },
-                  attachments: attachments.value,
-                  onRemoveAttachment: removeAttachment,
+                  previews: previews,
                   uploadError: uploadError.value,
                   isExpanded: isComposerExpanded.value,
                   controller: controller,

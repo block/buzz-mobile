@@ -236,13 +236,19 @@ void main() {
               relaySessionProvider.overrideWith(() => relay),
               // The relay's Solo record no longer holds this project.
               meGroupsProvider.overrideWith(
-                (ref) => Stream.value(
-                  const MeGroups(
-                    groups: [
-                      {'id': 'gone', 'name': 'Gone', 'defaultTemplateId': ''},
-                    ],
-                  ),
-                ),
+                (ref) => recoverExisting
+                    ? Stream.error(const MeGroupsFull())
+                    : Stream.value(
+                        const MeGroups(
+                          groups: [
+                            {
+                              'id': 'gone',
+                              'name': 'Gone',
+                              'defaultTemplateId': '',
+                            },
+                          ],
+                        ),
+                      ),
               ),
               channelSectionsProvider.overrideWith(() => sections),
               meAssistantsProvider.overrideWith((ref) => directory.future),
@@ -287,6 +293,33 @@ void main() {
           await tester.pumpAndSettle();
         }
         expect(bridgeCalls, isEmpty, reason: 'No native New chat sheet');
+        // The existing record fits, but adding one more UUID would not.
+        final full = MeGroups(
+          channels: [
+            for (var i = 0; i < 416; i++)
+              "11111111-1111-4111-8111-${i.toString().padLeft(12, '0')}",
+          ],
+        );
+        final encoded = full.encode(sync.community);
+        expect(
+          () => full.place(channelId).encode(sync.community),
+          throwsFormatException,
+        );
+        final nearFull = [
+          NostrEvent.fromJson(
+            nostr.Event.from(
+              kind: 30078,
+              content: nip44Encrypt(sync.key, encoded),
+              secretKey: sync.privateHex,
+              createdAt: 1,
+              tags: [
+                ['d', MeGroups.coordinate(sync.community)],
+                ['t', MeGroups.tag],
+              ],
+              verify: false,
+            ).toMap(),
+          ),
+        ];
         if (recoverExisting) {
           expect(find.byType(ComposeBar), findsNothing);
           expect(
@@ -310,6 +343,7 @@ void main() {
               .firstWhere((action) => action.label == 'Gone')
               .onPressed!();
           await tester.pumpAndSettle();
+          relay.groups = nearFull;
           sections.lock();
           await tester.pumpAndSettle();
           final composer = tester.widget<ComposeBar>(find.byType(ComposeBar));
@@ -351,10 +385,31 @@ void main() {
           );
           expect(command.tags, contains(equals(['p', agent.public])));
 
+          // An older stream without a Solo label needs legacy placement.
+          agentAdded = true;
+          relay.groups = nearFull;
+          relay.submitted.clear();
+          await tester.tap(find.text('Retry'));
+          final capacity = find.textContaining('Solo storage is full');
+          for (
+            var attempts = 0;
+            attempts < 100 &&
+                capacity.evaluate().isEmpty &&
+                MeChatCreation.pending(sync) != null;
+            attempts++
+          ) {
+            await tester.pumpAndSettle();
+            await tester.runAsync(
+              () => Future<void>.delayed(const Duration(milliseconds: 50)),
+            );
+          }
+          expect(MeChatCreation.pending(sync)?.id, channelId);
+          expect(capacity, findsOneWidget);
+          expect(find.text('Retry'), findsOneWidget);
+          expect(relay.submitted, isEmpty);
+
           // A conflicting pending Solo edit blocks placement. Retry offers the
           // recovery choice and keeps the saved creation for the next Retry.
-          agentAdded = true;
-          relay.submitted.clear();
           MeGroups organization(String group) => MeGroups(
             groups: [
               for (final id in ['original', 'phone', 'desktop'])

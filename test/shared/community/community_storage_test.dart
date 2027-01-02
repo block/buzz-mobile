@@ -201,6 +201,111 @@ void main() {
       );
     });
 
+    test('a group push opt-in round-trips, and an app from before it still '
+        'loads every community', () async {
+      final subscriptions = buildDesiredBuzzPushSubscriptions(
+        myPubkey: 'a' * 64,
+      );
+      final accepted =
+          BuzzPushLeaseSubscriptionState.desired(
+            desired: subscriptions,
+          ).withAccepted(
+            subscriptions: [for (final s in subscriptions) s.withGroups()],
+            generation: 4,
+            groupsInstallationId: 'b' * 32,
+          );
+      // One lease in use, and one the user is turning off.
+      final states = [accepted, accepted.withPendingTombstone(5)];
+      for (final (index, state) in states.indexed) {
+        await storage.save(
+          Community.create(
+            name: 'Community $index',
+            relayUrl: 'wss://relay-$index.example.com',
+          ).copyWith(pushSubscriptionState: state),
+        );
+      }
+
+      final loaded = await storage.loadAll();
+      expect(
+        [for (final c in loaded) c.pushSubscriptionState.toJson()],
+        [for (final state in states) state.toJson()],
+      );
+      for (final community in loaded) {
+        final state = community.pushSubscriptionState;
+        expect(state.groupsInstallationId, 'b' * 32);
+        expect(buzzPushLeaseOptsIntoGroups(state.accepted!), isTrue);
+        expect(buzzPushLeaseOptsIntoGroups(state.desired), isFalse);
+      }
+
+      // The fields the released app takes. It rejects any other in either
+      // place, and one rejected record keeps every community from loading.
+      final raw = await fakeSecure.read(key: 'buzz_communities');
+      for (final record in jsonDecode(raw!) as List) {
+        final state = (record as Map)['pushSubscriptionState'] as Map;
+        expect(
+          state.keys,
+          everyElement(
+            isIn(const {
+              'authority',
+              'eligibilityInstallationId',
+              'desired',
+              'accepted',
+              'acceptedGeneration',
+              'generationCursor',
+              'pendingTombstoneGeneration',
+            }),
+          ),
+        );
+        for (final subscription in [
+          ...state['desired'],
+          ...state['accepted'],
+        ]) {
+          expect(
+            (subscription as Map).keys,
+            everyElement(isIn(const {'filter', 'class', 'ignore', 'suppress'})),
+          );
+        }
+      }
+    });
+
+    test('a lease saved with the group opt-in inside it still loads', () {
+      final subscriptions = buildDesiredBuzzPushSubscriptions(
+        myPubkey: 'a' * 64,
+      );
+      final plain = BuzzPushLeaseSubscriptionState.desired(
+        desired: subscriptions,
+      ).withAccepted(subscriptions: subscriptions, generation: 4);
+      final json = Community.create(
+        name: 'Community',
+        relayUrl: 'wss://relay.example.com',
+      ).copyWith(pushSubscriptionState: plain).toJson();
+      final saved = json['pushSubscriptionState'] as Map<String, dynamic>;
+      saved['groupsInstallationId'] = 'b' * 32;
+      for (final subscription in saved['accepted'] as List) {
+        (subscription as Map)['groups'] = true;
+      }
+
+      final state = Community.fromJson(json).pushSubscriptionState;
+      expect(state.toJson(), plain.toJson());
+      expect(buzzPushRecoversGroupMentions(state), isFalse);
+    });
+
+    test('the group opt-in alone changes the snapshot fingerprint', () {
+      final state =
+          BuzzPushLeaseSubscriptionState.desired(
+            desired: buildDesiredBuzzPushSubscriptions(myPubkey: 'a' * 64),
+          ).withAccepted(
+            subscriptions: buildDesiredBuzzPushSubscriptions(
+              myPubkey: 'a' * 64,
+            ),
+            generation: 4,
+          );
+      expect(
+        buzzPushSubscriptionStateFingerprint(state.withGroupsLease('b' * 32)),
+        isNot(buzzPushSubscriptionStateFingerprint(state)),
+      );
+    });
+
     test('round-trips a pending push tombstone journal', () async {
       final subscription = BuzzPushSubscription(
         filter: BuzzPushFilter(kinds: const [9], pTags: ['a' * 64]),

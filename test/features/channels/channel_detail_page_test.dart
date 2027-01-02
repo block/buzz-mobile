@@ -19270,6 +19270,32 @@ void main() {
       expect(find.byType(UserProfileSheet), findsOneWidget);
     });
 
+    testWidgets('an owner grant never re-fetches a profileless operator', (
+      tester,
+    ) async {
+      final users = _CountingUsers();
+      final messages = [
+        _systemMsg(
+          id: 'grant',
+          payload: {
+            'type': 'owner_granted',
+            'actor': 'operator',
+            'target': 'bob',
+          },
+        ),
+      ];
+      Widget page() =>
+          _buildTestable(messages: messages, userCacheNotifier: users);
+      await tester.pumpWidget(page());
+      await tester.pumpAndSettle();
+      users.touch();
+      await tester.pumpAndSettle();
+
+      expect(findRichText('made '), findsOneWidget);
+      expect(users.gets, isEmpty, reason: 'get() ignores confirmed misses');
+      expect(users.linked, containsAll(['operator', 'bob']));
+    });
+
     testWidgets('renders member_joined (added by other) system event', (
       tester,
     ) async {
@@ -31012,4 +31038,25 @@ void _ephemeralCountdownTests() {
     });
     debugDefaultTargetPlatformOverride = null;
   });
+}
+
+/// Counts lookups; a profileless key stays absent.
+class _CountingUsers extends UserCacheNotifier {
+  final gets = <String>[];
+  final linked = <String>[];
+
+  @override
+  Map<String, UserProfile> build() => {};
+
+  @override
+  UserProfile? get(String pubkey) {
+    gets.add(pubkey);
+    return null;
+  }
+
+  @override
+  void requestLinked(Iterable<String> pubkeys) => linked.addAll(pubkeys);
+
+  /// Rebuilds every watcher without adding a profile.
+  void touch() => state = {...state};
 }

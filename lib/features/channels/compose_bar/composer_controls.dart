@@ -1,6 +1,7 @@
 part of '../compose_bar.dart';
 
 const _composerRowGap = 4.0;
+const _composerRowHeight = Grid.md;
 
 /// Actions share the composer surface with the message field: iOS glass,
 /// or Android's solid fill with its Flutter send button.
@@ -48,7 +49,7 @@ class _ComposerControls extends StatelessWidget {
         final transitionDuration = reducedMotion
             ? Duration.zero
             : composerActionDuration;
-        const buttonWidth = 32.0;
+        const buttonWidth = _composerRowHeight;
         // Align Dictate with the Stop button that replaces it.
         const leadingStep = buttonWidth + Grid.xxs;
         const trailingStep = leadingStep;
