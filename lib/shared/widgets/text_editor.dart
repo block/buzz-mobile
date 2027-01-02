@@ -6,7 +6,9 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_hooks/flutter_hooks.dart';
+import 'package:hooks_riverpod/hooks_riverpod.dart';
 
+import '../channels/conversation_guard.dart';
 import '../theme/theme.dart';
 import 'modal_presentation.dart';
 import 'ios_text_editor.dart';
@@ -20,6 +22,7 @@ Future<void> showTextEditor({
   required Future<void> Function(String value) onSave,
   bool multiline = false,
   bool requireNonEmpty = false,
+  ConversationCommunity? community,
   String keyPrefix = 'text-editor',
   bool Function(Object error)? shouldRetryOnError,
 }) async {
@@ -58,9 +61,11 @@ Future<void> showTextEditor({
   await showBuzzModalBottomSheet<void>(
     context: context,
     title: title,
+    routeSettings: community == null ? null : ConversationCommunity.editSheet,
     isScrollControlled: true,
     requestFocus: true,
     builder: (_) => _TextEditSheet(
+      community: community,
       initialValue: initialValue,
       hintText: hintText,
       multiline: multiline,
@@ -81,6 +86,7 @@ void _showSaveError(BuildContext context) {
 
 class _TextEditSheet extends HookWidget {
   const _TextEditSheet({
+    required this.community,
     required this.initialValue,
     required this.hintText,
     required this.multiline,
@@ -90,6 +96,7 @@ class _TextEditSheet extends HookWidget {
     required this.keyPrefix,
   });
 
+  final ConversationCommunity? community;
   final String keyPrefix;
   final String initialValue;
   final String hintText;
@@ -128,7 +135,7 @@ class _TextEditSheet extends HookWidget {
       }
     }
 
-    return SafeArea(
+    final editor = SafeArea(
       top: false,
       child: SingleChildScrollView(
         padding: EdgeInsets.fromLTRB(
@@ -173,6 +180,12 @@ class _TextEditSheet extends HookWidget {
           ],
         ),
       ),
+    );
+    final opening = community;
+    if (opening == null) return editor;
+    return Consumer(
+      builder: (_, ref, _) =>
+          opening.active(ref) ? editor : opening.pausedEditor,
     );
   }
 }

@@ -7,11 +7,14 @@ import 'package:buzz/features/channels/send_message_provider.dart';
 import 'package:buzz/features/channels/text_outbox_provider.dart';
 import 'package:buzz/shared/community/community.dart';
 import 'package:buzz/shared/community/community_provider.dart';
+import 'package:buzz/shared/community/community_storage.dart';
 import 'package:buzz/shared/deeplink/deep_link.dart';
 import 'package:buzz/shared/deeplink/pending_deep_link_provider.dart';
+import 'package:buzz/shared/drafts/compose_drafts_provider.dart';
 import 'package:buzz/shared/outbox/text_outbox_store.dart';
 import 'package:buzz/shared/push/push_bridge.dart';
 import 'package:buzz/shared/relay/relay.dart';
+import 'package:buzz/shared/theme/buzz_icons.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
@@ -115,54 +118,65 @@ void main() {
     await app.quit();
   });
 
-  for (final queue in [false, true]) {
-    testWidgets(
-      'the ${queue ? 'queue' : 'sender'} rejects a stale opening even with a fresh provider',
-      (tester) async {
-        final phone = await _Phone.start(tester, _Open.channel, sameKey: true);
-        final container = phone.container;
-        final opening = container.read(relayConfigProvider);
-        await phone.type(_typed);
-        await phone.switchTo(phone.second);
-        final current = container.read(textOutboxScopeProvider)!;
-        expect(current.communityId, phone.second.id);
-        final attempt = queue
-            ? container.read(queueConversationTextProvider)(
-                expectedCommunity: opening,
-                scope: current,
-                id: 'wrong',
-                channelId: _channel,
-                channel: null,
-                text: _typed,
-                content: _typed,
-                recipients: const [],
-                tags: const [],
-              )
-            : container.read(sendMessageProvider)(
-                expectedCommunity: opening,
-                channelId: _channel,
-                content: _typed,
-                mentionPubkeys: const [],
-              );
-        Object? rejection;
-        var complete = false;
-        unawaited(
-          attempt.then(
-            (_) => complete = true,
-            onError: (Object error) {
-              rejection = error;
-              complete = true;
-            },
-          ),
-        );
-        await phone.waitForDisk(() => complete);
-        expect(rejection, isA<ActiveCommunityChangedError>());
-        await phone.expectIsolated();
-        await phone.switchTo(phone.first);
-        await phone.checkDraft();
-        await phone.app.quit();
-      },
-    );
+  for (final sameRelay in [false, true]) {
+    for (final queue in [false, true]) {
+      testWidgets(
+        'the ${queue ? 'queue' : 'sender'} rejects a stale opening with a fresh provider (${sameRelay ? 'different key' : 'different relay'})',
+        (tester) async {
+          final phone = await _Phone.start(
+            tester,
+            _Open.channel,
+            sameKey: !sameRelay,
+            sameRelay: sameRelay,
+          );
+          final container = phone.container;
+          final opening = container.read(relayConfigProvider);
+          await phone.type(_typed);
+          await phone.switchTo(phone.second);
+          final active = container.read(relayConfigProvider);
+          expect(active.baseUrl == opening.baseUrl, sameRelay);
+          expect(active.nsec == opening.nsec, !sameRelay);
+          final current = container.read(textOutboxScopeProvider)!;
+          expect(current.communityId, phone.second.id);
+          final attempt = queue
+              ? container.read(queueConversationTextProvider)(
+                  expectedCommunity: opening,
+                  scope: current,
+                  id: 'wrong',
+                  channelId: _channel,
+                  channel: null,
+                  text: _typed,
+                  content: _typed,
+                  recipients: const [],
+                  tags: const [],
+                )
+              : container.read(sendMessageProvider)(
+                  expectedCommunity: opening,
+                  channelId: _channel,
+                  content: _typed,
+                  mentionPubkeys: const [],
+                );
+          Object? rejection;
+          var complete = false;
+          unawaited(
+            attempt.then(
+              (_) => complete = true,
+              onError: (Object error) {
+                rejection = error;
+                complete = true;
+              },
+            ),
+          );
+          await phone.waitForDisk(() => complete);
+          expect(rejection, isA<ActiveCommunityChangedError>());
+          expect(phone.messagesTo(phone.app.relay), isEmpty);
+          await phone.expectIsolated();
+          await phone.switchTo(phone.first);
+          await phone.checkDraft();
+          await phone.app.quit();
+        },
+      );
+    }
   }
 
   testWidgets('a message action sheet cannot edit or delete after a switch', (
@@ -199,36 +213,181 @@ void main() {
     await phone.app.quit();
   });
 
-  testWidgets('switching while the relay answer is pending recovers the text', (
-    tester,
-  ) async {
-    final phone = await _Phone.start(tester, _Open.channel);
-    final refused = Completer<void>();
-    phone.app.relay.rejectNext(
-      'restricted: refused',
-      after: refused.future,
-      match: (event) => event.kind == EventKind.streamMessage,
-    );
-    await phone.type(_typed);
-    await phone.app.send(_typed);
-    await tester.pump();
-    expect(phone.messagesTo(phone.app.relay).single.content, _typed);
-    expect(phone.draft, isNot(_typed));
-    await phone.switchTo(phone.second);
-    refused.complete();
-    await phone.app.settle();
-    phone.expectPaused();
-    await phone.expectIsolated();
-    await phone.switchTo(phone.first);
-    await phone.checkDraft();
-    await phone.app.quit();
-  });
-
-  for (final single in [false, true]) {
+  for (final leave in [false, true]) {
     testWidgets(
-      'old outbox text ${single ? 'sends with one membership' : 'waits for Retry with several memberships'}',
+      'lost reply OK keeps the exact event across a switch (leave: $leave)',
       (tester) async {
-        final phone = await _Phone.start(tester, _Open.channel, single: single);
+        final phone = await _Phone.start(tester, _Open.thread);
+        final app = phone.app;
+        final relay = app.relay;
+        await phone.type(_typed);
+        final held = relay.holdOk();
+        final echo = relay.holdEcho();
+        await app.send(_typed);
+        final event = relay.published.singleWhere(
+          (e) => e.kind == EventKind.streamMessage,
+        );
+        if (leave) await app.back();
+        await phone.switchTo(phone.second);
+        held.complete();
+        echo.complete();
+        await app.settle();
+        expect(phone.messagesTo(phone.other), isEmpty);
+        expect(await phone.outbox(phone.second), isEmpty);
+        final pending = (await phone.outbox(phone.first)).single;
+        expect(pending.signedEvent?.id, event.id);
+        expect(pending.originRelay, phone.first.relayUrl);
+        expect(pending.draft.parentId, phone.root.id);
+        await phone.switchTo(phone.first);
+        await phone.waitForDisk(() => phone.messagesTo(relay).length > 1);
+        expect(
+          relay.published
+              .where((e) => e.kind == EventKind.streamMessage)
+              .map((e) => e.id),
+          [event.id, event.id],
+        );
+        expect(
+          phone.container
+              .read(composeDraftsProvider)
+              .where((draft) => draft.text == _typed),
+          isEmpty,
+        );
+        expect((await phone.outbox(phone.first)), isEmpty);
+        await app.quit();
+      },
+    );
+  }
+
+  testWidgets(
+    'rate limited reply restores the picked mention after a newer draft',
+    (tester) async {
+      final phone = await _Phone.start(tester, _Open.channel, picked: true);
+      final app = phone.app;
+      final relay = app.relay;
+      if (phone.draft == null) {
+        await tester.tap(
+          find.byKey(const ValueKey('collapsed-composer-input')),
+        );
+        await app.settle();
+      }
+      expect(phone.draft, '@Bob-bot');
+      final probe = relay.sign(
+        author: relay.keys,
+        kind: 1,
+        tags: const [],
+        content: 'probe',
+      );
+      relay.rejectNext(
+        'rate-limited: retry in 60s',
+        match: (e) => e.id == probe.id,
+      );
+      await expectLater(
+        phone.container.read(relaySessionProvider.notifier).publish(probe),
+        throwsA(isA<RelayEventRejectedException>()),
+      );
+      await tester.tap(find.byIcon(BuzzIcons.arrowUp));
+      await tester.pump();
+      expect(phone.draft, isNot('@Bob-bot'));
+      expect(phone.messagesTo(relay), isEmpty);
+      const newer = 'Newer 🐈';
+      await phone.type(newer);
+      await phone.switchTo(phone.second);
+      await phone.expectIsolated();
+      await phone.switchTo(phone.first);
+      final draft = phone.container.read(composeDraftsProvider).single;
+      expect(draft.text, '$newer\n\n@Bob-bot');
+      expect(draft.mentions, [
+        ComposeDraftMention(
+          start: newer.length + 2,
+          end: newer.length + 6,
+          pubkey: phone.other.pubkey,
+        ),
+      ]);
+      if (phone.draft == null) {
+        await tester.tap(
+          find.byKey(const ValueKey('collapsed-composer-input')),
+        );
+        await app.settle();
+      }
+      await tester.tap(find.byIcon(BuzzIcons.arrowUp));
+      await app.settle();
+      final sent = relay.published.singleWhere(
+        (e) => e.kind == EventKind.streamMessage,
+      );
+      expect(sent.tags.where((tag) => tag.first == 'p').map((tag) => tag[1]), [
+        phone.other.pubkey,
+      ]);
+      await app.quit();
+    },
+  );
+
+  for (final navigate in [false, true]) {
+    testWidgets(
+      'notification lookup survives automatic photo dismissal (navigate: $navigate)',
+      (tester) async {
+        final phone = await _Phone.start(
+          tester,
+          _Open.channelPhoto,
+          unlisted: true,
+        );
+        final app = phone.app;
+        expect(find.byKey(_reply), findsOneWidget);
+        final navigator = Navigator.of(
+          tester.element(find.byKey(_reply)),
+          rootNavigator: true,
+        );
+        final query = phone.other.holdQuery(
+          matching: (f) => f['#d']?.contains(_otherChannel) == true,
+        );
+        pendingPushNotificationLink.value = MessageDeepLink(
+          communityId: phone.second.id,
+          channelId: _otherChannel,
+          messageId: phone.elsewhere.id,
+        );
+        await app.settle();
+        expect(
+          phone.other.queries
+              .expand((q) => q)
+              .where((f) => f['#d']?.contains(_otherChannel) == true),
+          isNotEmpty,
+        );
+        if (navigate) {
+          unawaited(
+            navigator.push(
+              MaterialPageRoute<void>(
+                builder: (_) => const Scaffold(body: Text('Another page')),
+              ),
+            ),
+          );
+          await app.settle(const Duration(milliseconds: 400));
+        }
+        query.complete();
+        await app.settle();
+        if (navigate) {
+          app.expectSees(['Another page']);
+          navigator.pop();
+          await app.settle();
+        } else {
+          app.expectSees(['Hello from the second community']);
+          await app.back();
+        }
+        phone.expectPaused();
+        await app.quit();
+      },
+    );
+  }
+
+  for (final mode in ['single', 'multiple', 'hidden']) {
+    final single = mode == 'single';
+    testWidgets(
+      'old outbox text ($mode) ${single ? 'sends with one membership' : 'waits for Retry with several memberships'}',
+      (tester) async {
+        final phone = await _Phone.start(
+          tester,
+          _Open.channel,
+          single: single,
+          hidden: mode == 'hidden',
+        );
         final app = phone.app;
         final scope = phone.container.read(textOutboxScopeProvider)!;
         final store = phone.container.read(textOutboxStoreProvider);
@@ -256,7 +415,9 @@ void main() {
             ),
           );
           await phone.waitForDisk(
-            () => find.text('Not sent').evaluate().length == 2,
+            () =>
+                find.text('Not sent').evaluate().length == 2 ||
+                phone.messagesTo(app.relay).isNotEmpty,
           );
           expect(phone.messagesTo(app.relay), isEmpty);
           expect(find.text('Retry'), findsOneWidget);
@@ -308,7 +469,11 @@ class _Phone {
     WidgetTester tester,
     _Open open, {
     bool sameKey = false,
+    bool sameRelay = false,
     bool single = false,
+    bool hidden = false,
+    bool unlisted = false,
+    bool picked = false,
   }) async {
     final phone = _Phone._(tester);
     final directory = Directory.systemTemp.createTempSync('cross_community');
@@ -330,6 +495,10 @@ class _Phone {
       channels: {_channel: 'general'},
       useSavedCommunities: true,
       overrides: [
+        if (hidden)
+          communityStorageProvider.overrideWithValue(
+            CommunityStorage(visible: (community) => community.name == 'first'),
+          ),
         // As on iOS and Android; off by default on the test machine.
         textOutboxSupportedProvider.overrideWithValue(true),
         textOutboxDirectoryProvider.overrideWith((_) async => directory),
@@ -340,6 +509,34 @@ class _Phone {
       beforeLaunch: (app) {
         final relay = app.relay;
         final other = FakeRelay(keys: sameKey ? relay.keys : null);
+        if (picked) {
+          final teammate = FakeRelay().keys;
+          relay.stored.removeWhere((e) => e.kind == 39002);
+          relay.seed([
+            relay.sign(
+              kind: 39002,
+              tags: [
+                ['d', _channel],
+                ['p', relay.pubkey],
+                ['p', other.pubkey],
+                ['p', teammate.public],
+              ],
+            ),
+            relay.sign(
+              author: other.keys,
+              kind: 0,
+              tags: const [],
+              content: '{"name":"Bob"}',
+            ),
+            relay.sign(
+              author: teammate,
+              tags: const [],
+              kind: 0,
+              content: '{"name":"Bob-bot"}',
+            ),
+          ]);
+        }
+        if (sameRelay) relay.snapshotAccounts.add(other.pubkey);
         relay.otherHosts['second.test'] = other;
         final past = DateTime.now().millisecondsSinceEpoch ~/ 1000 - 3600;
         NostrEvent post(
@@ -378,13 +575,14 @@ class _Phone {
           'Hello from the second community',
         );
         other.seed([
-          other.sign(
-            kind: 39002,
-            tags: [
-              ['d', _otherChannel],
-              ['p', other.pubkey],
-            ],
-          ),
+          if (!unlisted)
+            other.sign(
+              kind: 39002,
+              tags: [
+                ['d', _otherChannel],
+                ['p', other.pubkey],
+              ],
+            ),
           other.sign(
             kind: 39000,
             tags: [
@@ -398,7 +596,7 @@ class _Phone {
         ]);
         Community community(String name, FakeRelay relay) => Community.create(
           name: name,
-          relayUrl: 'https://$name.test',
+          relayUrl: sameRelay ? 'https://first.test' : 'https://$name.test',
           nsec: relay.keys.nsec,
           pubkey: relay.pubkey,
         );
@@ -414,6 +612,18 @@ class _Phone {
         });
       },
     );
+    if (picked) {
+      phone.container
+          .read(composeDraftsProvider.notifier)
+          .save(
+            key: composeDraftKey(_channel),
+            channelId: _channel,
+            text: '@Bob-bot',
+            mentions: [
+              ComposeDraftMention(start: 0, end: 4, pubkey: phone.other.pubkey),
+            ],
+          );
+    }
     phone.container
         .read(pendingDeepLinkProvider.notifier)
         .open(

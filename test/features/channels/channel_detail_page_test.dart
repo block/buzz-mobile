@@ -24349,8 +24349,12 @@ void main() {
         ],
       );
 
+      final config = _SwitchableRelayConfigNotifier();
+      final history = _FakeMessagesNotifier([root, parent, target]);
       await tester.pumpWidget(
         _buildTestable(
+          relayConfigNotifier: config,
+          messagesNotifier: history,
           messages: [root, parent, target],
           initialMessageId: 'target',
           initialThreadRootId: threadIdParent,
@@ -24414,6 +24418,34 @@ void main() {
                   .decoration
               as BoxDecoration;
       expect(dismissedDecoration.color, Colors.transparent);
+
+      expect(history.loadedEventIds, contains('target'));
+      history.loadedEventIds.clear();
+      config.switchTo('https://another.example.org');
+      await tester.pumpAndSettle();
+      expect(find.textContaining('Switch back to'), findsOneWidget);
+      config.switchTo('https://relay.example');
+      await tester.pumpAndSettle();
+      expect(find.text('Deeply nested target'), findsOneWidget);
+      final resumedHighlight = tester.widget<DecoratedBox>(
+        find.byKey(const ValueKey('thread-message-target')),
+      );
+      expect(
+        (resumedHighlight.decoration as BoxDecoration).color,
+        Colors.transparent,
+      );
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+      expect(find.byType(ThreadDetailPage), findsNothing);
+      expect(history.loadedEventIds, isNot(contains('target')));
+
+      // After Back, a later switch must not push the consumed link again.
+      config.switchTo('https://another.example.org');
+      await tester.pumpAndSettle();
+      config.switchTo('https://relay.example');
+      await tester.pumpAndSettle();
+      expect(find.byType(ThreadDetailPage), findsNothing);
+      expect(history.loadedEventIds, isNot(contains('target')));
     });
 
     testWidgets('does not replace a newer route after delayed hydration', (
@@ -24549,9 +24581,12 @@ void main() {
         ],
       );
       final relaySession = _TrackingRelaySession();
-
+      final config = _SwitchableRelayConfigNotifier();
+      final history = _FakeMessagesNotifier([root, target]);
       await tester.pumpWidget(
         _buildTestable(
+          relayConfigNotifier: config,
+          messagesNotifier: history,
           messages: [root, target],
           relaySessionNotifier: relaySession,
           threadReplies: {
@@ -24586,6 +24621,14 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.byType(ThreadDetailPage), findsOneWidget);
+      expect(history.loadedEventIds, contains('target'));
+      history.loadedEventIds.clear();
+      config.switchTo('https://another.example.org');
+      await tester.pumpAndSettle();
+      config.switchTo('https://relay.example');
+      await tester.pumpAndSettle();
+      expect(find.byType(ThreadDetailPage), findsOneWidget);
+      expect(history.loadedEventIds, isNot(contains('target')));
       // The thread is the page's own content, so the channel's list is gone.
       expect(find.byKey(const ValueKey('channel-message-list')), findsNothing);
       expect(relaySession.visibleChannels, [_testChannel.id]);

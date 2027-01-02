@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:buzz/shared/channels/conversation_guard.dart';
 import 'package:buzz/shared/channels/open_channel_routes.dart';
 import 'package:buzz/shared/deeplink/deep_link.dart';
 import 'package:buzz/shared/relay/relay.dart';
@@ -262,7 +263,9 @@ class _LookupProgress extends RawDialogRoute<void> {
 
   @override
   void didChangePrevious(Route<dynamic>? previousRoute) {
-    origin ??= previousRoute;
+    if (origin == null || ConversationCommunity.retired(origin)) {
+      origin = previousRoute;
+    }
     super.didChangePrevious(previousRoute);
   }
 }

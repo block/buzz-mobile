@@ -81,10 +81,36 @@ final queueConversationTextProvider = Provider(
         bool failed = false,
         List<String>? sentDmPartners,
       }) async {
-        if (scope == null ||
-            ref.read(textOutboxScopeProvider) != scope ||
-            !expectedCommunity.isSameCommunity(ref.read(relayConfigProvider))) {
+        if (scope == null) {
           throw ActiveCommunityChangedError('Queued send changed communities.');
+        }
+        final current =
+            ref.read(textOutboxScopeProvider) == scope &&
+            expectedCommunity.isSameCommunity(ref.read(relayConfigProvider));
+        if (!current) {
+          // A lost OK belongs to the membership that wrote to the socket.
+          // Never turn it into a new send or re-address it to the active one.
+          if (possiblySent == null) {
+            throw ActiveCommunityChangedError(
+              'Queued send changed communities.',
+            );
+          }
+          final memberships = await ref
+              .read(communityStorageProvider)
+              .loadPersistedMemberships();
+          if (possiblySent.pubkey != scope.pubkey ||
+              pubkeyFromNsec(expectedCommunity.nsec) != scope.pubkey ||
+              !memberships.any(
+                (member) =>
+                    member.id == scope.communityId &&
+                    expectedCommunity.isSameCommunity(
+                      RelayConfig(baseUrl: member.relayUrl, nsec: member.nsec),
+                    ),
+              )) {
+            throw StateError(
+              'Couldn’t save the pending message for this account.',
+            );
+          }
         }
         // A possibly delivered event is republished as signed, so its row
         // keeps the recipients it was signed with. Any other DM row keeps
@@ -208,8 +234,12 @@ final textOutboxRunnerProvider = Provider<void>((ref) {
     try {
       final delivery = TextOutboxDelivery(
         community: community,
-        holdUnstamped:
-            ref.read(communityListProvider).asData?.value.length != 1,
+        holdUnstamped: () async {
+          final saved = await ref
+              .read(communityStorageProvider)
+              .loadPersistedMemberships();
+          return saved.length != 1 || saved.single.id != scope.communityId;
+        },
         store: store,
         releaseDraft: (message) => ref
             .read(composeDraftsProvider.notifier)

@@ -115,10 +115,15 @@ class _ThreadDetailView extends HookConsumerWidget {
       :channelId,
       :isMember,
       :isArchived,
-      :initialMessageId,
-      :focusComposer,
+      :initialTargetPlaced,
       :jumpThreadTailForTesting,
     ) = page;
+    final resume = useMemoized(() => initialTargetPlaced?.value == true, [
+      initialTargetPlaced,
+    ]);
+    final initialMessageId = resume ? null : page.initialMessageId;
+    final focusComposer = !resume && page.focusComposer;
+    if (initialMessageId == null) initialTargetPlaced?.value = true;
     // A route can open before profile metadata arrives. Follow the active
     // signing identity instead of freezing that incomplete route snapshot.
     final currentPubkey =
@@ -509,6 +514,7 @@ class _ThreadDetailView extends HookConsumerWidget {
             ? null
             : indexForReply(chronologicalIndex);
         if (targetIndex == null) {
+          initialTargetPlaced?.value = true;
           initialTailSettle.abandon();
           initialViewportReady.value = true;
           return null;
@@ -532,6 +538,7 @@ class _ThreadDetailView extends HookConsumerWidget {
             followsThreadTail.value = false;
             isAtThreadTail.value = false;
             itemScrollController.jumpTo(index: targetIndex, alignment: 0.35);
+            initialTargetPlaced?.value = true;
             initialHighlightTargetIndex.value = targetIndex;
           },
         );

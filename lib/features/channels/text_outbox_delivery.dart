@@ -16,7 +16,7 @@ final class TextOutboxDelivery {
   TextOutboxDelivery({
     required this.store,
     this.community,
-    this.holdUnstamped = false,
+    required this.holdUnstamped,
     required this.releaseDraft,
     required this.sender,
     this.prepare,
@@ -25,7 +25,7 @@ final class TextOutboxDelivery {
 
   final TextOutboxStore store;
   final RelayConfig? community;
-  final bool holdUnstamped;
+  final Future<bool> Function() holdUnstamped;
   final Future<bool> Function(TextOutboxMessage) releaseDraft;
   final SendMessage sender;
 
@@ -40,6 +40,7 @@ final class TextOutboxDelivery {
   Future<bool> drain(TextOutboxScope scope, bool Function() isCurrent) async {
     // Startup first removes sends for memberships no longer saved.
     await store.reconciled;
+    bool? holdLegacy;
     for (final message in await store.list(scope)) {
       if (!isCurrent()) return false;
       if (message.status != TextOutboxStatus.pending) continue;
@@ -48,8 +49,9 @@ final class TextOutboxDelivery {
       // from the saved conversation can confirm that destination.
       final origin = message.originRelay;
       final held = origin == null
-          ? holdUnstamped
+          ? (holdLegacy ??= await holdUnstamped())
           : origin != community?.baseUrl;
+      if (!isCurrent()) return false;
       if (held) {
         // The relay may already have accepted a signed row. Preserve its
         // bytes for idempotent replay if the person chooses Send again.

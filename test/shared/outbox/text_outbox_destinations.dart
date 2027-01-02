@@ -15,10 +15,17 @@ Future<void> _checkDestinations(
     _draft('wrong address'),
     originRelay: there,
   );
-  await store.enqueue(_scope, 'new', _draft('new text'), originRelay: here);
   store = reopen();
   final runner = delivery(relay, holdUnstamped: true);
+  final wakes = <int>[];
+  final subscription = store.deliverableChanges.listen(wakes.add);
   await runner.drain(_scope, () => true);
+  await store.list(_scope);
+  expect(wakes, isEmpty);
+  await store.enqueue(_scope, 'new', _draft('new text'), originRelay: here);
+  await runner.drain(_scope, () => true);
+  expect(wakes, isNotEmpty);
+  await subscription.cancel();
   expect(relay.published.map((e) => e.content), ['new text']);
   final held = await store.list(_scope);
   expect(held.map((row) => row.draft.text), ['old text', 'wrong address']);

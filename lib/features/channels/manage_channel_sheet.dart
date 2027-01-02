@@ -9,6 +9,8 @@ import 'package:flutter/services.dart';
 import 'package:flutter_hooks/flutter_hooks.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 
+import '../../shared/channels/conversation_guard.dart';
+import '../../shared/relay/relay_provider.dart';
 import '../../shared/theme/theme.dart';
 import '../../shared/widgets/modal_presentation.dart';
 import '../../shared/widgets/text_editor.dart';
@@ -26,6 +28,7 @@ Future<bool?> showManageChannelSheet({
   ValueChanged<Channel>? onChannelUpdated,
 }) async {
   final container = ProviderScope.containerOf(context, listen: false);
+  final opening = ConversationCommunity.resolve(context);
   final actions = container.read(channelActionsProvider);
   var nameDraft = channel.name;
   var descriptionDraft = channel.description;
@@ -83,7 +86,6 @@ Future<bool?> showManageChannelSheet({
             final saved = await _editCanvas(
               context,
               container,
-              actions,
               channel.id,
               initialContent: canvasLoaded ? canvasContent : null,
             );
@@ -126,15 +128,19 @@ Future<bool?> showManageChannelSheet({
   return showBuzzModalBottomSheet<bool>(
     context: context,
     title: 'Edit conversation',
+    routeSettings: ConversationCommunity.editSheet,
     isScrollControlled: true,
     useSafeArea: true,
     constraints: const BoxConstraints(maxWidth: 640),
-    builder: (_) => SizedBox(
-      height: MediaQuery.sizeOf(context).height * 0.9,
+    builder: (sheetContext) => SizedBox(
+      height: MediaQuery.sizeOf(sheetContext).height * 0.9,
       child: ManageChannelSheet(
         channel: channel,
+        community: opening,
         canEditDetails: canEditDetails,
-        onChannelUpdated: onChannelUpdated,
+        onChannelUpdated: (updated) {
+          if (context.mounted) onChannelUpdated?.call(updated);
+        },
         initialName: nameDraft,
         initialDescription: descriptionDraft,
       ),
@@ -166,10 +172,10 @@ Future<Channel> _saveDetails(
 Future<String?> _editCanvas(
   BuildContext context,
   ProviderContainer container,
-  ChannelActions actions,
   String channelId, {
   String? initialContent,
 }) async {
+  final opening = ConversationCommunity.resolve(context);
   if (initialContent == null &&
       container.read(channelCanvasProvider(channelId)).hasError) {
     container.invalidate(channelCanvasProvider(channelId));
@@ -186,12 +192,20 @@ Future<String?> _editCanvas(
   await showTextEditor(
     context: context,
     title: 'Canvas',
+    community: opening,
     initialValue: content,
     hintText: 'Write your canvas content in Markdown…',
     multiline: true,
     onSave: (value) async {
       final trimmed = value.trim();
-      await actions.setCanvas(channelId: channelId, content: trimmed);
+      if (!opening.config.isSameCommunity(
+        container.read(relayConfigProvider),
+      )) {
+        throw StateError('Community changed.');
+      }
+      await container
+          .read(channelActionsProvider)
+          .setCanvas(channelId: channelId, content: trimmed);
       saved = trimmed;
     },
   );
@@ -204,6 +218,7 @@ class ManageChannelSheet extends HookConsumerWidget {
   const ManageChannelSheet({
     super.key,
     required this.channel,
+    this.community,
     this.canEditDetails = true,
     this.onChannelUpdated,
     this.initialName,
@@ -213,6 +228,7 @@ class ManageChannelSheet extends HookConsumerWidget {
   final Channel channel;
   final bool canEditDetails;
   final ValueChanged<Channel>? onChannelUpdated;
+  final ConversationCommunity? community;
   final String? initialName;
   final String? initialDescription;
 
@@ -227,15 +243,19 @@ class ManageChannelSheet extends HookConsumerWidget {
     final saving = useState(false);
     final openingCanvas = useState(false);
     final error = useState<String?>(null);
-    final canvas = ref.watch(channelCanvasProvider(channel.id));
     final savedCanvas = useState<String?>(null);
+    final opening = useMemoized(
+      () => community ?? ConversationCommunity.resolve(context),
+      [community],
+    );
+    if (!opening.active(ref)) return opening.pausedEditor;
+    final canvas = ref.watch(channelCanvasProvider(channel.id));
     final canvasContent =
         savedCanvas.value ?? canvas.asData?.value.content ?? '';
     final canvasLoaded = savedCanvas.value != null || canvas.hasValue;
     final hasCanvas = canvasLoaded && canvasContent.trim().isNotEmpty;
     final canEditCanvas = channel.isMember && !channel.isArchived;
-    // Keep actions bound to the community in which this editor was opened.
-    final actions = useMemoized(() => ref.read(channelActionsProvider));
+    final actions = ref.read(channelActionsProvider);
     final canonicalName = _channelName(name.text);
     final changed =
         canonicalName != channel.name.trim() ||
@@ -273,7 +293,6 @@ class ManageChannelSheet extends HookConsumerWidget {
         final saved = await _editCanvas(
           context,
           ProviderScope.containerOf(context, listen: false),
-          actions,
           channel.id,
           initialContent: canvasLoaded ? canvasContent : null,
         );

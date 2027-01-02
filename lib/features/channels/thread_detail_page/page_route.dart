@@ -13,6 +13,9 @@ class ThreadDetailPage extends StatelessWidget {
   final bool isMember;
   final bool isArchived;
   final String? initialMessageId;
+
+  /// Kept by the route even when a community pause unmounts the reader.
+  final ObjectRef<bool>? initialTargetPlaced;
   final bool focusComposer;
 
   /// Overrides the tail jump only in deterministic lazy-layout tests.
@@ -29,6 +32,7 @@ class ThreadDetailPage extends StatelessWidget {
     required this.isMember,
     required this.isArchived,
     this.initialMessageId,
+    this.initialTargetPlaced,
     this.focusComposer = false,
     this.jumpThreadTailForTesting,
   });

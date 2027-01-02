@@ -1,3 +1,4 @@
+import 'package:buzz/shared/channels/conversation_guard.dart';
 import 'package:buzz/shared/widgets/bottom_up_page_route.dart';
 import 'package:buzz/shared/huddle/huddle_session.dart';
 import 'package:buzz/features/channels/huddle_lifecycle_provider.dart';
@@ -79,6 +80,7 @@ Widget _modalApp({
   required Channel channel,
   required Future<List<ChannelMember>> Function() loadMembers,
   required ChannelActions Function(Ref ref) createChannelActions,
+  bool fromConversation = false,
   bool soloDetails = false,
   bool details = false,
   String? canvasContent,
@@ -115,35 +117,40 @@ Widget _modalApp({
   child: MaterialApp(
     theme: AppTheme.light(),
     home: Builder(
-      builder: (context) => Scaffold(
-        body: TextButton(
-          onPressed: () => soloDetails || details
-              ? showChannelDetailsSheet(
-                  context: context,
-                  channel: channel,
-                  currentPubkey: _currentPubkey,
-                  onMemberTap: onMemberTap ?? (_, _) {},
-                  personalChat: soloDetails,
-                  soloSettings: soloDetails
-                      ? (rename, render) => render(
-                          MeChatSettings(
-                            renameRow: rename,
-                            agentName: 'Terp',
-                            workspaceName: 'No workspace',
-                            onAgentTap: () {},
-                          ),
-                        )
-                      : null,
-                )
-              : showChannelActionsSheet(
-                  context: context,
-                  channel: channel,
-                  isUnread: false,
-                  sectionId: sectionId,
-                ),
-          child: const Text('Open actions'),
-        ),
-      ),
+      builder: (_) {
+        final launcher = Builder(
+          builder: (context) => Scaffold(
+            body: TextButton(
+              onPressed: () => soloDetails || details
+                  ? showChannelDetailsSheet(
+                      context: context,
+                      channel: channel,
+                      currentPubkey: _currentPubkey,
+                      onMemberTap: onMemberTap ?? (_, _) {},
+                      personalChat: soloDetails,
+                      soloSettings: soloDetails
+                          ? (rename, render) => render(
+                              MeChatSettings(
+                                renameRow: rename,
+                                agentName: 'Terp',
+                                workspaceName: 'No workspace',
+                                onAgentTap: () {},
+                              ),
+                            )
+                          : null,
+                    )
+                  : showChannelActionsSheet(
+                      context: context,
+                      channel: channel,
+                      isUnread: false,
+                      sectionId: sectionId,
+                    ),
+              child: const Text('Open actions'),
+            ),
+          ),
+        );
+        return fromConversation ? ConversationGuard(child: launcher) : launcher;
+      },
     ),
   ),
 );
@@ -1578,6 +1585,76 @@ void main() {
     expect(find.byType(ManageChannelSheet), findsNothing);
     debugDefaultTargetPlatformOverride = null;
   });
+
+  for (final rename in [false, true]) {
+    testWidgets(
+      'Android keeps unsaved ${rename ? 'Rename' : 'Edit conversation and Canvas'} on switch',
+      (tester) async {
+        final saves = <String>[];
+        await tester.pumpWidget(
+          _modalApp(
+            channel: _channel(),
+            fromConversation: true,
+            soloDetails: rename,
+            loadMembers: () async => [
+              ChannelMember(
+                pubkey: _currentPubkey,
+                role: 'owner',
+                joinedAt: DateTime(2025),
+              ),
+            ],
+            createChannelActions: (ref) => _FakeChannelActions(
+              ref,
+              onUpdateChannel: (_, name, _) async => saves.add(name!),
+              onSetCanvas: (value) async => saves.add(value),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        final container = ProviderScope.containerOf(
+          tester.element(find.text('Open actions')),
+          listen: false,
+        );
+        final config = container.read(relayConfigProvider);
+        final relay = container.read(relayConfigProvider.notifier);
+        Future<void> tap(Finder item) async {
+          await tester.ensureVisible(item);
+          await tester.tap(item);
+          await tester.pumpAndSettle();
+        }
+
+        Finder keyed(String name) => find.byKey(ValueKey(name));
+        final text = keyed('text-editor-input');
+        final name = keyed('manage-channel-name');
+        await tap(find.text('Open actions'));
+        await tap(find.text(rename ? 'Rename' : 'Manage conversation'));
+        await tester.enterText(rename ? text : name, 'Spring');
+        if (!rename) {
+          await tap(keyed('manage-channel-canvas'));
+          await tester.enterText(text, 'Canvas notes');
+        }
+        relay.update(baseUrl: 'https://other.example.org');
+        await tester.pumpAndSettle();
+        expect(find.textContaining('Switch back to'), findsWidgets);
+        expect(find.byType(TextField), findsNothing);
+        expect(find.text('Save'), findsNothing);
+        expect(saves, isEmpty);
+        relay.update(baseUrl: config.baseUrl, nsec: config.nsec);
+        await tester.pumpAndSettle();
+        expect(
+          tester.widget<TextField>(text).controller!.text,
+          rename ? 'Spring' : 'Canvas notes',
+        );
+        await tap(keyed('text-editor-save'));
+        if (!rename) {
+          expect(tester.widget<TextField>(name).controller!.text, 'Spring');
+          await tap(keyed('manage-channel-save-details'));
+        }
+        expect(saves, [if (!rename) 'Canvas notes', 'Spring']);
+      },
+      variant: TargetPlatformVariant.only(TargetPlatform.android),
+    );
+  }
 
   testWidgets(
     'canvas preview opens its content and removal retries without losing drafts',

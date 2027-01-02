@@ -204,6 +204,7 @@ Future<void> _sendTextOnlyDraft({
         original != null &&
         clearedDraftText != null &&
         (!context.mounted ||
+            draftRevision.value != clearedDraftRevision ||
             !opening.isSameCommunity(container.read(relayConfigProvider)))) {
       try {
         await container
@@ -213,7 +214,11 @@ Future<void> _sendTextOnlyDraft({
               key: draftKey,
               channelId: original.channelId,
               threadHeadId: original.threadHeadId,
-              text: submittedText,
+              text: clearedDraftText!.text,
+              mentions: [
+                for (final mention in clearedDraftMentions!) mention.toDraft(),
+              ],
+              mentionsInvalid: clearedDraftMentionsInvalid,
             );
       } catch (_) {
         messenger?.showFeedbackSnackBar(

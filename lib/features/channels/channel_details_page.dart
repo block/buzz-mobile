@@ -579,7 +579,6 @@ class ChannelDetailsPage extends HookConsumerWidget {
           ? null
           : () => _renameConversation(
               context,
-              ref,
               resolvedChannel,
               onRenamed: (name) =>
                   displayedChannel.value = resolvedChannel.copyWith(name: name),

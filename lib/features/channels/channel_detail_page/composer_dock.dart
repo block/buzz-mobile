@@ -81,12 +81,14 @@ extension on _ResolvedChannelDetailPage {
       bool failed = false,
       List<String>? dmPartners,
     }) {
-      if (!placementKnown) {
+      // Lost acknowledgements carry the original signed recipients, even
+      // when the cached composer has since changed its placement or scope.
+      if (possiblySent == null && !placementKnown) {
         ref.invalidate(meGroupsProvider);
         throw StateError('Reconnect to verify this chat before sending.');
       }
       String? implicitAgent;
-      if (personalChat) {
+      if (personalChat && possiblySent == null) {
         if (!resolvedChannel.isPersonalChat(
           outboxScope?.pubkey,
           mePlacement?.asData?.value.channels ?? const [],
@@ -194,16 +196,17 @@ extension on _ResolvedChannelDetailPage {
                     possiblySent,
                     failed = false,
                     dmPartners,
-                  }) => queueAction.value(
-                    id,
-                    text,
-                    content,
-                    recipients,
-                    tags,
-                    possiblySent: possiblySent,
-                    failed: failed,
-                    dmPartners: dmPartners,
-                  )
+                  }) =>
+                      (possiblySent == null ? queueAction.value : queueOffline)(
+                        id,
+                        text,
+                        content,
+                        recipients,
+                        tags,
+                        possiblySent: possiblySent,
+                        failed: failed,
+                        dmPartners: dmPartners,
+                      )
                 : queueOffline
           : null,
       onSend: submit,
@@ -226,6 +229,7 @@ extension on _ResolvedChannelDetailPage {
         composerFocusNode,
         ownMessageScope,
         outboxSupported,
+        outboxScope,
       ],
     );
 

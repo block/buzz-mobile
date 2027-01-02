@@ -47,6 +47,9 @@ class FakeRelay {
 
   /// Other destinations reachable by this same session on a community switch.
   final otherHosts = <String, FakeRelay>{};
+
+  /// Additional accounts on this relay in a multi-account journey.
+  final snapshotAccounts = <String>{};
   final nostr.Keys keys;
   final stored = <NostrEvent>[];
   final published = <NostrEvent>[];
@@ -472,15 +475,17 @@ class FakeRelay {
           kinds.single != 30078 ||
           authors is! List ||
           authors.length != 1 ||
-          authors.single != pubkey) {
+          (authors.single != pubkey &&
+              !snapshotAccounts.contains(authors.single))) {
         unanswerable.add('read_state_snapshot filter $filter');
         return http.Response('unanswerable', 501);
       }
+      final account = authors.single as String;
       // Atomic snapshots retain one NIP-33 head per coordinate, including
       // unrelated own kind-30078 state, without a time or result-count cap.
       final heads = <String, NostrEvent>{};
       final own =
-          stored.where((e) => e.kind == 30078 && e.pubkey == pubkey).toList()
+          stored.where((e) => e.kind == 30078 && e.pubkey == account).toList()
             ..sort(_newestFirst);
       for (final event in own) {
         heads.putIfAbsent(event.getTagValue('d') ?? '', () => event);
@@ -490,7 +495,7 @@ class FakeRelay {
           'read_state_snapshot': 1,
           'complete': true,
           'community_id': community,
-          'pubkey': pubkey,
+          'pubkey': account,
           'snapshot_id': 'a' * 64,
           'events': [for (final e in heads.values) e.toJson()],
         }),

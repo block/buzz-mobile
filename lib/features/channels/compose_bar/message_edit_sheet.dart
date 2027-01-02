@@ -39,14 +39,7 @@ class _MessageEditSheet extends HookConsumerWidget {
     final controller = _useEditingController(portableProse: true);
     final seeded = useRef<_EditedDraft?>(null);
     final opening = useMemoized(() => ConversationCommunity.resolve(context));
-    if (!ref.watch(
-      relayConfigProvider.select(opening.config.isSameCommunity),
-    )) {
-      return Padding(
-        padding: const EdgeInsets.all(Grid.md),
-        child: Text(opening.notice),
-      );
-    }
+    if (!opening.active(ref)) return opening.pausedEditor;
     return HookConsumer(
       builder: (context, ref, _) =>
           _editor(context, ref, controller, seeded, opening),

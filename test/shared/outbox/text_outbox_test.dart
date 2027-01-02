@@ -161,7 +161,7 @@ void main() {
     Map<String, UserProfile> profiles = const {},
   }) => TextOutboxDelivery(
     community: _Config().build(),
-    holdUnstamped: holdUnstamped,
+    holdUnstamped: () async => holdUnstamped,
     store: store,
     releaseDraft: (_) async => true,
     sender: SendMessage(
@@ -920,6 +920,7 @@ void main() {
     container.read(channelMessagesProvider('left'));
     expect(container.exists(channelMessagesProvider('left')), isTrue);
     final runner = TextOutboxDelivery(
+      holdUnstamped: () async => false,
       store: store,
       releaseDraft: (_) async => true,
       sender: container.read(outboxSendMessageProvider),

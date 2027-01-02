@@ -137,6 +137,7 @@ useOpenChannelRoute(
   WidgetRef ref,
   String channelId, {
   bool registers = true,
+  bool hostsTimeline = true,
   String? initialMessageId,
   String? initialThreadRootId,
 }) {
@@ -145,7 +146,7 @@ useOpenChannelRoute(
     channelId,
     route,
   ]);
-  final timelineHosted = useValueNotifier(true, [channelId, route]);
+  final timelineHosted = useValueNotifier(hostsTimeline, [channelId, route]);
   final initialTarget = useMemoized(
     () => !registers || initialMessageId == null && initialThreadRootId == null
         ? null

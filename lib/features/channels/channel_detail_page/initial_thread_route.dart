@@ -105,6 +105,7 @@ extension on _MessageList {
           isMember: isMember,
           isArchived: isArchived,
           initialMessageId: initialMessageId,
+          initialTargetPlaced: ObjectRef(false),
           focusComposer: focusComposer,
         );
         if (inPlace) {

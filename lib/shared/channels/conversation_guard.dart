@@ -12,6 +12,12 @@ import '../widgets/frosted_scaffold.dart';
 class ConversationCommunity {
   const ConversationCommunity._(this.config, this.name);
 
+  // A lookup may cover several sheets that retire together. Distinguish
+  // those removals from navigation by the user.
+  static final _retired = Expando<bool>();
+  static bool retired(Route<dynamic>? route) =>
+      route != null && _retired[route] == true;
+
   final RelayConfig config;
   final String name;
 
@@ -19,6 +25,16 @@ class ConversationCommunity {
 
   // An editor keeps its controller and pauses its contents itself.
   static const editSheet = RouteSettings(name: 'conversation-edit');
+
+  bool active(WidgetRef ref) =>
+      ref.watch(relayConfigProvider.select(config.isSameCommunity));
+
+  Widget get pausedEditor => SafeArea(
+    child: Padding(
+      padding: const EdgeInsets.all(Grid.md),
+      child: Semantics(liveRegion: true, child: Text(notice)),
+    ),
+  );
 
   static ConversationCommunity capture(BuildContext context) {
     final container = ProviderScope.containerOf(context, listen: false);
@@ -67,9 +83,7 @@ class ConversationGuard extends HookConsumerWidget {
       () => community ?? ConversationCommunity.resolve(context),
       [community],
     );
-    final active = ref.watch(
-      relayConfigProvider.select(opening.config.isSameCommunity),
-    );
+    final active = opening.active(ref);
     final keepEditor =
         !active &&
         transient &&
@@ -81,6 +95,7 @@ class ConversationGuard extends HookConsumerWidget {
       final route = ModalRoute.of(context);
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (context.mounted && route != null && route.isActive) {
+          ConversationCommunity._retired[route] = true;
           route.navigator?.removeRoute(route);
         }
       });

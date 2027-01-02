@@ -200,6 +200,7 @@ void draftAttachmentTests() {
         expect(pending.signedEvent!.toJson(), relay.events.single.toJson());
         expect(pending.draft.tags.any((t) => t.first == 'imeta'), isTrue);
         await TextOutboxDelivery(
+          holdUnstamped: () async => false,
           store: reopened,
           releaseDraft: (_) async => true,
           sender: sender,

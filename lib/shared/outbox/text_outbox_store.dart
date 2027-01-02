@@ -293,6 +293,7 @@ final class TextOutboxStore {
       _update(db, scope, id, 'status = ?', [status.name]);
     },
     write: true,
+    wakesRunner: status == TextOutboxStatus.pending,
     scope: scope,
   );
 
