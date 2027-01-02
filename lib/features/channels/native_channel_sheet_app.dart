@@ -97,6 +97,7 @@ class ChannelSheetContent extends HookWidget {
     final title = data['title'] as String? ?? '';
     final profileAction = data['profileAction'] as String?;
     final avatarUrl = data['heroAvatarUrl'] as String? ?? '';
+    final avatarBytes = data['heroAvatarBytes'] as Uint8List?;
     VoidCallback? select(Map<String, dynamic> row) =>
         row['enabled'] == true ? () => onSelect(row['id'] as String) : null;
     return Scaffold(
@@ -117,10 +118,14 @@ class ChannelSheetContent extends HookWidget {
                 onAvatarTap: profileAction == null
                     ? null
                     : () => onSelect(profileAction),
-                avatar: avatarUrl.isEmpty && profileAction == null
+                avatar:
+                    avatarUrl.isEmpty &&
+                        avatarBytes == null &&
+                        profileAction == null
                     ? null
                     : AvatarImage(
                         imageUrl: avatarUrl.isEmpty ? null : avatarUrl,
+                        imageBytes: avatarBytes,
                         radius: 40,
                         isAgent: data['heroIsAgent'] == true,
                         backgroundColor: context.controlSurface,
@@ -176,6 +181,7 @@ class ChannelSheetContent extends HookWidget {
                         AppListRowRaw(
                           leading: AvatarImage(
                             imageUrl: agent['avatarUrl'] as String?,
+                            imageBytes: agent['avatarBytes'] as Uint8List?,
                             radius: 16,
                             isAgent: agent['selected'] == true,
                             backgroundColor: context.controlSurface,
@@ -220,6 +226,9 @@ class ChannelSheetContent extends HookWidget {
                                     as String?,
                           avatarUrl:
                               (row['member'] as Map)['avatarUrl'] as String?,
+                          avatarBytes:
+                              (row['member'] as Map)['avatarBytes']
+                                  as Uint8List?,
                           isArchived:
                               (row['member'] as Map)['archived'] == true,
                           onMemberTap: (_, _) => onSelect(row['id'] as String),
