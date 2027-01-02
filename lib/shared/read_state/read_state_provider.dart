@@ -475,6 +475,9 @@ class ReadStateNotifier extends Notifier<ReadStateState> {
   /// Publishes pending read markers now instead of after the usual delay.
   Future<void> flush() async => _manager?.flush();
 
+  int? publishedThrough(String contextId) =>
+      _currentManager?.publishedThrough(contextId);
+
   void seedContextRead(String contextId, int unixTimestamp) {
     _currentManager?.seedContextRead(contextId, unixTimestamp);
   }

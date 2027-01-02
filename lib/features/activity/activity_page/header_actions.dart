@@ -348,3 +348,55 @@ Future<void> showActivityFilters(
     pendingView.dispose();
   }
 }
+
+/// Conversation-oriented Activity inbox.
+///
+/// Matches desktop's Home inbox item design and semantics (see
+/// `desktop/src/features/home/ui/InboxListPane.tsx`): full sender avatar +
+/// name, destination chip, time,
+/// message preview — while keeping mobile's list → canonical destination
+/// navigation. Row taps deep-link to the represented message (oldest unread
+/// for grouped conversations) rather than just opening the channel.
+const _activityTypeOptions = {
+  InboxFilter.all: 'All',
+  InboxFilter.thread: 'Threads',
+  InboxFilter.mention: 'Mentions',
+  InboxFilter.dm: 'DMs',
+  InboxFilter.reminders: 'Reminders',
+  InboxFilter.drafts: 'Drafts',
+};
+
+enum ActivitySort { chronological, unreadFirst }
+
+// Roll in the order the choices appear in the sheet, including sender changes.
+({String text, int order}) activityFilterTitle(
+  InboxFilter type,
+  String sender,
+) {
+  final order =
+      _activityTypeOptions.keys.toList().indexOf(type) * _senderOptions.length;
+  final label = _activityTypeOptions[type]!;
+  if (type == InboxFilter.drafts || type == InboxFilter.reminders) {
+    return (text: label, order: order);
+  }
+  final base = type == InboxFilter.all ? 'All Activity' : label;
+  return (
+    text: sender == 'Anyone' ? base : '$base · $sender',
+    order: order + _senderOptions.keys.toList().indexOf(sender),
+  );
+}
+
+/// Snapshot only the openers that can move between these two filters.
+/// Participation itself is mutable, so compare membership by value.
+@immutable
+class _JoinedOpeners {
+  const _JoinedOpeners(this.ids);
+  final Set<String> ids;
+
+  @override
+  bool operator ==(Object other) =>
+      other is _JoinedOpeners && setEquals(ids, other.ids);
+
+  @override
+  int get hashCode => Object.hashAllUnordered(ids);
+}

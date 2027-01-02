@@ -29,6 +29,7 @@ import 'package:buzz/features/channels/thread_detail_page.dart';
 import 'package:buzz/features/channels/thread_replies_provider.dart';
 import 'package:buzz/features/channels/timeline_message.dart';
 import 'package:buzz/features/home/catch_up_feed.dart';
+import 'package:buzz/shared/activity/solo_preview_invalidations.dart';
 import 'package:buzz/features/home/catch_up_page.dart';
 import 'package:buzz/shared/http/data_saver.dart';
 import 'package:buzz/shared/identity_names/identity_names.dart';
@@ -933,6 +934,20 @@ void main() {
     ));
     final untouchedKey = ValueKey('channel-message-send-${untouchedRoot.id}');
 
+    var previewChanges = 0;
+    // While Activity is absent there is no per-message reaction map.
+    final beforeReactions = container.read(soloPreviewInvalidationsProvider);
+    for (final event in cases.first.buildEvents()) {
+      relay.deliver(event);
+    }
+    await tester.pump(const Duration(milliseconds: 20));
+    await tester.pump();
+    expect(container.read(soloPreviewInvalidationsProvider), beforeReactions);
+    final active = container.listen(
+      soloPreviewInvalidationsProvider,
+      (_, _) => previewChanges++,
+    );
+    addTearDown(active.close);
     for (final scenario in cases) {
       // Settle any pending reading-dwell timers from the prior scenario
       // before resetting counters for this burst.
@@ -960,6 +975,7 @@ void main() {
       headerBuilds = 0;
       messageListBuilds = 0;
 
+      previewChanges = 0;
       for (final event in scenario.buildEvents()) {
         relay.deliver(event);
       }
@@ -969,6 +985,14 @@ void main() {
       await tester.pump();
       await tester.pump();
 
+      expect(
+        previewChanges,
+        lessThanOrEqualTo(1),
+        reason: 'Solo invalidations per flush',
+      );
+      if (scenario.name == 'reactions burst') {
+        expect(previewChanges, 0);
+      }
       expect(
         timelinePublishes,
         lessThanOrEqualTo(scenario.maxTimelinePublishes),

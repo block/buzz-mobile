@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:hooks_riverpod/misc.dart' show KeepAliveLink;
 
+import '../../shared/activity/solo_preview_invalidations.dart';
 import '../../shared/channels/saved_message_store.dart';
 import '../../shared/relay/relay.dart';
 import '../../shared/channels/thread_events.dart';
@@ -174,6 +175,7 @@ final threadRepliesProvider = FutureProvider.autoDispose
           }
         }
         final events = [...replies, ...aux];
+        if (current) invalidateSoloHistory(ref, aux);
         if (current && liveWatermark != null && ref.exists(liveProvider)) {
           ref.read(liveProvider.notifier).reconcileRefresh(liveWatermark);
         }
