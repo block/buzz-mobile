@@ -87,10 +87,67 @@ void dictationSubmissionTests() {
     checkInsets(recording: false);
   }, variant: ios);
 
+  for (final cover in [false, true]) {
+    testWidgets(
+      'dictation interruption after ${cover ? "route cover" : "Discard"} cannot restore audio',
+      (tester) async {
+        final recorder = _InterruptedRecorder();
+        final files = _ComposerSpeechFiles();
+        await tester.pumpWidget(
+          _buildComposeBar(
+            uploadService: _FakeVoiceNoteUploadService(),
+            voiceNoteRecorderFactory: () => recorder,
+            overrides: [
+              composerTranscriptionFilesProvider.overrideWithValue(files),
+              deviceTranscriptionProvider.overrideWithValue(
+                _ComposerSpeech.new,
+              ),
+            ],
+            onSend: (_, _, {mediaTags = const []}) async =>
+                fail('Cancelled recording sent'),
+          ),
+        );
+        await tester.pumpAndSettle();
+        await _tapComposerControl(tester, 'Dictate');
+        await tester.pumpAndSettle();
+        final discard = find.byTooltip('Discard voice note');
+        final navigator = Navigator.of(tester.element(discard));
+        if (cover) {
+          unawaited(
+            navigator.push<void>(
+              MaterialPageRoute(builder: (_) => const Scaffold()),
+            ),
+          );
+        } else {
+          await tester.tap(discard);
+        }
+        // Deliver the interruption before the recorder unmounts.
+        recorder.failure.complete();
+        await tester.idle();
+        await tester.pumpAndSettle();
+        if (cover) {
+          navigator.pop();
+          await tester.pumpAndSettle();
+        }
+        expect(recorder.cancelled, isTrue);
+        expect(files.retainCalls, 0);
+        expect(find.text('Retry'), findsNothing);
+      },
+      variant: ios,
+    );
+  }
+
   testWidgets('dictation interruption opens recovery without Stop or Send', (
     tester,
   ) async {
-    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+    final messenger = tester.binding.defaultBinaryMessenger;
+    addTearDown(
+      () => messenger.setMockMethodCallHandler(
+        SystemChannels.platform_views,
+        null,
+      ),
+    );
+    messenger.setMockMethodCallHandler(
       SystemChannels.platform_views,
       (_) async => null,
     );

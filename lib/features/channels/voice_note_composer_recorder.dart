@@ -83,12 +83,18 @@ class VoiceNoteComposerRecorder extends HookConsumerWidget {
     final isStopping = useState(false);
     final sending = useState(false);
     final startedAt = useRef<DateTime?>(null);
-    final routeAware = useMemoized(
-      () => _VoiceNoteRouteAware(() {
-        if (context.mounted && !isStopping.value) onCancel();
-      }),
-      [onCancel],
-    );
+    // The parent removes this recorder on its next build. Fence off late
+    // interruptions immediately, without taking ownership from Stop or Send.
+    final cancelled = useRef(false);
+    void cancel() {
+      if (!context.mounted || cancelled.value || isStopping.value) return;
+      cancelled.value = true;
+      onCancel();
+    }
+
+    final routeAware = useMemoized(() => _VoiceNoteRouteAware(cancel), [
+      onCancel,
+    ]);
 
     useEffect(() {
       final subscription = ref.listenManual(appLifecycleProvider, (
@@ -99,8 +105,9 @@ class VoiceNoteComposerRecorder extends HookConsumerWidget {
             next != AppLifecycleState.detached) {
           return;
         }
+        if (isStopping.value) return;
+        cancel();
         unawaited(recorder.cancel());
-        if (context.mounted && !isStopping.value) onCancel();
       });
       return subscription.close;
     }, [recorder, onCancel]);
@@ -125,15 +132,21 @@ class VoiceNoteComposerRecorder extends HookConsumerWidget {
     // A chat hidden behind another tab stops recording, as a covered one does.
     final paneActive = ConversationPaneScope.isActiveOf(context);
     useEffect(() {
-      if (paneActive) return null;
+      if (paneActive || isStopping.value || cancelled.value) return null;
+      cancelled.value = true;
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (context.mounted && !isStopping.value) onCancel();
+        if (context.mounted) onCancel();
       });
       return null;
     }, [paneActive]);
 
     Future<void> finish({bool send = false}) async {
-      if (!isStarted.value || isStopping.value || error.value != null) return;
+      if (cancelled.value ||
+          !isStarted.value ||
+          isStopping.value ||
+          error.value != null) {
+        return;
+      }
       isStopping.value = true;
       sending.value = send;
       onStopping?.call();
@@ -188,7 +201,12 @@ class VoiceNoteComposerRecorder extends HookConsumerWidget {
             ) when isDictation) {
               unawaited(
                 interrupted?.then((_) async {
-                  if (!active || !context.mounted || isStopping.value) return;
+                  if (!active ||
+                      !context.mounted ||
+                      cancelled.value ||
+                      isStopping.value) {
+                    return;
+                  }
                   showBuzzToast(
                     context,
                     'Dictation interrupted. Recording stopped.',
@@ -282,7 +300,7 @@ class VoiceNoteComposerRecorder extends HookConsumerWidget {
                 foregroundColor: context.colors.onSurface,
                 shape: const CircleBorder(),
               ),
-              onPressed: isStopping.value ? null : onCancel,
+              onPressed: isStopping.value ? null : cancel,
               icon: RotationTransition(
                 turns: cancelTurns ?? const AlwaysStoppedAnimation(-0.125),
                 child: const Icon(BuzzIcons.plus, size: 22),
@@ -300,7 +318,7 @@ class VoiceNoteComposerRecorder extends HookConsumerWidget {
                 backgroundColor: Colors.transparent,
                 overlayColor: Colors.transparent,
               ),
-              onPressed: isStopping.value ? null : onCancel,
+              onPressed: isStopping.value ? null : cancel,
               icon: TweenAnimationBuilder<double>(
                 tween: Tween(begin: 0, end: -0.125),
                 duration: reducedMotion
@@ -321,7 +339,7 @@ class VoiceNoteComposerRecorder extends HookConsumerWidget {
             icon: BuzzIcons.x,
             foreground: context.colors.onSurfaceVariant,
             background: context.colors.surface,
-            onPressed: isStopping.value ? null : onCancel,
+            onPressed: isStopping.value ? null : cancel,
           ),
         SizedBox(width: inlineDictation ? Grid.xxs : Grid.half),
         if (error.value case final message?)
