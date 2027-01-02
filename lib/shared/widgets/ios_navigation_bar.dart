@@ -160,6 +160,7 @@ class IosNavigationBar extends HookConsumerWidget {
     this.compactTitleClearance,
     this.compactTitleLeadingClearance,
     this.leadingTitleTopPadding = 24,
+    this.leadingTitleInset,
     this.leading,
     this.actions = const [],
     this.onBack,
@@ -221,6 +222,7 @@ class IosNavigationBar extends HookConsumerWidget {
   /// equal clearances slides toward this side instead of truncating.
   final double? compactTitleLeadingClearance;
   final double leadingTitleTopPadding;
+  final double? leadingTitleInset;
   final IosNavigationAction? leading;
   final List<IosNavigationAction> actions;
   final VoidCallback? onBack;
@@ -440,6 +442,7 @@ class IosNavigationBar extends HookConsumerWidget {
       'compactTitleClearance': compactTitleClearance,
       'compactTitleLeadingClearance': compactTitleLeadingClearance,
       'leadingTitleTopPadding': leadingTitleTopPadding,
+      'leadingTitleInset': leadingTitleInset,
       'back': onBack != null,
       'leading': leading == null ? null : encodeAction(leading!, 'leading'),
       'actions': [

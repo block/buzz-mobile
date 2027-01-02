@@ -69,6 +69,7 @@ class BuzzSearchField extends StatelessWidget {
     required ValueChanged<String> onSubmitted,
     required double height,
     bool embedded = true,
+    bool glassBackground = false,
   }) {
     final ios = defaultTargetPlatform == TargetPlatform.iOS;
     final leading = switch (defaultTargetPlatform) {
@@ -86,7 +87,7 @@ class BuzzSearchField extends StatelessWidget {
       iconColor: primary,
       inputColor: primary,
       placeholderColor: navigationSecondaryForeground(context),
-      surfaceColor: ios && !embedded
+      surfaceColor: ios && (!embedded || glassBackground)
           ? Colors.transparent
           : lightHeaderFill(context) ?? navigationSearchSurface(context),
       isEditing: false,

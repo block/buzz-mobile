@@ -26,6 +26,9 @@ final class IosNavigationBarFactory: NSObject, FlutterPlatformViewFactory {
   }
 
   func create(withFrame frame: CGRect, viewIdentifier viewId: Int64, arguments args: Any?) -> FlutterPlatformView {
+    if #available(iOS 26.0, *), let params = args as? [String: Any], let query = params["sectionSearch"] as? String {
+      return SectionSearchView(frame: frame, id: viewId, messenger: messenger, parent: parent(), query: query)
+    }
     if let params = args as? [String: Any], params["materialOnly"] as? Bool == true {
       let material = NavigationMaterial(effect: UIBlurEffect(style: .systemUltraThinMaterial))
       material.frame = frame
@@ -239,6 +242,7 @@ private final class IosNavigationBarView: NSObject, FlutterPlatformView {
   private var compactTitleClearance: CGFloat?
   private var compactTitleLeadingClearance: CGFloat?
   private var leadingTitleTopPadding: CGFloat = 24
+  private var leadingTitleInset: CGFloat?
   private var alignCollapsedTitleToLeading = false
   private var alwaysFrosted = false
   private var backdropOnly = false
@@ -423,6 +427,9 @@ private final class IosNavigationBarView: NSObject, FlutterPlatformView {
     let center = titleInsetLeft + titleWidth / 2
     if let title = paneTitle {
       var availableWidth = max(0, titleWidth - 32)
+      if alignCollapsedTitleToLeading, let leadingTitleInset {
+        availableWidth = max(0, titleWidth - 2 * leadingTitleInset)
+      }
       if horizontalControls && !alignCollapsedTitleToLeading {
         let leadingWidth = headerLeading?.systemLayoutSizeFitting(UIView.layoutFittingCompressedSize).width ?? 0
         let trailingWidth = headerTrailing?.systemLayoutSizeFitting(UIView.layoutFittingCompressedSize).width ?? 0
@@ -450,7 +457,7 @@ private final class IosNavigationBarView: NSObject, FlutterPlatformView {
         CompactTitlePlacement.x(width: size.width, center: center, within: $0)
       } ?? center - size.width / 2
       title.frame = CGRect(x: alignCollapsedTitleToLeading
-                           ? navigation.navigationBar.layoutMargins.left
+                           ? (leadingTitleInset.map { titleInsetLeft + $0 } ?? navigation.navigationBar.layoutMargins.left)
                            : centeredX,
                            y: leadingTitleRowTop.map { $0 + (44 - size.height) / 2 - leadingTitleShift }
                              ?? (alignCollapsedTitleToLeading
@@ -571,6 +578,7 @@ private final class IosNavigationBarView: NSObject, FlutterPlatformView {
     leadingTitleShift = 0
     compactTitleClearance = args["compactTitleClearance"] as? CGFloat
     compactTitleLeadingClearance = args["compactTitleLeadingClearance"] as? CGFloat
+    leadingTitleInset = (args["leadingTitleInset"] as? NSNumber).map { CGFloat($0.doubleValue) }
     leadingTitleTopPadding = (args["leadingTitleTopPadding"] as? NSNumber)?.doubleValue ?? 24
     alignCollapsedTitleToLeading = args["alignCollapsedTitleToLeading"] as? Bool == true
     headerLeading?.removeFromSuperview()
@@ -1198,3 +1206,57 @@ extension UIWindow {
   }
 }
 #endif
+
+@available(iOS 26.0, *)
+private final class SectionSearchView: NSObject, FlutterPlatformView, UISearchResultsUpdating {
+  private let content = UIViewController()
+  private let navigation: UINavigationController
+  private let search = UISearchController(searchResultsController: nil)
+  private let channel: FlutterMethodChannel
+  private let host = UIView()
+
+  init(frame: CGRect, id: Int64, messenger: FlutterBinaryMessenger, parent: UIViewController?, query: String) {
+    navigation = UINavigationController(rootViewController: content)
+    channel = FlutterMethodChannel(name: "buzz/section_search/\(id)", binaryMessenger: messenger)
+    super.init()
+    host.frame = frame
+    content.definesPresentationContext = true
+    content.view.backgroundColor = .clear
+    search.obscuresBackgroundDuringPresentation = false
+    search.hidesNavigationBarDuringPresentation = false
+    search.searchBar.text = query
+    search.searchResultsUpdater = self
+    let item = content.navigationItem
+    item.searchController = search
+    item.preferredSearchBarPlacement = .integrated
+    item.searchBarPlacementAllowsToolbarIntegration = true
+    item.hidesSearchBarWhenScrolling = false
+    content.toolbarItems = [item.searchBarPlacementBarButtonItem]
+    navigation.setNavigationBarHidden(true, animated: false)
+    navigation.setToolbarHidden(false, animated: false)
+    parent?.addChild(navigation)
+    navigation.view.backgroundColor = .clear
+    navigation.view.translatesAutoresizingMaskIntoConstraints = false
+    host.addSubview(navigation.view)
+    host.keyboardLayoutGuide.usesBottomSafeArea = false
+    NSLayoutConstraint.activate([
+      navigation.view.leadingAnchor.constraint(equalTo: host.leadingAnchor),
+      navigation.view.trailingAnchor.constraint(equalTo: host.trailingAnchor),
+      navigation.view.topAnchor.constraint(equalTo: host.topAnchor),
+      navigation.view.bottomAnchor.constraint(equalTo: host.keyboardLayoutGuide.topAnchor),
+    ])
+    navigation.didMove(toParent: parent)
+  }
+
+  func view() -> UIView { host }
+
+  func updateSearchResults(for searchController: UISearchController) {
+    channel.invokeMethod("query", arguments: searchController.searchBar.text ?? "")
+  }
+
+  deinit {
+    navigation.willMove(toParent: nil)
+    navigation.view.removeFromSuperview()
+    navigation.removeFromParent()
+  }
+}

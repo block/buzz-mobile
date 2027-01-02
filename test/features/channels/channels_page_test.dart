@@ -1,3 +1,4 @@
+import 'package:buzz/shared/widgets/buzz_search_field.dart';
 import 'package:buzz/shared/theme/expressive.dart';
 import 'dart:math' as math;
 
@@ -352,20 +353,47 @@ void main() {
     expect(tester.getTopLeft(field).dy, searchY);
     await tester.tap(field);
     await tester.pumpAndSettle();
-    expect(tester.getCenter(field).dy, closeTo(48, 1));
-    expect(
-      tester
-          .getRect(
-            find.byWidgetPredicate(
-              (w) =>
-                  w is IosGlassNavigationButton &&
-                  w.semanticLabel == 'Cancel search',
-            ),
-          )
-          .right,
-      lessThanOrEqualTo(535),
+    expect(tester.getTopLeft(field).dy, closeTo(searchY, 1));
+    expect(header, findsOneWidget);
+    final back = find.byWidgetPredicate(
+      (w) => w is IosGlassNavigationButton && w.semanticLabel == 'Back',
     );
-    expect(header, findsNothing);
+    tester.widget<IosGlassNavigationButton>(back).onPressed!();
+    await tester.pumpAndSettle();
+    expect(find.text('See all'), findsOneWidget);
+
+    // UIKit reports this capability on iOS 26 and later. The native field
+    // owns editing while the same live inventory still filters the results.
+    IosNavigationMetrics.update(metrics, {'systemScrollEdge': true});
+    await tester.tap(find.text('See all'));
+    await tester.pumpAndSettle();
+    final search = find.byWidgetPredicate(
+      (widget) =>
+          widget is UiKitView &&
+          widget.creationParams is Map &&
+          (widget.creationParams as Map).containsKey('sectionSearch'),
+    );
+    expect(find.byType(TextField), findsNothing);
+    tester.widget<UiKitView>(search).onPlatformViewCreated!(817);
+    await tester.pump();
+    const channel = MethodChannel('buzz/section_search/817');
+    Future<void> query(String text) async {
+      await tester.binding.defaultBinaryMessenger.handlePlatformMessage(
+        channel.name,
+        channel.codec.encodeMethodCall(MethodCall('query', text)),
+        (_) {},
+      );
+      await tester.pumpAndSettle();
+    }
+
+    await query('DESIGN');
+    expect(find.text('general'), findsNothing);
+    expect(find.text('design-forum'), findsOneWidget);
+    await query('');
+    expect(find.text('general'), findsOneWidget);
+    tester.widget<IosGlassNavigationButton>(back).onPressed!();
+    await tester.pumpAndSettle();
+    expect(find.text('See all'), findsOneWidget);
     await tester.pumpWidget(const SizedBox());
     debugDefaultTargetPlatformOverride = null;
   });
@@ -415,6 +443,7 @@ void main() {
                   TextButton(onPressed: onTap, child: Text(channel.name)),
               title: 'Team',
               channels: [...testChannels, ...rooms],
+              onOptions: (_) {},
               conversationFor: (c) => ConversationTarget(channel: c),
             ),
           ),
@@ -476,23 +505,13 @@ void main() {
         }
         return;
       }
-      expect(find.text('Search...'), findsOneWidget);
-      final surface = tester.widget<ConcentricSheetSurface>(
-        find.byType(ConcentricSheetSurface),
-      );
-      if (!editing) {
-        final painted = tester.widget<DecoratedBox>(
-          find.ancestor(of: field, matching: find.byType(DecoratedBox)).first,
-        );
-        expect(
-          (painted.decoration as BoxDecoration).color,
-          const Color(0xFFF5F5F6),
-        );
+      expect(find.text('Search'), findsOneWidget);
+      final search = find.byType(BuzzSearchField);
+      expect(tester.getCenter(search).dy, closeTo(center, 1));
+      if (defaultTargetPlatform == TargetPlatform.iOS) {
+        expect(tester.getSize(search).height, 44);
+        expect(tester.widget<Icon>(find.byIcon(BuzzIcons.search)).size, 22);
       }
-      expect(
-        surface.usesGlass,
-        editing && defaultTargetPlatform == TargetPlatform.iOS,
-      );
     }
 
     expectSearchAlignment(editing: false);
@@ -536,11 +555,30 @@ void main() {
     final movingTop = tester.getTopLeft(find.byType(TextField)).dy;
     await tester.pumpAndSettle();
     expect(find.widgetWithText(AppBar, 'Team'), findsNothing);
-    expect(movingTop, lessThan(idleTop));
-    expect(
-      movingTop,
-      greaterThan(tester.getTopLeft(find.byType(TextField)).dy),
-    );
+    if (defaultTargetPlatform == TargetPlatform.iOS) {
+      expect(movingTop, closeTo(idleTop, 1));
+      expectSectionTitle();
+      expect(
+        tester
+            .widget<ConcentricSheetSurface>(find.byType(ConcentricSheetSurface))
+            .usesGlass,
+        isTrue,
+      );
+      tester.view.viewInsets = const FakeViewPadding(bottom: 240);
+      await tester.pumpAndSettle();
+      expect(
+        tester.getTopLeft(find.byType(TextField)).dy,
+        closeTo(idleTop - 240 / tester.view.devicePixelRatio, 1),
+      );
+      tester.view.resetViewInsets();
+      await tester.pumpAndSettle();
+    } else {
+      expect(movingTop, lessThan(idleTop));
+      expect(
+        movingTop,
+        greaterThan(tester.getTopLeft(find.byType(TextField)).dy),
+      );
+    }
     expectSearchAlignment(editing: true);
     expect(
       tester.state<EditableTextState>(find.byType(EditableText)),
@@ -558,7 +596,15 @@ void main() {
       await tester.enterText(find.byType(TextField), 'unknown');
       await tester.pumpAndSettle();
     }
-    await tester.binding.handlePopRoute();
+    if (defaultTargetPlatform == TargetPlatform.iOS) {
+      expectSectionTitle();
+      await tester.dragFrom(const Offset(1, 300), const Offset(700, 0));
+      await tester.pumpAndSettle();
+      expect(find.text('See all'), findsOneWidget);
+      await tester.tap(find.text('See all'));
+    } else {
+      await tester.binding.handlePopRoute();
+    }
     await tester.pumpAndSettle();
     expectSectionTitle();
     expect(find.text('general'), findsOneWidget);
@@ -618,17 +664,63 @@ void main() {
     );
     expect(find.text('design-forum'), findsOneWidget);
     if (defaultTargetPlatform == TargetPlatform.iOS) {
-      await tester.binding.handlePopRoute();
+      tester
+          .widget<IosGlassNavigationButton>(
+            find.byWidgetPredicate(
+              (w) =>
+                  w is IosGlassNavigationButton &&
+                  w.semanticLabel == 'Cancel search',
+            ),
+          )
+          .onPressed!();
       await tester.pumpAndSettle();
       tester.view.devicePixelRatio = 1;
       tester.view.physicalSize = const Size(466, 678);
-      tester.view.viewPadding = const FakeViewPadding(right: 76);
-      tester.view.padding = const FakeViewPadding(right: 76);
+      tester.view.viewPadding = const FakeViewPadding(right: 76, bottom: 24);
+      tester.view.padding = const FakeViewPadding(right: 76, bottom: 24);
       addTearDown(tester.view.reset);
       await tester.pumpAndSettle();
-      final back = find.byKey(const ValueKey('duo-toolbar-Close'));
+      final back = find.byKey(const ValueKey('duo-toolbar-Back'));
+      final options = find.byKey(const ValueKey('duo-toolbar-Team options'));
+      expect(options, findsNothing);
       expect(tester.getCenter(back).dx, greaterThan(390));
       expect(find.byType(IosGlassNavigationButton), findsNothing);
+      final field = find.byType(TextField);
+      final railSearch = find.byKey(const ValueKey('duo-toolbar-Search'));
+      Future<void> openSearch() async {
+        expect(field, findsOneWidget);
+        expect(railSearch, findsNothing);
+        await tester.tap(field);
+        await tester.pumpAndSettle();
+        expect(tester.widget<TextField>(field).focusNode!.hasFocus, isTrue);
+        expect(tester.testTextInput.isVisible, isTrue);
+      }
+
+      await tester.dragFrom(const Offset(150, 450), const Offset(0, -160));
+      await tester.pumpAndSettle();
+      await openSearch();
+      final capsule = find.byType(BuzzSearchField);
+      expect(tester.getBottomLeft(capsule).dy, closeTo(678 - 24, 1));
+      await tester.dragFrom(const Offset(150, 450), const Offset(0, -160));
+      await tester.pumpAndSettle();
+      expect(tester.getBottomLeft(capsule).dy, closeTo(678 - 24, 1));
+      final cancel = tester.widget<IosGlassNavigationButton>(
+        find.byWidgetPredicate(
+          (w) =>
+              w is IosGlassNavigationButton &&
+              w.semanticLabel == 'Cancel search',
+        ),
+      );
+      expect(
+        cancel.controlSize,
+        tester.getSize(find.byType(BuzzSearchField)).height,
+      );
+      cancel.onPressed!();
+      await tester.pumpAndSettle();
+      expect(field, findsOneWidget);
+      expect(railSearch, findsNothing);
+      expect(tester.testTextInput.isVisible, isFalse);
+      expect(find.text('general'), findsOneWidget);
       tester
           .widget<IosNavigationBar>(
             find.descendant(of: back, matching: find.byType(IosNavigationBar)),
@@ -639,6 +731,9 @@ void main() {
       expect(find.text('See all'), findsOneWidget);
       tester.view.physicalSize = const Size(951, 669);
       await tester.pumpAndSettle();
+      final messagesRoute = ModalRoute.of(
+        tester.element(find.text('See all')),
+      )!;
       await tester.tap(find.text('See all'));
       await tester.pumpAndSettle();
       final teamHeader = tester.widget<IosNavigationBar>(
@@ -647,22 +742,16 @@ void main() {
         ),
       );
       expect(teamHeader.largeTitle, isFalse);
+      expect(teamHeader.prefersSoftTopEdge, isTrue);
       expect(teamHeader.alignCollapsedTitleToLeading, isTrue);
-      await tester.tap(find.byType(TextField));
-      await tester.pumpAndSettle();
-      expect(
-        tester
-            .getTopLeft(
-              find
-                  .ancestor(
-                    of: find.byType(ConcentricSheetSurface),
-                    matching: find.byType(Row),
-                  )
-                  .first,
-            )
-            .dy,
-        24,
-      );
+      expect(teamHeader.leadingTitleInset, Grid.gutter);
+      await openSearch();
+      expect(back, findsOneWidget);
+      expect(options, findsNothing);
+      expect(find.byTooltip('Back'), findsNothing);
+      expect(find.byTooltip('Cancel search'), findsOneWidget);
+      expect(tester.getBottomLeft(capsule).dy, closeTo(669 - 24, 1));
+      expect(tester.getTopRight(capsule).dx, lessThan(375));
       await tester.tap(find.text('general'));
       await tester.pumpAndSettle();
       expect(tester.getTopRight(find.byType(TextField)).dx, lessThan(400));
@@ -671,13 +760,18 @@ void main() {
         greaterThanOrEqualTo(375),
       );
       expect(find.byType(TextField), findsOneWidget);
-      final close = tester
+      final railBack = tester
           .widget<IosNavigationBar>(
             find.descendant(of: back, matching: find.byType(IosNavigationBar)),
           )
           .leading!;
-      expect(close.symbol, 'xmark');
-      close.onPressed!();
+      expect(railBack.symbol, 'chevron.backward');
+      railBack.onPressed!();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 80));
+      // Messages gates its native controls on these two conditions.
+      expect(messagesRoute.isCurrent, isTrue);
+      expect(messagesRoute.secondaryAnimation!.value, 0);
       await tester.pumpAndSettle();
       expect(find.text('See all'), findsOneWidget);
       expect(find.byType(TextField), findsNothing);
@@ -1630,7 +1724,9 @@ void main() {
     expect(top(7), lessThan(top(6)));
     final sortMenu = find.byKey(const ValueKey('section-menu-Sort'));
     Future<void> openOptions() async {
-      await tester.tap(find.byTooltip('Team options').last);
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      await tester.longPress(find.text('See all'));
       await tester.pumpAndSettle();
     }
 
@@ -1651,6 +1747,8 @@ void main() {
       container.read(channelSortProvider).store.groups['channels'],
       ChannelSortMode.alpha,
     );
+    await tester.tap(find.text('See all'));
+    await tester.pumpAndSettle();
     expect(top(0), lessThan(top(1)));
     await openOptions();
     expect(
@@ -1685,6 +1783,8 @@ void main() {
         .read(messagesDisplayProvider.notifier)
         .update(const MessagesDisplay(sort: ChannelSortMode.recent));
     await tester.pumpAndSettle();
+    await tester.tap(find.text('See all'));
+    await tester.pumpAndSettle();
     expect(top(7), lessThan(top(6)));
     await openOptions();
     expect(find.text('Sort follows Display options'), findsOneWidget);
@@ -1700,6 +1800,8 @@ void main() {
     await container
         .read(messagesDisplayProvider.notifier)
         .update(const MessagesDisplay());
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('See all'));
     await tester.pumpAndSettle();
     expect(top(0), lessThan(top(1)));
     expect(
@@ -1764,10 +1866,9 @@ void main() {
       await tester.pumpAndSettle();
       expect(manager.store.modeFor('channels'), ChannelFilterMode.unreads);
       await tester.ensureVisible(find.text('See all'));
-      await tester.tap(find.text('See all'));
       await tester.pumpAndSettle();
       Future<void> openOptions() async {
-        await tester.tap(find.byTooltip('Team options').last);
+        await tester.longPress(find.text('See all'));
         await tester.pumpAndSettle();
       }
 
@@ -1847,14 +1948,13 @@ void main() {
       tester.element(find.byType(HomePage)),
     );
     await tester.ensureVisible(find.text('See all'));
-    await tester.tap(find.text('See all'));
     await tester.pumpAndSettle();
-    // A section syncs in while See all is open.
+    await tester.longPress(find.text('See all'));
+    await tester.pumpAndSettle();
+    // A section syncs in while settings are open.
     container.read(_testLayoutProvider.notifier).state = const WorkspaceLayout(
       sections: [WorkspaceSection(id: 'synced', name: 'Synced', order: 0)],
     );
-    await tester.pumpAndSettle();
-    await tester.tap(find.byTooltip('Team options').last);
     await tester.pumpAndSettle();
     await _chooseSectionOption(tester, 'Sort', 'A–Z');
     await tester.tap(find.byTooltip('Apply changes'));

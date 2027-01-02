@@ -1,21 +1,8 @@
-import '../../../shared/widgets/android_page_header.dart';
-import '../../../shared/widgets/buzz_search_field.dart';
-
-import 'package:flutter/material.dart';
 import 'package:duo_kit/duo_kit.dart';
-
-import '../../../shared/widgets/duo_toolbar.dart';
-import '../../../shared/widgets/profile_workspace.dart';
-import '../../../shared/widgets/adaptive_conversation_pane.dart';
-import '../open_conversation.dart';
-import '../../../shared/widgets/frosted_app_bar.dart';
-import '../../../shared/widgets/ios_navigation_metrics.dart';
-
 import 'package:flutter/foundation.dart';
-
-import '../../../shared/widgets/concentric_sheet_surface.dart';
-import '../../../shared/widgets/ios_glass_navigation_button.dart';
-
+import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_hooks/flutter_hooks.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 
@@ -23,9 +10,21 @@ import '../../../shared/identity_names/identity_names_provider.dart';
 import '../../../shared/relay/relay_provider.dart';
 import '../../../shared/theme/buzz_icons.dart';
 import '../../../shared/theme/theme.dart';
+import '../../../shared/widgets/adaptive_conversation_pane.dart';
+import '../../../shared/widgets/android_page_header.dart';
+import '../../../shared/widgets/buzz_navigation_metrics.dart';
+import '../../../shared/widgets/buzz_search_field.dart';
+import '../../../shared/widgets/concentric_sheet_surface.dart';
+import '../../../shared/widgets/duo_toolbar.dart';
+import '../../../shared/widgets/frosted_app_bar.dart';
+import '../../../shared/widgets/ios_glass_navigation_button.dart';
+import '../../../shared/widgets/ios_navigation_bar.dart';
+import '../../../shared/widgets/navigation_backdrop.dart';
+import '../../../shared/widgets/profile_workspace.dart';
 import '../channel.dart';
 import '../channels_page/filters.dart';
 import '../dm_channel_labels.dart';
+import '../open_conversation.dart';
 
 typedef SectionChatRowBuilder =
     Widget Function(Channel channel, [VoidCallback? onTap]);
@@ -53,7 +52,7 @@ class SectionShowMore extends StatelessWidget {
     this.onOptions,
   });
 
-  /// Opens the section's own settings from its See all page.
+  /// Long-press the preview row to edit this section’s settings.
   final void Function(BuildContext)? onOptions;
   final SectionChatContent Function(WidgetRef)? liveContent;
   final double? leadingInset;
@@ -69,6 +68,7 @@ class SectionShowMore extends StatelessWidget {
     button: true,
     label: 'See all $title',
     child: InkWell(
+      onLongPress: onOptions == null ? null : () => onOptions!(context),
       onTap: () async {
         final options = context
             .getInheritedWidgetOfExactType<MessagesSectionOptions>();
@@ -81,7 +81,6 @@ class SectionShowMore extends StatelessWidget {
                 buildRow: content.buildRow,
                 rowInset: rowInset,
                 conversationFor: content.conversationFor,
-                onOptions: onOptions,
               );
               final live = liveContent;
               final page = live == null
@@ -136,7 +135,15 @@ class SectionShowMore extends StatelessWidget {
 }
 
 class _SectionChatsRoute extends MaterialPageRoute<void> {
-  _SectionChatsRoute({required super.builder});
+  _SectionChatsRoute({required super.builder})
+    : super(allowSnapshotting: false);
+
+  // Messages suppresses native controls while its secondary animation runs.
+  // Slide only the incoming list so Messages can restore them at pop start.
+  @override
+  bool canTransitionFrom(TransitionRoute<dynamic> previousRoute) =>
+      defaultTargetPlatform != TargetPlatform.iOS &&
+      super.canTransitionFrom(previousRoute);
 
   @override
   bool canTransitionTo(TransitionRoute<dynamic> nextRoute) => false;
@@ -149,9 +156,7 @@ class _SectionChatsPage extends HookConsumerWidget {
     required this.buildRow,
     required this.rowInset,
     required this.conversationFor,
-    this.onOptions,
   });
-  final void Function(BuildContext)? onOptions;
   final SectionChatRowBuilder buildRow;
   final double rowInset;
   final ConversationTarget Function(Channel) conversationFor;
@@ -176,22 +181,42 @@ class _SectionChatsPage extends HookConsumerWidget {
     );
     final names = ref.watch(identityNameSourcesProvider);
     final viewer = ref.watch(myPubkeyProvider);
-    final matches = channels
-        .where(
-          (c) => resolveDmChannelDisplayLabel(
-            c,
-            names: names,
-            currentPubkey: viewer,
-          ).toLowerCase().contains(query),
-        )
-        .toList();
+    final matches = useMemoized(
+      () => query.isEmpty
+          ? channels
+          : channels
+                .where(
+                  (c) => resolveDmChannelDisplayLabel(
+                    c,
+                    names: names,
+                    currentPubkey: viewer,
+                  ).toLowerCase().contains(query),
+                )
+                .toList(),
+      [channels, names, viewer, query],
+    );
     final ios = defaultTargetPlatform == TargetPlatform.iOS;
     final android = defaultTargetPlatform == TargetPlatform.android;
     final toolbar = DuoToolbarScope.maybeOf(context);
     final strip = toolbar == null
         ? FoldGeometry.of(context).strip
         : toolbar.strip;
+    // The same iOS 26 availability check gates integrated toolbar search
+    // and the system scroll edge. Keep the Flutter field on older systems.
+    final nativeSearch =
+        ios && IosNavigationMetrics.of(context).systemScrollEdge;
+    final nativeChannel = useState<MethodChannel?>(null);
+    useEffect(() {
+      final channel = nativeChannel.value;
+      channel?.setMethodCallHandler((call) async {
+        if (call.method == 'query') controller.text = call.arguments as String;
+      });
+      return () => channel?.setMethodCallHandler(null);
+    }, [nativeChannel.value]);
+    final duo = ios && strip != null;
+    final duoScroll = useScrollController();
     void cancel() {
+      if (duo && duoScroll.hasClients) duoScroll.jumpTo(0);
       focus.unfocus();
       controller.clear();
       editing.value = false;
@@ -211,46 +236,149 @@ class _SectionChatsPage extends HookConsumerWidget {
       return null;
     }, [editing.value, duration, android]);
     final progress = useAnimation(transition);
-    final searchColor = context.colors.brightness == Brightness.light
-        ? lightColorScheme.surfaceContainerLow
-        : darkColorScheme.surfaceContainerHigh;
     final windowSize = ProfileWorkspace.windowSizeOf(context);
-    final splitDuo =
-        ios &&
-        strip != null &&
-        usesConversationPanes(context, strip: strip, windowSize: windowSize);
-    final regularPhone = ios && strip == null && isCompactDuoWindow(context);
-    final fieldHeight = buzzSearchPageFieldHeight(context);
-    final searchGutter = android ? Grid.gutter : Grid.xs;
-
+    final fieldHeight = buzzSearchPageFieldHeight(
+      context,
+      minimum: ios ? buzzNavigationActionSize : Grid.xl,
+    );
+    final bottom = MediaQuery.paddingOf(
+      context,
+    ).bottom.clamp(Grid.xs, double.infinity);
+    final keyboard = ios && nativeSearch
+        ? MediaQuery.viewInsetsOf(context).bottom
+        : 0.0;
+    final clearance = bottom + fieldHeight + Grid.gutter;
     final row = ios
         ? IosNavigationMetrics.of(context).portraitHeaderFor(windowSize)
         : null;
     final portrait = row != null;
-    final idleInset = portrait
-        ? Grid.gutter
-        : regularPhone
-        ? Grid.xs
-        : Grid.xxs;
-    final activeInset = portrait
-        ? 0.0
-        : splitDuo
-        ? Grid.xxs + Grid.xs
-        : Grid.xxs;
-    final searchTopInset = idleInset + (activeInset - idleInset) * progress;
-    final safeTop = row == null
-        ? MediaQuery.paddingOf(context).top
-        : row.center.dy - kMinInteractiveDimension / 2;
     final fullHeight = frostedAppBarHeight(
       context,
       alignWithStatusRegion: portrait,
     );
     final detailOpen =
         ConversationPaneScope.maybeOf(context)?.selectedId != null;
+    final backButton = IosGlassNavigationButton(
+      icon: IosGlassNavigationIcon.back,
+      semanticLabel: 'Back',
+      height: fieldHeight,
+      onPressed: () => Navigator.of(context, rootNavigator: true).pop(),
+    );
+    final offset = useValueNotifier(0.0);
+    final field = BuzzSearchField.page(
+      context,
+      height: fieldHeight,
+      glassBackground: ios,
+      controller: controller,
+      focusNode: focus,
+      onChanged: (_) {},
+      onSubmitted: (_) {},
+    );
+    final search = Padding(
+      padding: EdgeInsets.symmetric(
+        horizontal: Grid.gutter,
+        vertical: ios ? 0 : Grid.xxs,
+      ),
+      child: Row(
+        children: [
+          Expanded(
+            key: const ValueKey('section-search'),
+            child: SizedBox(
+              height: fieldHeight,
+              child: ios
+                  ? ConcentricSheetSurface(
+                      enabled: true,
+                      usesGlass: true,
+                      capsule: true,
+                      providesSheetSurface: false,
+                      minimumRadius: fieldHeight / 2,
+                      contentClipRadius: fieldHeight / 2,
+                      padding: EdgeInsets.zero,
+                      child: field,
+                    )
+                  : field,
+            ),
+          ),
+          if (android)
+            androidSearchAction(
+              context,
+              visible: editing.value,
+              tooltip: 'Cancel search',
+              onPressed: cancel,
+            )
+          else if (progress > 0)
+            ClipRect(
+              child: Align(
+                widthFactor: progress,
+                child: Opacity(
+                  opacity: progress,
+                  child: IgnorePointer(
+                    ignoring: !editing.value,
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        const SizedBox(width: Grid.xxs),
+                        if (ios)
+                          IosGlassNavigationButton(
+                            icon: IosGlassNavigationIcon.close,
+                            semanticLabel: 'Cancel search',
+                            width: fieldHeight,
+                            height: fieldHeight,
+                            controlSize: fieldHeight,
+                            onPressed: cancel,
+                          )
+                        else
+                          IconButton(
+                            tooltip: 'Cancel search',
+                            icon: const Icon(Icons.close),
+                            onPressed: cancel,
+                          ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+    final rows = matches.isEmpty
+        ? const SliverFillRemaining(
+            hasScrollBody: false,
+            child: Center(child: Text('No results')),
+          )
+        : SliverPadding(
+            padding: EdgeInsets.only(
+              left: rowInset,
+              right: rowInset,
+              bottom: ios ? clearance + keyboard : 0,
+            ),
+            sliver: SliverList.builder(
+              itemCount: matches.length,
+              itemBuilder: (context, i) {
+                final channel = matches[i];
+                return buildRow(
+                  channel,
+                  () => openConversation(context, conversationFor(channel)),
+                );
+              },
+            ),
+          );
+    final list = CustomScrollView(
+      controller: duo ? duoScroll : null,
+      key: duo
+          ? null
+          : PageStorageKey(editing.value ? 'section-search' : 'section-browse'),
+      keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+      slivers: [
+        if (ios) SliverToBoxAdapter(child: SizedBox(height: fullHeight)),
+        rows,
+      ],
+    );
     return PopScope<void>(
-      canPop: detailOpen || !editing.value,
+      canPop: ios || detailOpen || !editing.value,
       onPopInvokedWithResult: (popped, _) {
-        if (!popped && !detailOpen) cancel();
+        if (!ios && !popped && !detailOpen) cancel();
       },
       child: DuoToolbarPortal(
         strip: ios ? strip : null,
@@ -259,78 +387,47 @@ class _SectionChatsPage extends HookConsumerWidget {
             (ModalRoute.isCurrentOf(context) ?? true),
         actions: [
           IosNavigationAction(
-            label: 'Close',
-            symbol: 'xmark',
+            label: 'Back',
+            symbol: 'chevron.backward',
             onPressed: () => Navigator.of(context, rootNavigator: true).pop(),
           ),
         ],
-        child: Scaffold(
-          body: Stack(
-            children: [
-              Padding(
-                padding: toolbar?.contentInsets ?? EdgeInsets.zero,
-                child: SafeArea(
-                  top: !ios,
-                  child: Padding(
-                    padding: EdgeInsets.only(
-                      top: ios
-                          ? safeTop + (fullHeight - safeTop) * (1 - progress)
-                          : 0,
-                    ),
-                    child: Column(
-                      children: [
-                        if (!ios)
-                          AnimatedSize(
-                            alignment: Alignment.topCenter,
-                            duration: MediaQuery.disableAnimationsOf(context)
-                                ? Duration.zero
-                                : const Duration(milliseconds: 200),
-                            curve: Curves.easeOutCubic,
-                            child: editing.value
-                                ? const SizedBox.shrink()
-                                : SizedBox(
-                                    height: kToolbarHeight,
-                                    child: android
-                                        ? androidPageHeader(
-                                            context,
-                                            title: title,
-                                            actions: [
-                                              if (onOptions case final open?)
-                                                Builder(
-                                                  builder: (buttonContext) =>
-                                                      IconButton(
-                                                        tooltip:
-                                                            '$title options',
-                                                        style:
-                                                            androidNavigationButtonStyle(
-                                                              context,
-                                                            ),
-                                                        icon: const Icon(
-                                                          BuzzIcons.ellipsis,
-                                                        ),
-                                                        onPressed: () =>
-                                                            open(buttonContext),
-                                                      ),
-                                                ),
-                                            ],
-                                            leading: IconButton(
-                                              tooltip: MaterialLocalizations.of(
-                                                context,
-                                              ).backButtonTooltip,
-                                              style:
-                                                  androidNavigationButtonStyle(
-                                                    context,
-                                                  ),
-                                              icon: const BackButtonIcon(),
-                                              onPressed: () =>
-                                                  Navigator.maybePop(context),
-                                            ),
-                                          )
-                                        : AppBar(
-                                            primary: false,
-                                            title: Text(title),
-                                            leading: Center(
-                                              child: IconButton(
+        child: IosNavigationScrollScope(
+          offset: offset,
+          child: NotificationListener<ScrollNotification>(
+            onNotification: (event) {
+              if (event.depth == 0 && event.metrics.axis == Axis.vertical) {
+                offset.value = event.metrics.pixels;
+              }
+              return false;
+            },
+            child: Scaffold(
+              resizeToAvoidBottomInset: !(ios && nativeSearch),
+              body: Stack(
+                children: [
+                  Padding(
+                    padding: toolbar?.contentInsets ?? EdgeInsets.zero,
+                    child: SafeArea(
+                      top: !ios,
+                      bottom: !ios,
+                      child: Column(
+                        children: [
+                          if (!ios)
+                            AnimatedSize(
+                              alignment: Alignment.topCenter,
+                              duration: MediaQuery.disableAnimationsOf(context)
+                                  ? Duration.zero
+                                  : const Duration(milliseconds: 200),
+                              curve: Curves.easeOutCubic,
+                              child: editing.value
+                                  ? const SizedBox.shrink()
+                                  : SizedBox(
+                                      height: kToolbarHeight,
+                                      child: android
+                                          ? androidPageHeader(
+                                              context,
+                                              title: title,
+                                              leading: IconButton(
                                                 tooltip:
                                                     MaterialLocalizations.of(
                                                       context,
@@ -343,246 +440,171 @@ class _SectionChatsPage extends HookConsumerWidget {
                                                 onPressed: () =>
                                                     Navigator.maybePop(context),
                                               ),
-                                            ),
-                                          ),
-                                  ),
-                          ),
-                        Padding(
-                          padding: EdgeInsets.fromLTRB(
-                            searchGutter + (row?.left ?? 0) * progress,
-                            searchTopInset,
-                            searchGutter +
-                                (row == null
-                                        ? 0
-                                        : windowSize.width - row.right) *
-                                    progress,
-                            Grid.xxs,
-                          ),
-                          child: Row(
-                            children: [
-                              Expanded(
-                                child: android
-                                    ? SizedBox(
-                                        height: fieldHeight,
-                                        child: BuzzSearchField.page(
-                                          context,
-                                          height: fieldHeight,
-                                          controller: controller,
-                                          focusNode: focus,
-                                          onChanged: (_) {},
-                                          onSubmitted: (_) {},
-                                        ),
-                                      )
-                                    : DecoratedBox(
-                                        decoration: BoxDecoration(
-                                          color: Color.lerp(
-                                            searchColor,
-                                            searchColor.withValues(alpha: 0),
-                                            ios ? progress : 0,
-                                          ),
-                                          borderRadius: BorderRadius.circular(
-                                            Radii.full,
-                                          ),
-                                        ),
-                                        child: Stack(
-                                          children: [
-                                            Positioned.fill(
-                                              child: ConcentricSheetSurface(
-                                                enabled: ios && editing.value,
-                                                usesGlass: ios && editing.value,
-                                                capsule: true,
-                                                minimumRadius: Radii.full,
-                                                providesSheetSurface: false,
-                                                color: searchColor,
-                                                padding: EdgeInsets.zero,
-                                                child: const SizedBox.expand(),
-                                              ),
-                                            ),
-                                            TextField(
-                                              controller: controller,
-                                              focusNode: focus,
-                                              textInputAction:
-                                                  TextInputAction.search,
-                                              textAlignVertical:
-                                                  TextAlignVertical.center,
-                                              style: searchInputTextStyle,
-                                              decoration: const InputDecoration(
-                                                hintText: 'Search...',
-                                                isDense: true,
-                                                contentPadding:
-                                                    EdgeInsets.symmetric(
-                                                      vertical: Grid.twelve,
-                                                    ),
-                                                prefixIconConstraints:
-                                                    BoxConstraints.tightFor(
-                                                      width: 44,
-                                                      height: 44,
-                                                    ),
-                                                prefixIcon: Icon(
-                                                  BuzzIcons.search,
-                                                  size: 22,
+                                            )
+                                          : AppBar(
+                                              primary: false,
+                                              title: Text(title),
+                                              leading: Center(
+                                                child: IconButton(
+                                                  tooltip:
+                                                      MaterialLocalizations.of(
+                                                        context,
+                                                      ).backButtonTooltip,
+                                                  style:
+                                                      androidNavigationButtonStyle(
+                                                        context,
+                                                      ),
+                                                  icon: const BackButtonIcon(),
+                                                  onPressed: () =>
+                                                      Navigator.maybePop(
+                                                        context,
+                                                      ),
                                                 ),
-                                                filled: false,
-                                                border: InputBorder.none,
-                                                enabledBorder: InputBorder.none,
-                                                focusedBorder: InputBorder.none,
                                               ),
                                             ),
-                                          ],
-                                        ),
-                                      ),
-                              ),
-                              if (android)
-                                androidSearchAction(
-                                  context,
-                                  visible: editing.value,
-                                  tooltip: 'Cancel search',
-                                  onPressed: cancel,
-                                )
-                              else if (progress > 0)
-                                ClipRect(
-                                  child: Align(
-                                    widthFactor: progress,
-                                    child: Opacity(
-                                      opacity: progress,
-                                      child: IgnorePointer(
-                                        ignoring: !editing.value,
-                                        child: Row(
-                                          mainAxisSize: MainAxisSize.min,
-                                          children: [
-                                            const SizedBox(width: Grid.xxs),
-                                            if (ios)
-                                              IosGlassNavigationButton(
-                                                icon: IosGlassNavigationIcon
-                                                    .close,
-                                                semanticLabel: 'Cancel search',
-                                                onPressed: cancel,
-                                              )
-                                            else
-                                              IconButton(
-                                                tooltip: 'Cancel search',
-                                                icon: const Icon(Icons.close),
-                                                onPressed: cancel,
-                                              ),
-                                          ],
-                                        ),
-                                      ),
-                                    ),
-                                  ),
-                                ),
-                            ],
-                          ),
-                        ),
-                        Expanded(
-                          child: matches.isEmpty
-                              ? const Center(child: Text('No results'))
-                              : CustomScrollView(
-                                  key: PageStorageKey(
-                                    editing.value
-                                        ? 'section-search'
-                                        : 'section-browse',
-                                  ),
-                                  keyboardDismissBehavior:
-                                      ScrollViewKeyboardDismissBehavior.onDrag,
-                                  slivers: [
-                                    SliverPadding(
-                                      padding: EdgeInsets.symmetric(
-                                        horizontal: rowInset,
-                                      ),
-                                      sliver: SliverList.builder(
-                                        itemCount: matches.length,
-                                        itemBuilder: (context, i) {
-                                          final channel = matches[i];
-                                          return buildRow(
-                                            channel,
-                                            () => openConversation(
-                                              context,
-                                              conversationFor(channel),
-                                            ),
-                                          );
-                                        },
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-              ),
-              if (ios && progress < 1)
-                Positioned.fill(
-                  child: IgnorePointer(
-                    ignoring: editing.value,
-                    child: Opacity(
-                      opacity: 1 - progress,
-                      child: Transform.translate(
-                        offset: Offset(0, -(fullHeight - safeTop) * progress),
-                        child: Stack(
-                          children: [
-                            FrostedAppBar(
-                              nativeTitle: title,
-                              nativeLargeTitleWithActions: portrait,
-                              nativeTitleInsets: portrait
-                                  ? const EdgeInsets.symmetric(
-                                      horizontal:
-                                          iosGlassNavigationButtonWidth +
-                                          Grid.xxs,
-                                    )
-                                  : EdgeInsets.zero,
-                              alignWithStatusRegion: portrait,
-                              leading: portrait
-                                  ? IosGlassNavigationButton(
-                                      icon: IosGlassNavigationIcon.back,
-                                      semanticLabel: 'Back',
-                                      onPressed: () => Navigator.of(
-                                        context,
-                                        rootNavigator: true,
-                                      ).pop(),
-                                    )
-                                  : null,
-                              leadingInlineTitleOnDuo: true,
-                              nativePaneSoftEdge: true,
-                              automaticallyImplyLeading: false,
-                              alwaysFrosted: true,
-                              // Portrait draws Options as a Flutter button
-                              // below; the native bar adds it otherwise.
-                              nativeActions: [
-                                if (!portrait)
-                                  if (onOptions case final open?)
-                                    IosNavigationAction(
-                                      label: '$title options',
-                                      symbol: 'ellipsis',
-                                      onPressed: () => open(context),
-                                    ),
-                              ],
-                              actions: [
-                                if (portrait && onOptions != null)
-                                  IosGlassNavigationButton(
-                                    icon: IosGlassNavigationIcon.more,
-                                    semanticLabel: '$title options',
-                                    onPressed: () => onOptions!(context),
-                                  ),
-                              ],
-                              nativeLeading: portrait || strip != null
-                                  ? null
-                                  : IosNavigationAction(
-                                      label: 'Back',
-                                      symbol: 'chevron.backward',
-                                      onPressed: () => Navigator.pop(context),
                                     ),
                             ),
-                          ],
-                        ),
+                          if (!ios) search,
+                          Expanded(child: list),
+                        ],
                       ),
                     ),
                   ),
-                ),
-            ],
+                  if (ios) ...[
+                    Positioned(
+                      left: 0,
+                      right: 0,
+                      bottom: keyboard,
+                      height: clearance,
+                      child: IgnorePointer(
+                        child: DecoratedBox(
+                          decoration: BoxDecoration(
+                            gradient: LinearGradient(
+                              begin: Alignment.topCenter,
+                              end: Alignment.bottomCenter,
+                              colors: [
+                                context.colors.surface.withValues(alpha: 0),
+                                context.colors.surface.withValues(alpha: 0.85),
+                                context.colors.surface,
+                              ],
+                              stops: const [0, 0.45, 1],
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                    if (nativeSearch)
+                      Positioned.fill(
+                        child: Padding(
+                          padding: toolbar?.contentInsets ?? EdgeInsets.zero,
+                          child: _ToolbarRegion(
+                            height: clearance,
+                            keyboard: keyboard,
+                            child: UiKitView(
+                              viewType: IosNavigationBar.viewType,
+                              creationParamsCodec: const StandardMessageCodec(),
+                              creationParams: {
+                                'sectionSearch': controller.text,
+                              },
+                              onPlatformViewCreated: (id) {
+                                if (!context.mounted) return;
+                                nativeChannel.value = MethodChannel(
+                                  'buzz/section_search/$id',
+                                );
+                              },
+                            ),
+                          ),
+                        ),
+                      )
+                    else
+                      Positioned(
+                        left: toolbar?.contentInsets.left ?? 0,
+                        right: toolbar?.contentInsets.right ?? 0,
+                        bottom: bottom,
+                        child: search,
+                      ),
+                  ],
+                  if (ios) ...[
+                    if (duo)
+                      NavigationBackdrop(
+                        fade: true,
+                        suppressNativeView: true,
+                        fadeFrom: fullHeight - Grid.xs,
+                        child: SizedBox(
+                          height: fullHeight,
+                          width: double.infinity,
+                        ),
+                      ),
+                    FrostedAppBar(
+                      nativeTitle: title,
+                      nativeLargeTitleWithActions: portrait,
+                      nativeTitleInsets: portrait
+                          ? const EdgeInsets.symmetric(
+                              horizontal:
+                                  iosGlassNavigationButtonWidth + Grid.xxs,
+                            )
+                          : EdgeInsets.zero,
+                      alignWithStatusRegion: portrait,
+                      leading: portrait ? backButton : null,
+                      leadingInlineTitleOnDuo: true,
+                      horizontalInset: duo
+                          ? MessagesSectionOptions.leadingInset(context) +
+                                rowInset
+                          : null,
+                      nativePaneSoftEdge: true,
+                      seeThrough: duo,
+                      automaticallyImplyLeading: false,
+                      alwaysFrosted: true,
+                      nativeActions: const [],
+                      nativeLeading: portrait || strip != null
+                          ? null
+                          : IosNavigationAction(
+                              label: 'Back',
+                              symbol: 'chevron.backward',
+                              onPressed: () => Navigator.pop(context),
+                            ),
+                    ),
+                  ],
+                ],
+              ),
+            ),
           ),
         ),
       ),
     );
   }
+}
+
+// Keep the native controller pane-sized for UIKit layout, but let Flutter
+// handle rows above its toolbar.
+class _ToolbarRegion extends SingleChildRenderObjectWidget {
+  const _ToolbarRegion({
+    required this.height,
+    required this.keyboard,
+    required super.child,
+  });
+  final double height;
+  final double keyboard;
+
+  @override
+  _ToolbarBox createRenderObject(BuildContext context) =>
+      _ToolbarBox(height, keyboard);
+
+  @override
+  void updateRenderObject(BuildContext context, _ToolbarBox renderObject) {
+    renderObject
+      ..height = height
+      ..keyboard = keyboard;
+  }
+}
+
+class _ToolbarBox extends RenderProxyBox {
+  _ToolbarBox(this.height, this.keyboard);
+  double height;
+  double keyboard;
+
+  @override
+  bool hitTest(BoxHitTestResult result, {required Offset position}) =>
+      position.dy >= size.height - keyboard - height &&
+      super.hitTest(result, position: position);
 }

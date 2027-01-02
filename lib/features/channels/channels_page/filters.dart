@@ -408,7 +408,7 @@ class _SectionViewSheet extends HookConsumerWidget {
       onSelected: (value) => change?.call(value),
       options: [
         // The page-wide choice can hand control back to each section, whose
-        // own setting lives on its See all page.
+        // settings open on a long press of See all.
         if (global)
           const BuzzSettingMenuOption(label: 'Per section', value: null),
         for (final entry in values.entries)
