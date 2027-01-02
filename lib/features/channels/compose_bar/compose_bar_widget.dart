@@ -85,8 +85,7 @@ class ComposeBar extends HookConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final sendSurfaceKey = useMemoized(GlobalKey.new);
-    final controller = useMemoized(_MarkdownEditingController.new);
-    useEffect(() => controller.dispose, [controller]);
+    final controller = _useEditingController();
     final draftKey = _composeEditorKey(channelId, threadHeadId, queuedEditText);
     final draftRevision = useRef(0);
     final draftIdentity = _composerDraftIdentity(ref);
@@ -139,8 +138,7 @@ class ComposeBar extends HookConsumerWidget {
       uploadError,
       queuedEdit: queuedEditText != null,
     );
-    final lockedNow = useRef(interactionLocked);
-    lockedNow.value = interactionLocked;
+    final lockedNow = useRef(interactionLocked)..value = interactionLocked;
     bool rejectsAttachment() =>
         !attachments.current ||
         draftMembers != null &&
@@ -186,6 +184,7 @@ class ComposeBar extends HookConsumerWidget {
     );
     final prefillText = useRef<String?>(null);
     final outbox = _useComposeDraftLifecycle(
+      soloDraft: draftMembers != null,
       queuedEditText: queuedEditText,
       queuedBindings: queuedBindings,
       onQueuedBindingsChanged: onQueuedBindingsChanged,
@@ -524,6 +523,7 @@ class ComposeBar extends HookConsumerWidget {
         uploadingCount.value == 0;
 
     Future<void> send([ComposeDraft? retry]) async {
+      if (!_composerIsCurrent(context, ref)) return;
       if (retry == null
           ? !canSend()
           : interactionLocked || isSending.value || uploadingCount.value > 0) {
@@ -666,6 +666,7 @@ class ComposeBar extends HookConsumerWidget {
           ? List<_PendingAttachment>.of(attachments.value)
           : await attachments.load(retry.attachments);
       if (!context.mounted ||
+          !_composerIsCurrent(context, ref) ||
           !attachments.current ||
           uploadingCount.value != 0) {
         return;
@@ -729,7 +730,7 @@ class ComposeBar extends HookConsumerWidget {
         uploadProgress.value = 0;
         isSending.value = false;
         final queueGeneration = uploadGeneration.value;
-        final cancellation = UploadCancellationToken();
+        final (cancellation, stopWatching) = _watchUploadCommunity(context);
         final uploadService = ref.read(mediaUploadServiceProvider);
         activeUploadCancellation.value = cancellation;
         unawaited(() async {
@@ -768,15 +769,14 @@ class ComposeBar extends HookConsumerWidget {
                 }
               },
             );
-            if (queueGeneration != uploadGeneration.value) return;
+            if (cancellation.isCancelled) return;
             final payload = _ComposeDraftPayload.fromDraft(
               text: _withGifMarkdown(text, queuedAttachments),
               attachments: uploaded,
               customEmoji: customEmoji,
             );
-            if (queueGeneration != uploadGeneration.value) return;
             await addMentionedNonMembers();
-            if (queueGeneration != uploadGeneration.value) return;
+            if (cancellation.isCancelled) return;
             attachments.cancel = null;
             await _deliverUploadedMessage(
               payload,
@@ -796,6 +796,7 @@ class ComposeBar extends HookConsumerWidget {
               restoreEdit();
             }
           } finally {
+            stopWatching();
             final cleanup = _finishAttachmentUpload(finish, sent, messenger);
             if (!sent) await cleanup;
             if (attachments.cancel == restoreEdit) attachments.cancel = null;

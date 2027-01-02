@@ -1,3 +1,4 @@
+import 'package:buzz/shared/channels/conversation_guard.dart';
 import '../../shared/widgets/adaptive_conversation_pane.dart';
 import 'dart:async';
 
@@ -47,7 +48,11 @@ class ForumThreadPage extends HookConsumerWidget {
   });
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  Widget build(BuildContext context, WidgetRef ref) => ConversationGuard(
+    child: HookConsumer(builder: (context, ref, _) => _build(context, ref)),
+  );
+
+  Widget _build(BuildContext context, WidgetRef ref) {
     final threadAsync = ref.watch(
       forumThreadProvider((channelId: channelId, eventId: postEventId)),
     );

@@ -15,6 +15,8 @@ import 'send_message_provider.dart';
 final class TextOutboxDelivery {
   TextOutboxDelivery({
     required this.store,
+    this.community,
+    required this.holdUnstamped,
     required this.releaseDraft,
     required this.sender,
     this.prepare,
@@ -22,6 +24,8 @@ final class TextOutboxDelivery {
   });
 
   final TextOutboxStore store;
+  final RelayConfig? community;
+  final Future<bool> Function() holdUnstamped;
   final Future<bool> Function(TextOutboxMessage) releaseDraft;
   final SendMessage sender;
 
@@ -36,9 +40,30 @@ final class TextOutboxDelivery {
   Future<bool> drain(TextOutboxScope scope, bool Function() isCurrent) async {
     // Startup first removes sends for memberships no longer saved.
     await store.reconciled;
+    bool? holdLegacy;
     for (final message in await store.list(scope)) {
       if (!isCurrent()) return false;
       if (message.status != TextOutboxStatus.pending) continue;
+      // Older builds could queue a stale conversation in the newly
+      // selected scope. On a device with several memberships only a Retry
+      // from the saved conversation can confirm that destination.
+      final origin = message.originRelay;
+      final held = origin == null
+          ? (holdLegacy ??= await holdUnstamped())
+          : origin != community?.baseUrl;
+      if (!isCurrent()) return false;
+      if (held) {
+        // The relay may already have accepted a signed row. Preserve its
+        // bytes for idempotent replay if the person chooses Send again.
+        await store.setStatus(
+          scope,
+          message.id,
+          message.signedEvent == null
+              ? TextOutboxStatus.failed
+              : TextOutboxStatus.unconfirmed,
+        );
+        continue;
+      }
       final retry = await _send(scope, message, isCurrent);
       if (retry) return true;
     }
@@ -85,6 +110,7 @@ final class TextOutboxDelivery {
             ? draft.mentions ?? draft.recipients
             : readMentionTags(saved.tags).mentions;
         await sender.call(
+          expectedCommunity: community,
           channelId: draft.channelId,
           dmPartners: saved == null ? draft.dmPartners : null,
           content: draft.content,

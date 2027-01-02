@@ -256,10 +256,10 @@ void _conversationPathWorkTests() {
       container
           .read(composerShareInboxProvider.notifier)
           .deliver(
-            _channelId,
+            composerShareKey(null, _channelId),
             PendingShare(
               id: 'share-1',
-              target: (channelId: _channelId, communityId: 'community-1'),
+              target: null,
               text: const ['Text from iOS share'],
               files: [photo.path],
             ),

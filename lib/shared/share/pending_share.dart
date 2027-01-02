@@ -130,39 +130,54 @@ Future<void> deletePendingShare(
   if (await directory.exists()) await directory.delete(recursive: true);
 }
 
-/// Shares waiting for a composer to open, keyed by compose draft key, oldest
-/// first.
+/// A new Solo draft has no channel. Keep it separate even if a channel
+/// happens to have the same ID as the draft.
+typedef ComposerShareKey = ({
+  String? communityId,
+  String draftKey,
+  bool soloDraft,
+});
+
+ComposerShareKey composerShareKey(
+  String? communityId,
+  String draftKey, {
+  bool soloDraft = false,
+}) => (communityId: communityId, draftKey: draftKey, soloDraft: soloDraft);
+
+/// Shares waiting for a composer, oldest first within each membership and draft.
 ///
 /// The dispatcher delivers a share here and then opens its conversation; that
 /// conversation's composer takes each in turn and adds the items to its draft.
 /// Shares queue rather than replace each other, since a conversation covered
 /// by another page takes its shares only once it is back on screen.
-class ComposerShareInbox extends Notifier<Map<String, List<PendingShare>>> {
+class ComposerShareInbox
+    extends Notifier<Map<ComposerShareKey, List<PendingShare>>> {
   @override
-  Map<String, List<PendingShare>> build() => const {};
+  Map<ComposerShareKey, List<PendingShare>> build() => const {};
 
-  void deliver(String draftKey, PendingShare share) {
-    final waiting = state[draftKey] ?? const <PendingShare>[];
+  void deliver(ComposerShareKey key, PendingShare share) {
+    final waiting = state[key] ?? const <PendingShare>[];
     if (waiting.any((queued) => queued.id == share.id)) return;
     state = {
       ...state,
-      draftKey: [...waiting, share],
+      key: [...waiting, share],
     };
   }
 
-  /// Removes and returns the oldest share waiting for [draftKey], if any.
-  PendingShare? take(String draftKey) {
-    final waiting = state[draftKey];
+  /// Removes and returns the oldest share waiting for [key], if any.
+  PendingShare? take(ComposerShareKey key) {
+    final waiting = state[key];
     if (waiting == null || waiting.isEmpty) return null;
     final rest = waiting.sublist(1);
     state = {...state}
-      ..remove(draftKey)
-      ..addAll({if (rest.isNotEmpty) draftKey: rest});
+      ..remove(key)
+      ..addAll({if (rest.isNotEmpty) key: rest});
     return waiting.first;
   }
 }
 
 final composerShareInboxProvider =
-    NotifierProvider<ComposerShareInbox, Map<String, List<PendingShare>>>(
-      ComposerShareInbox.new,
-    );
+    NotifierProvider<
+      ComposerShareInbox,
+      Map<ComposerShareKey, List<PendingShare>>
+    >(ComposerShareInbox.new);

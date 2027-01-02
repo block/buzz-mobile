@@ -1,3 +1,4 @@
+import 'package:buzz/shared/channels/conversation_guard.dart';
 import 'package:buzz/shared/relay/buzz_v1/activity_api.dart' show ReadIntent;
 import 'package:buzz/shared/relay/buzz_v1/activity_provider.dart'
     show BuzzV1ActivitySwitch, buzzV1ActivityProvider;
@@ -155,8 +156,12 @@ Future<bool?> _showNativeChannelSheet(
   WidgetBuilder builder, {
   Future<bool?> Function()? fallback,
 }) async {
-  final route = _NativeChannelSheetRoute(builder)
-    ..hasFallback = fallback != null;
+  final community = ConversationCommunity.of(context);
+  final route = _NativeChannelSheetRoute(
+    community == null
+        ? builder
+        : (_) => community.transient(Builder(builder: builder)),
+  )..hasFallback = fallback != null;
   final covered = ModalRoute.of(context);
   final release = covered == null
       ? null

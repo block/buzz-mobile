@@ -421,20 +421,32 @@ class ComposeDraftsNotifier extends Notifier<List<ComposeDraft>> {
     required String channelId,
     String? threadHeadId,
     required String text,
+    List<ComposeDraftMention> mentions = const [],
+    bool mentionsInvalid = false,
   }) {
     final pubkey = pubkeyFromNsec(config.nsec) ?? 'anon';
     final selected = _storeKey(config.baseUrl, pubkey) == _prefsKey;
     final drafts = selected ? state : _readStore(config, pubkey);
     final existing = drafts.where((d) => d.key == key).firstOrNull;
     final existingText = existing?.text.trimRight() ?? '';
+    final prefix = existingText.isEmpty ? '' : '$existingText\n\n';
     final draft = ComposeDraft(
       key: key,
       channelId: channelId,
       threadHeadId: threadHeadId,
-      text: existingText.isEmpty ? text : '$existingText\n\n$text',
+      text: '$prefix$text',
       attachments: existing?.attachments ?? const [],
-      mentions: existing?.mentions ?? const [],
-      mentionsInvalid: existing?.mentionsInvalid ?? false,
+      mentions: [
+        ...?existing?.mentions,
+        for (final mention in mentions)
+          ComposeDraftMention(
+            start: prefix.length + mention.start,
+            end: prefix.length + mention.end,
+            pubkey: mention.pubkey,
+            legacy: mention.legacy,
+          ),
+      ],
+      mentionsInvalid: mentionsInvalid || (existing?.mentionsInvalid ?? false),
       transcriptionId: existing?.transcriptionId,
       updatedAt: DateTime.now().millisecondsSinceEpoch ~/ 1000,
     );

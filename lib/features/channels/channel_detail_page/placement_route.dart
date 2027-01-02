@@ -6,6 +6,7 @@ enum ChannelRoutePlacement { lookup, ordinary, solo, unresolved }
 /// Resolves Solo placement at the destination, including Activity/deep links.
 class ChannelDetailPage extends HookConsumerWidget {
   final Channel channel;
+  final ConversationCommunity? openingCommunity;
   final MembershipAuthorityStore? openingAuthorities;
   final bool personalChat;
 
@@ -25,6 +26,7 @@ class ChannelDetailPage extends HookConsumerWidget {
     super.key,
     required this.channel,
     this.openingAuthorities,
+    this.openingCommunity,
     this.personalChat = false,
     this.placement = ChannelRoutePlacement.lookup,
     this.initialAssistant,
@@ -37,6 +39,26 @@ class ChannelDetailPage extends HookConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    // Route state outlives the reader and its community-scoped listeners.
+    final landing = useMemoized(_ChannelLanding.new, [
+      channel.id,
+      initialMessageId,
+      initialThreadRootId,
+      openingCommunity,
+    ]);
+    return ConversationGuard(
+      community: openingCommunity,
+      child: HookConsumer(
+        builder: (context, ref, _) => _build(context, ref, landing),
+      ),
+    );
+  }
+
+  Widget _build(BuildContext context, WidgetRef ref, _ChannelLanding landing) {
+    final resume = useMemoized(() => landing.target?.placed == true, [landing]);
+    final focus = useMemoized(() => focusComposer && !landing.opened, [
+      landing,
+    ]);
     // Directly constructed pages also bind once. A root route may survive
     // a community switch and must never seed the replacement store.
     final authorities = useMemoized(() {
@@ -60,12 +82,14 @@ class ChannelDetailPage extends HookConsumerWidget {
       ref,
       channel.id,
       registers: !forumThread,
-      initialMessageId: initialMessageId,
-      initialThreadRootId: initialThreadRootId,
+      initialMessageId: resume ? null : initialMessageId,
+      initialThreadRootId: resume ? null : initialThreadRootId,
+      hostsTimeline: landing.thread == null,
     );
     // A resolved initial thread takes over this page, keeping its route. The
     // channel is unmounted, so it stops following and formatting its timeline.
-    final inPlaceThread = useState<Widget?>(null);
+    landing.target = pendingTarget ?? landing.target;
+    final inPlaceThread = useState<Widget?>(landing.thread);
     final thread = inPlaceThread.value;
     // Keeps the channel's huddle stream while a thread shows in place, so
     // opening the channel from the thread's title reads no history again. A
@@ -75,6 +99,7 @@ class ChannelDetailPage extends HookConsumerWidget {
     }
     if (thread != null) return CoveredRouteKeyboardInsets(child: thread);
     if (forumThread) {
+      landing.opened = true;
       return CoveredRouteKeyboardInsets(
         child: ForumThreadPage(
           channelId: current.id,
@@ -82,7 +107,7 @@ class ChannelDetailPage extends HookConsumerWidget {
           currentPubkey: ref.watch(myPubkeyProvider),
           isMember: current.isMember,
           isArchived: current.isArchived,
-          focusComposer: true,
+          focusComposer: focus,
         ),
       );
     }
@@ -106,6 +131,7 @@ class ChannelDetailPage extends HookConsumerWidget {
         body: const Center(child: BuzzLoadingIndicator()),
       );
     }
+    landing.opened = true;
     return CoveredRouteKeyboardInsets(
       child: _ResolvedChannelDetailPage(
         key: ValueKey((channel.id, placed)),
@@ -120,20 +146,27 @@ class ChannelDetailPage extends HookConsumerWidget {
             groups != null ||
             placement != ChannelRoutePlacement.unresolved,
         initialAssistant: initialAssistant,
-        initialMessageId: initialMessageId,
-        initialThreadRootId: initialThreadRootId,
+        initialMessageId: resume ? null : initialMessageId,
+        initialThreadRootId: resume ? null : initialThreadRootId,
         messageTarget: messageTarget,
         pendingTarget: pendingTarget,
         showThreadInPlace: (thread) {
           timelineHosted.value = false;
+          landing.thread = thread;
           inPlaceThread.value = thread;
         },
         targetsAwaitWindow: targetsAwaitWindow,
         initialThreadRouteBehavior: initialThreadRouteBehavior,
-        focusComposer: focusComposer,
+        focusComposer: focus,
       ),
     );
   }
+}
+
+class _ChannelLanding {
+  ChannelMessageTarget? target;
+  Widget? thread;
+  bool opened = false;
 }
 
 Channel? _watchListedChannel(

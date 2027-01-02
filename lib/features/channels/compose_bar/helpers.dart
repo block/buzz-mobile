@@ -722,6 +722,8 @@ void _sendTypingIndicator(
 }) {
   try {
     final config = ref.read(relayConfigProvider);
+    final opening = ConversationCommunity.of(ref.context);
+    if (opening != null && !opening.config.isSameCommunity(config)) return;
     final nsec = config.nsec;
     if (nsec == null || nsec.isEmpty) return;
 

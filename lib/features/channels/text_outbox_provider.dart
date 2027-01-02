@@ -48,14 +48,15 @@ final textOutboxScopeProvider = Provider<TextOutboxScope?>((ref) {
   return (communityId: active.id, pubkey: pubkey);
 });
 
-final _outboxChangesProvider = StreamProvider.autoDispose<int>((ref) {
-  return ref.watch(textOutboxStoreProvider).changes;
-});
+final _outboxChangesProvider = StreamProvider.autoDispose
+    .family<int, TextOutboxScope>(
+      (ref, scope) => ref.watch(textOutboxStoreProvider).changesFor(scope),
+    );
 
 /// The scope's recoverable text, updated after each durable change.
 final textOutboxMessagesProvider = FutureProvider.autoDispose
     .family<List<TextOutboxMessage>, TextOutboxScope>((ref, scope) {
-      ref.watch(_outboxChangesProvider);
+      ref.watch(_outboxChangesProvider(scope));
       return ref.read(textOutboxStoreProvider).list(scope);
     });
 
@@ -64,7 +65,9 @@ final textOutboxMessagesProvider = FutureProvider.autoDispose
 final queueConversationTextProvider = Provider(
   (ref) =>
       ({
+        required RelayConfig expectedCommunity,
         required TextOutboxScope? scope,
+        String? openingCommunityId,
         required String id,
         required String channelId,
         required Channel? channel,
@@ -80,8 +83,54 @@ final queueConversationTextProvider = Provider(
         bool failed = false,
         List<String>? sentDmPartners,
       }) async {
-        if (scope == null || ref.read(textOutboxScopeProvider) != scope) {
-          throw ActiveCommunityChangedError('Queued send changed communities.');
+        final active = ref.read(textOutboxScopeProvider);
+        final matchesActive =
+            active != null &&
+            (openingCommunityId == null ||
+                openingCommunityId == active.communityId) &&
+            expectedCommunity.isSameCommunity(ref.read(relayConfigProvider));
+        // A push lease refresh can briefly hide the scope. Once it returns,
+        // the opening membership can keep a lost OK without another disk read.
+        if (scope == null &&
+            possiblySent != null &&
+            openingCommunityId != null &&
+            matchesActive &&
+            active.pubkey == possiblySent.pubkey) {
+          scope = active;
+        }
+        if (scope == null || scope != active || !matchesActive) {
+          // A lost OK belongs to the membership that wrote to the socket.
+          // Never turn it into a new send or re-address it to the active one.
+          if (possiblySent == null) {
+            throw ActiveCommunityChangedError(
+              'Queued send changed communities.',
+            );
+          }
+          final memberships = await ref
+              .read(communityStorageProvider)
+              .loadPersistedMemberships();
+          // Without an opening ID the relay and key must identify a unique
+          // saved membership, even if one of several matches is active.
+          final capturedId = scope?.communityId ?? openingCommunityId;
+          final member = memberships
+              .where(
+                (m) =>
+                    (capturedId == null || m.id == capturedId) &&
+                    expectedCommunity.isSameCommunity(
+                      RelayConfig(baseUrl: m.relayUrl, nsec: m.nsec),
+                    ),
+              )
+              .singleOrNull;
+          final signer = possiblySent.pubkey;
+          if (member == null ||
+              (openingCommunityId != null && member.id != openingCommunityId) ||
+              (scope != null && scope.pubkey != signer) ||
+              pubkeyFromNsec(expectedCommunity.nsec) != signer) {
+            throw StateError(
+              'Couldn’t save the pending message for this account.',
+            );
+          }
+          scope = (communityId: member.id, pubkey: signer);
         }
         // A possibly delivered event is republished as signed, so its row
         // keeps the recipients it was signed with. Any other DM row keeps
@@ -153,6 +202,7 @@ final queueConversationTextProvider = Provider(
                           ),
                         ],
                 ),
+                originRelay: expectedCommunity.baseUrl,
                 possiblySent: possiblySent,
                 failed: failed,
               );
@@ -190,17 +240,26 @@ final textOutboxRunnerProvider = Provider<void>((ref) {
         ref.read(relaySessionProvider).status != SessionStatus.connected) {
       return;
     }
+    final community = ref.read(relayConfigProvider);
     final startEpoch = epoch;
     bool isCurrent() =>
         !disposed &&
         startEpoch == epoch &&
         activeScope() == scope &&
+        community.isSameCommunity(ref.read(relayConfigProvider)) &&
         !store.isRetiring(scope.communityId) &&
         ref.read(relaySessionProvider).status == SessionStatus.connected;
     running = true;
     var needsRetry = false;
     try {
       final delivery = TextOutboxDelivery(
+        community: community,
+        holdUnstamped: () async {
+          final saved = await ref
+              .read(communityStorageProvider)
+              .loadPersistedMemberships();
+          return saved.length != 1 || saved.single.id != scope.communityId;
+        },
         store: store,
         releaseDraft: (message) => ref
             .read(composeDraftsProvider.notifier)
@@ -286,7 +345,15 @@ final textOutboxRunnerProvider = Provider<void>((ref) {
     unawaited(drain());
   }
 
-  final subscription = store.deliverableChanges.listen((_) => wake());
+  final subscription = store.deliverableChanges.listen((change) {
+    // A late save for another account must not cancel this one's backoff.
+    final scope = activeScope();
+    if (scope != null &&
+        change.communityId == scope.communityId &&
+        (change.pubkey == null || change.pubkey == scope.pubkey)) {
+      wake();
+    }
+  });
   ref.listen(authProvider.select((auth) => auth.asData?.value.status), (_, _) {
     epoch++;
     wake();

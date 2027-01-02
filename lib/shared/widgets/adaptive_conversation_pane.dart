@@ -28,6 +28,7 @@ part 'adaptive_conversation_pane/centered_conversation.dart';
 part 'adaptive_conversation_pane/detail_cover_observer.dart';
 part 'adaptive_conversation_pane/duo_conversation_prompt.dart';
 part 'adaptive_conversation_pane/duo_workspace_split.dart';
+part 'adaptive_conversation_pane/pop_guards.dart';
 
 /// Duo uses the phone navigation model in portrait, even on its large display.
 /// Callers inside a pane supply the full window size.
@@ -230,18 +231,24 @@ class ConversationPaneController extends ChangeNotifier {
   NavigatorState? get _detail =>
       _detailActive ? _navigator?.currentState : null;
 
+  // A root sheet can outlive the pane that opened it. Count its work on
+  // that pane only, for as long as they are both present.
+  final _rootSheetGuards = <bool Function()>{};
+  bool get _rootSheetHoldsWork => _rootSheetGuards.any((guard) => guard());
+
   /// Whether closing this pane's conversation would lose work: staged
   /// attachments, an upload, a voice note being recorded, or a sheet over it
   /// that holds work, such as a message being edited.
   bool get holdsWork {
     final navigator = _navigator?.currentState;
-    return navigator != null && _holdsWork(navigator);
+    return navigator != null && (_rootSheetHoldsWork || _holdsWork(navigator));
   }
 
   /// Whether a sheet or dialog over this pane's conversation holds work.
   bool get holdsWorkInSheet {
     final navigator = _navigator?.currentState;
-    return navigator != null && _holdsWork(navigator, inSheet: true);
+    return navigator != null &&
+        (_rootSheetHoldsWork || _holdsWork(navigator, inSheet: true));
   }
 
   /// Whether hiding or covering this pane's conversation would lose work,
@@ -1070,40 +1077,6 @@ class _ConversationDetailRoute extends MaterialPageRoute<void> {
     secondaryAnimation,
     child,
   );
-}
-
-final _pinPopGuards = <Route<dynamic>, Set<bool Function()>>{};
-final _coverGuards = <Route<dynamic>, Set<bool Function()>>{};
-
-/// Keeps pin navigation from discarding transient composer state on this route.
-/// [lostWhenCovered] is work that covering the route discards too, like a
-/// recording; it also keeps the route.
-void usePinPopGuard(
-  BuildContext context,
-  bool Function() shouldKeepRoute, {
-  bool Function()? lostWhenCovered,
-}) {
-  final route = ModalRoute.of(context);
-  final current = useRef(shouldKeepRoute)..value = shouldKeepRoute;
-  final covered = useRef(lostWhenCovered)..value = lostWhenCovered;
-  useEffect(() {
-    if (route == null) return null;
-    bool lost() => covered.value?.call() ?? false;
-    bool guard() => current.value() || lost();
-    void add(Map<Route<dynamic>, Set<bool Function()>> to, bool Function() g) =>
-        (to[route] ??= {}).add(g);
-    void remove(Map<Route<dynamic>, Set<bool Function()>> from, Object g) {
-      final guards = from[route]?..remove(g);
-      if (guards != null && guards.isEmpty) from.remove(route);
-    }
-
-    add(_pinPopGuards, guard);
-    add(_coverGuards, lost);
-    return () {
-      remove(_pinPopGuards, guard);
-      remove(_coverGuards, lost);
-    };
-  }, [route]);
 }
 
 /// A pin returns to the existing chat page, preserving its composer and history.

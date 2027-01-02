@@ -1,3 +1,4 @@
+import 'package:buzz/shared/channels/conversation_guard.dart';
 import 'package:buzz/shared/widgets/buzz_toast.dart';
 import 'dart:async';
 import 'dart:io';
@@ -85,6 +86,7 @@ class MediaViewerImage {
 }
 
 PageRoute<void> buildImageViewerRoute({
+  ConversationCommunity? community,
   required String imageUrl,
   required Object heroTag,
   String? semanticLabel,
@@ -116,17 +118,20 @@ PageRoute<void> buildImageViewerRoute({
     reverseTransitionDuration: disableAnimations
         ? Duration.zero
         : _imageViewerPopDuration,
-    pageBuilder: (context, animation, secondaryAnimation) =>
-        MediaImageViewerPage(
-          imageUrl: imageUrl,
-          heroTag: heroTag,
-          semanticLabel: semanticLabel,
-          galleryItems: images,
-          initialIndex: safeInitialIndex,
-          onSelectionChanged: onSelectionChanged,
-          onReply: onReply,
-          onMore: onMore,
-        ),
+    pageBuilder: (context, animation, secondaryAnimation) => ConversationGuard(
+      community: community,
+      transient: true,
+      child: MediaImageViewerPage(
+        imageUrl: imageUrl,
+        heroTag: heroTag,
+        semanticLabel: semanticLabel,
+        galleryItems: images,
+        initialIndex: safeInitialIndex,
+        onSelectionChanged: onSelectionChanged,
+        onReply: onReply,
+        onMore: onMore,
+      ),
+    ),
     transitionsBuilder: (context, animation, secondaryAnimation, child) =>
         _MediaViewerRouteTransition(animation: animation, child: child),
   );
@@ -147,6 +152,7 @@ void openImageViewer(
 }) {
   Navigator.of(context).push(
     buildImageViewerRoute(
+      community: ConversationCommunity.of(context),
       imageUrl: imageUrl,
       heroTag: heroTag,
       semanticLabel: semanticLabel,
@@ -171,6 +177,7 @@ void openVideoViewer(
   ValueChanged<int>? onSelectionChanged,
   VoidCallback? onReply,
 }) {
+  final community = ConversationCommunity.of(context);
   // The root navigator covers the whole window, so on a tablet or an unfolded
   // foldable the video is full screen rather than inside the detail pane.
   Navigator.of(context, rootNavigator: true).push(
@@ -181,37 +188,42 @@ void openVideoViewer(
       reverseTransitionDuration: MediaQuery.disableAnimationsOf(context)
           ? Duration.zero
           : _imageViewerPopDuration,
-      pageBuilder: (context, animation, secondaryAnimation) => HookBuilder(
-        builder: (context) {
-          if (defaultTargetPlatform == TargetPlatform.android &&
-              videos.length > 1) {
-            return _AndroidVideoCarousel(
-              videos: videos,
-              initialIndex: initialIndex,
-              onSelectionChanged: onSelectionChanged,
-              onReply: onReply,
-            );
-          }
-          final index = useState(initialIndex);
-          final clip = videos.isEmpty
-              ? (url: videoUrl, poster: posterUrl)
-              : videos[index.value];
-          return MediaVideoViewerPage(
-            key: ValueKey(index.value),
-            videoUrl: clip.url,
-            posterUrl: clip.poster,
-            onReply: onReply,
-            onSwipe: videos.length < 2
-                ? null
-                : (step) {
-                    final next = index.value + step;
-                    if (next < 0 || next >= videos.length) return;
-                    index.value = next;
-                    onSelectionChanged?.call(next);
-                  },
-          );
-        },
-      ),
+      pageBuilder: (context, animation, secondaryAnimation) =>
+          ConversationGuard(
+            community: community,
+            transient: true,
+            child: HookBuilder(
+              builder: (context) {
+                if (defaultTargetPlatform == TargetPlatform.android &&
+                    videos.length > 1) {
+                  return _AndroidVideoCarousel(
+                    videos: videos,
+                    initialIndex: initialIndex,
+                    onSelectionChanged: onSelectionChanged,
+                    onReply: onReply,
+                  );
+                }
+                final index = useState(initialIndex);
+                final clip = videos.isEmpty
+                    ? (url: videoUrl, poster: posterUrl)
+                    : videos[index.value];
+                return MediaVideoViewerPage(
+                  key: ValueKey(index.value),
+                  videoUrl: clip.url,
+                  posterUrl: clip.poster,
+                  onReply: onReply,
+                  onSwipe: videos.length < 2
+                      ? null
+                      : (step) {
+                          final next = index.value + step;
+                          if (next < 0 || next >= videos.length) return;
+                          index.value = next;
+                          onSelectionChanged?.call(next);
+                        },
+                );
+              },
+            ),
+          ),
       transitionsBuilder: (context, animation, secondaryAnimation, child) =>
           _MediaViewerRouteTransition(animation: animation, child: child),
     ),

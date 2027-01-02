@@ -31,7 +31,7 @@ class SendMessage {
   _markLocalMessageForAnimation;
   final void Function(String channelId, String eventId) _completeLocalMessage;
   final void Function(String channelId, String eventId) _removeLocalMessage;
-  final bool Function()? _isDeliveryValid;
+  final bool Function(RelayConfig?)? _isDeliveryValid;
 
   SendMessage({
     required SignedEventRelay signedEventRelay,
@@ -45,7 +45,7 @@ class SendMessage {
     required void Function(String channelId, String eventId)
     completeLocalMessage,
     required void Function(String channelId, String eventId) removeLocalMessage,
-    bool Function()? isDeliveryValid,
+    bool Function(RelayConfig?)? isDeliveryValid,
   }) : _signedEventRelay = signedEventRelay,
        _fetchMembers = fetchMembers,
        _readUserCache = readUserCache,
@@ -59,6 +59,8 @@ class SendMessage {
 
   /// Send a text message to a channel.
   ///
+  /// [expectedCommunity] comes from the originating route or job, even
+  /// when a rebuild supplied a new sender before the action ran.
   /// For thread replies, pass [parentEventId] and optionally [rootEventId].
   /// If [rootEventId] is null it defaults to [parentEventId] (direct reply to
   /// thread head). Tags are built to match the desktop's `buildReplyTags`
@@ -71,6 +73,7 @@ class SendMessage {
   Future<void> call({
     required String channelId,
     required String content,
+    RelayConfig? expectedCommunity,
     String? parentEventId,
     String? rootEventId,
     List<String>? mentionPubkeys,
@@ -81,11 +84,29 @@ class SendMessage {
     void Function()? validateDelivery,
     Future<bool> Function()? mayPublish,
   }) async {
-    _ensureDeliveryValid();
+    bool isCurrent() => _isDeliveryValid?.call(expectedCommunity) != false;
+
+    void ensureCurrent() {
+      if (!isCurrent()) {
+        throw ActiveCommunityChangedError(
+          'Message delivery cancelled because the active community changed',
+        );
+      }
+    }
+
+    Future<bool> canPublish() async {
+      ensureCurrent();
+      if (mayPublish != null && !await mayPublish()) return false;
+      ensureCurrent();
+      return true;
+    }
+
+    ensureCurrent();
     // Use explicitly passed pubkeys, or resolve @mentions against
     // channel members to avoid matching the wrong user.
     final explicitMentions =
         mentionPubkeys ?? await _resolveMentions(content, channelId);
+    ensureCurrent();
     final authorPubkey = _signedEventRelay.pubkey;
     final author = authorPubkey?.toLowerCase();
     final dmRecipientPubkeys = dmPartners != null
@@ -97,6 +118,7 @@ class SendMessage {
         : channel?.isDm == true
         ? await _fetchDmRecipientPubkeys(channelId, channel!, authorPubkey)
         : null;
+    ensureCurrent();
     if (dmRecipientPubkeys != null) {
       ComposerSendOrigin.didResolveDmPartners(dmRecipientPubkeys);
     }
@@ -147,17 +169,17 @@ class SendMessage {
           (error is! MentionTagException && error is! QueuedEventChanged)) {
         rethrow;
       }
-      _ensureDeliveryValid();
+      ensureCurrent();
       if (await _signedEventRelay.containsEvent(saved)) return;
       throw QueuedDeliveryUnconfirmed();
     }
 
-    _ensureDeliveryValid();
+    ensureCurrent();
     NostrEvent? localMessage;
     try {
       Future<void> insert(NostrEvent event) async {
         await beforePublish?.call(event);
-        _ensureDeliveryValid();
+        ensureCurrent();
         validateDelivery?.call();
         localMessage = event;
         _markLocalMessageForAnimation(channelId, event.id);
@@ -176,7 +198,7 @@ class SendMessage {
             await journal?.persist(event);
             await insert(event);
           },
-          mayPublish: mayPublish,
+          mayPublish: canPublish,
         );
       }
 
@@ -187,7 +209,7 @@ class SendMessage {
         try {
           await _signedEventRelay.publishExisting(
             saved,
-            mayPublish: mayPublish,
+            mayPublish: canPublish,
           );
         } catch (failure) {
           if (!failure.toString().contains(
@@ -195,14 +217,16 @@ class SendMessage {
           )) {
             rethrow;
           }
-          _ensureDeliveryValid();
+          ensureCurrent();
           if (!await _signedEventRelay.containsEvent(saved)) {
             throw QueuedDeliveryUnconfirmed();
           }
         }
       }
       final event = localMessage;
-      if (event != null) _completeLocalMessage(channelId, event.id);
+      if (event != null && isCurrent()) {
+        _completeLocalMessage(channelId, event.id);
+      }
     } catch (error) {
       final event = localMessage;
       try {
@@ -222,7 +246,9 @@ class SendMessage {
         ComposerSendOrigin.finishQueuedSend();
       } finally {
         // A saved send shows as its Pending row until the relay accepts it.
-        if (event != null) _removeLocalMessage(channelId, event.id);
+        if (event != null && isCurrent()) {
+          _removeLocalMessage(channelId, event.id);
+        }
       }
     }
   }
@@ -313,14 +339,6 @@ class SendMessage {
             member.pubkey.toLowerCase(),
         };
     return {...members, ?self};
-  }
-
-  void _ensureDeliveryValid() {
-    if (_isDeliveryValid?.call() == false) {
-      throw ActiveCommunityChangedError(
-        'Message delivery cancelled because the active community changed',
-      );
-    }
   }
 
   /// Resolve @mentions to pubkeys, scoped to channel members.
@@ -465,10 +483,9 @@ SendMessage _sender(Ref ref, {bool personal = false, bool timeline = true}) {
         ref.read(messages(channelId).notifier).removeLocalMessage(eventId);
       }
     },
-    isDeliveryValid: () {
-      final currentConfig = ref.read(relayConfigProvider);
-      return currentConfig.baseUrl == config.baseUrl &&
-          currentConfig.nsec == config.nsec;
-    },
+    isDeliveryValid: (expected) =>
+        ref.mounted &&
+        (expected == null || config.isSameCommunity(expected)) &&
+        config.isSameCommunity(ref.read(relayConfigProvider)),
   );
 }

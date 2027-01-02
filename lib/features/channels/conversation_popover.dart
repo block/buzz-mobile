@@ -2,12 +2,13 @@ part of 'channel_actions_sheet.dart';
 
 Future<void> _renameConversation(
   BuildContext context,
-  WidgetRef ref,
   Channel channel, {
   ValueChanged<String>? onRenamed,
 }) {
-  final actions = ref.read(channelActionsProvider);
+  final opening = ConversationCommunity.resolve(context);
+  final container = ProviderScope.containerOf(context, listen: false);
   return showTextEditor(
+    community: opening,
     context: context,
     title: 'Rename',
     hintText: 'Name',
@@ -19,7 +20,9 @@ Future<void> _renameConversation(
         throw const FormatException('Channel name is required.');
       }
       if (trimmed == channel.name) return;
-      await actions.updateChannel(channelId: channel.id, name: trimmed);
+      await container
+          .read(channelActionsProvider)
+          .updateChannel(channelId: channel.id, name: trimmed);
       if (context.mounted) onRenamed?.call(trimmed);
     },
   );
@@ -120,7 +123,7 @@ Future<bool?> showConversationPopover({
             item(
               'Rename',
               BuzzIcons.pencil,
-              () => finish(_renameConversation(context, ref, channel)),
+              () => finish(_renameConversation(context, channel)),
             ),
           if (workspace.openPicker != null)
             item(

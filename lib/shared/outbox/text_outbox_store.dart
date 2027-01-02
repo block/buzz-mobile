@@ -15,6 +15,10 @@ import '../relay/nostr_models.dart';
 /// A local community and its signing identity.
 typedef TextOutboxScope = ({String communityId, String pubkey});
 
+/// A row write targets one signer. Releasing a removal fence applies to
+/// every signer in that community.
+typedef TextOutboxWake = ({String communityId, String? pubkey});
+
 /// The recoverable states of a queued text send. A pending send is delivered
 /// automatically; a failed one waits for Retry or Discard. An unconfirmed one
 /// may have been delivered and then deleted, so only the user can send it
@@ -47,6 +51,7 @@ typedef TextOutboxDraft = ({
 final class TextOutboxMessage {
   TextOutboxMessage._(Row row)
     : id = row['id'] as String,
+      originRelay = row['origin_relay'] as String?,
       draft = (
         channelId: row['channel_id'] as String,
         parentId: row['parent_id'] as String?,
@@ -79,6 +84,9 @@ final class TextOutboxMessage {
       };
 
   final String id;
+
+  /// Canonical opening relay. Earlier builds only recorded the active scope.
+  final String? originRelay;
   final TextOutboxDraft draft;
   final TextOutboxStatus status;
 
@@ -126,8 +134,8 @@ final class TextOutboxStore {
     : _directory = directory;
 
   final Future<Directory?> Function() _directory;
-  final _changes = StreamController<int>.broadcast();
-  final _deliverable = StreamController<int>.broadcast();
+  final _changes = StreamController<(int, TextOutboxScope?)>.broadcast();
+  final _deliverable = StreamController<TextOutboxWake>.broadcast();
   int _revision = 0;
   Future<void> _tail = Future.value();
   final _retiring = <String, int>{};
@@ -137,13 +145,18 @@ final class TextOutboxStore {
   Future<void> reconciled = Future.value();
 
   /// Fires after a successful write so readers can refresh.
-  Stream<int> get changes => _changes.stream;
+  Stream<int> get changes => changesFor(null);
+
+  /// Row changes only refresh their own scope. Bulk changes reach all readers.
+  Stream<int> changesFor(TextOutboxScope? scope) => _changes.stream
+      .where((event) => scope == null || event.$2 == null || event.$2 == scope)
+      .map((event) => event.$1);
 
   /// Fires after a write that can leave something for the runner to deliver.
   /// A row saved already failed waits for the person, so it only shows in
   /// [changes]: waking the runner for it would cut short another message's
   /// backoff.
-  Stream<int> get deliverableChanges => _deliverable.stream;
+  Stream<TextOutboxWake> get deliverableChanges => _deliverable.stream;
 
   /// Releases listeners after queued database operations have settled.
   void close() => unawaited(
@@ -169,8 +182,8 @@ final class TextOutboxStore {
       return;
     }
     _retiring.remove(communityId);
-    _changes.add(++_revision);
-    _deliverable.add(_revision);
+    _changes.add((++_revision, null));
+    _deliverable.add((communityId: communityId, pubkey: null));
   }
 
   /// Commits a send and any event from an ambiguous publish in one write.
@@ -180,6 +193,7 @@ final class TextOutboxStore {
     TextOutboxScope scope,
     String id,
     TextOutboxDraft draft, {
+    String? originRelay,
     NostrEvent? possiblySent,
     bool failed = false,
   }) => _run(
@@ -193,8 +207,8 @@ final class TextOutboxStore {
       INSERT INTO outbox (
         id, community_id, pubkey, channel_id, parent_id, root_id, text,
         content, recipients, tags, solo_agent, personal, dm_partners,
-        mentions, signed_event, status
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        mentions, signed_event, status, origin_relay
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(id) DO NOTHING
       ''',
         [
@@ -220,6 +234,7 @@ final class TextOutboxStore {
           },
           possiblySent == null ? null : jsonEncode(possiblySent.toJson()),
           (failed ? TextOutboxStatus.failed : TextOutboxStatus.pending).name,
+          originRelay,
         ],
       );
     },
@@ -277,7 +292,7 @@ final class TextOutboxStore {
     scope: scope,
   );
 
-  /// Persists a pending or failed status.
+  /// Changes the status without clearing a saved signature.
   Future<void> setStatus(
     TextOutboxScope scope,
     String id,
@@ -287,17 +302,23 @@ final class TextOutboxStore {
       _update(db, scope, id, 'status = ?', [status.name]);
     },
     write: true,
+    wakesRunner: status == TextOutboxStatus.pending,
     scope: scope,
   );
 
   /// Requeues a failed or unconfirmed row. A saved signature is republished
   /// unchanged.
-  Future<void> retry(TextOutboxScope scope, String id) => _run(
+  Future<void> retry(
+    TextOutboxScope scope,
+    String id, {
+    String? originRelay,
+  }) => _run(
     (db) {
       db?.execute(
-        "UPDATE outbox SET status = 'pending' WHERE community_id = ? "
-        "AND pubkey = ? AND id = ? AND status != 'pending'",
-        [scope.communityId, scope.pubkey, id],
+        "UPDATE outbox SET status = 'pending', origin_relay = COALESCE(origin_relay, ?) "
+        "WHERE community_id = ? AND pubkey = ? AND id = ? AND status != 'pending' "
+        'AND (origin_relay IS NULL OR origin_relay = ?)',
+        [originRelay, scope.communityId, scope.pubkey, id, originRelay],
       );
     },
     write: true,
@@ -403,8 +424,8 @@ final class TextOutboxStore {
           ? operation(null)
           : await _runOnDisk(path, create, operation);
       if (write) {
-        _changes.add(++_revision);
-        if (wakesRunner) _deliverable.add(_revision);
+        _changes.add((++_revision, scope));
+        if (wakesRunner && scope != null) _deliverable.add(scope);
       }
       return result;
     });
@@ -464,7 +485,7 @@ void _migrate(Database db) {
   // Nullable columns added in place keep the format readable by builds
   // without them: they insert and read named columns, so the version stays 3
   // and a build from main still sends after this one opened the database.
-  const added = ['dm_partners', 'mentions'];
+  const added = ['dm_partners', 'mentions', 'origin_relay'];
   List<String> missingColumns() {
     final columns = {
       for (final column in db.select('PRAGMA table_info(outbox)'))
@@ -525,6 +546,7 @@ void _migrate(Database db) {
         personal INTEGER NOT NULL,
         dm_partners TEXT,
         mentions TEXT,
+        origin_relay TEXT,
         status TEXT NOT NULL DEFAULT 'pending',
         signed_event TEXT
       )

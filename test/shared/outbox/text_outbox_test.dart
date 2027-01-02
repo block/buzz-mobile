@@ -22,6 +22,8 @@ import 'package:sqlite3/sqlite3.dart';
 
 import 'main_build/main_text_outbox_delivery.dart';
 
+part 'text_outbox_destinations.dart';
+
 final _keys = nostr.Keys.generate();
 final _scope = (communityId: 'first-community', pubkey: _keys.public);
 final _otherCommunity = (communityId: 'other-community', pubkey: _keys.public);
@@ -151,12 +153,15 @@ void main() {
 
   TextOutboxDelivery delivery(
     _Relay relay, {
+    bool holdUnstamped = false,
     List<NostrEvent>? accepted,
     List<ChannelMember> members = const [],
     Future<void> Function(TextOutboxMessage)? prepare,
     Future<List<ChannelMember>> Function(String)? fetchMembers,
     Map<String, UserProfile> profiles = const {},
   }) => TextOutboxDelivery(
+    community: _Config().build(),
+    holdUnstamped: () async => holdUnstamped,
     store: store,
     releaseDraft: (_) async => true,
     sender: SendMessage(
@@ -169,6 +174,14 @@ void main() {
     ),
     prepare: prepare,
     showAccepted: (_, event) => accepted?.add(event!),
+  );
+
+  test(
+    'only Retry can authorize old text on a device with multiple memberships',
+    () => _checkDestinations(store, () {
+      reopen();
+      return store;
+    }, delivery),
   );
 
   test('a DM queued before the app knew its partner keeps the partner '
@@ -247,6 +260,7 @@ void main() {
         ChannelMember(pubkey: pubkey, role: 'member', joinedAt: DateTime(2026));
     final container = ProviderContainer(
       overrides: [
+        relayConfigProvider.overrideWith(_Config.new),
         textOutboxScopeProvider.overrideWithValue(_scope),
         textOutboxStoreProvider.overrideWithValue(store),
         // A refresh is in flight, and the last roster read named the agent.
@@ -260,6 +274,7 @@ void main() {
     );
     addTearDown(container.dispose);
     await container.read(queueConversationTextProvider)(
+      expectedCommunity: container.read(relayConfigProvider),
       scope: _scope,
       id: 'send',
       channelId: dm.id,
@@ -319,6 +334,7 @@ void main() {
       );
       final container = ProviderContainer(
         overrides: [
+          relayConfigProvider.overrideWith(_Config.new),
           textOutboxScopeProvider.overrideWithValue(_scope),
           textOutboxStoreProvider.overrideWithValue(store),
           channelMembersProvider(dm.id).overrideWith(
@@ -335,6 +351,7 @@ void main() {
         throwsStateError,
       );
       await container.read(queueConversationTextProvider)(
+        expectedCommunity: container.read(relayConfigProvider),
         scope: _scope,
         id: 'send',
         channelId: dm.id,
@@ -419,6 +436,7 @@ void main() {
     );
     final container = ProviderContainer(
       overrides: [
+        relayConfigProvider.overrideWith(_Config.new),
         textOutboxScopeProvider.overrideWithValue(_scope),
         textOutboxStoreProvider.overrideWithValue(store),
         latestChannelMembersProvider(dm.id).overrideWithValue(null),
@@ -437,6 +455,7 @@ void main() {
       container.read(resolvedAgentPubkeysProvider.notifier).add(agent);
     }
     await container.read(queueConversationTextProvider)(
+      expectedCommunity: container.read(relayConfigProvider),
       scope: _scope,
       id: 'send',
       channelId: dm.id,
@@ -901,6 +920,7 @@ void main() {
     container.read(channelMessagesProvider('left'));
     expect(container.exists(channelMessagesProvider('left')), isTrue);
     final runner = TextOutboxDelivery(
+      holdUnstamped: () async => false,
       store: store,
       releaseDraft: (_) async => true,
       sender: container.read(outboxSendMessageProvider),
@@ -966,20 +986,22 @@ void main() {
     final database = sqlite3.open(path);
     database
       ..execute('ALTER TABLE outbox DROP COLUMN dm_partners')
-      ..execute('ALTER TABLE outbox DROP COLUMN mentions');
+      ..execute('ALTER TABLE outbox DROP COLUMN mentions')
+      ..execute('ALTER TABLE outbox DROP COLUMN origin_relay');
     database.userVersion = 3;
     database.close();
 
     final upgraded = (await store.list(_scope)).single;
     expect(upgraded.draft.text, 'saved before upgrading');
     expect(upgraded.draft.dmPartners, isNull);
+    expect(upgraded.originRelay, isNull);
     final reopened = sqlite3.open(path);
     expect(reopened.userVersion, 3);
     expect(
       reopened
           .select('PRAGMA table_info(outbox)')
           .map((column) => column['name']),
-      containsAll(['dm_partners', 'mentions']),
+      containsAll(['dm_partners', 'mentions', 'origin_relay']),
     );
     reopened.close();
   });

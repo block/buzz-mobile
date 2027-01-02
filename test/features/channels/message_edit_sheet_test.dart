@@ -199,8 +199,7 @@ Future<_RecordingActions> _openEditSheet(
                 child: const Text('open'),
               );
               if (pane == null) return opener(context);
-              // A chat in a conversation pane, where Android opens the
-              // sheet on the chat's own navigator.
+              // The pane still owns the edit while the root hosts the sheet.
               return AdaptiveConversationDestination(
                 controller: pane,
                 child: Builder(

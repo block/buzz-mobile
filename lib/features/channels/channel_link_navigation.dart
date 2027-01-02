@@ -1,10 +1,12 @@
 import 'dart:async';
 
+import 'package:buzz/shared/channels/channel_lookup.dart';
+import 'package:buzz/shared/channels/conversation_guard.dart';
 import 'package:buzz/shared/channels/open_channel_routes.dart';
 import 'package:buzz/shared/deeplink/deep_link.dart';
 import 'package:buzz/shared/relay/relay.dart';
 import 'package:buzz/shared/widgets/buzz_loading_indicator.dart';
-import 'package:buzz/shared/widgets/feedback_snackbar.dart';
+import 'package:buzz/shared/widgets/buzz_toast.dart';
 import 'package:buzz/shared/widgets/adaptive_conversation_pane.dart';
 import 'package:buzz/shared/widgets/native_profile_sheet.dart';
 import 'package:flutter/material.dart';
@@ -90,7 +92,11 @@ bool reuseShownChannel(
   if (link is! ChannelDeepLink && link is! MessageDeepLink) return false;
   final open = ProviderScope.containerOf(context, listen: false)
       .read(openChannelRoutesProvider)
-      .latest(channelId, shownOn: Navigator.of(context));
+      .latest(
+        channelId,
+        shownOn: Navigator.of(context),
+        communityId: link is MessageDeepLink ? link.communityId : null,
+      );
   if (open == null) return false;
   if (link is MessageDeepLink) {
     // An earlier target still being placed keeps this page; the new one
@@ -105,10 +111,8 @@ bool reuseShownChannel(
 }
 
 // Also covers search and two taps delivered before the barrier's first frame.
-final _resolving = <NavigatorState, Completer<void>>{};
-
 Future<void>? activeChannelLookup(BuildContext context) =>
-    _resolving[Navigator.of(context, rootNavigator: true)]?.future;
+    ChannelLookup.active(Navigator.of(context, rootNavigator: true));
 
 Future<Channel?> resolveChannelToOpen(
   BuildContext context,
@@ -119,7 +123,6 @@ Future<Channel?> resolveChannelToOpen(
   final container = ProviderScope.containerOf(context, listen: false);
   final notifier = container.read(channelsProvider.notifier);
   // Search may have opened the share's composer before the list caught up.
-  // The route alone is not scoped to the current relay and identity.
   if (onShareWithoutNavigation != null &&
       container.read(openChannelRoutesProvider).latest(channelId) != null) {
     final open = notifier.channelById(channelId);
@@ -136,10 +139,12 @@ Future<Channel?> resolveChannelToOpen(
     notify: onShareWithoutNavigation == null,
   );
   if (!canPresent && onShareWithoutNavigation == null) return null;
+  final overlay = Overlay.of(context, rootOverlay: true);
   final page = ModalRoute.of(context);
   final connection = container.read(relayConfigProvider);
-  if (_resolving.containsKey(navigator)) return null;
-  final finished = _resolving[navigator] = Completer<void>();
+  if (ChannelLookup.active(navigator) != null) return null;
+  final finished = Completer<void>();
+  ChannelLookup.track(navigator, finished.future);
   final signer = container.read(myPubkeyProvider);
   final progress = _LookupProgress();
   if (canPresent) unawaited(navigator.push(progress));
@@ -211,7 +216,6 @@ Future<Channel?> resolveChannelToOpen(
     config.close();
     identity.close();
     if (progress.isActive) navigator.removeRoute(progress);
-    _resolving.remove(navigator);
     finished.complete();
   }
   if (!navigator.mounted || !sameScope()) return null;
@@ -230,14 +234,12 @@ Future<Channel?> resolveChannelToOpen(
     notifier.rememberLinkedChannel(channel);
     return channel;
   }
-  ScaffoldMessenger.of(navigator.context).showFeedbackSnackBar(
-    SnackBar(
-      content: Text(
-        failure != null
-            ? 'Could not open the conversation'
-            : 'Conversation not found here',
-      ),
-    ),
+  if (!overlay.mounted) return null;
+  showBuzzToastOn(
+    overlay,
+    failure != null
+        ? 'Could not open the conversation'
+        : 'Conversation not found here',
     kind: ToastKind.error,
   );
   return null;
@@ -262,7 +264,9 @@ class _LookupProgress extends RawDialogRoute<void> {
 
   @override
   void didChangePrevious(Route<dynamic>? previousRoute) {
-    origin ??= previousRoute;
+    if (origin == null || ConversationCommunity.retired(origin)) {
+      origin = previousRoute;
+    }
     super.didChangePrevious(previousRoute);
   }
 }

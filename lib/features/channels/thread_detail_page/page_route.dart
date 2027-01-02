@@ -13,6 +13,9 @@ class ThreadDetailPage extends StatelessWidget {
   final bool isMember;
   final bool isArchived;
   final String? initialMessageId;
+
+  /// Kept by the route even when a community pause unmounts the reader.
+  final ObjectRef<bool>? initialTargetPlaced;
   final bool focusComposer;
 
   /// Overrides the tail jump only in deterministic lazy-layout tests.
@@ -29,14 +32,16 @@ class ThreadDetailPage extends StatelessWidget {
     required this.isMember,
     required this.isArchived,
     this.initialMessageId,
+    this.initialTargetPlaced,
     this.focusComposer = false,
     this.jumpThreadTailForTesting,
   });
 
   // A keyboard raised by a thread pushed above must not rebuild this one.
   @override
-  Widget build(BuildContext context) =>
-      CoveredRouteKeyboardInsets(child: _ThreadDetailView(this));
+  Widget build(BuildContext context) => ConversationGuard(
+    child: CoveredRouteKeyboardInsets(child: _ThreadDetailView(this)),
+  );
 }
 
 /// A thread's page. [channelTimeline] is the page it was opened over when that
@@ -51,6 +56,7 @@ class ThreadPageRoute<T> extends ConversationPageRoute<T> {
 /// would end a voice note being recorded.
 Future<void> pushThreadPage(BuildContext context, ThreadDetailPage thread) {
   if (!mayCoverConversation(context)) return Future.value();
+  final community = ConversationCommunity.of(context);
   final below = ModalRoute.of(context);
   final overChannel = ProviderScope.containerOf(
     context,
@@ -58,7 +64,7 @@ Future<void> pushThreadPage(BuildContext context, ThreadDetailPage thread) {
   ).read(openChannelRoutesProvider).showsTimeline(thread.channelId, below);
   return Navigator.of(context).push(
     ThreadPageRoute<void>(
-      builder: (_) => thread,
+      builder: (_) => ConversationGuard(community: community, child: thread),
       channelTimeline: overChannel ? below : null,
     ),
   );

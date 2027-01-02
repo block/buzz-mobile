@@ -1,3 +1,4 @@
+import 'package:buzz/shared/channels/conversation_guard.dart';
 import 'package:buzz/shared/theme/expressive.dart';
 import 'dart:async';
 import 'dart:convert';
@@ -43,16 +44,21 @@ Future<bool?> showAddChannelMembersSheet({
     if (_nativePickerOpen) return null;
     _nativePickerOpen = true;
     try {
+      final community = ConversationCommunity.of(context);
       return await showGeneralDialog<bool>(
         context: context,
         barrierColor: Colors.transparent,
         transitionDuration: Duration.zero,
-        pageBuilder: (_, _, _) => AddChannelMembersSheet(
-          channelId: channelId,
-          existingPubkeys: existingPubkeys,
-          isDm: isDm,
-          onAddedToDm: onAddedToDm,
-          nativePresentation: true,
+        pageBuilder: (_, _, _) => ConversationGuard(
+          community: community,
+          transient: true,
+          child: AddChannelMembersSheet(
+            channelId: channelId,
+            existingPubkeys: existingPubkeys,
+            isDm: isDm,
+            onAddedToDm: onAddedToDm,
+            nativePresentation: true,
+          ),
         ),
       );
     } finally {

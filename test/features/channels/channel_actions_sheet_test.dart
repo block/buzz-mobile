@@ -1,3 +1,4 @@
+import 'package:buzz/shared/channels/conversation_guard.dart';
 import 'package:buzz/shared/widgets/bottom_up_page_route.dart';
 import 'package:buzz/shared/huddle/huddle_session.dart';
 import 'package:buzz/features/channels/huddle_lifecycle_provider.dart';
@@ -17,6 +18,7 @@ import 'package:buzz/features/channels/manage_channel_sheet.dart';
 import 'package:buzz/shared/mentions/agent_identity_provider.dart';
 import 'package:buzz/shared/read_state/read_state_provider.dart';
 import 'package:buzz/shared/community/community_provider.dart';
+import 'package:buzz/shared/community/community.dart';
 import 'package:buzz/shared/relay/relay.dart';
 import 'package:buzz/shared/theme/theme.dart';
 import 'package:buzz/shared/widgets/buzz_action_tile.dart';
@@ -30,6 +32,8 @@ import 'package:hooks_riverpod/misc.dart';
 import 'package:nostr/nostr.dart' as nostr;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:shared_preferences_platform_interface/shared_preferences_platform_interface.dart';
+
+part 'channel_actions_sheet_test/native_editor_tests.dart';
 
 const _currentPubkey = 'me';
 
@@ -79,6 +83,7 @@ Widget _modalApp({
   required Channel channel,
   required Future<List<ChannelMember>> Function() loadMembers,
   required ChannelActions Function(Ref ref) createChannelActions,
+  bool fromConversation = false,
   bool soloDetails = false,
   bool details = false,
   String? canvasContent,
@@ -115,40 +120,48 @@ Widget _modalApp({
   child: MaterialApp(
     theme: AppTheme.light(),
     home: Builder(
-      builder: (context) => Scaffold(
-        body: TextButton(
-          onPressed: () => soloDetails || details
-              ? showChannelDetailsSheet(
-                  context: context,
-                  channel: channel,
-                  currentPubkey: _currentPubkey,
-                  onMemberTap: onMemberTap ?? (_, _) {},
-                  personalChat: soloDetails,
-                  soloSettings: soloDetails
-                      ? (rename, render) => render(
-                          MeChatSettings(
-                            renameRow: rename,
-                            agentName: 'Terp',
-                            workspaceName: 'No workspace',
-                            onAgentTap: () {},
-                          ),
-                        )
-                      : null,
-                )
-              : showChannelActionsSheet(
-                  context: context,
-                  channel: channel,
-                  isUnread: false,
-                  sectionId: sectionId,
-                ),
-          child: const Text('Open actions'),
-        ),
-      ),
+      builder: (_) {
+        final launcher = Builder(
+          builder: (context) => Scaffold(
+            body: TextButton(
+              onPressed: () => soloDetails || details
+                  ? showChannelDetailsSheet(
+                      context: context,
+                      channel: channel,
+                      currentPubkey: _currentPubkey,
+                      onMemberTap: onMemberTap ?? (_, _) {},
+                      personalChat: soloDetails,
+                      soloSettings: soloDetails
+                          ? (rename, render) => render(
+                              MeChatSettings(
+                                renameRow: rename,
+                                agentName: 'Terp',
+                                workspaceName: 'No workspace',
+                                onAgentTap: () {},
+                              ),
+                            )
+                          : null,
+                    )
+                  : showChannelActionsSheet(
+                      context: context,
+                      channel: channel,
+                      isUnread: false,
+                      sectionId: sectionId,
+                    ),
+              child: const Text('Open actions'),
+            ),
+          ),
+        );
+        return fromConversation ? ConversationGuard(child: launcher) : launcher;
+      },
     ),
   ),
 );
 
-Future<void> selectNativeManageChannel(WidgetTester tester) async {
+Future<void> selectNativeManageChannel(
+  WidgetTester tester, {
+  String action = 'Manage conversation',
+}) async {
   const bridge = MethodChannel('buzz/channel_actions_sheet');
   final result = Completer<String?>();
   final messenger = tester.binding.defaultBinaryMessenger;
@@ -157,7 +170,7 @@ Future<void> selectNativeManageChannel(WidgetTester tester) async {
     final payload = call.arguments as Map;
     final rows = (payload['sections'] as List).expand((group) => group as List);
     hasManage = rows.any(
-      (row) => row['id'] == 'Manage conversation' && row['enabled'] == true,
+      (row) => row['id'] == action && row['enabled'] == true,
     );
     return call.method == 'present' ? result.future : null;
   });
@@ -165,11 +178,12 @@ Future<void> selectNativeManageChannel(WidgetTester tester) async {
   await tester.tap(find.text('Open actions'));
   await tester.pumpAndSettle();
   expect(hasManage, isTrue);
-  result.complete('Manage conversation');
+  result.complete(action);
   await tester.pumpAndSettle();
 }
 
 void main() {
+  _nativeEditorTests();
   for (final size in [const Size(800, 390), const Size(669, 951)]) {
     testWidgets('Duo cover or portrait $size retains the Flutter sheet', (
       tester,
@@ -1579,6 +1593,82 @@ void main() {
     debugDefaultTargetPlatformOverride = null;
   });
 
+  for (final rename in [false, true]) {
+    testWidgets(
+      'Android keeps unsaved ${rename ? 'Rename' : 'Edit conversation and Canvas'} on switch',
+      (tester) async {
+        final saves = <String>[];
+        await tester.pumpWidget(
+          _modalApp(
+            channel: _channel(),
+            fromConversation: true,
+            soloDetails: rename,
+            loadMembers: () async => [
+              ChannelMember(
+                pubkey: _currentPubkey,
+                role: 'owner',
+                joinedAt: DateTime(2025),
+              ),
+            ],
+            createChannelActions: (ref) => _FakeChannelActions(
+              ref,
+              onUpdateChannel: (_, name, _) async => saves.add(name!),
+              onSetCanvas: (value) async => saves.add(value),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        final container = ProviderScope.containerOf(
+          tester.element(find.text('Open actions')),
+          listen: false,
+        );
+        final config = container.read(relayConfigProvider);
+        final relay = container.read(relayConfigProvider.notifier);
+        Future<void> tap(Finder item) async {
+          await tester.ensureVisible(item);
+          await tester.tap(item);
+          await tester.pumpAndSettle();
+        }
+
+        Finder keyed(String name) => find.byKey(ValueKey(name));
+        final text = keyed('text-editor-input');
+        final name = keyed('manage-channel-name');
+        await tap(find.text('Open actions'));
+        await tap(find.text(rename ? 'Rename' : 'Manage conversation'));
+        await tester.enterText(rename ? text : name, 'Spring');
+        if (!rename) {
+          await tap(keyed('manage-channel-canvas'));
+          await tester.enterText(text, 'Canvas notes');
+        }
+        await tester.pumpAndSettle();
+        // The tap can land after the switch but before the next frame
+        // replaces the editor with its paused notice.
+        final save = keyed('text-editor-save');
+        await tester.ensureVisible(save);
+        relay.update(baseUrl: 'https://other.example.org');
+        await tester.tap(save);
+        await tester.pumpAndSettle();
+        expect(find.textContaining('Switch back to'), findsWidgets);
+        expect(find.byType(TextField), findsNothing);
+        expect(find.text('Save'), findsNothing);
+        expect(saves, isEmpty);
+        relay.update(baseUrl: config.baseUrl, nsec: config.nsec);
+        await tester.pumpAndSettle();
+        expect(
+          tester.widget<TextField>(text).controller!.text,
+          rename ? 'Spring' : 'Canvas notes',
+        );
+        await tap(keyed('text-editor-save'));
+        if (!rename) {
+          expect(tester.widget<TextField>(name).controller!.text, 'Spring');
+          await tap(keyed('manage-channel-save-details'));
+        }
+        expect(saves, [if (!rename) 'Canvas notes', 'Spring']);
+      },
+      variant: TargetPlatformVariant.only(TargetPlatform.android),
+    );
+  }
+
   testWidgets(
     'canvas preview opens its content and removal retries without losing drafts',
     (tester) async {
@@ -1615,7 +1705,21 @@ void main() {
         find.byKey(const ValueKey('manage-channel-name')),
         'Draft name',
       );
-      await tester.tap(find.byKey(const ValueKey('manage-channel-canvas')));
+      final canvas = find.byKey(const ValueKey('manage-channel-canvas'));
+      final container = ProviderScope.containerOf(
+        tester.element(canvas),
+        listen: false,
+      );
+      final original = container.read(relayConfigProvider);
+      final relay = container.read(relayConfigProvider.notifier);
+      relay.update(baseUrl: 'https://other.example.org');
+      await tester.tap(canvas);
+      await tester.pumpAndSettle();
+      expect(find.textContaining('Switch back to'), findsOneWidget);
+      expect(find.byType(TextField), findsNothing);
+      relay.update(baseUrl: original.baseUrl, nsec: original.nsec);
+      await tester.pumpAndSettle();
+      await tester.tap(canvas);
       await tester.pumpAndSettle();
       expect(
         tester

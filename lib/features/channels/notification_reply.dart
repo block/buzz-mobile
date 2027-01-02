@@ -274,6 +274,7 @@ Future<void> _send(
   );
   final head = _replyHead(reply, channel);
   await send(
+    expectedCommunity: RelayConfig(baseUrl: active.relayUrl, nsec: active.nsec),
     channelId: link.channelId,
     content: reply.text,
     parentEventId: head == null ? null : link.messageId,

@@ -18,9 +18,15 @@ void showMessageEditSheet({
 }) {
   // One instance for the sheet's life: the route calls its builder again on
   // every keyboard frame, and an identical widget is not rebuilt.
-  final sheet = _MessageEditSheet(message: message, channelId: channelId);
+  final sheet = _MessageEditSheet(
+    message: message,
+    channelId: channelId,
+    pane: ConversationPaneScope.maybeOf(context),
+  );
   showBuzzModalBottomSheet<void>(
     context: context,
+    routeSettings: ConversationCommunity.editSheet,
+    useRootNavigator: true,
     isScrollControlled: true,
     showDragHandle: true,
     builder: (_) => sheet,
@@ -30,15 +36,33 @@ void showMessageEditSheet({
 class _MessageEditSheet extends HookConsumerWidget {
   final TimelineMessage message;
   final String channelId;
+  final ConversationPaneController? pane;
 
-  const _MessageEditSheet({required this.message, required this.channelId});
+  const _MessageEditSheet({
+    required this.message,
+    required this.channelId,
+    required this.pane,
+  });
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final controller = useMemoized(
-      () => _MarkdownEditingController(portableProse: true),
+    final controller = _useEditingController(portableProse: true);
+    final seeded = useRef<_EditedDraft?>(null);
+    final opening = useMemoized(() => ConversationCommunity.resolve(context));
+    if (!opening.active(ref)) return opening.pausedEditor;
+    return HookConsumer(
+      builder: (context, ref, _) =>
+          _editor(context, ref, controller, seeded, opening),
     );
-    useEffect(() => controller.dispose, [controller]);
+  }
+
+  Widget _editor(
+    BuildContext context,
+    WidgetRef ref,
+    _MarkdownEditingController controller,
+    ObjectRef<_EditedDraft?> seeded,
+    ConversationCommunity opening,
+  ) {
     final focusNode = useFocusNode();
     final stylusHandwriting = useMemoized(
       () => StylusHandwritingCutoff(controller, focusNode),
@@ -113,7 +137,6 @@ class _MessageEditSheet extends HookConsumerWidget {
       text: parsed.text,
       mentions: controller._inProse(parsed.text, parsed.mentions),
     );
-    final seeded = useRef<_EditedDraft?>(null);
     _EditedDraft currentDraft() => (
       text: controller.text,
       bound: [for (final m in controller.mentions) (m.range, m.pubkey)],
@@ -125,6 +148,7 @@ class _MessageEditSheet extends HookConsumerWidget {
       () =>
           seeded.value != null &&
           !_sameEditedDraft(seeded.value!, currentDraft()),
+      sheetOwner: pane,
     );
     final seedBound = [for (final m in seed.mentions) (m.range, m.pubkey)];
     useEffect(() {
@@ -203,6 +227,9 @@ class _MessageEditSheet extends HookConsumerWidget {
         );
 
     void save() {
+      if (!opening.config.isSameCommunity(ref.read(relayConfigProvider))) {
+        return;
+      }
       final draft = controller.text;
       final text = _editedMentionContent(
         draft,
@@ -213,7 +240,7 @@ class _MessageEditSheet extends HookConsumerWidget {
           seeded.value != null &&
           _sameEditedDraft(seeded.value!, currentDraft());
       if (text.isEmpty || unchanged || text == message.content) {
-        Navigator.of(context).pop();
+        ConversationCommunity.dismissEditor(context);
         return;
       }
       // The edit keeps the tags this path always wrote and adds no
@@ -229,7 +256,7 @@ class _MessageEditSheet extends HookConsumerWidget {
               ref.read(customEmojiListProvider),
             ),
           );
-      Navigator.of(context).pop();
+      ConversationCommunity.dismissEditor(context);
     }
 
     return _KeyboardInset(

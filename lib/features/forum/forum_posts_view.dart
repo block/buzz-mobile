@@ -1,3 +1,4 @@
+import 'package:buzz/shared/channels/conversation_guard.dart';
 import '../../shared/widgets/adaptive_conversation_pane.dart';
 import 'dart:async';
 
@@ -199,14 +200,18 @@ class ForumPostsView extends HookConsumerWidget {
   }
 
   void _openThread(BuildContext context, ForumPost post) {
+    final community = ConversationCommunity.of(context);
     Navigator.of(context).push(
       MaterialPageRoute<void>(
-        builder: (_) => ForumThreadPage(
-          channelId: channel.id,
-          postEventId: post.eventId,
-          currentPubkey: currentPubkey,
-          isMember: channel.isMember,
-          isArchived: channel.isArchived,
+        builder: (_) => ConversationGuard(
+          community: community,
+          child: ForumThreadPage(
+            channelId: channel.id,
+            postEventId: post.eventId,
+            currentPubkey: currentPubkey,
+            isMember: channel.isMember,
+            isArchived: channel.isArchived,
+          ),
         ),
       ),
     );

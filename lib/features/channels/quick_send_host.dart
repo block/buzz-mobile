@@ -131,6 +131,7 @@ Future<void> _quickSend(
   await _confirmedScope(ref, scope);
   // Bound to this community: each refuses to act after a switch.
   final actions = ref.read(channelActionsProvider);
+  final opening = ref.read(relayConfigProvider);
   final send = ref.read(sendMessageProvider);
   final drafts = ref.read(composeDraftsProvider.notifier);
   if (content.isEmpty) throw const _QuickSendRefused('Say a message.');
@@ -178,6 +179,7 @@ Future<void> _quickSend(
         // The Bestie is an agent, and an agent wakes only on a tag naming
         // it, whether or not the directory has loaded yet.
         await send(
+          expectedCommunity: opening,
           channelId: dm.id,
           content: content,
           channel: dm,

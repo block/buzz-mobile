@@ -35,7 +35,9 @@ class IosTextEditor {
 
   /// Keeps the native editor's latest value available until it saves or the
   /// user cancels, so a transient publish failure never discards their text.
-  static Future<void> presentUntilSaved({
+  /// Returns an unsaved submission if the caller cannot retry natively.
+  /// Successful saves and explicit cancellations have nothing to resume.
+  static Future<String?> presentUntilSaved({
     required String title,
     required String initialValue,
     required String placeholder,
@@ -52,7 +54,7 @@ class IosTextEditor {
     var draft = initialValue;
     var isRetry = false;
     while (true) {
-      if (canPresent?.call() == false) return;
+      if (canPresent?.call() == false) return isRetry ? draft : null;
       final value = await present(
         title: title,
         initialValue: draft,
@@ -64,14 +66,14 @@ class IosTextEditor {
         containerBackgroundColor: containerBackgroundColor,
         allowUnchangedSubmission: isRetry,
       );
-      if (value == null) return;
+      if (value == null) return null;
       try {
         await onSave(value);
-        return;
+        return null;
       } catch (error) {
         if (shouldRetryOnError?.call(error) == false ||
             canPresent?.call() == false) {
-          return;
+          return value;
         }
         draft = value;
         isRetry = true;

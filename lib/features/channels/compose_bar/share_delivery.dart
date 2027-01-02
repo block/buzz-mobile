@@ -7,15 +7,26 @@ void _useComposerShareDelivery({
   required BuildContext context,
   required WidgetRef ref,
   required String draftKey,
+  required bool soloDraft,
   required _MarkdownEditingController controller,
   required _DraftAttachments attachments,
   required ObjectRef<int> draftRevision,
   required ObjectRef<_ComposerVoiceNote> voiceNote,
   required ValueNotifier<String?> uploadError,
 }) {
-  final waiting = ref.watch(
-    composerShareInboxProvider.select((shares) => shares[draftKey]?.first.id),
+  final opening = ConversationCommunity.of(context);
+  final communityId = useMemoized(
+    () => (opening ?? ConversationCommunity.capture(context)).communityId,
+    [opening],
   );
+  final key = composerShareKey(communityId, draftKey, soloDraft: soloDraft);
+  final waiting = ref.watch(
+    composerShareInboxProvider.select((shares) => shares[key]?.first.id),
+  );
+  // A community switch can rebuild the old composer under a thread.
+  // Leave its shares queued until the conversation is visible again.
+  final route = ModalRoute.of(context);
+  final visible = route?.isCurrent != false;
   final delivering = useRef(false);
   // A share taken from the inbox stages nothing until its files are copied,
   // so the page counts as holding work from delivery until it lands.
@@ -23,10 +34,10 @@ void _useComposerShareDelivery({
     context,
     () =>
         delivering.value ||
-        ref.read(composerShareInboxProvider)[draftKey]?.isNotEmpty == true,
+        ref.read(composerShareInboxProvider)[key]?.isNotEmpty == true,
   );
   useEffect(() {
-    if (waiting == null || delivering.value) return null;
+    if (!visible || waiting == null || delivering.value) return null;
     // Runs after the draft lifecycle restores this composer's saved text.
     WidgetsBinding.instance.addPostFrameCallback((_) async {
       if (!context.mounted || delivering.value) return;
@@ -36,9 +47,8 @@ void _useComposerShareDelivery({
         while (context.mounted && attachments.current) {
           await attachments.ready;
           if (!context.mounted || !attachments.current) return;
-          final share = ref
-              .read(composerShareInboxProvider.notifier)
-              .take(draftKey);
+          if (route?.isCurrent == false) return;
+          final share = ref.read(composerShareInboxProvider.notifier).take(key);
           if (share == null) break;
           await _deliverShare(
             context,
@@ -55,7 +65,7 @@ void _useComposerShareDelivery({
       }
     });
     return null;
-  }, [waiting, draftKey]);
+  }, [waiting, key, visible]);
 }
 
 Future<void> _deliverShare(

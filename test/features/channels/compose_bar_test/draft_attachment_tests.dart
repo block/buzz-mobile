@@ -44,6 +44,82 @@ class _LosePhotoAck extends _ConnectedRelay {
 
 void draftAttachmentTests() {
   testWidgets(
+    'a switch cancels a photo upload and keeps its caption for Retry',
+    (tester) async {
+      final temp = Directory.systemTemp.createTempSync('upload-switch-');
+      addTearDown(() => temp.deleteSync(recursive: true));
+      final file = File('${temp.path}/plan.png')..writeAsBytesSync(_pngBytes);
+      final response = Completer<http.Response>();
+      var uploading = false;
+      final config = RelayConfig(
+        baseUrl: 'https://first.example.org',
+        nsec: nostr.Keys.generate().nsec,
+      );
+      final relay = _SwitchableRelayConfigNotifier(config);
+      final sent = <String>[];
+      await tester.pumpWidget(
+        _buildComposeBar(
+          wrapPage: (page) => ConversationGuard(child: page),
+          relayConfig: () => relay,
+          overrides: [
+            draftFilesProvider.overrideWithValue(
+              _ControlledDraftFiles(() async => temp),
+            ),
+          ],
+          uploadService: MediaUploadService(
+            baseUrl: config.baseUrl,
+            nsec: config.nsec,
+            pickGalleryImage: () async => XFile(file.path),
+            pickGalleryVideo: () async => null,
+            httpClient: http_testing.MockClient((_) {
+              uploading = true;
+              return response.future;
+            }),
+          ),
+          onSend: (text, _, {mediaTags = const []}) async => sent.add(text),
+        ),
+      );
+      await _expandComposer(tester);
+      await tester.enterText(find.byType(TextField), 'My caption');
+      await _openSystemPhotoPicker(tester);
+      await _pumpUntilUpload(
+        tester,
+        () => find.byTooltip('Remove attachment').evaluate().isNotEmpty,
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.byIcon(BuzzIcons.arrowUp).hitTestable());
+      await _pumpUntilUpload(tester, () => uploading);
+      relay.update(baseUrl: 'https://second.example.org', nsec: config.nsec);
+      await tester.pumpAndSettle();
+      expect(find.byType(ComposeBar), findsNothing);
+      response.complete(
+        http.Response(
+          jsonEncode({
+            'url': '${config.baseUrl}/media/plan.png',
+            'sha256': 'a' * 64,
+            'size': _pngBytes.length,
+            'type': 'image/png',
+            'uploaded': 1,
+          }),
+          200,
+        ),
+      );
+      await tester.pumpAndSettle();
+      relay.update(baseUrl: config.baseUrl, nsec: config.nsec);
+      await tester.pumpAndSettle();
+      expect(sent, isEmpty);
+      expect(find.text('Retry'), findsOneWidget);
+      final container = ProviderScope.containerOf(
+        tester.element(find.byType(ComposeBar)),
+      );
+      final recovered = container.read(composeDraftsProvider).single;
+      expect(recovered.text, 'My caption');
+      expect(recovered.attachments, hasLength(1));
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
+  testWidgets(
     'an accepted thread photo whose OK is lost keeps one signed event',
     (tester) async {
       final root = Directory.systemTemp.createTempSync('lost-photo-ack-');
@@ -124,6 +200,7 @@ void draftAttachmentTests() {
         expect(pending.signedEvent!.toJson(), relay.events.single.toJson());
         expect(pending.draft.tags.any((t) => t.first == 'imeta'), isTrue);
         await TextOutboxDelivery(
+          holdUnstamped: () async => false,
           store: reopened,
           releaseDraft: (_) async => true,
           sender: sender,
