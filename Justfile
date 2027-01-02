@@ -14,21 +14,24 @@ fmt-all: mobile-fmt
 
 mobile_dir := "."
 
-# Install mobile Flutter dependencies
+# Install mobile Flutter dependencies, including the lint plugin package's
 mobile-install:
     unset GIT_DIR GIT_WORK_TREE; cd {{mobile_dir}} && flutter pub get
+    unset GIT_DIR GIT_WORK_TREE; cd {{mobile_dir}}/packages/buzz_lints && dart pub get
 
 # Format all Dart code
 mobile-fmt:
     unset GIT_DIR GIT_WORK_TREE; cd {{mobile_dir}} && dart format .
 
 # Fix mobile formatting and run analysis
-mobile-fix:
-    unset GIT_DIR GIT_WORK_TREE; cd {{mobile_dir}} && dart format . && flutter analyze
+mobile-fix: mobile-install
+    unset GIT_DIR GIT_WORK_TREE; cd {{mobile_dir}} && dart format . && dart analyze --fatal-infos
+    unset GIT_DIR GIT_WORK_TREE; cd {{mobile_dir}}/packages/buzz_lints && dart analyze --fatal-infos
 
-# Run mobile lint and format checks
-mobile-check:
-    unset GIT_DIR GIT_WORK_TREE; cd {{mobile_dir}} && dart format --output=none --set-exit-if-changed . && flutter analyze
+# Run mobile format and analyzer checks, lint plugins included (pre-push and CI run this)
+mobile-check: mobile-install
+    unset GIT_DIR GIT_WORK_TREE; cd {{mobile_dir}} && dart format --output=none --set-exit-if-changed . && dart analyze --fatal-infos
+    unset GIT_DIR GIT_WORK_TREE; cd {{mobile_dir}}/packages/buzz_lints && dart analyze --fatal-infos
 
 # Run mobile tests
 mobile-test:
@@ -36,6 +39,7 @@ mobile-test:
     /bin/bash ./scripts/test-mobile-ci-gate.sh
     unset GIT_DIR GIT_WORK_TREE; cd {{mobile_dir}} && flutter test
     unset GIT_DIR GIT_WORK_TREE; cd {{mobile_dir}}/packages/buzz_secp256k1 && dart pub get && dart test
+    unset GIT_DIR GIT_WORK_TREE; cd {{mobile_dir}}/packages/buzz_lints && dart pub get && dart test
 
 # Compile an unsigned Android debug APK (worktree-aware debug identity)
 mobile-build-android:
