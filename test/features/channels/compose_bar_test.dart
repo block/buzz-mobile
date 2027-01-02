@@ -6905,6 +6905,19 @@ void main() {
       final previousPlatform = debugDefaultTargetPlatformOverride;
       debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
       try {
+        tester.view.physicalSize = const Size(420, 912);
+        tester.view.devicePixelRatio = 1;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+        String? sent;
+        int? session;
+        const channel = MethodChannel('buzz/composerPaste');
+        final messenger = tester.binding.defaultBinaryMessenger;
+        messenger.setMockMethodCallHandler(channel, (call) async {
+          session = call.arguments as int?;
+          return null;
+        });
+        addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
         final uploadService = MediaUploadService(
           baseUrl: 'https://relay.example',
           nsec: nostr.Keys.generate().nsec,
@@ -6927,13 +6940,16 @@ void main() {
         );
         await tester.pumpWidget(
           _buildComposeBar(
+            hintText: 'Message',
             uploadService: uploadService,
             onSend:
                 (
                   content,
                   mentionPubkeys, {
                   mediaTags = const <List<String>>[],
-                }) async {},
+                }) async {
+                  sent = content;
+                },
           ),
         );
 
@@ -6949,10 +6965,122 @@ void main() {
         final pasteImage = menu.buttonItems!.singleWhere(
           (item) => item.label == 'Paste Image',
         );
-        pasteImage.onPressed!();
-        await tester.pumpAndSettle();
+        final hint = find.text('Message');
+        final plus = find.byKey(const ValueKey('composer-plus'));
+        final hintOrigin = tester.getTopLeft(hint);
+        final plusOrigin = tester.getTopLeft(plus);
+        Future<void> expectAnchoredEditor() async {
+          await tester.pump();
+          for (var frame = 0; frame < 20; frame++) {
+            await tester.pump(const Duration(milliseconds: 16));
+            expect(tester.getTopLeft(plus), plusOrigin);
+            expect(tester.getTopLeft(hint), hintOrigin);
+          }
+          await tester.pumpAndSettle();
+          expect(tester.getTopLeft(hint), hintOrigin);
+        }
 
+        pasteImage.onPressed!();
+        await expectAnchoredEditor();
+        final send = find.byWidgetPredicate(
+          (w) => w is IosGlassNavigationButton && w.semanticLabel == 'Send',
+        );
+        final activeColor = tester
+            .widget<IosGlassNavigationButton>(send)
+            .backgroundColor;
+        await tester.tap(find.byTooltip('Remove attachment'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 50));
+        expect(
+          tester.widget<IosGlassNavigationButton>(send).backgroundColor,
+          activeColor,
+        );
+        await tester.pump(const Duration(milliseconds: 140));
+        expect(send, findsNothing);
         expect(find.byTooltip('Remove attachment'), findsOneWidget);
+        await expectAnchoredEditor();
+        expect(find.byTooltip('Remove attachment'), findsNothing);
+        await tester.showKeyboard(find.byType(EditableText));
+        final originalSession = session!;
+        Future<void> pasteScreenshot() async {
+          await tester.binding.defaultBinaryMessenger.handlePlatformMessage(
+            'buzz/composerPaste',
+            const StandardMethodCodec().encodeMethodCall(
+              MethodCall('image', {
+                'session': originalSession,
+                'bytes': _pngBytes,
+              }),
+            ),
+            (_) {},
+          );
+          await tester.pump();
+        }
+
+        await pasteScreenshot();
+        await expectAnchoredEditor();
+        await tester.enterText(find.byType(EditableText), 'draft');
+        await pasteScreenshot();
+        await tester.pump(const Duration(milliseconds: 50));
+        final buttons = find.byTooltip('Remove attachment');
+        double scale(Finder item) => tester
+            .widget<ScaleTransition>(
+              find
+                  .ancestor(of: item, matching: find.byType(ScaleTransition))
+                  .first,
+            )
+            .scale
+            .value;
+        double opacity(Finder item) => tester
+            .widget<FadeTransition>(
+              find
+                  .ancestor(of: item, matching: find.byType(FadeTransition))
+                  .first,
+            )
+            .opacity
+            .value;
+        expect(scale(buttons.first), 1);
+        expect(opacity(buttons.first), 1);
+        expect(scale(buttons.last), allOf(greaterThan(0), lessThan(1)));
+        expect(opacity(buttons.last), allOf(greaterThan(0), lessThan(1)));
+        await tester.pumpAndSettle();
+        expect(scale(buttons.last), 1);
+        expect(opacity(buttons.last), 1);
+        expect(find.byTooltip('Remove attachment'), findsNWidgets(2));
+        expect(editableTextState.widget.controller.text, 'draft');
+        editableTextState.widget.focusNode.unfocus();
+        await tester.pumpAndSettle();
+        expect(session, isNull);
+        await _expandComposer(tester);
+        await tester.showKeyboard(find.byType(EditableText));
+        expect(session, isNot(originalSession));
+        await pasteScreenshot();
+        await tester.pumpAndSettle();
+        expect(buttons, findsNWidgets(2));
+        final first = tester.getCenter(buttons.first);
+        final second = tester.getCenter(buttons.last);
+        await tester.tap(buttons.first);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 90));
+        expect(scale(buttons.first), lessThan(1));
+        expect(opacity(buttons.first), allOf(greaterThan(0), lessThan(1)));
+        expect(tester.getCenter(buttons.last).dx, second.dx);
+        await tester.pump(const Duration(milliseconds: 100));
+        expect(
+          tester.getCenter(buttons.last).dx,
+          allOf(greaterThan(first.dx), lessThan(second.dx)),
+        );
+        await tester.pumpAndSettle();
+        expect(buttons, findsOneWidget);
+        expect(tester.getCenter(buttons).dx, first.dx);
+        expect(editableTextState.widget.controller.text, 'draft');
+        await tester.tap(buttons);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 60));
+        expect(buttons, findsOneWidget);
+        await _tapComposerControl(tester, 'Send');
+        await tester.pumpAndSettle();
+        expect(sent, 'draft');
+        expect(buttons, findsNothing);
       } finally {
         debugDefaultTargetPlatformOverride = previousPlatform;
       }
@@ -7121,29 +7249,26 @@ void main() {
       await _openSystemPhotoPicker(tester);
       await tester.pumpAndSettle();
 
-      final removeButtonFinder = find.byTooltip('Remove attachment');
-
-      expect(removeButtonFinder, findsOneWidget);
-
-      final attachmentTopRight = tester.getTopRight(
-        find
-            .ancestor(of: removeButtonFinder, matching: find.byType(Container))
-            .first,
+      final remove = find.byTooltip('Remove attachment');
+      expect(remove, findsOneWidget);
+      final image = find
+          .ancestor(of: remove, matching: find.byType(Stack))
+          .first;
+      final preview = find
+          .descendant(of: image, matching: find.byType(ClipRRect))
+          .first;
+      final surface = tester.widget<Container>(
+        find.byKey(const ValueKey('composer-surface')),
       );
-      final attachmentTopLeft = tester.getTopLeft(
-        find
-            .ancestor(of: removeButtonFinder, matching: find.byType(Container))
-            .first,
-      );
-      final removeButtonCenter = tester.getCenter(removeButtonFinder);
-
+      final decoration = surface.decoration! as BoxDecoration;
+      final radius = (decoration.borderRadius! as BorderRadius).topLeft.x;
       expect(
-        attachmentTopRight.dx - removeButtonCenter.dx,
-        lessThanOrEqualTo(16),
+        tester.widget<ClipRRect>(preview).borderRadius,
+        BorderRadius.circular(radius - surface.padding!.horizontal / 2),
       );
       expect(
-        removeButtonCenter.dy - attachmentTopLeft.dy,
-        lessThanOrEqualTo(16),
+        tester.getTopRight(remove) - tester.getTopRight(preview),
+        const Offset(-Grid.half, Grid.half),
       );
     });
 
@@ -9286,12 +9411,14 @@ void main() {
       tester,
     ) async {
       final recorder = _FakeVoiceNoteRecorder();
+      final player = _FakeVoiceNotePlayer();
       final focusNode = FocusNode();
       addTearDown(focusNode.dispose);
       await tester.pumpWidget(
         _buildComposeBar(
           uploadService: _FakeVoiceNoteUploadService(),
           voiceNoteRecorderFactory: () => recorder,
+          voiceNotePlayerFactory: () => player,
           focusNode: focusNode,
           onSend: (_, _, {mediaTags = const <List<String>>[]}) async {},
         ),
@@ -9302,9 +9429,16 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(find.byKey(const ValueKey('voice-note-recorder-stop')));
       await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('voice-note-play-pause')));
+      await tester.pump();
+      expect(player.state.isPlaying, isTrue);
       await tester.tap(
         find.byKey(const ValueKey('composer-voice-note-remove')),
       );
+      await tester.pump();
+      // A switch to another tab can freeze the composer at this point.
+      await tester.pump(const Duration(milliseconds: 200));
+      expect(player.disposed, isTrue);
       await tester.pumpAndSettle();
 
       await tester.tap(find.text('Message'));

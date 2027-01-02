@@ -102,6 +102,7 @@ part 'compose_bar/failed_sends.dart';
 part 'compose_bar/suggestions.dart';
 part 'compose_bar/mention_chooser.dart';
 part 'compose_bar/attachments.dart';
+part 'compose_bar/attachment_motion.dart';
 part 'compose_bar/binding_history.dart';
 part 'compose_bar/video_thumbnail.dart';
 part 'compose_bar/upload_progress_pill.dart';

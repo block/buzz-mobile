@@ -1,5 +1,8 @@
 part of '../compose_bar.dart';
 
+const _composerHorizontalInset = Grid.xxs;
+const _expandedComposerRadius = Radii.dialog;
+
 class _ComposeBarLayout extends HookWidget {
   final GlobalKey surfaceKey;
   final VoidCallback? removeEmptyEdit;
@@ -7,8 +10,8 @@ class _ComposeBarLayout extends HookWidget {
   final Animation<double> dictationTurns;
 
   final VoidCallback? onTextTap;
-  final List<_PendingAttachment> attachments;
-  final ValueChanged<int> onRemoveAttachment;
+  final _AttachmentPreviews previews;
+  List<_PendingAttachment> get attachments => previews.items;
   final String? uploadError;
   final bool isExpanded;
   final _MarkdownEditingController controller;
@@ -40,8 +43,7 @@ class _ComposeBarLayout extends HookWidget {
     required this.textStyle,
     required this.voiceNoteRecorder,
     this.onTextTap,
-    required this.attachments,
-    required this.onRemoveAttachment,
+    required this.previews,
     required this.uploadError,
     required this.isExpanded,
     required this.controller,
@@ -174,7 +176,7 @@ class _ComposeBarLayout extends HookWidget {
         : _AttachmentStrip(
             key: stripKey,
             attachments: attachments,
-            onRemove: onRemoveAttachment,
+            previews: previews,
           );
     final errorLabel = uploadError == null
         ? null
@@ -299,7 +301,7 @@ class _ComposeBarLayout extends HookWidget {
             ? Radii.container
             : usesCapsule
             ? Radii.full
-            : Radii.dialog + Grid.quarter * (1 - progress);
+            : _expandedComposerRadius + Grid.quarter * (1 - progress);
         final radius = BorderRadius.lerp(
           BorderRadius.circular(composerRadius),
           BorderRadius.circular(Radii.full),
@@ -334,7 +336,8 @@ class _ComposeBarLayout extends HookWidget {
                   : Border.all(color: Colors.black.withValues(alpha: 0.04)),
             ),
             padding: EdgeInsets.symmetric(
-              horizontal: Grid.xxs + Grid.half * voiceNoteInsetProgress,
+              horizontal:
+                  _composerHorizontalInset + Grid.half * voiceNoteInsetProgress,
               vertical:
                   5 +
                   extraInset +
@@ -346,7 +349,7 @@ class _ComposeBarLayout extends HookWidget {
                     expansion: progress,
                     showSend:
                         hasDraft ||
-                        attachments.isNotEmpty ||
+                        previews.hasDraftAttachments ||
                         hasPendingUploads ||
                         isSending,
                     isSending: isSending,
@@ -686,7 +689,14 @@ class _ComposerEditingContent extends HookWidget {
             constraints: BoxConstraints(maxHeight: errorBudget),
             child: SingleChildScrollView(primary: false, child: errorLabel),
           ),
-        Flexible(child: Center(heightFactor: 1, child: editor)),
+        // Keep the editor centered in its own row. Otherwise the attachment
+        // strip satisfies the controls’ minimum height and the hint drops.
+        Flexible(
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(minHeight: _composerRowHeight),
+            child: Center(heightFactor: 1, child: editor),
+          ),
+        ),
       ],
     );
     return ConstrainedBox(

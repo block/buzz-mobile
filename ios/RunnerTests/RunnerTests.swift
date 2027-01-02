@@ -2195,6 +2195,29 @@ class RunnerTests: XCTestCase {
     }
   }
 
+  func testKeyboardPastePreservesBytesAndRejectsOversizedImages() {
+    let loaded = expectation(description: "Image provider completed")
+    loaded.expectedFulfillmentCount = 2
+    for size in [16, KeyboardPasteImage.byteLimit + 1] {
+      let provider = NSItemProvider()
+      provider.registerDataRepresentation(forTypeIdentifier: "public.png", visibility: .all) {
+        complete in
+        DispatchQueue.global().async { complete(Data(repeating: 7, count: size), nil) }
+        return nil
+      }
+      KeyboardPasteImage.load(provider) { data in
+        XCTAssertTrue(Thread.isMainThread)
+        if size == 16 {
+          XCTAssertEqual(data, Data(repeating: 7, count: size))
+        } else {
+          XCTAssertNil(data)
+        }
+        loaded.fulfill()
+      }
+    }
+    wait(for: [loaded], timeout: 10)
+  }
+
   func testClipboardImageDataPrefersOriginalPngBytes() throws {
     let pasteboard = try XCTUnwrap(
       UIPasteboard(name: UIPasteboard.Name(UUID().uuidString), create: true)

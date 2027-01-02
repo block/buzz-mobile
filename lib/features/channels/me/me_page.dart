@@ -202,9 +202,10 @@ class MePage extends HookConsumerWidget {
     // Read when tapped, so a workspace change doesn't publish a new action.
     final projectRef = useRef(project)..value = project;
     // A shared layout arriving after submit cannot free a busy Solo writer.
+    final canStartChat = groups.hasValue || groups.error is MeGroupsFull;
     final VoidCallback? newChat =
         busy.value ||
-            !groups.hasValue ||
+            !canStartChat ||
             (creatingWorkspace.value && !sharedWrite.value)
         ? null
         : () => perform(
@@ -233,6 +234,7 @@ class MePage extends HookConsumerWidget {
         creatingWorkspace.value,
         sharedWrite.value,
         groups.hasValue,
+        canStartChat,
         unified,
       ],
     );

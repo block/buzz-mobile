@@ -819,29 +819,28 @@ List<_PendingAttachment> _withoutAttachment(
 
 class _AttachmentStrip extends StatelessWidget {
   final List<_PendingAttachment> attachments;
-  final ValueChanged<int> onRemove;
+  final _AttachmentPreviews previews;
 
   const _AttachmentStrip({
     super.key,
     required this.attachments,
-    required this.onRemove,
+    required this.previews,
   });
 
   @override
   Widget build(BuildContext context) {
     final thumbWidth = 72.0;
     final thumbHeight = 72.0;
+    final thumbnailRadius = BorderRadius.circular(
+      (expressiveToolbar ? Radii.row : _expandedComposerRadius) -
+          _composerHorizontalInset,
+    );
 
     return SizedBox(
       height: thumbHeight,
       child: LayoutBuilder(
-        builder: (context, constraints) => ListView.separated(
-          padding: EdgeInsets.zero,
-          scrollDirection: Axis.horizontal,
-          itemCount: attachments.length,
-          separatorBuilder: (_, _) => const SizedBox(width: Grid.half),
-          itemBuilder: (context, index) {
-            final attachment = attachments[index];
+        builder: (context, constraints) {
+          Widget preview(_PendingAttachment attachment) {
             if (attachment.kind == DraftAttachmentKind.voiceNote &&
                 attachment.localFile != null) {
               return SizedBox(
@@ -852,7 +851,7 @@ class _AttachmentStrip extends StatelessWidget {
                   duration: attachment.duration ?? Duration.zero,
                   waveform: attachment.waveform,
                   onRemove: () =>
-                      _runComposerAction(() => onRemove(attachment.id)),
+                      _runComposerAction(() => previews.remove(attachment.id)),
                 ),
               );
             }
@@ -860,14 +859,14 @@ class _AttachmentStrip extends StatelessWidget {
               key: ValueKey('compose-attachment:${attachment.id}'),
               width: thumbWidth,
               decoration: BoxDecoration(
-                borderRadius: BorderRadius.circular(Radii.dialog),
+                borderRadius: thumbnailRadius,
                 border: Border.all(color: context.colors.outlineVariant),
               ),
               child: Stack(
                 fit: StackFit.expand,
                 children: [
                   ClipRRect(
-                    borderRadius: BorderRadius.circular(Radii.dialog),
+                    borderRadius: thumbnailRadius,
                     child: attachment.gif != null
                         ? MediaImage(
                             url: attachment.gif!.preview,
@@ -928,14 +927,15 @@ class _AttachmentStrip extends StatelessWidget {
                           ),
                   ),
                   Positioned(
-                    top: Grid.quarter,
-                    right: Grid.quarter,
+                    top: Grid.half,
+                    right: Grid.half,
                     child: SizedBox(
                       width: 24,
                       height: 24,
                       child: IconButton(
-                        onPressed: () =>
-                            _runComposerAction(() => onRemove(attachment.id)),
+                        onPressed: () => _runComposerAction(
+                          () => previews.remove(attachment.id),
+                        ),
                         tooltip: 'Remove attachment',
                         visualDensity: VisualDensity.compact,
                         style: IconButton.styleFrom(
@@ -958,8 +958,30 @@ class _AttachmentStrip extends StatelessWidget {
                 ],
               ),
             );
-          },
-        ),
+          }
+
+          return ListView.builder(
+            padding: EdgeInsets.zero,
+            scrollDirection: Axis.horizontal,
+            itemCount: attachments.length,
+            findChildIndexCallback: (key) {
+              final index = attachments.indexWhere(
+                (item) => ValueKey(item.id) == key,
+              );
+              return index < 0 ? null : index;
+            },
+            itemBuilder: (context, index) {
+              final attachment = attachments[index];
+              return _AttachmentMotion(
+                key: ValueKey(attachment.id),
+                id: attachment.id,
+                previews: previews,
+                trailingGap: index < attachments.length - 1,
+                child: preview(attachment),
+              );
+            },
+          );
+        },
       ),
     );
   }
@@ -1101,3 +1123,53 @@ VoidCallback _useClipboardImage(
     }),
   );
 }, [context, ref, queueAttachment, uploadError]);
+
+const _iosPasteChannel = OptionalMethodChannel('buzz/composerPaste');
+int _pasteGeneration = 0;
+
+void _useIosKeyboardPaste(
+  FocusNode focus,
+  _DraftAttachments scope,
+  ValueChanged<KeyboardInsertedContent> insert,
+) {
+  final actions = useRef(insert);
+  actions.value = insert;
+  useEffect(() {
+    if (defaultTargetPlatform != TargetPlatform.iOS) return null;
+    int? session;
+    void stop() {
+      if (session == _pasteGeneration) {
+        _iosPasteChannel.setMethodCallHandler(null);
+        unawaited(_iosPasteChannel.invokeMethod<void>('focus'));
+      }
+      session = null;
+    }
+
+    void sync() {
+      if (!focus.hasPrimaryFocus) return stop();
+      if (session != null) return;
+      session = ++_pasteGeneration;
+      _iosPasteChannel.setMethodCallHandler((call) async {
+        if (!focus.hasPrimaryFocus || session == null) return;
+        if (call.method == 'image' &&
+            (call.arguments as Map)['session'] == session) {
+          actions.value(
+            KeyboardInsertedContent(
+              mimeType: 'image/*',
+              uri: '',
+              data: (call.arguments as Map)['bytes'] as Uint8List?,
+            ),
+          );
+        }
+      });
+      unawaited(_iosPasteChannel.invokeMethod<void>('focus', session));
+    }
+
+    focus.addListener(sync);
+    sync();
+    return () {
+      focus.removeListener(sync);
+      stop();
+    };
+  }, [focus, scope]);
+}
