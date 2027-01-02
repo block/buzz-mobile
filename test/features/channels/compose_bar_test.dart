@@ -6910,13 +6910,13 @@ void main() {
         addTearDown(tester.view.resetDevicePixelRatio);
         String? sent;
         int? session;
-        tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
-          const MethodChannel('buzz/composerPaste'),
-          (call) async {
-            session = call.arguments as int?;
-            return null;
-          },
-        );
+        const channel = MethodChannel('buzz/composerPaste');
+        final messenger = tester.binding.defaultBinaryMessenger;
+        messenger.setMockMethodCallHandler(channel, (call) async {
+          session = call.arguments as int?;
+          return null;
+        });
+        addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
         final uploadService = MediaUploadService(
           baseUrl: 'https://relay.example',
           nsec: nostr.Keys.generate().nsec,
@@ -9410,12 +9410,14 @@ void main() {
       tester,
     ) async {
       final recorder = _FakeVoiceNoteRecorder();
+      final player = _FakeVoiceNotePlayer();
       final focusNode = FocusNode();
       addTearDown(focusNode.dispose);
       await tester.pumpWidget(
         _buildComposeBar(
           uploadService: _FakeVoiceNoteUploadService(),
           voiceNoteRecorderFactory: () => recorder,
+          voiceNotePlayerFactory: () => player,
           focusNode: focusNode,
           onSend: (_, _, {mediaTags = const <List<String>>[]}) async {},
         ),
@@ -9426,9 +9428,16 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(find.byKey(const ValueKey('voice-note-recorder-stop')));
       await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('voice-note-play-pause')));
+      await tester.pump();
+      expect(player.state.isPlaying, isTrue);
       await tester.tap(
         find.byKey(const ValueKey('composer-voice-note-remove')),
       );
+      await tester.pump();
+      // A switch to another tab can freeze the composer at this point.
+      await tester.pump(const Duration(milliseconds: 200));
+      expect(player.disposed, isTrue);
       await tester.pumpAndSettle();
 
       await tester.tap(find.text('Message'));

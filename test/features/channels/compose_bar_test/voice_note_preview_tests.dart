@@ -8,6 +8,13 @@ class _FakeVoiceNotePlayer extends VoiceNotePlayerController {
   @override
   VoiceNotePlaybackState get state => _state;
   double speed = 1;
+  bool disposed = false;
+
+  @override
+  void dispose() {
+    disposed = true;
+    super.dispose();
+  }
 
   void failPlayback() {
     _state = _state.copyWith(hasError: true, isPlaying: false);

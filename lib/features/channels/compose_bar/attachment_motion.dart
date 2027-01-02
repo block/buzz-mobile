@@ -26,8 +26,13 @@ _AttachmentPreviews _usePreviews(
     if (index < 0 || !draft.current) return;
     // Only the visual copy lingers. Send and draft persistence see the
     // removal immediately, even while the remaining previews slide over.
-    if (!reducedMotion) {
-      outgoing.value = (index: index, item: draft.value[index]);
+    final item = draft.value[index];
+    // A covered tab can pause the exit indefinitely. Never retain a live
+    // GIF provider or audio player for the preview animation.
+    if (!reducedMotion &&
+        item.gif == null &&
+        item.kind != DraftAttachmentKind.voiceNote) {
+      outgoing.value = (index: index, item: item);
       exit.forward(from: 0).then((_) => outgoing.value = null);
     }
     _removePendingAttachment(draft, revision, id);

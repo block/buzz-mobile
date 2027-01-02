@@ -151,10 +151,16 @@ class BuzzFlutterViewController: FlutterViewController {
         originalPaste(view, pasteSelector, sender)
         return
       }
-      let data = AppDelegate.clipboardImageData(from: .general) ?? Data()
-      target.imagePasteChannel?.invokeMethod("image", arguments: [
-        "session": session, "bytes": FlutterStandardTypedData(bytes: data),
-      ])
+      let provider = UIPasteboard.general.itemProviders.first {
+        $0.hasItemConformingToTypeIdentifier("public.image")
+      }
+      KeyboardPasteImage.load(provider) { [weak target] data in
+        guard let target, target.pasteSession == session else { return }
+        // Empty bytes use the composer's existing unreadable-image error.
+        target.imagePasteChannel?.invokeMethod("image", arguments: [
+          "session": session, "bytes": FlutterStandardTypedData(bytes: data ?? Data()),
+        ])
+      }
     }
     method_setImplementation(paste, imp_implementationWithBlock(pasteBlock))
     method_setImplementation(canPerform, imp_implementationWithBlock(canBlock))
@@ -188,6 +194,36 @@ class BuzzFlutterViewController: FlutterViewController {
       options: [.beginFromCurrentState, .curveEaseInOut]
     ) {
       self.setNeedsStatusBarAppearanceUpdate()
+    }
+  }
+}
+
+/// Keep the channel copy within the image loader's 20 MiB response budget.
+enum KeyboardPasteImage {
+  static let byteLimit = 20 * 1024 * 1024
+
+  static func load(_ provider: NSItemProvider?, completion: @escaping (Data?) -> Void) {
+    func deliver(_ data: Data?) {
+      let bounded = data.flatMap { $0.count <= byteLimit ? $0 : nil }
+      DispatchQueue.main.async { completion(bounded) }
+    }
+    guard let provider else { return deliver(nil) }
+    // Preserve the original encoding, including animated images.
+    let types = [
+      "public.png", "public.jpeg", "public.heic", "public.heif",
+      "org.webmproject.webp", "com.compuserve.gif",
+    ]
+    if let type = types.first(where: provider.registeredTypeIdentifiers.contains) {
+      provider.loadDataRepresentation(forTypeIdentifier: type) { data, _ in
+        deliver(data)
+      }
+    } else {
+      provider.loadObject(ofClass: UIImage.self) { object, _ in
+        guard let image = object as? UIImage else { return deliver(nil) }
+        DispatchQueue.global(qos: .userInitiated).async {
+          deliver(image.pngData())
+        }
+      }
     }
   }
 }
