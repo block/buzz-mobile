@@ -5766,6 +5766,7 @@ class _FakeRelaySession extends RelaySessionNotifier {
   >
   _subscriptions = {};
   int _nextSubscriptionKey = 0;
+  final List<bool> liveResumeSince = [];
   Completer<void>? _pausedSubscribe;
   Completer<void>? _subscribeStarted;
   Completer<void>? _pausedDirectory;
@@ -6250,7 +6251,12 @@ class _FakeRelaySession extends RelaySessionNotifier {
     void Function(String message)? onClosed,
     required void Function(RelaySubscriptionStatus) onStatusChanged,
     bool resumeSince = true,
-  }) => subscribe(filter, onEvent, onClosed: onClosed);
+  }) {
+    if (!filter.kinds.contains(EventKind.memberAddedNotification)) {
+      liveResumeSince.add(resumeSince);
+    }
+    return subscribe(filter, onEvent, onClosed: onClosed);
+  }
 
   @override
   Future<void Function()> subscribe(
@@ -6271,8 +6277,10 @@ class _FakeRelaySession extends RelaySessionNotifier {
     totalSubscribeCount++;
     subscribeFilters.add(filter);
     final paused = _pausedSubscribe;
-    if (paused != null) {
-      _subscribeStarted!.complete();
+    // Hold only the first of several concurrent subscribes.
+    final started = _subscribeStarted;
+    if (paused != null && started != null && !started.isCompleted) {
+      started.complete();
       await paused.future;
       _pausedSubscribe = null;
       _subscribeStarted = null;
