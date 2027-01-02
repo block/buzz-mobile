@@ -1,9 +1,90 @@
+import 'package:buzz/shared/relay/relay.dart' show EventKind;
 import 'package:flutter_test/flutter_test.dart';
 
 import '../helpers/message_link_finders.dart';
 import 'app_journey.dart';
 
 void main() {
+  testWidgets(
+    'a shared reply opens once with edits and cancels when Messages hides',
+    (tester) async {
+      const channel = '11111111-1111-4111-8111-111111111111';
+      final app = await AppJourney.start(
+        tester,
+        channels: {channel: 'general'},
+      );
+      final recent = app.teammatePosts(channel, 'Current discussion');
+      final older = app.relay.sign(
+        kind: EventKind.streamMessage,
+        content: 'Earlier discussion',
+        author: app.relay.keys,
+        createdAt: recent.createdAt - 100,
+        tags: [
+          ['h', channel],
+        ],
+      );
+      app.relay.deliver(
+        app.relay.sign(
+          kind: EventKind.streamMessage,
+          content: 'Orphaned update',
+          createdAt: recent.createdAt + 1,
+          tags: [
+            ['h', channel],
+            ['e', older.id, '', 'reply'],
+            ['broadcast', '1'],
+          ],
+        ),
+      );
+      await app.openTab('Messages');
+      await app.tapText('general');
+      // Keep the original out of the loaded channel page.
+      app.relay.seed([
+        older,
+        app.relay.sign(
+          kind: EventKind.streamMessageEdit,
+          author: app.relay.keys,
+          content: 'Revised discussion',
+          createdAt: older.createdAt + 1,
+          tags: [
+            ['h', channel],
+            ['e', older.id],
+          ],
+        ),
+      ]);
+      final held = app.relay.holdQuery(
+        matching: (filter) => filter['ids']?.contains(older.id) == true,
+      );
+      await tester.tap(find.bySemanticsLabel('Sent from Thread'));
+      await tester.pump();
+      await tester.tap(find.bySemanticsLabel('Sent from Thread'));
+      await tester.pump();
+      expect(
+        app.relay.queries
+            .expand((batch) => batch)
+            .where((f) => f['ids']?.contains(older.id) == true),
+        hasLength(1),
+      );
+      await app.openTab('Activity');
+      final hidden = app.relay.queries.length;
+      held.complete();
+      await app.settle();
+      expect(
+        app.relay.queries
+            .skip(hidden)
+            .expand((batch) => batch)
+            .where((f) => f['thread_cursor'] != null),
+        isEmpty,
+      );
+      await app.openTab('Messages');
+      expect(app.sees('Revised discussion'), isFalse);
+      await tester.tap(find.bySemanticsLabel('Sent from Thread'));
+      await app.settle();
+      app.expectSees(['Revised discussion', 'Orphaned update']);
+      await app.back();
+      await app.quit();
+    },
+  );
+
   testWidgets('a shared reply links back to its original thread', (
     tester,
   ) async {

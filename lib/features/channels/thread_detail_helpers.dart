@@ -317,11 +317,19 @@ _watchThreadMessages(
   // optimistic local, and channel-window events in one dedup/sort pass while
   // keeping channel-event precedence so deletions/edits suppress either source.
   final savedReplies = relayRepliesAvailable ? null : saved;
+  final source = ref
+      .read(channelMessagesProvider(args.channelId).notifier)
+      .threadSource(args.rootId);
   final events = useMemoized(
-    () => savedReplies == null && replyLists.isEmpty
+    () => savedReplies == null && replyLists.isEmpty && source == null
         ? live
-        : mergeThreadEventLists([?savedReplies, ...replyLists, live]),
-    [savedReplies, ...replyLists, live],
+        : mergeThreadEventLists([
+            if (source != null) [source],
+            ?savedReplies,
+            ...replyLists,
+            live,
+          ]),
+    [source, savedReplies, ...replyLists, live],
   );
   // A head outside relay history comes from the saved page. These events
   // include [events], so one authority covers both lists formatted here.

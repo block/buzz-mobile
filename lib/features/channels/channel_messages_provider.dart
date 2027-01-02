@@ -94,6 +94,20 @@ class ChannelMessagesNotifier extends Notifier<AsyncValue<List<NostrEvent>>>
   /// Live events the initial window query's snapshot can miss, merged as live
   /// events once its page is installed.
   final List<NostrEvent> _liveEventsDuringInitialWindowQuery = [];
+  // Keep detached originals available to the thread formatter and cache
+  // without inserting them into the channel's paginated history.
+  final _threadSources = <Object, NostrEvent>{};
+
+  VoidCallback retainThreadSource(NostrEvent event) {
+    assert(event.channelId == channelId);
+    final key = Object();
+    _threadSources[key] = event;
+    return () => _threadSources.remove(key);
+  }
+
+  NostrEvent? threadSource(String id) =>
+      _threadSources.values.where((e) => e.id == id).firstOrNull;
+
   final Map<String, NostrEvent> _deepLinkEvents = {};
   final Map<String, int> _deepLinkHolds = {}; // Pages holding each target.
   final Map<String, Future<void>> _deepLinkReads = {}; // One read per target.
@@ -543,6 +557,7 @@ class ChannelMessagesNotifier extends Notifier<AsyncValue<List<NostrEvent>>>
     _queryThreadSummaries.clear();
     _overflowFloors.clear();
     _deepLinkEvents.clear();
+    _threadSources.clear();
     _notices.clear();
     _noticeAux.clear();
   }

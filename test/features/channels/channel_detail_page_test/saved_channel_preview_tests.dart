@@ -25,6 +25,48 @@ void _savedChannelPreviewTests() {
     revision: _anyRevision,
   );
 
+  testWidgets('a saved source opens before a slow relay answers', (
+    tester,
+  ) async {
+    final relay = _DelayedSourceRelay();
+    final root = _textMsg(id: 'a' * 64, pubkey: 'author', content: 'On disk');
+    final reply = _textMsg(
+      id: 'b' * 64,
+      pubkey: 'author',
+      content: 'In channel',
+      createdAt: 1001,
+      extraTags: [
+        ['e', root.id, '', 'reply'],
+        ['broadcast', '1'],
+      ],
+    );
+    final disk = Completer<List<NostrEvent>?>();
+    await tester.pumpWidget(
+      _buildTestable(
+        messages: [reply],
+        relaySessionNotifier: relay,
+        savedThreadPreview: disk.future,
+        threadReplies: {
+          root.id: [reply],
+        },
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.bySemanticsLabel('Sent from Thread'));
+    await tester.pump();
+    expect(relay.lookups, 1);
+    disk.complete([root, reply]);
+    await tester.pumpAndSettle();
+    expect(find.text(root.content), findsOneWidget);
+    expect(find.byType(ThreadDetailPage), findsOneWidget);
+    relay.result.completeError(TimeoutException('late'));
+    await tester.pumpAndSettle();
+    expect(find.text('Original thread unavailable'), findsNothing);
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    expect(find.byType(ThreadDetailPage), findsNothing);
+  });
+
   testWidgets(
     'a saved source opens offline without requesting channel history',
     (tester) async {
@@ -179,4 +221,19 @@ void _savedChannelPreviewTests() {
     expect(find.text(cached.content), findsNothing);
     expect(find.text('Showing saved messages.'), findsNothing);
   });
+}
+
+class _DelayedSourceRelay extends _ReconnectingRelaySession {
+  _DelayedSourceRelay() : super(initialStatus: SessionStatus.connected);
+  final result = Completer<List<NostrEvent>>();
+  int lookups = 0;
+
+  @override
+  Future<List<NostrEvent>> queryWhileEligible(
+    List<NostrFilter> filters,
+    bool Function() eligible,
+  ) {
+    lookups++;
+    return result.future;
+  }
 }

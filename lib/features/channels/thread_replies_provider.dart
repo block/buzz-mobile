@@ -185,10 +185,11 @@ final threadRepliesProvider = FutureProvider.autoDispose
               .containsKey(args.rootId);
           final knownRoot = ref.exists(channelProvider) && !rootPending
               ? ref
-                    .read(channelProvider)
-                    .value
-                    ?.where((event) => event.id == args.rootId)
-                    .firstOrNull
+                        .read(channelProvider)
+                        .value
+                        ?.where((event) => event.id == args.rootId)
+                        .firstOrNull ??
+                    channelMessages?.threadSource(args.rootId)
               : null;
           unawaited(
             saveMessagePage(
