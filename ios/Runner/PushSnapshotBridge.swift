@@ -24,14 +24,12 @@ final class BuzzPushSnapshotBridge {
     return BuzzPushPresentationCacheStore(containerURL: container)
   }()
   private let ageRestrictionSession = BuzzAgeRestrictionSession()
-  private let loadSigningKey: @Sendable (String, String?) -> String?
+  private let makeVerifiedNameWriter: (URL, String?) -> BuzzVerifiedNameWriter
   /// Optional presentation state with its own serial queue, so a slow or failed
   /// verified-name write never delays the required snapshot. Used only on `queue`.
   private lazy var verifiedNameWriter: BuzzVerifiedNameWriter? = {
     guard let container = containerURL() else { return nil }
-    let loadSigningKey = self.loadSigningKey
-    let accessGroup = keychainAccessGroup
-    return BuzzVerifiedNameWriter(containerURL: container) { loadSigningKey($0, accessGroup) }
+    return makeVerifiedNameWriter(container, keychainAccessGroup)
   }()
 
   init(
@@ -41,8 +39,11 @@ final class BuzzPushSnapshotBridge {
     containerURL: (() -> URL?)? = nil,
     replaceSigningKeys: @escaping ([String: String], String?) throws -> Void =
       BuzzPushKeychain.replace(signingKeys:accessGroup:),
-    loadSigningKey: @escaping @Sendable (String, String?) -> String? =
-      BuzzPushKeychain.signingKey(communityID:accessGroup:),
+    makeVerifiedNameWriter: @escaping (URL, String?) -> BuzzVerifiedNameWriter = { url, group in
+      BuzzVerifiedNameWriter(containerURL: url) {
+        BuzzPushKeychain.signingKey(communityID: $0, accessGroup: group)
+      }
+    },
     interactionDeletionDeadline: BuzzInteractionDeletionDeadline =
       BuzzInteractionDeletionDeadline(
         timeout: 5,
@@ -66,7 +67,7 @@ final class BuzzPushSnapshotBridge {
     self.keychainAccessGroup = keychainAccessGroup
     self.replaceSigningKeys = replaceSigningKeys
     self.interactionDeletionDeadline = interactionDeletionDeadline
-    self.loadSigningKey = loadSigningKey
+    self.makeVerifiedNameWriter = makeVerifiedNameWriter
   }
 
   @discardableResult
