@@ -346,6 +346,8 @@ void main() {
     final scribe = nostr.Keys.generate();
     final clerk = nostr.Keys.generate();
     final guide = nostr.Keys.generate();
+    final porter = nostr.Keys.generate();
+    final warden = nostr.Keys.generate();
     final other = message('9', 'general venue');
     final report = message('7', 'general report', by: agent.public);
     final followUp = message('7a', 'general follow-up', by: agent.public);
@@ -353,6 +355,8 @@ void main() {
     final memo = message('7e', 'general memo', by: scribe.public);
     final ledger = message('8a', 'general ledger', by: clerk.public);
     final guidebook = message('8c', 'general guidebook', by: guide.public);
+    final parcels = message('9a', 'general parcels', by: porter.public);
+    final keyring = message('9c', 'general keyring', by: warden.public);
     final mention = message(
       '4a',
       'general review',
@@ -422,6 +426,8 @@ void main() {
       edit('7f', 'general stranger', 2, by: 'c' * 64, of: '7e'),
       edit('8b', 'general stranger', 2, by: 'c' * 64, of: '8a'),
       edit('8d', 'general stranger', 2, by: 'c' * 64, of: '8c'),
+      edit('9b', 'general stranger', 2, by: 'c' * 64, of: '9a'),
+      edit('9d', 'general stranger', 2, by: 'c' * 64, of: '9c'),
     ];
     // The messages each read of edits asks for, and the people each read of
     // profiles does.
@@ -437,7 +443,7 @@ void main() {
         (garbled, 7, [_authTag(owner, garbled.public)]),
         (sold, 'Helper', const <List<String>>[]),
         (planner, 'Helper', [_authTag(owner, planner.public)]),
-        for (final keys in [scribe, clerk, guide])
+        for (final keys in [scribe, clerk, guide, porter, warden])
           (keys, 'Helper', const <List<String>>[]),
       ])
         if (authors.contains(keys.public))
@@ -473,8 +479,19 @@ void main() {
       await tester.pump();
     }
 
-    // Retry reads only what is missing. The rows already shown stay. A saved
-    // profile settles nothing until the relay gives the current one.
+    // Waits for a search whose work leaves fake async, such as an isolate.
+    Future<void> settles() async {
+      for (var i = 0; i < 500 && spinner.evaluate().isNotEmpty; i++) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 10)),
+        );
+        await tester.pump();
+      }
+    }
+
+    // Retry reads only what is missing, over HTTP, so it needs no socket. The
+    // rows already shown stay. A saved profile settles nothing until the relay
+    // gives the current one.
     session.answer = answer;
     await searchFinds('general report', [
       other,
@@ -501,10 +518,12 @@ void main() {
     holdProfiles = null;
     editReads.clear();
     profileReads.clear();
+    session.canSendHistoryNow = false;
     await tester.tap(retry);
     await tester.idle();
     expect(session.searches, isEmpty);
     await tester.pump();
+    session.canSendHistoryNow = true;
     expect(editReads, [
       [report.id, plain.id, handover.id],
     ]);
@@ -519,13 +538,7 @@ void main() {
 
     // A profile that can't be read may still name the owner who made the edit.
     await searchFinds('general budget', [budget, other]);
-    // Skipping it runs in an isolate, which needs real time.
-    for (var i = 0; i < 500 && spinner.evaluate().isNotEmpty; i++) {
-      await tester.runAsync(
-        () => Future<void>.delayed(const Duration(milliseconds: 10)),
-      );
-      await tester.pump();
-    }
+    await settles();
     expect(failed, findsOneWidget);
     expect(rowOf(budget), findsNothing);
     expect(shows(other, 'general office'), findsOneWidget);
@@ -672,21 +685,34 @@ void main() {
     expect(editsRead, lessThan(20));
 
     // Edits too large to read leave their message out too, sent plain or
-    // compressed. Unread, they must not pass for a message without edits.
+    // compressed. Unread, they must not pass for a message without edits. The
+    // messages and profiles asked for with them are read in smaller parts.
     final large = utf8.encode('[${' ' * (4 * 1024 * 1024)}]');
     for (final (query, body) in [
       ('general size', large),
       ('general sizes', gzip.encode(large)),
     ]) {
-      session.answer = (_) async => http.Response.bytes(body, 200);
-      await searchFinds(query, [hit, post]);
-      // Cancelling the reply ends outside fake async.
-      await tester.runAsync(() async {});
-      await tester.pump();
+      session.answer = (filters) async {
+        final asked = [
+          for (final filter in filters) ...?(filter['#e'] ?? filter['authors']),
+        ];
+        return asked.length > 1 || asked.contains(hit.id)
+            ? http.Response.bytes(body, 200)
+            : answer(filters);
+      };
+      await searchFinds(query, [parcels, hit, keyring, other, post]);
+      await settles();
       expect(failed, findsOneWidget);
       expect(rowOf(hit), findsNothing);
+      expect(shows(parcels, 'general parcels'), findsOneWidget);
+      expect(shows(keyring, 'general keyring'), findsOneWidget);
+      expect(shows(other, 'general office'), findsOneWidget);
       expect(rowOf(post), findsOneWidget);
     }
+    expect(profileReads, [
+      for (final keys in [porter, warden]) [keys.public],
+    ]);
+    profileReads.clear();
 
     // When the relay limits these reads, search waits as long as it asks, also
     // for the next query and on return. Conversations can still send.
