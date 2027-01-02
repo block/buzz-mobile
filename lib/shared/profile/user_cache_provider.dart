@@ -39,9 +39,10 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
   final Set<String> _unrevalidated = {};
   final Set<String> _legacyProfiles = {};
 
-  /// Keys restored with an owner attestation that no read has returned a
-  /// profile for this scope. A relay with no profile for one leaves it here,
-  /// since the saved owner may be a former one ([isCurrent]).
+  /// Keys restored with an owner attestation whose profile the relay has not
+  /// sent this scope, nor a newer one. A relay with none, or only an older one,
+  /// leaves the key here, since the saved owner may be a former one
+  /// ([isCurrent]).
   final Set<String> _savedOwners = {};
 
   /// Lookups whose batch query is on the wire.
@@ -217,7 +218,7 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
   /// has none, so what is not held, such as an owner attestation, is known to
   /// be missing. A profile restored at launch is not current until it is read
   /// again, nor is one that couldn't be read. One restored with an owner is not
-  /// current while the relay has none either.
+  /// current while the relay has none, or only an older one, either.
   bool isCurrent(String pubkey) {
     final key = pubkey.toLowerCase();
     if (_savedOwners.contains(key)) return false;
@@ -599,6 +600,7 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
     if (event.kind != 0) return;
     final updated = Map<String, UserProfile>.from(state);
     if (_cacheProfileEvent(event, updated)) state = updated;
+    _confirmSavedOwners([event]);
   }
 
   /// Anyone whose name is needed may also have a NIP-FI verified name.
@@ -874,12 +876,8 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
               ))
             event,
       ];
-      final returned = {
-        for (final event in events)
-          if (event.kind == 0) event.pubkey.toLowerCase(),
-      };
       if (pending.isEmpty) {
-        _savedOwners.removeAll(returned);
+        _confirmSavedOwners(events);
         return true;
       }
       final parse = ref.read(profileEventBatchParserProvider);
@@ -901,7 +899,7 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
       }
       if (!_isCurrent(generation)) return false;
       _mergeParsedProfiles(profiles);
-      _savedOwners.removeAll(returned.difference({...?malformed}));
+      _confirmSavedOwners(events);
       return true;
     });
     // Callers receive the original error; only the sequencing tail recovers so
@@ -916,6 +914,17 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
       _verificationQueue = tail;
     }
     return result;
+  }
+
+  /// Takes out of [_savedOwners] each key whose stored profile is now one of
+  /// [events]. An older or unreadable event is not stored, so confirms nothing.
+  void _confirmSavedOwners(List<NostrEvent> events) {
+    for (final event in events) {
+      final key = event.pubkey.toLowerCase();
+      if (_profileEventOrders[key]?.eventId == event.id) {
+        _savedOwners.remove(key);
+      }
+    }
   }
 
   bool _isCurrent(int generation) => ref.mounted && generation == _generation;
