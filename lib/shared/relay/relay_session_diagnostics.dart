@@ -27,6 +27,13 @@ extension _RelaySessionDiagnostics on RelaySessionNotifier {
     );
   }
 
+  /// Counts a pause in relay requests that the relay's rate limit caused.
+  void _noteRateLimitPause(Duration length) => _noteNetwork(
+    NetworkEndpoint.relayRateLimit,
+    failure: NetworkFailure.rateLimited,
+    duration: length,
+  );
+
   /// Counts a connection completing AUTH, and the recovery it ends when an
   /// open connection was lost before it.
   void _noteConnected() {
