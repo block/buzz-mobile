@@ -1,4 +1,13 @@
+import 'dart:convert';
 import 'dart:math' show max;
+
+import 'package:buzz/features/channels/edit_authority.dart';
+import 'package:buzz/shared/relay/relay_author_provider.dart';
+import 'package:buzz/features/channels/message_mention_pill.dart';
+import 'package:buzz/features/channels/reaction_row.dart';
+import 'package:buzz/features/profile/user_profile_sheet.dart';
+import 'package:buzz/shared/utils/string_utils.dart';
+import 'package:buzz/shared/mentions/agent_identity_provider.dart';
 
 import 'package:buzz/shared/relay/channel_window.dart';
 import 'package:buzz/features/channels/saved_channel_page.dart';
@@ -62,14 +71,19 @@ Finder _item(NostrEvent event) =>
     find.byKey(ValueKey('minimized-item-${event.id}'));
 const _sheet = ValueKey('minimized-sheet-list');
 
+// Keep history and live posts together, within the read retention window
+// and before the real clock that caps automatic reads.
+final _today = DateTime.now();
+final _noon = DateTime(_today.year, _today.month, _today.day - 1, 12);
+
 class _Chat {
   _Chat(this.tester);
   final WidgetTester tester;
-  final relay = FakeRelay();
+  final relay = FakeRelay(now: () => _noon);
   final extension = QuietTestExtension();
   final animations = ValueNotifier(false);
   late final ProviderContainer scope;
-  final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+  final now = _noon.millisecondsSinceEpoch ~/ 1000;
   NostrEvent post(
     int n, {
     bool title = true,
@@ -98,6 +112,8 @@ class _Chat {
     bool groupChannel = false,
     int? lastActivity,
     List<NostrEvent>? saved,
+    bool warmDirectory = false,
+    String Function()? relayKey,
   }) async {
     tester.view.physicalSize = const Size(390, 820);
     tester.view.devicePixelRatio = 1;
@@ -136,6 +152,8 @@ class _Chat {
     scope = ProviderContainer(
       overrides: [
         ...relay.overrides,
+        if (relayKey != null)
+          relayAuthorProvider.overrideWith((ref, url) async => relayKey()),
         ...quietAgentOverrides(extension),
         if (saved != null)
           savedChannelPreviewProvider(_id).overrideWith(
@@ -158,6 +176,22 @@ class _Chat {
     scope.read(readStateProvider);
     await tester.pump();
     await tester.pumpAndSettle(const Duration(milliseconds: 10));
+    if (relayKey != null) {
+      final learned = scope.listen(editRelayKeyProvider, (_, _) {});
+      await tester.pumpAndSettle();
+      expect(learned.read(), _author.public);
+      learned.close();
+      await tester.pump();
+      await tester.pump();
+    }
+    if (warmDirectory) {
+      final owners = scope.read(agentOwnersProvider.future);
+      await tester.pumpAndSettle();
+      expect(await owners, containsPair(_agent.public, _author.public));
+      relay.stored.removeWhere((e) => e.kind == 0);
+      relay.queries.clear();
+      relay.reqs.clear();
+    }
     final marks = scope.read(readStateProvider.notifier);
     if (through != null) marks.markContextRead(_id, through);
     if (forced != null) {
@@ -306,6 +340,17 @@ void main() {
           through: run[9].createdAt,
           forced: first.id,
         );
+        if (animated) {
+          await tester.pump(const Duration(milliseconds: 350));
+          await tester.pump();
+          expect(chat.read(_id), tail.last.createdAt);
+          expect(
+            chat.scope
+                .read(readStateProvider)
+                .isForcedUnread('msg:${first.id}'),
+            isFalse,
+          );
+        }
         chat.animations.value = animated;
         await tester.pump();
         await tester.tap(find.byTooltip('Jump to oldest unread message'));
@@ -372,6 +417,17 @@ void main() {
       );
       expect(_item(target).hitTestable(), findsOneWidget);
       expect(chat.read(_id), run[8].createdAt);
+      expect(
+        chat.relay.reqs
+            .expand((req) => req.skip(2))
+            .where(
+              (f) =>
+                  (f['#h'] as List?)?.contains(_id) == true &&
+                  (f['kinds'] as List?)?.contains(9) == true,
+            )
+            .map((f) => f['since']),
+        contains(chat.now),
+      );
       final top = tester.getTopLeft(_item(target));
       chat.relay.deliver(chat.post(201));
       await tester.pump(const Duration(milliseconds: 100));
@@ -512,6 +568,31 @@ void main() {
       await tester.tap(mark);
       await tester.pumpAndSettle();
       expect(find.textContaining('Sent through Atlas'), findsOneWidget);
+      for (final author in [_author, _agent]) {
+        chat.relay.deliver(
+          chat.relay.sign(
+            kind: EventKind.reaction,
+            author: author,
+            createdAt: chat.now + 1,
+            content: '👀',
+            tags: [
+              ['h', _id],
+              ['e', relay.id],
+            ],
+          ),
+        );
+      }
+      await tester.pump(const Duration(milliseconds: 100));
+      await tester.pumpAndSettle();
+      final reactions = find.descendant(
+        of: _item(relay),
+        matching: find.byType(ReactionRow),
+      );
+      expect(reactions.hitTestable(), findsOneWidget);
+      expect(
+        find.descendant(of: reactions, matching: find.text('2')),
+        findsOneWidget,
+      );
       expect(find.textContaining('Through Atlas'), findsNothing);
       expect(
         find.textContaining('guide.pdf', findRichText: true),
@@ -585,9 +666,39 @@ void main() {
       await tester.pageBack();
       await tester.pumpAndSettle();
       expect(_mark(first), findsOneWidget);
+      chat.relay.deliver(
+        chat.relay.sign(
+          kind: EventKind.streamMessageEdit,
+          author: _author,
+          createdAt: chat.now + 1,
+          tags: [
+            ['h', _id],
+            ['e', first.id],
+          ],
+          content: '[@Wrong](nostr:${fullNpub(_agent.public)}) joined',
+        ),
+      );
+      await tester.pump(const Duration(milliseconds: 100));
+      await tester.pumpAndSettle();
       await tester.tap(_mark(first));
       await tester.pumpAndSettle();
       expect(find.byType(ThreadDetailPage), findsNothing);
+      final mention = find.descendant(
+        of: _item(first),
+        matching: find.byType(MessageMentionPill),
+      );
+      final pill = tester.widget<MessageMentionPill>(mention);
+      expect(pill.label, contains('Fern'));
+      expect(pill.quiet, isTrue);
+      expect(find.textContaining('(edited)', findRichText: true), findsWidgets);
+      await tester.tap(mention);
+      await tester.pumpAndSettle();
+      expect(
+        tester.widget<UserProfileSheet>(find.byType(UserProfileSheet)).pubkey,
+        _agent.public,
+      );
+      Navigator.of(tester.element(find.byType(UserProfileSheet))).pop();
+      await tester.pumpAndSettle();
       expect(find.byKey(_sheet), findsOneWidget);
       await tester.tap(find.byTooltip('Close'));
       await tester.pumpAndSettle();
@@ -637,7 +748,7 @@ void main() {
   );
 
   testWidgets(
-    'scrolled-up reading stays anchored during a fresh mark and an in-place arrival',
+    'scrolled-up reading stays anchored through arrivals and deletion',
     (tester) async {
       final chat = _Chat(tester);
       final posts = List.generate(30, (i) => chat.post(i, title: i == 4));
@@ -649,10 +760,42 @@ void main() {
           .map((e) => find.byKey(ValueKey('message-row-${e.id}')))
           .firstWhere((f) => f.hitTestable().evaluate().isNotEmpty);
       final before = tester.getTopLeft(anchor);
-      for (final i in [201, 202]) {
-        chat.relay.deliver(chat.post(i));
+      final mounted = {
+        for (final event in posts)
+          if (find
+              .byKey(ValueKey('message-row-${event.id}'))
+              .hitTestable()
+              .evaluate()
+              .isNotEmpty)
+            event.id: tester.element(
+              find.byKey(ValueKey('message-row-${event.id}')),
+            ),
+      };
+      final arrival = chat.post(201, title: false);
+      for (final event in [
+        arrival,
+        chat.post(202),
+        chat.post(203),
+        for (final target in [arrival, posts.last])
+          chat.relay.sign(
+            kind: EventKind.deletion,
+            author: _author,
+            createdAt: chat.now + (target == arrival ? 4 : 5),
+            tags: [
+              ['h', _id],
+              ['e', target.id],
+            ],
+          ),
+      ]) {
+        chat.relay.deliver(event);
         await tester.pump(const Duration(milliseconds: 100));
         await tester.pumpAndSettle();
+        for (final row in mounted.entries) {
+          expect(
+            tester.element(find.byKey(ValueKey('message-row-${row.key}'))),
+            same(row.value),
+          );
+        }
         expect(tester.getTopLeft(anchor).dy, closeTo(before.dy, 0.5));
       }
       await chat.close();
@@ -814,6 +957,140 @@ void main() {
     },
   );
 
+  testWidgets('a folded page loads one older window per request', (
+    tester,
+  ) async {
+    final chat = _Chat(tester);
+    final run = List.generate(101, (i) => chat.post(i));
+    await chat.open(run, through: run.last.createdAt);
+    final windows = chat.relay.queries
+        .expand((batch) => batch)
+        .where((q) => q['top_level'] == true);
+    final earlier = find.text('Load earlier messages');
+    for (final count in [50, 100, 101]) {
+      expect(windows.length, (count / 50).ceil());
+      expect(
+        tester.getSemantics(_mark(run[101 - count])).label,
+        contains('$count minimized messages'),
+      );
+      if (count < 101) {
+        await tester.tap(earlier);
+        await tester.pumpAndSettle();
+      }
+    }
+    expect(earlier, findsNothing);
+    await chat.close();
+  });
+
+  testWidgets(
+    'directory evidence folds a relay without fetching it or agents with replies',
+    (tester) async {
+      final chat = _Chat(tester);
+      final other = nostr.Keys('c' * 64);
+      NostrEvent update(int n, nostr.Keys agent) => chat.post(
+        n,
+        title: false,
+        extra: [
+          ['relayed-from', agent.public],
+        ],
+      );
+      final eligible = update(1, _agent);
+      final replied = update(2, other);
+      await chat.open([
+        chat.relay.sign(
+          kind: 10100,
+          author: _agent,
+          tags: const [],
+          content: '{"name":"Fern"}',
+        ),
+        chat.relay.sign(
+          kind: 0,
+          author: _agent,
+          tags: [agentAuthTag(_author, _agent.public)],
+          content: '{"name":"Fern"}',
+        ),
+        eligible,
+        replied,
+        chat.relay.sign(
+          kind: EventKind.channelThreadSummary,
+          createdAt: chat.now - 1,
+          tags: [
+            ['h', _id],
+            ['e', replied.id],
+          ],
+          content: jsonEncode({
+            'reply_count': 1,
+            'descendant_count': 1,
+            'last_reply_at': chat.now - 1,
+            'participants': [_author.public],
+          }),
+        ),
+      ], warmDirectory: true);
+      await tester.pump(const Duration(milliseconds: 100));
+      await tester.pumpAndSettle();
+      expect(find.text('1 reply'), findsOneWidget);
+      final requested =
+          [
+                ...chat.relay.queries.expand((batch) => batch),
+                ...chat.relay.reqs.expand(
+                  (req) => req.skip(2).cast<Map<String, dynamic>>(),
+                ),
+              ]
+              .where((q) => (q['kinds'] as List?)?.contains(0) == true)
+              .expand((q) => q['authors'] as List? ?? const []);
+      expect(requested, isNot(contains(other.public)));
+      expect(requested, isNot(contains(_agent.public)));
+      expect(_mark(eligible), findsOneWidget);
+      expect(_mark(replied), findsNothing);
+      await chat.close();
+    },
+  );
+
+  testWidgets('a saved relayed mention can reuse the learned relay signer', (
+    tester,
+  ) async {
+    final chat = _Chat(tester);
+    final history = chat.relay.holdQuery(
+      matching: (q) => q['top_level'] == true,
+    );
+    final post = chat.post(
+      1,
+      title: false,
+      extra: [
+        ['relayed-from', _agent.public],
+        ['p', chat.relay.pubkey],
+      ],
+    );
+    var lookups = 0;
+    await chat.open(
+      [post],
+      saved: [post],
+      relayKey: () => ++lookups == 1 ? _author.public : chat.relay.pubkey,
+    );
+    chat.scope
+        .read(userCacheProvider.notifier)
+        .cacheProfileEvent(
+          chat.relay.sign(
+            kind: 0,
+            author: _agent,
+            tags: [agentAuthTag(_author, _agent.public)],
+            content: '{"name":"Fern"}',
+          ),
+        );
+    await tester.pumpAndSettle();
+    // The learned signer attributes this message to the p tag, so even
+    // a verified agent profile cannot turn the saved post into a mark.
+    expect(find.byKey(ValueKey('message-row-${post.id}')), findsOneWidget);
+    expect(_mark(post), findsNothing);
+    expect(lookups, 1);
+    history.complete();
+    await tester.pumpAndSettle();
+    // Loaded history checks the rotated key and can now fold the post.
+    expect(lookups, 2);
+    expect(_mark(post), findsOneWidget);
+    await chat.close();
+  });
+
   testWidgets('ordinary saved DM opens read while the relay is offline', (
     tester,
   ) async {
@@ -846,35 +1123,114 @@ void main() {
     }
   });
 
-  testWidgets('deleting the tapped first member keeps the surviving run open', (
-    tester,
-  ) async {
-    final chat = _Chat(tester);
-    final run = List.generate(5, (i) => chat.post(i + 1));
-    await chat.open(run, through: run.last.createdAt);
-    await tester.tap(_mark(run.first));
-    await tester.pumpAndSettle();
-    expect(find.text('5 minimized messages'), findsOneWidget);
-    chat.relay.deliver(
-      chat.relay.sign(
-        kind: EventKind.deletion,
-        author: _author,
-        createdAt: chat.now + 1,
-        tags: [
-          ['h', _id],
-          ['e', run.first.id],
-        ],
-      ),
-    );
-    await tester.pump(const Duration(milliseconds: 100));
-    await tester.pumpAndSettle();
-    expect(find.text('4 minimized messages'), findsOneWidget);
-    expect(_item(run.first), findsNothing);
-    for (final event in run.skip(1)) {
-      expect(_item(event).hitTestable(), findsOneWidget);
-    }
-    await chat.close();
-  });
+  testWidgets(
+    'a group survives deletion and keeps manual unread until read or catch-up',
+    (tester) async {
+      final chat = _Chat(tester);
+      final run = List.generate(5, (i) => chat.post(i + 1));
+      await chat.open([
+        for (var i = -30; i < 0; i++) chat.post(i, title: false),
+        ...run,
+      ], through: run.last.createdAt);
+      final chosen = run[2];
+      bool marked() =>
+          chat.scope.read(readStateProvider).isForcedUnread('msg:${chosen.id}');
+      Future<void> deleteMember(NostrEvent member, int at) async {
+        chat.relay.deliver(
+          chat.relay.sign(
+            kind: EventKind.deletion,
+            author: _author,
+            createdAt: chat.now + at,
+            tags: [
+              ['h', _id],
+              ['e', member.id],
+            ],
+          ),
+        );
+        await tester.pump(const Duration(milliseconds: 100));
+        await tester.pumpAndSettle();
+      }
+
+      Future<void> markAndClose(
+        NostrEvent first, {
+        NostrEvent? behindSheet,
+      }) async {
+        await tester.longPress(_item(chosen));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Mark unread'));
+        await tester.pumpAndSettle();
+        if (behindSheet != null) {
+          chat.relay.deliver(behindSheet);
+          await tester.pump(const Duration(milliseconds: 100));
+          await tester.pumpAndSettle();
+          expect(_item(behindSheet), findsOneWidget);
+          await tester.pump(const Duration(milliseconds: 350));
+          final ordinary = chat.post(203, title: false);
+          chat.relay.deliver(ordinary);
+          await tester.pump(const Duration(milliseconds: 100));
+          await tester.pumpAndSettle();
+          expect(
+            find.byKey(
+              ValueKey('message-row-${ordinary.id}'),
+              skipOffstage: false,
+            ),
+            findsOneWidget,
+          );
+        }
+        await tester.tap(find.byTooltip('Close'));
+        await tester.pumpAndSettle();
+        await tester.pump(const Duration(milliseconds: 350));
+        await tester.pump();
+        expect(marked(), isTrue);
+        expect(tester.getSemantics(_mark(first)).label, contains('1 new'));
+      }
+
+      await tester.tap(_mark(run.first));
+      await tester.pumpAndSettle();
+      expect(find.text('5 minimized messages'), findsOneWidget);
+      await tester.pump(const Duration(milliseconds: 350));
+      await markAndClose(run.first);
+      await tester.tap(_mark(run.first));
+      await tester.pumpAndSettle();
+      await tester.pump(const Duration(milliseconds: 350));
+      expect(marked(), isFalse);
+      await deleteMember(run.first, 1);
+      expect(find.text('4 minimized messages'), findsOneWidget);
+      expect(_item(run.first), findsNothing);
+      for (final event in run.skip(1)) {
+        expect(_item(event).hitTestable(), findsOneWidget);
+      }
+      await markAndClose(run[1]);
+      await deleteMember(run.last, 2);
+      await tester.pump(const Duration(milliseconds: 350));
+      await tester.pump();
+      expect(
+        tester.getSemantics(_mark(run[1])).label,
+        contains('3 minimized messages'),
+      );
+      expect(marked(), isTrue);
+      final list = find.byKey(const ValueKey('channel-message-list'));
+      await tester.drag(list, const Offset(0, 700));
+      await tester.pumpAndSettle();
+      expect(_mark(run[1]).hitTestable(), findsNothing);
+      await tester.drag(list, const Offset(0, -1200));
+      await tester.pumpAndSettle();
+      await tester.pump(const Duration(milliseconds: 350));
+      expect(marked(), isFalse);
+
+      await tester.tap(_mark(run[1]));
+      await tester.pumpAndSettle();
+      await markAndClose(run[1], behindSheet: chat.post(202));
+      final arrival = chat.post(204);
+      chat.relay.deliver(arrival);
+      await tester.pump(const Duration(milliseconds: 100));
+      await tester.pumpAndSettle();
+      await tester.pump(const Duration(milliseconds: 350));
+      expect(chat.read(_id), arrival.createdAt);
+      expect(marked(), isFalse);
+      await chat.close();
+    },
+  );
 
   testWidgets(
     'sheet fits short runs and scrolls long runs to unread or newest with Inter',
@@ -952,11 +1308,8 @@ void main() {
     (tester) async {
       await _loadInter(tester);
 
-      // Keep the whole burst within one day, even when run near midnight.
-      final now = DateTime.now();
-      final start = DateTime(now.year, now.month, now.day, now.hour + 1, 1);
       final source = _Chat(tester);
-      final time = start.millisecondsSinceEpoch ~/ 1000;
+      final time = source.now;
       final normal = source.post(0, title: false, createdAt: time);
       final run = List.generate(
         106,

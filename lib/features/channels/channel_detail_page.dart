@@ -613,7 +613,11 @@ class _ResolvedChannelDetailPage extends HookConsumerWidget {
             visibleEventIds: events.map((event) => event.id),
             atBottom: !showsComposer && resolvedChannel.isDm,
           );
-    final editAuthority = useEditAuthority(ref, events);
+    final editAuthority = useEditAuthority(
+      ref,
+      events,
+      savedPreview: timeline.isShowingPreview,
+    );
     final timelineFormatter = useMemoized(TimelineFormatter.new, [channel.id]);
     final timelineMessages = useMemoized(
       () => resolvedChannel.isForum

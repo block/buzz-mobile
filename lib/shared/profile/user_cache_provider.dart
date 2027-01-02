@@ -513,10 +513,17 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
     _batchTimer = null;
     if (_pending.isEmpty) return;
 
-    final pubkeys = _pending.toList();
+    // A signed directory profile can arrive during the batch delay.
+    // Complete pending preload callers even if that answered every key.
+    final pubkeys = _pending.where((key) => !_isCached(key)).toList();
     _pending.clear();
     final completer = _batchCompleter ?? Completer<bool>();
     _batchCompleter = null;
+    if (pubkeys.isEmpty) {
+      completer.complete(true);
+      _scheduleBackgroundBatch();
+      return;
+    }
     _flightCompleter = completer;
 
     _flushInFlight = true;

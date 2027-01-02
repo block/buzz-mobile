@@ -79,6 +79,10 @@ class RelaySessionNotifier extends Notifier<SessionState> {
   final RelayHttpQueryClient _httpQueryClient;
   final RelaySocketFactory _socketFactory;
   final DateTime Function() _now;
+
+  /// Use the same clock for the initial live cutoff and reconnect replay.
+  int get currentUnixSeconds => _now().millisecondsSinceEpoch ~/ 1000;
+
   final AppLifecycleState? Function() _lifecycleState;
   final Duration Function() _elapsed;
   final RelayRateLimitGate _rateLimitGate;

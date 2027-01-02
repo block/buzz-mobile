@@ -19,7 +19,23 @@ typedef FoldedTimeline = ({
   List<List<MainTimelineEntry>> rows,
   Map<String, int> slotById,
   Set<String> marks,
+  bool hasRuns,
 });
+
+bool _hasReplies(MainTimelineEntry entry) =>
+    (entry.summary?.replyCount ?? 0) > 0;
+
+/// Stable provider identity even when late history reorders the senders.
+String foldableAgentKeys(List<MainTimelineEntry> entries) {
+  final keys = <String>{
+    for (final entry in entries)
+      if (!_hasReplies(entry) &&
+          entry.message.minimized?.relay != null &&
+          entry.message.minimized!.hasTitle)
+        entry.message.minimized!.relay!.agent,
+  };
+  return (keys.toList()..sort()).join(',');
+}
 
 /// Fold the channel's chronologically merged, visible membership groups.
 /// A stable oldest id names each mark. Every member remains addressable.
@@ -41,10 +57,12 @@ FoldedTimeline foldMinimizedRuns(
     final relay = candidate?.relay;
     // Public relays with a thread keep their normal reply summary.
     if (candidate == null ||
+        !candidate.hasTitle ||
         unconfirmed.contains(message.id) ||
         (relay != null &&
-            (verifiedOwners[relay.agent] != message.pubkey ||
-                (entry.summary?.replyCount ?? 0) > 0))) {
+            (verifiedOwners[relay.agent]?.toLowerCase() !=
+                    message.pubkey.toLowerCase() ||
+                _hasReplies(entry)))) {
       previous = null;
       for (final member in group) {
         slots[member.message.id] = rows.length;
@@ -62,5 +80,10 @@ FoldedTimeline foldMinimizedRuns(
     slots[message.id] = rows.length - 1;
     previous = message;
   }
-  return (rows: rows, slotById: slots, marks: marks);
+  return (
+    rows: rows,
+    slotById: slots,
+    marks: marks,
+    hasRuns: rows.length < groups.length,
+  );
 }

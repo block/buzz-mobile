@@ -22,9 +22,13 @@ typedef EditAuthority = ({Map<String, String> owners, String? relayKey});
 /// request that failed is made again. The cache skips authors it already
 /// has a current answer for, with or without an attestation.
 ///
-/// Nothing is watched for a timeline without such edits, so the relay is not
-/// asked for its key and unrelated profile changes do not reformat it.
-EditAuthority useEditAuthority(WidgetRef ref, List<NostrEvent> events) {
+/// Relayed posts with attributed authors also need the signing key.
+/// Unrelated profile changes do not reformat the timeline.
+EditAuthority useEditAuthority(
+  WidgetRef ref,
+  List<NostrEvent> events, {
+  bool savedPreview = false,
+}) {
   final needs = useMemoized(() => editAuthorityNeeds(events), [events]);
   final authors = needs.owners.join(',');
   final connected =
@@ -40,11 +44,20 @@ EditAuthority useEditAuthority(WidgetRef ref, List<NostrEvent> events) {
     }
     return null;
   }, [authors, connected]);
+  // Actual edits and loaded history still refresh a rotated key. A
+  // transient saved mention can use what this session already learned.
+  String? relayKey;
+  if (needs.relayKey || needs.relayedMention) {
+    if (savedPreview && !needs.relayKey) {
+      relayKey = ref.watch(_learnedRelayKeyProvider).value;
+    }
+    relayKey ??= ref.watch(editRelayKeyProvider);
+  }
   return (
     owners: authors.isEmpty
         ? const <String, String>{}
         : ref.watch(_editOwnersProvider(authors)),
-    relayKey: needs.relayKey ? ref.watch(editRelayKeyProvider) : null,
+    relayKey: relayKey,
   );
 }
 
@@ -67,7 +80,7 @@ EditAuthority readEditAuthority(
         if (profiles[author]?.ownerEvidence case final evidence?)
           author: ?verifiedEvidenceOwner(evidence, author),
     },
-    relayKey: needs.relayKey
+    relayKey: needs.relayKey || needs.relayedMention
         ? read(_learnedRelayKeyProvider).value ??
               read(savedRelayAuthorProvider).value
         : null,

@@ -35,6 +35,7 @@ class PositionedList extends StatefulWidget {
     this.controller,
     this.itemPositionsNotifier,
     this.positionedIndex = 0,
+    this.anchorRevision = 0,
     this.alignment = 0,
     this.scrollDirection = Axis.vertical,
     this.reverse = false,
@@ -75,6 +76,7 @@ class PositionedList extends StatefulWidget {
   /// Index of an item to initially align to a position within the viewport
   /// defined by [alignment].
   final int positionedIndex;
+  final int anchorRevision;
 
   /// Determines where the leading edge of the item at [positionedIndex]
   /// should be placed.
@@ -204,8 +206,9 @@ class _PositionedListState extends State<PositionedList> {
                   ),
                 ),
               ),
-            SliverPadding(
+            _CenterPadding(
               key: _centerKey,
+              anchorRevision: widget.anchorRevision,
               padding: _centerSliverPadding,
               sliver: SliverList(
                 delegate: SliverChildBuilderDelegate(
@@ -389,5 +392,56 @@ class _PositionedListState extends State<PositionedList> {
         updateScheduled = false;
       });
     }
+  }
+}
+
+/// When the first item becomes an interior item it can lose both the
+/// list's leading inset and its own edge spacing. Correct the offset by
+/// the measured difference during layout, before painting the next frame.
+class _CenterPadding extends SliverPadding {
+  const _CenterPadding({
+    required Key key,
+    required this.anchorRevision,
+    required EdgeInsets padding,
+    required Widget sliver,
+  }) : super(key: key, padding: padding, sliver: sliver);
+
+  final int anchorRevision;
+
+  @override
+  _RenderCenterPadding createRenderObject(BuildContext context) =>
+      _RenderCenterPadding(padding, anchorRevision);
+
+  @override
+  void updateRenderObject(
+      BuildContext context, _RenderCenterPadding renderObject) {
+    super.updateRenderObject(context, renderObject);
+    if (renderObject.anchorRevision != anchorRevision) {
+      renderObject.anchorRevision = anchorRevision;
+      renderObject.preserveExtent();
+    }
+  }
+}
+
+class _RenderCenterPadding extends RenderSliverPadding {
+  _RenderCenterPadding(EdgeInsetsGeometry padding, this.anchorRevision)
+      : super(padding: padding);
+
+  int anchorRevision;
+  double? _previous;
+
+  void preserveExtent() {
+    _previous = geometry?.scrollExtent;
+    markNeedsLayout();
+  }
+
+  @override
+  void performLayout() {
+    super.performLayout();
+    final before = _previous;
+    if (before == null || geometry!.scrollOffsetCorrection != null) return;
+    _previous = null;
+    final delta = geometry!.scrollExtent - before;
+    if (delta != 0) geometry = SliverGeometry(scrollOffsetCorrection: delta);
   }
 }

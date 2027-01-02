@@ -16,6 +16,7 @@ import 'message_content/bubble_segments.dart';
 
 export '../../shared/relay/thread_summary.dart';
 
+part 'minimized_messages/authority.dart';
 part 'minimized_messages/solo_summaries.dart';
 
 enum SystemEventType {
@@ -1042,43 +1043,6 @@ String? _attributedAuthor(NostrEvent target) {
     }
   }
   return null;
-}
-
-/// What the cross-signer edits in [events] need before [formatTimeline] can
-/// judge them: [owners] lists the authors whose verified owner could make an
-/// edit, and [relayKey] says a target names an attributed author, which
-/// counts only if the relay's signing key signed it. Edits by a message's
-/// own signer need neither.
-typedef EditAuthorityNeeds = ({List<String> owners, bool relayKey});
-
-/// Computes [EditAuthorityNeeds] for the edits in [events].
-EditAuthorityNeeds editAuthorityNeeds(List<NostrEvent> events) {
-  Map<String, NostrEvent>? targets;
-  final owners = <String>{};
-  var relayKey = false;
-  for (final edit in events) {
-    if (!relayKey &&
-        edit.kind == EventKind.streamMessage &&
-        edit.getTagValue('relayed-from') != null &&
-        _attributedAuthor(edit) != null) {
-      relayKey = true;
-    }
-    if (edit.kind != EventKind.streamMessageEdit) continue;
-    final targetId = _firstEditTarget(edit.tags);
-    if (targetId == null) continue;
-    targets ??= {for (final event in events) event.id.toLowerCase(): event};
-    final target = targets[targetId];
-    if (target == null ||
-        edit.pubkey.toLowerCase() == target.pubkey.toLowerCase()) {
-      continue;
-    }
-    final attributed = _attributedAuthor(target);
-    relayKey |= attributed != null;
-    if (!_ownerMayEdit(edit, target)) continue;
-    owners.add(target.pubkey.toLowerCase());
-    if (attributed != null) owners.add(attributed);
-  }
-  return (owners: owners.toList()..sort(), relayKey: relayKey);
 }
 
 /// Get the last `e` tag value (reaction target convention).

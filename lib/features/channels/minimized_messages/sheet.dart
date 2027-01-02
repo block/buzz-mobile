@@ -463,17 +463,51 @@ class _MarkItem extends HookConsumerWidget {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  MessageContent(
-                    content: _bodyWithFiles(message),
-                    tags: content.tags,
-                    channelNames: ref.watch(channelIdsByNameProvider),
-                    onChannelTap: (channel) => openChannelLink(
-                      context: context,
-                      ref: ref,
-                      channelId: channel,
-                      currentChannelId: marks.list.channelId,
+                  IdentityLinkChannel(
+                    channelId: marks.list.channelId,
+                    child: MessageContent(
+                      content: _bodyWithFiles(message),
+                      tags: content.tags,
+                      edited: message.edited,
+                      marksUnnotified: true,
+                      recipientTags: message.recipientTags,
+                      onMentionTap: (key) => showUserProfileSheet(
+                        context,
+                        key,
+                        names: channelIdentityNamesProvider(
+                          marks.list.channelId,
+                        ),
+                      ),
+                      channelNames: ref.watch(channelIdsByNameProvider),
+                      onChannelTap: (channel) => openChannelLink(
+                        context: context,
+                        ref: ref,
+                        channelId: channel,
+                        currentChannelId: marks.list.channelId,
+                      ),
                     ),
                   ),
+                  if (message.reactions.isNotEmpty)
+                    ReactionRow(
+                      combined: true,
+                      messageId: id,
+                      channelId: marks.list.channelId,
+                      reactions: message.reactions,
+                      onToggle: (emoji) => toggleReaction(
+                        context,
+                        ref.container,
+                        marks.list.channelId,
+                        message,
+                        emoji,
+                      ),
+                      showAddButton:
+                          marks.list.isMember && !marks.list.isArchived,
+                      onAddReaction: addReactionPickerFor(
+                        context: context,
+                        channelId: marks.list.channelId,
+                        message: message,
+                      ),
+                    ),
                   if (source != null)
                     TextButton.icon(
                       icon: const Icon(BuzzIcons.externalLink, size: 17),

@@ -7,7 +7,9 @@ IconData _markIcon(MarkKind kind) => switch (kind) {
 };
 
 String _sender(WidgetRef ref, _Marks marks, String key) {
-  if (key == marks.list.currentPubkey) return 'You';
+  if (key.toLowerCase() == marks.list.currentPubkey?.toLowerCase()) {
+    return 'You';
+  }
   // Ask for the visible profile and track its verified name.
   ref.read(userCacheProvider.notifier).get(key);
   return watchChannelIdentityLabel(ref, marks.list.channelId, key);

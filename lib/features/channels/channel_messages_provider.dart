@@ -401,7 +401,7 @@ class ChannelMessagesNotifier extends Notifier<AsyncValue<List<NostrEvent>>>
             tags: {
               '#h': [channelId],
             },
-            since: _currentUnixSeconds(),
+            since: session.currentUnixSeconds,
             limit: 200,
           ),
           (event) {
@@ -1189,8 +1189,6 @@ class ChannelMessagesNotifier extends Notifier<AsyncValue<List<NostrEvent>>>
     () => _olderInFlight = null,
   );
 }
-
-int _currentUnixSeconds() => DateTime.now().millisecondsSinceEpoch ~/ 1000;
 
 final channelMessagesProvider =
     NotifierProvider.family<

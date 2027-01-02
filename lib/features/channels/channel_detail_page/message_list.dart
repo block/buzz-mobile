@@ -96,9 +96,7 @@ class _MessageList extends HookConsumerWidget {
     final markIds = marks.folded.marks;
     final typingRow = _useTypingRow(
       this,
-      markIds.contains(displayEntries.lastOrNull?.first.message.id)
-          ? const []
-          : displayEntries,
+      marks.folded.typingEntries,
       displayedTyping,
     );
     final slotIndexById = marks.folded.slotById;
@@ -488,6 +486,7 @@ class _MessageList extends HookConsumerWidget {
       }
       isUnreadNavigationDismissed.value = true;
       releaseInitialMessage();
+      marks.jumpTarget = oldestUnreadMessageId.value;
       followsLatest.value = false;
       hasUserScrolled.value = false;
       isAtLatest.value = false;
@@ -579,6 +578,7 @@ class _MessageList extends HookConsumerWidget {
           updateStickyDateHeader(positions);
           updateJumpToLatestVisibility(positions);
           final nextIsAtLatest = latestIsAtBoundary();
+          marks.updateBottom(nextIsAtLatest, following: mayFollowLatest());
           if (showUnreadNavigation &&
               nextIsAtLatest &&
               detachedWhileUnreadShown.value) {
@@ -598,6 +598,7 @@ class _MessageList extends HookConsumerWidget {
               .map((position) => position.index)
               .reduce((a, b) => a > b ? a : b);
           final (:fills, :offerLoadEarlier) = _viewportFill(
+            folded: marks.folded.hasRuns,
             fits: _historyFits(positions, displayEntries, notifier),
             scrolled: hasUserScrolled.value,
             busy: boundaryFetchInFlight.value || isLoadingOlder.value,
@@ -720,6 +721,7 @@ class _MessageList extends HookConsumerWidget {
       }
       final atBottom =
           latestIsAtBoundary() &&
+          marks.canCatchUp(readState) &&
           itemPositionsListener.itemPositions.value.any(
             (position) =>
                 position.index == 0 && position.itemLeadingEdge >= bottomEdge,

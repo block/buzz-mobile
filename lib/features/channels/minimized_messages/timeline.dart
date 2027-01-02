@@ -11,11 +11,42 @@ class _Marks {
   final changes = ValueNotifier<int>(0);
   bool disposed = false;
   String? pendingLink;
+  String? jumpTarget;
+
+  // Closing a sheet at the same live edge isn't another catch-up. A
+  // fresh bottom or leaving and returning to it ends this protection.
+  ({int ms, String id})? protectedBottom;
+  final markedInSheet = <String>{};
+  bool atLatest = false;
+
+  void updateBottom(bool latest, {required bool following}) {
+    // A layout shift behind the modal or during automatic realignment
+    // isn't the reader leaving the bottom.
+    if (held.value != null) return;
+    atLatest = latest;
+    if (!latest && !following) {
+      protectedBottom = null;
+      markedInSheet.clear();
+    }
+  }
+
+  bool canCatchUp(ReadStateState state) {
+    markedInSheet.removeWhere((id) => !state.isForcedUnread(msgContextKey(id)));
+    final bottom = protectedBottom;
+    if (bottom == null || markedInSheet.isEmpty) return true;
+    // Match channel render order (descending id on a millisecond tie).
+    // Deleting the newest row moves the bottom backwards, not forwards.
+    final latest = list.entries.last.message;
+    return latest.createdAtMs > bottom.ms ||
+        (latest.createdAtMs == bottom.ms && latest.id.compareTo(bottom.id) < 0);
+  }
+
   final highlight = ValueNotifier<String?>(null);
   List<MainTimelineEntry>? openGroup;
 
   void releaseLink() {
     pendingLink = null;
+    jumpTarget = null;
     highlight.value = null;
   }
 
@@ -72,6 +103,8 @@ class _Marks {
   }
 
   void actions(BuildContext context, WidgetRef ref, TimelineMessage message) {
+    final container = ProviderScope.containerOf(context, listen: false);
+    final inSheet = openGroup != null;
     unawaited(
       showMessageActions(
         context: context,
@@ -89,7 +122,14 @@ class _Marks {
         isArchived: list.isArchived,
         composerFocusNode: list.composerFocusNode,
         restoreComposerFocus: list.restoreComposerFocus,
-      ),
+      ).then((_) {
+        if (disposed || !inSheet || !atLatest || list.entries.isEmpty) return;
+        if (container
+            .read(readStateProvider)
+            .isForcedUnread(msgContextKey(message.id))) {
+          markedInSheet.add(message.id);
+        }
+      }),
     );
   }
 
@@ -105,6 +145,12 @@ class _Marks {
     bool linked = false,
   }) async {
     if (disposed || held.value != null || run(id) == null) return;
+    final jump = jumpTarget;
+    jumpTarget = null;
+    if (!linked && jump != null && run(jump) == run(id)) {
+      id = jump;
+      linked = true;
+    }
     final restoreComposer = list.composerFocusNode?.hasFocus == true;
     openGroup = run(id);
     held.value = id;
@@ -121,6 +167,12 @@ class _Marks {
       );
     } finally {
       if (!disposed) {
+        // Arrivals behind the sheet are already part of the bottom the
+        // reader returns to. Only a subsequent live arrival is catch-up.
+        if (markedInSheet.isNotEmpty && atLatest && list.entries.isNotEmpty) {
+          final latest = list.entries.last.message;
+          protectedBottom = (ms: latest.createdAtMs, id: latest.id);
+        }
         final restore = held.value;
         openGroup = null;
         held.value = null;
@@ -155,6 +207,7 @@ _Marks _useMarks(BuildContext context, WidgetRef ref, _MessageList list) {
       return (
         rows: rows,
         marks: const <String>{},
+        hasRuns: false,
         slotById: {
           for (final (i, group) in rows.indexed)
             for (final e in group) e.message.id: i,
@@ -260,37 +313,20 @@ FoldedTimeline _useFoldedTimeline(
   final groups = useMemoized(() => groupMembershipTimelineEntries(entries), [
     entries,
   ]);
-  final agents = useMemoized(
-    () => <String>{
-      for (final entry in entries)
-        if (entry.message.minimized?.relay case final relay?) relay.agent,
-    }.join(','),
-    [entries],
-  );
+  final agents = useMemoized(() => foldableAgentKeys(entries), [entries]);
   final owners = agents.isEmpty
       ? const <String, String>{}
       : ref.watch(verifiedRelayOwnersProvider(agents));
-  final connected =
-      agents.isNotEmpty &&
-      ref.watch(
-        relaySessionProvider.select((s) => s.status == SessionStatus.connected),
-      );
-  useEffect(() {
-    if (connected) {
-      ref
-          .read(userCacheProvider.notifier)
-          .requestInBackground(agents.split(','));
-    }
-    return null;
-  }, [connected, agents]);
   final mode = ref.watch(minimizedModeProvider(conversation));
+  final viewer = me?.toLowerCase();
   final ownMinimizedIds = useMemoized(
     () => {
       for (final entry in entries)
-        if (entry.message.pubkey == me && entry.message.minimized != null)
+        if (entry.message.minimized != null &&
+            entry.message.pubkey.toLowerCase() == viewer)
           entry.message.id,
     },
-    [entries, me],
+    [entries, viewer],
   );
   final pending = ownMinimizedIds.isEmpty
       ? const _PendingMarks({})
@@ -313,6 +349,9 @@ FoldedTimeline _useFoldedTimeline(
 }
 
 extension on FoldedTimeline {
+  List<List<MainTimelineEntry>> get typingEntries =>
+      marks.contains(rows.lastOrNull?.first.message.id) ? const [] : rows;
+
   Key keyForIndex(int index) {
     final chron = rows.length - 1 - index;
     return chron < 0
@@ -349,7 +388,7 @@ bool _unread(
   bool isDm,
 ) {
   if (!state.reads.isReady ||
-      me == message.pubkey ||
+      me?.toLowerCase() == message.pubkey.toLowerCase() ||
       state.quiet.isQuiet(
         message.minimized!.original,
         channelType: isDm ? 'dm' : 'stream',
@@ -395,6 +434,7 @@ bool _useDeferOpenRead(
       final message = entry.message;
       final content = message.minimized;
       if (content == null ||
+          !content.hasTitle ||
           (content.relay != null && (entry.summary?.replyCount ?? 0) > 0)) {
         previous = null;
         continue;

@@ -230,6 +230,15 @@ void main() {
         _post(1, kind: 40002),
         _post(1, kind: 40008),
         _post(1, body: ' \n '),
+        _post(1, body: '---'),
+        _post(
+          1,
+          body: '',
+          tags: [
+            _title,
+            ['imeta', 'broken'],
+          ],
+        ),
         _post(
           1,
           tags: [
@@ -382,6 +391,24 @@ void main() {
       final owners = {_agent: _owner};
       final relay = _post(2, tags: [_relay], body: 'Through Fern\n\nRoute');
       expect(_fold([relay]).marks, isEmpty);
+      final keys = buildMainTimelineEntries(
+        formatTimeline([
+          _post(
+            0,
+            tags: [
+              ['relayed-from', 'd' * 64],
+            ],
+          ),
+          relay,
+        ]),
+      );
+      expect(foldableAgentKeys(keys), '$_agent,${'d' * 64}');
+      expect(
+        foldableAgentKeys(keys.reversed.toList()),
+        foldableAgentKeys(keys),
+      );
+      final upper = _post(1, signer: _owner.toUpperCase(), tags: [_relay]);
+      expect(_fold([upper], owners: owners).marks, {upper.id});
       expect(_fold([relay], owners: {_agent: 'c' * 64}).marks, isEmpty);
       for (final tags in [
         [_relay, _relay],
@@ -464,7 +491,12 @@ void main() {
   test(
     'count caps only the label and compact rows retain every unique message',
     () {
+      var previews = 0;
+      debugOnMinimizedPreview = () => previews++;
+      addTearDown(() => debugOnMinimizedPreview = null);
       final events = List.generate(104, _post);
+      formatTimeline(events);
+      expect(previews, 0, reason: 'shared formatter, including Home actions');
       final mark = _fold([...events, events.first]);
       expect(markCount(99), '99');
       expect(markCount(mark.rows.single.length), '99+');
@@ -475,6 +507,11 @@ void main() {
         events.map((e) => e.id),
       );
       expect(rows.marks.length, 104);
+      expect(previews, 0, reason: 'off-screen groups and compact rows');
+      final latest = mark.rows.single.last.message.minimized!;
+      expect(latest.title, 'Post 103');
+      expect(latest.title, 'Post 103');
+      expect(previews, 1, reason: 'only the displayed title, cached');
     },
   );
 

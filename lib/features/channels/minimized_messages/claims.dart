@@ -1,3 +1,5 @@
+import 'package:flutter/foundation.dart';
+
 import '../../../shared/relay/relay.dart';
 import '../message_content/preview_text.dart';
 import '../message_media.dart';
@@ -66,14 +68,15 @@ String withoutRelayNotice(String content, String? notice) {
 /// Only the preview is laid out on the timeline. Keep the unabridged body
 /// and attachment metadata for the sheet.
 class MinimizedContent {
-  const MinimizedContent(
-    this.title,
-    this.body,
-    this.tags,
-    this.relay,
-    this.original,
-  );
-  final String title;
+  MinimizedContent(this.body, this.tags, this.relay, this.original);
+  // The formatter also serves Home actions and off-screen rows. Only a
+  // rendered mark or sheet item needs a preview. Reuse it on rebuild.
+  late final String title = _title(body, tags);
+
+  // Empty Markdown blocks (rules, fence delimiters) and malformed file
+  // tags cannot supply a title. Stop at the first visible line, without
+  // parsing inline content or building any preview pieces.
+  late final bool hasTitle = _hasTitle(body, tags);
   final String body;
   final List<List<String>> tags;
   final RelayClaim? relay;
@@ -119,7 +122,10 @@ MinimizedContent? minimizedContent(
   }
   if (original.threadReference.parentId != null) return null;
   final relay = relayTag ? relayedFromClaim(original) : null;
-  if (relayTag && (relay == null || agents || author != original.pubkey)) {
+  if (relayTag &&
+      (relay == null ||
+          agents ||
+          author.toLowerCase() != original.pubkey.toLowerCase())) {
     return null;
   }
   if (!relayTag && details) return null;
@@ -135,9 +141,10 @@ MinimizedContent? minimizedContent(
           for (final tag in media.tags)
             if (tag.firstOrNull == 'imeta') tag,
         ];
-  final title = _title(body, tags);
-  if (title.isEmpty) return null;
-  return MinimizedContent(title, body, tags, relay, original);
+  if (body.trim().isEmpty && !tags.any((t) => t.firstOrNull == 'imeta')) {
+    return null;
+  }
+  return MinimizedContent(body, tags, relay, original);
 }
 
 String _short(String value) {
@@ -150,7 +157,27 @@ String _short(String value) {
       : normalized;
 }
 
+final _startsWithText = RegExp(r'^[\p{L}\p{N}]', unicode: true);
+
+bool _hasTitle(String body, List<List<String>> tags) {
+  if (_startsWithText.hasMatch(body)) return true;
+  final source = String.fromCharCodes(body.runes.take(2048));
+  return messagePreviewSource(source, maxLines: 0).isNotEmpty ||
+      tags.any(
+        (t) =>
+            t.firstOrNull == 'imeta' &&
+            t.skip(1).any((part) => part.startsWith('url ') && part.length > 4),
+      );
+}
+
+@visibleForTesting
+VoidCallback? debugOnMinimizedPreview;
+
 String _title(String body, List<List<String>> tags) {
+  assert(() {
+    debugOnMinimizedPreview?.call();
+    return true;
+  }());
   final media = parseImetaTags(tags);
   // Bound inline scanning independently of the size of the signed post.
   final preview = String.fromCharCodes(

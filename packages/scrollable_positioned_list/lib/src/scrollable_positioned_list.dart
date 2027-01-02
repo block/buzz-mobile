@@ -107,7 +107,7 @@ class ScrollablePositionedList extends StatefulWidget {
   /// Current index of the item [itemKeyBuilder] gave this key, or null.
   final int? Function(Key key)? findItemIndex;
 
-  /// Keep a visible keyed item stationary when items are inserted before it.
+  /// Keep a visible keyed item stationary as preceding items change.
   final bool preserveVisibleItem;
 
   /// Number of items the [itemBuilder] can produce.
@@ -389,38 +389,53 @@ class _ScrollablePositionedListState extends State<ScrollablePositionedList>
     super.dispose();
   }
 
-  // Move the center sliver before layout. Preserve the scroll offset so
-  // that this works during a drag without a second corrective frame.
+  // Keep the same keyed row in the center sliver. Choosing a new visible
+  // center would move the intervening rows across delegates, losing state.
   void _preserveVisibleItem(ScrollablePositionedList old) {
+    if (_isTransitioning || primary.target >= old.itemCount) return;
     final keyAt = old.itemKeyBuilder;
     final find = widget.findItemIndex;
+    if (keyAt == null || find == null) return;
+    final key = keyAt(primary.target);
+    if (key == null) return;
+    final next = find(key);
+    if (next != null) {
+      if (next == primary.target || next >= widget.itemCount) return;
+      primary.target = next;
+      primary.anchorRevision++;
+      return;
+    }
+
+    // If the center disappeared, prefer a cached row just outside the
+    // visible range on the same side. This keeps visible rows together
+    // even if the deleted row's immediate neighbors change height.
     final controller = primary.scrollController;
-    if (_isTransitioning ||
-        keyAt == null ||
-        find == null ||
-        !controller.hasClients ||
+    if (!controller.hasClients ||
         !controller.position.hasViewportDimension ||
         controller.position.viewportDimension <= 0) return;
-    ItemPosition? anchor;
-    int? target;
+    final offset = controller.offset / controller.position.viewportDimension;
+    final center = primary.alignment - offset;
+    var distance = double.infinity;
+    final previous = primary.target;
+    var hasOutside = false;
     for (final item in primary.itemPositionsNotifier.itemPositions.value) {
-      if (item.index >= old.itemCount ||
-          item.itemTrailingEdge <= 0 ||
-          item.itemLeadingEdge >= 1) continue;
-      final key = keyAt(item.index);
-      final index = key == null ? null : find(key);
+      if (item.index >= old.itemCount) continue;
+      final before = center < 0 && item.itemTrailingEdge <= 0;
+      final after = center > 1 && item.itemLeadingEdge >= 1;
+      final outside = before || after;
+      final gap = outside
+          ? (before ? -item.itemTrailingEdge : item.itemLeadingEdge - 1)
+          : (item.index - previous).abs().toDouble();
+      if (hasOutside && !outside) continue;
+      if (hasOutside == outside && gap >= distance) continue;
+      final candidate = keyAt(item.index);
+      final index = candidate == null ? null : find(candidate);
       if (index == null || index == 0 || index >= widget.itemCount) continue;
-      if (anchor == null ||
-          (item.itemLeadingEdge - 0.5).abs() <
-              (anchor.itemLeadingEdge - 0.5).abs()) {
-        anchor = item;
-        target = index;
-      }
+      hasOutside = outside;
+      distance = gap;
+      primary.target = index;
+      primary.alignment = item.itemLeadingEdge + offset;
     }
-    if (anchor == null || target == null || target == anchor.index) return;
-    primary.target = target;
-    primary.alignment = anchor.itemLeadingEdge +
-        controller.offset / controller.position.viewportDimension;
   }
 
   @override
@@ -477,6 +492,7 @@ class _ScrollablePositionedListState extends State<ScrollablePositionedList>
                       separatorBuilder: widget.separatorBuilder,
                       itemCount: widget.itemCount,
                       positionedIndex: primary.target,
+                      anchorRevision: primary.anchorRevision,
                       controller: primary.scrollController,
                       itemPositionsNotifier: primary.itemPositionsNotifier,
                       scrollDirection: widget.scrollDirection,
@@ -717,6 +733,7 @@ class _ListDisplayDetails {
 
   /// The index of the item to scroll to.
   int target = 0;
+  int anchorRevision = 0;
 
   /// The desired alignment for [target].
   ///
