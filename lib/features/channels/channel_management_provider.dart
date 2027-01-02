@@ -422,15 +422,6 @@ final channelMembersProvider = FutureProvider.autoDispose
       );
       final relayBaseUrl = ref.watch(relayConfigProvider).baseUrl;
       final pubkey = ref.watch(myPubkeyProvider)?.toLowerCase();
-      final snapshotCache = ref.read(_channelMembersSnapshotCacheProvider);
-      // A read superseded by a later one (a roster update arriving mid-read)
-      // must not overwrite the snapshot the newer read already wrote. A read
-      // torn down with nothing newer still writes: it has the latest roster.
-      final generation = snapshotCache.beginRead(
-        relayBaseUrl: relayBaseUrl,
-        pubkey: pubkey,
-        channelId: channelId,
-      );
       // Re-fetch only after reconnect completes. During the disconnected
       // interval this provider has no session dependency, so its current value
       // remains visible to every consumer rather than becoming AsyncData([]).
@@ -440,66 +431,82 @@ final channelMembersProvider = FutureProvider.autoDispose
           ref.invalidateSelf();
         }
       });
-      final sessionState = ref.read(relaySessionProvider);
-      if (sessionState.status != SessionStatus.connected) {
-        final cachedMembers = snapshotCache.read(
-          relayBaseUrl: relayBaseUrl,
-          pubkey: pubkey,
-          channelId: channelId,
-        );
-        if (cachedMembers != null) return cachedMembers;
-        final channelListMembers = ref
-            .read(channelsProvider.notifier)
-            .cachedMembersForChannel(channelId);
-        if (channelListMembers.isNotEmpty) {
-          snapshotCache.write(
-            relayBaseUrl: relayBaseUrl,
-            pubkey: pubkey,
-            channelId: channelId,
-            generation: generation,
-            members: channelListMembers,
-          );
-          return channelListMembers;
-        }
-        return const [];
-      }
-      final session = ref.read(relaySessionProvider.notifier);
-      final events = await session.fetchHistory(
-        NostrFilters.channelMembers(channelId),
-      );
-      if (events.isEmpty) {
-        snapshotCache.write(
-          relayBaseUrl: relayBaseUrl,
-          pubkey: pubkey,
-          channelId: channelId,
-          generation: generation,
-          members: const [],
-        );
-        return const [];
-      }
-      final event = events.first;
-      final joinedAt = DateTime.fromMillisecondsSinceEpoch(
-        event.createdAt * 1000,
-        isUtc: true,
-      );
-      final members = membersFromEvent(event)
-          .map(
-            (m) => ChannelMember(
-              pubkey: m.pubkey,
-              role: m.role,
-              joinedAt: joinedAt,
-            ),
-          )
-          .toList();
-      snapshotCache.write(
+      return _readChannelMembers(
+        ref,
+        channelId,
         relayBaseUrl: relayBaseUrl,
         pubkey: pubkey,
-        channelId: channelId,
-        generation: generation,
-        members: members,
       );
-      return members;
     });
+
+/// One read of [channelId]'s members, as [channelMembersProvider] makes:
+/// the saved roster while disconnected, otherwise one relay read that saves
+/// it. For callers that need the roster once without a provider that could
+/// be disposed mid-load or retry a failed read.
+Future<List<ChannelMember>> readChannelMembersOnce(Ref ref, String channelId) =>
+    _readChannelMembers(
+      ref,
+      channelId,
+      relayBaseUrl: ref.read(relayConfigProvider).baseUrl,
+      pubkey: ref.read(myPubkeyProvider)?.toLowerCase(),
+    );
+
+Future<List<ChannelMember>> _readChannelMembers(
+  Ref ref,
+  String channelId, {
+  required String relayBaseUrl,
+  required String? pubkey,
+}) async {
+  final snapshotCache = ref.read(_channelMembersSnapshotCacheProvider);
+  // A read superseded by a later one (a roster update arriving mid-read)
+  // must not overwrite the snapshot the newer read already wrote. A read
+  // torn down with nothing newer still writes: it has the latest roster.
+  final generation = snapshotCache.beginRead(
+    relayBaseUrl: relayBaseUrl,
+    pubkey: pubkey,
+    channelId: channelId,
+  );
+  void save(List<ChannelMember> members) => snapshotCache.write(
+    relayBaseUrl: relayBaseUrl,
+    pubkey: pubkey,
+    channelId: channelId,
+    generation: generation,
+    members: members,
+  );
+  if (ref.read(relaySessionProvider).status != SessionStatus.connected) {
+    final cachedMembers = snapshotCache.read(
+      relayBaseUrl: relayBaseUrl,
+      pubkey: pubkey,
+      channelId: channelId,
+    );
+    if (cachedMembers != null) return cachedMembers;
+    final channelListMembers = ref
+        .read(channelsProvider.notifier)
+        .cachedMembersForChannel(channelId);
+    if (channelListMembers.isNotEmpty) save(channelListMembers);
+    return channelListMembers.isEmpty ? const [] : channelListMembers;
+  }
+  final events = await ref
+      .read(relaySessionProvider.notifier)
+      .fetchHistory(NostrFilters.channelMembers(channelId));
+  final members = events.isEmpty
+      ? const <ChannelMember>[]
+      : channelMembersFromRoster(events.first);
+  save(members);
+  return members;
+}
+
+/// The members a kind:39002 roster lists, joined when it was written.
+List<ChannelMember> channelMembersFromRoster(NostrEvent event) {
+  final joinedAt = DateTime.fromMillisecondsSinceEpoch(
+    event.createdAt * 1000,
+    isUtc: true,
+  );
+  return [
+    for (final m in membersFromEvent(event))
+      ChannelMember(pubkey: m.pubkey, role: m.role, joinedAt: joinedAt),
+  ];
+}
 
 /// The latest roster for [channelId] in the current relay, account, and
 /// channel scope, or null if none has loaded in that scope yet.
@@ -517,6 +524,23 @@ List<ChannelMember>? watchLatestChannelMembers(Ref ref, String channelId) {
         pubkey: ref.watch(myPubkeyProvider)?.toLowerCase(),
         channelId: channelId,
       );
+}
+
+/// The newest roster held for [channelId] without reading the relay: the
+/// last loaded one in this scope, else the channel list's member snapshot.
+List<ChannelMember>? readCachedChannelMembers(Ref ref, String channelId) {
+  final cached = ref
+      .read(_channelMembersSnapshotCacheProvider)
+      .read(
+        relayBaseUrl: ref.read(relayConfigProvider).baseUrl,
+        pubkey: ref.read(myPubkeyProvider)?.toLowerCase(),
+        channelId: channelId,
+      );
+  if (cached != null) return cached;
+  final listed = ref
+      .read(channelsProvider.notifier)
+      .cachedMembersForChannel(channelId);
+  return listed.isEmpty ? null : listed;
 }
 
 /// The roster to draw right away for [channelId]: the latest loaded one, or

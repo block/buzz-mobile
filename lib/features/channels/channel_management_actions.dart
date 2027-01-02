@@ -164,6 +164,17 @@ class ChannelActions {
           .firstOrNull;
     }
 
+    // The roster read here is the newest one, so it becomes the channel's
+    // cached roster too, unless a member list read starts meanwhile. A queued
+    // send to a conversation no page has open reads that cache.
+    final snapshotCache = _ref.read(_channelMembersSnapshotCacheProvider);
+    final relayBaseUrl = _ref.read(relayConfigProvider).baseUrl;
+    final pubkey = _ref.read(myPubkeyProvider)?.toLowerCase();
+    final generation = snapshotCache.beginRead(
+      relayBaseUrl: relayBaseUrl,
+      pubkey: pubkey,
+      channelId: channelId,
+    );
     final scope = _ref.read(membershipAuthorityStoreProvider).scope;
     final metadataRequest = latest(39000);
     final rosterRequest = latest(39002);
@@ -172,8 +183,16 @@ class ChannelActions {
     final metadata = await metadataRequest;
     final roster = await rosterRequest;
     _ensureCommunityValid();
-    if (metadata == null || roster == null) return null;
+    if (roster == null) return null;
     final members = membersFromEvent(roster);
+    snapshotCache.write(
+      relayBaseUrl: relayBaseUrl,
+      pubkey: pubkey,
+      channelId: channelId,
+      generation: generation,
+      members: channelMembersFromRoster(roster),
+    );
+    if (metadata == null) return null;
     if (!members.any((m) => m.pubkey == _currentPubkey)) return null;
     final details = channelDetailsFromEvent(metadata);
     return Channel(

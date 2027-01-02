@@ -15,6 +15,9 @@ class ComposeBar extends HookConsumerWidget {
   final String? soloDestination;
   final Future<void> Function()? onMissingRecipient;
 
+  /// An optional text note, like Forward's: it can send empty, no attachments.
+  final bool optionalNote;
+
   /// Temporarily freezes composition while its destination is being changed.
   final bool interactionLocked;
 
@@ -51,6 +54,10 @@ class ComposeBar extends HookConsumerWidget {
   /// the viewer's own agents has written in prefills that agent.
   final bool prefillWholeLevel;
 
+  /// Mentions an empty composer starts with instead of the agents from
+  /// [prefillScopeMessages], kept out of the draft until edited.
+  final List<MentionCandidate>? prefillMentions;
+
   /// The draft's text style. Null uses [chatBodyTextStyle], which matches chat
   /// bubbles; Forum passes [messageBodyTextStyle] to match its published posts.
   final TextStyle? textStyle;
@@ -67,6 +74,7 @@ class ComposeBar extends HookConsumerWidget {
     this.channelName = '',
     this.hintText,
     this.draftMembers,
+    this.optionalNote = false,
     this.onSendingChanged,
     this.threadHeadId,
     this.rootId,
@@ -76,6 +84,7 @@ class ComposeBar extends HookConsumerWidget {
     this.onFocusRequested,
     this.prefillScopeMessages,
     this.prefillWholeLevel = false,
+    this.prefillMentions,
     this.textStyle,
     required this.onSend,
     this.onQueueText,
@@ -142,6 +151,7 @@ class ComposeBar extends HookConsumerWidget {
     final lockedNow = useRef(interactionLocked);
     lockedNow.value = interactionLocked;
     bool rejectsAttachment() =>
+        optionalNote ||
         !attachments.current ||
         draftMembers != null &&
             (isSending.value || uploadingCount.value > 0 || lockedNow.value);
@@ -381,6 +391,7 @@ class ComposeBar extends HookConsumerWidget {
       prefillText: prefillText,
       isModifyingText: isModifyingText,
       hasAttachments: attachments.hasMedia,
+      fixed: prefillMentions,
     );
 
     // Detect @mention query and broadcast typing on text / selection change.
@@ -445,34 +456,11 @@ class ComposeBar extends HookConsumerWidget {
       channelQuery.value,
     );
 
-    // Load the catalog on the first colon query, then keep it so the next
-    // token reuses the index instead of rebuilding it.
-    final emojiIndexWanted = useRef(false);
-    if (emojiQuery.value != null) emojiIndexWanted.value = true;
-    final dataset = emojiIndexWanted.value
-        ? ref.watch(emojiDatasetOrEmptyProvider)
-        : null;
-    final emojiIndex = useMemoized(
-      () => dataset == null
-          ? null
-          : ShortcodeIndex<_EmojiChoice>([
-              for (final entry in customEmoji)
-                (
-                  code: entry.shortcode,
-                  text: ':${entry.shortcode}:',
-                  url: entry.url,
-                ),
-              for (final entry in dataset.all)
-                if (entry.skinIndex == 0)
-                  (code: entry.id, text: entry.native, url: null),
-            ], (entry) => entry.code),
-      [dataset, customEmoji],
+    final emojiSuggestions = _useEmojiSuggestions(
+      ref,
+      emojiQuery.value,
+      customEmoji,
     );
-    final emojiSuggestions = useMemoized(() {
-      final query = emojiQuery.value;
-      if (query == null || emojiIndex == null) return const <_EmojiChoice>[];
-      return emojiIndex.rank(query, limit: _emojiSuggestionLimit);
-    }, [emojiQuery.value, emojiIndex]);
 
     void selectEmoji(_EmojiChoice choice) =>
         _selectComposerEmoji(controller, focusNode, emojiQuery, choice);
@@ -519,7 +507,9 @@ class ComposeBar extends HookConsumerWidget {
         !attachments.drafts.cameraOpen(draftKey) &&
         !attachments.unavailable &&
         !interactionLocked &&
-        (controller.text.trim().isNotEmpty || attachments.value.isNotEmpty) &&
+        (optionalNote ||
+            controller.text.trim().isNotEmpty ||
+            attachments.value.isNotEmpty) &&
         !isSending.value &&
         uploadingCount.value == 0;
 
@@ -1184,6 +1174,7 @@ class ComposeBar extends HookConsumerWidget {
                   onEmoji: openEmoji,
                   hasPendingUploads: uploadingCount.value > 0,
                   canSend: canSend(),
+                  showAttachments: !optionalNote,
                   isSending:
                       isSending.value || (draftMembers != null && sending),
                   readOnly: readOnly,
