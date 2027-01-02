@@ -266,6 +266,9 @@ class TimelineMessage {
   /// message keeps these, as desktop keeps its original recipients.
   final List<List<String>> recipientTags;
   final bool isSystem;
+  final bool isDiff;
+
+  bool get canAnchorRead => !isSystem && !isDiff;
   final bool edited;
   final SystemEvent? systemEvent;
 
@@ -290,6 +293,7 @@ class TimelineMessage {
     this.tags = const [],
     List<List<String>>? recipientTags,
     this.isSystem = false,
+    this.isDiff = false,
     this.edited = false,
     this.systemEvent,
     this.mentionPubkeys = const [],
@@ -649,6 +653,7 @@ List<TimelineMessage> _formatTimeline(
         pubkey: event.pubkey,
         createdAt: event.createdAt,
         createdAtMs: channelEventMilliseconds(event),
+        isDiff: event.kind == EventKind.streamMessageDiff,
         content: edit?.content ?? event.content,
         tags: effectiveTags,
         recipientTags: event.tags,
