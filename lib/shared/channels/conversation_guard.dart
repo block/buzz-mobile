@@ -38,6 +38,9 @@ class ConversationCommunity {
   static ConversationCommunity? of(BuildContext context) =>
       context.getInheritedWidgetOfExactType<_ConversationScope>()?.community;
 
+  static ConversationCommunity resolve(BuildContext context) =>
+      of(context) ?? capture(context);
+
   /// A transient route's actions close over the old page's widgets. Retire
   /// them on switch, even when a notification has pushed another route above.
   Widget transient(Widget child) =>
@@ -61,19 +64,17 @@ class ConversationGuard extends HookConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final opening = useMemoized(
-      () =>
-          community ??
-          ConversationCommunity.of(context) ??
-          ConversationCommunity.capture(context),
+      () => community ?? ConversationCommunity.resolve(context),
       [community],
     );
     final active = ref.watch(
       relayConfigProvider.select(opening.config.isSameCommunity),
     );
-    if (active ||
-        (transient &&
-            ModalRoute.settingsOf(context) ==
-                ConversationCommunity.editSheet)) {
+    final keepEditor =
+        !active &&
+        transient &&
+        ModalRoute.settingsOf(context) == ConversationCommunity.editSheet;
+    if (active || keepEditor) {
       return _ConversationScope(community: opening, child: child);
     }
     if (transient) {

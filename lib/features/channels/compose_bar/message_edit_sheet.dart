@@ -38,11 +38,7 @@ class _MessageEditSheet extends HookConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final controller = _useEditingController(portableProse: true);
     final seeded = useRef<_EditedDraft?>(null);
-    final opening = useMemoized(
-      () =>
-          ConversationCommunity.of(context) ??
-          ConversationCommunity.capture(context),
-    );
+    final opening = useMemoized(() => ConversationCommunity.resolve(context));
     if (!ref.watch(
       relayConfigProvider.select(opening.config.isSameCommunity),
     )) {

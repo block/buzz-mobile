@@ -139,8 +139,10 @@ class ForumEventDelivery {
     required List<String> mentionPubkeys,
     required List<List<String>> mediaTags,
   }) async {
-    final currentConfig = _container.read(relayConfigProvider);
-    if (!currentConfig.isSameCommunity(_opening)) {
+    bool isCurrent() =>
+        _opening.isSameCommunity(_container.read(relayConfigProvider));
+
+    if (!isCurrent()) {
       throw ActiveCommunityChangedError(
         'Forum delivery cancelled because the active community changed',
       );
@@ -154,8 +156,7 @@ class ForumEventDelivery {
     ];
 
     await _relay.submit(
-      mayPublish: () async =>
-          _opening.isSameCommunity(_container.read(relayConfigProvider)),
+      mayPublish: () async => isCurrent(),
       kind: kind,
       content: content,
       tags: [

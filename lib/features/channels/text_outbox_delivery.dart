@@ -47,7 +47,10 @@ final class TextOutboxDelivery {
       // selected scope. On a device with several memberships only a Retry
       // from the saved conversation can confirm that destination.
       final origin = message.originRelay;
-      if (origin == null ? holdUnstamped : origin != community?.baseUrl) {
+      final held = origin == null
+          ? holdUnstamped
+          : origin != community?.baseUrl;
+      if (held) {
         // The relay may already have accepted a signed row. Preserve its
         // bytes for idempotent replay if the person chooses Send again.
         await store.setStatus(

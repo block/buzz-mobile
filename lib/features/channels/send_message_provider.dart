@@ -84,8 +84,10 @@ class SendMessage {
     void Function()? validateDelivery,
     Future<bool> Function()? mayPublish,
   }) async {
+    bool isCurrent() => _isDeliveryValid?.call(expectedCommunity) != false;
+
     void ensureCurrent() {
-      if (_isDeliveryValid?.call(expectedCommunity) == false) {
+      if (!isCurrent()) {
         throw ActiveCommunityChangedError(
           'Message delivery cancelled because the active community changed',
         );
@@ -222,7 +224,7 @@ class SendMessage {
         }
       }
       final event = localMessage;
-      if (event != null && _isDeliveryValid?.call(expectedCommunity) != false) {
+      if (event != null && isCurrent()) {
         _completeLocalMessage(channelId, event.id);
       }
     } catch (error) {
@@ -244,8 +246,7 @@ class SendMessage {
         ComposerSendOrigin.finishQueuedSend();
       } finally {
         // A saved send shows as its Pending row until the relay accepts it.
-        if (event != null &&
-            _isDeliveryValid?.call(expectedCommunity) != false) {
+        if (event != null && isCurrent()) {
           _removeLocalMessage(channelId, event.id);
         }
       }

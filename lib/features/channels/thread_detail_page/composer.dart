@@ -31,7 +31,7 @@ class _ThreadComposer extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final sender = ref.read(sendMessageProvider);
-    final opening = ConversationCommunity.of(ref.context)!.config;
+    final opening = ConversationCommunity.of(context)!.config;
     final queueText = ref.read(queueConversationTextProvider);
     final enabled = ref.watch(textOutboxSupportedProvider);
     final scope = enabled ? ref.watch(textOutboxScopeProvider) : null;
