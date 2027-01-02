@@ -214,7 +214,7 @@ class _PositionedListState extends State<PositionedList> {
       final box = element.renderObject;
       if (box is! RenderBox || !box.attached || !box.hasSize) continue;
       final viewport = RenderAbstractViewport.of(box);
-      if (viewport is UnboundedRenderViewport) viewport.preserveRow(box);
+      if (viewport is RowAnchor) viewport.preserveRow(box);
       return;
     }
   }

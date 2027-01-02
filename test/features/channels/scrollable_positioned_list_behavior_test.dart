@@ -192,6 +192,54 @@ void main() {
       },
     );
 
+    for (final overflowing in [false, true]) {
+      testWidgets(
+        'shrinking a keyed sheet keeps all fitting rows visible on the first frame (overflowing=$overflowing)',
+        (tester) async {
+          final positions = ItemPositionsListener.create();
+          Future<void> show(List<int> ids) async {
+            await tester.pumpWidget(
+              MaterialApp(
+                home: Scaffold(
+                  body: ScrollablePositionedList.builder(
+                    shrinkWrap: true,
+                    trackCenter: true,
+                    preserveVisibleItem: true,
+                    initialScrollIndex: overflowing ? 1 : 0,
+                    initialAlignment: overflowing ? .24 : 0,
+                    itemPositionsListener: positions,
+                    itemCount: ids.length,
+                    itemKeyBuilder: (i) => ValueKey(ids[i]),
+                    findItemIndex: (key) {
+                      final index = ids.indexOf((key as ValueKey<int>).value);
+                      return index < 0 ? null : index;
+                    },
+                    itemBuilder: (_, i) =>
+                        SizedBox(height: 60, child: Text('Row ${ids[i]}')),
+                  ),
+                ),
+              ),
+            );
+          }
+
+          await show(List.generate(overflowing ? 20 : 5, (i) => i));
+          await tester.pumpAndSettle();
+          await show(overflowing ? [0, 1, 2] : [0, 2, 3, 4]);
+          final count = overflowing ? 3 : 4;
+          final list = find.byType(ScrollablePositionedList);
+          expect(tester.getSize(list).height, 60 * count);
+          expect(
+            tester.getTopLeft(find.text('Row 0')).dy,
+            tester.getTopLeft(list).dy,
+          );
+          expect(positions.itemPositions.value, hasLength(count));
+          for (final row in positions.itemPositions.value) {
+            expect(row.itemLeadingEdge, closeTo(row.index / count, .01));
+          }
+        },
+      );
+    }
+
     testWidgets(
       'repeated jump to oldest edge and jump to unread from oldest edge both '
       'complete with stable keys on iOS physics',

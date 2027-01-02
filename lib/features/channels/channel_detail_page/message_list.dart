@@ -141,7 +141,7 @@ class _MessageList extends HookConsumerWidget {
       initialMessageId == null && initialThreadRootId == null,
     );
     final isAutoScrolling = useRef(false);
-    final latestRealignmentQueued = useRef(false);
+    final touch = useMemoized(_LatestTouch.new);
     final latestEntryId = entries.isEmpty ? null : entries.last.message.id;
     final previousLatestEntryId = useRef<String?>(null);
     final observedLocalSendIds = useRef(localSendAnimations.keys.toSet());
@@ -461,6 +461,7 @@ class _MessageList extends HookConsumerWidget {
       itemScrollController: itemScrollController,
       isAutoScrolling: isAutoScrolling,
       trackCenter: marks.trackCenter,
+      touch: touch,
       reversedIndexOf: reversedIndexOf,
       latestAlignment: latestAlignment,
       timelineBottomInset: timelineBottomInset,
@@ -551,23 +552,15 @@ class _MessageList extends HookConsumerWidget {
       }
     }
 
-    void realignLatestAfterLayoutChange() {
-      bool canRealign() => !isAutoScrolling.value && mayFollowLatest();
-      if (latestRealignmentQueued.value || !canRealign()) return;
-      latestRealignmentQueued.value = true;
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        latestRealignmentQueued.value = false;
-        if (!context.mounted ||
-            !itemScrollController.isAttached ||
-            !canRealign() ||
-            (itemScrollController.isAtStart ?? latestIsAtBoundary())) {
-          return;
-        }
-        // Keep up with resizes without restarting a smooth scroll each time.
-        itemScrollController.jumpToStart();
-      });
-      WidgetsBinding.instance.ensureVisualUpdate();
-    }
+    final realignLatestAfterLayoutChange = _useLatestRealignment(
+      context,
+      itemScrollController,
+      canRealign: () =>
+          !isAutoScrolling.value &&
+          mayFollowLatest() &&
+          !(marks.trackCenter && touch.deferWhileTouched()),
+      latestIsAtBoundary: latestIsAtBoundary,
+    );
 
     useEffect(
       () {
@@ -959,7 +952,8 @@ class _MessageList extends HookConsumerWidget {
             }
             return false;
           },
-          child: KeyboardDismissOnDrag(
+          child: touch.listen(
+            realign: realignLatestAfterLayoutChange,
             child: withTimelineInset(
               (bottom) => ScrollablePositionedList.builder(
                 key: const ValueKey('channel-message-list'),

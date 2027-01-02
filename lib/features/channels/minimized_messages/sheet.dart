@@ -42,34 +42,29 @@ class _MarkSheet extends HookConsumerWidget {
     );
     final previousIndices = usePrevious(indices);
     final expandedIds = useMemoized(() => <String>{if (single) id});
-    final shrinkWrap = useState(true);
     final placed = useRef(false);
     final listener = useMemoized(ItemPositionsListener.create);
     final controller = useMemoized(ItemScrollController.new);
-    // Lay out from the start. A shrink-wrapped list positions an initial
-    // anchor against its height limit, even when the rows need much less.
+    // Start fitting groups at the first post. Only jump to the initial
+    // target on overflow, never on later expansions or arrivals.
     useEffect(() {
-      if (!shrinkWrap.value) return null;
+      if (placed.value) return null;
       void place() {
         if (!controller.isAttached || listener.itemPositions.value.isEmpty) {
           return;
         }
-        // A fitting group can grow while open. Switch viewports when
-        // needed, but only jump to the target on initial placement.
-        final index = placed.value ? 0 : indices[target] ?? 0;
+        listener.itemPositions.removeListener(place);
         placed.value = true;
+        final index = indices[target] ?? 0;
         final fits = listener.itemPositions.value.any(
           (p) => p.index == group.length - 1 && p.itemTrailingEdge <= 1,
         );
-        if (fits) return;
-        // Only the full viewport can compensate for visible row movement.
-        shrinkWrap.value = false;
-        if (index > 0) controller.jumpTo(index: index, alignment: .24);
+        if (!fits && index > 0) controller.jumpTo(index: index, alignment: .24);
       }
 
       listener.itemPositions.addListener(place);
       return () => listener.itemPositions.removeListener(place);
-    }, [listener, indices, shrinkWrap.value]);
+    }, [listener, indices]);
     final readable =
         isAppInUse(useAppLifecycleState()) &&
         ref.watch(readStateProvider.select((s) => s.isReady));
@@ -179,13 +174,10 @@ class _MarkSheet extends HookConsumerWidget {
                 Flexible(
                   child: ScrollablePositionedList.builder(
                     key: const ValueKey('minimized-sheet-list'),
-                    shrinkWrap: shrinkWrap.value,
-                    // A fitting group always starts at zero. Compensate
-                    // only for regrouping, not a thread preview resizing.
-                    trackCenter: !shrinkWrap.value,
-                    preserveVisibleItem:
-                        !shrinkWrap.value &&
-                        !mapEquals(previousIndices, indices),
+                    shrinkWrap: true,
+                    trackCenter: true,
+                    // Compensate for regrouping, not a thread preview resizing.
+                    preserveVisibleItem: !mapEquals(previousIndices, indices),
                     itemCount: group.length,
                     itemScrollController: controller,
                     findItemIndex: (key) =>

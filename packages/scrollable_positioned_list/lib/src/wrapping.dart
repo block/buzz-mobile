@@ -3,6 +3,8 @@ import 'dart:math' as math;
 import 'package:flutter/rendering.dart';
 import 'package:flutter/widgets.dart';
 
+import 'viewport.dart';
+
 /// A widget that is bigger on the inside and shrink wraps its children in the
 /// main axis.
 ///
@@ -115,7 +117,8 @@ class CustomShrinkWrappingViewport extends CustomViewport {
 ///  * [RenderBox], which explains more about the Box protocol.
 ///  * [RenderSliverToBoxAdapter], which allows a [RenderBox] object to be
 ///    placed inside a [RenderSliver] (the opposite of this class).
-class CustomRenderShrinkWrappingViewport extends CustomRenderViewport {
+class CustomRenderShrinkWrappingViewport extends CustomRenderViewport
+    with RowAnchor {
   /// Creates a viewport (for [RenderSliver] objects) that shrink-wraps its
   /// contents.
   ///
@@ -221,6 +224,7 @@ class CustomRenderShrinkWrappingViewport extends CustomRenderViewport {
       mainAxisExtent = _maxMainAxisExtent;
     }
 
+    final limit = mainAxisExtent;
     final centerOffsetAdjustment = center!.centerOffsetAdjustment;
 
     double correction;
@@ -228,6 +232,12 @@ class CustomRenderShrinkWrappingViewport extends CustomRenderViewport {
     do {
       correction = _attemptLayout(mainAxisExtent, crossAxisExtent,
           offset.pixels + centerOffsetAdjustment);
+      if (correction == 0.0) {
+        // Consume the anchor even when the group fits. Moving a fitting
+        // list past its bounds would start a spring on the next frame.
+        final delta = takeRowCorrection();
+        if (_shrinkWrapExtent > mainAxisExtent) correction = delta;
+      }
       if (correction != 0.0) {
         offset.correctBy(correction);
       } else {
@@ -239,12 +249,23 @@ class CustomRenderShrinkWrappingViewport extends CustomRenderViewport {
             effectiveExtent = constraints.constrainWidth(_shrinkWrapExtent);
             break;
         }
+        // Slivers before the center are painted back from the far edge.
+        // Once the rows fit, lay them out against the measured size so
+        // paint, hit testing and reported positions use the same edge.
+        if (mainAxisExtent == limit &&
+            effectiveExtent < limit &&
+            (center != firstChild || anchor != 0)) {
+          mainAxisExtent = effectiveExtent;
+          continue;
+        }
         // *** Difference from [RenderViewport].
         final top = _minScrollExtent + mainAxisExtent * anchor;
         final bottom = _maxScrollExtent - mainAxisExtent * (1.0 - anchor);
 
-        final maxScrollOffset = math.max(math.min(0.0, top), bottom);
-        final minScrollOffset = math.min(top, maxScrollOffset);
+        // A previously overflowing list can shrink below the height limit
+        // with a nonzero center alignment. Keep the first row at the start.
+        final maxScrollOffset = math.max(top, bottom);
+        final minScrollOffset = top;
 
         final bool didAcceptViewportDimension =
             offset.applyViewportDimension(effectiveExtent);

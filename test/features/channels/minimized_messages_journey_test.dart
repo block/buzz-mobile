@@ -852,7 +852,7 @@ void main() {
       expect(expanded.tags.any((tag) => tag.firstOrNull == 'imeta'), isFalse);
       expect(find.textContaining('.pdf', findRichText: true), findsNothing);
       // Expanding the second post makes a fitting group overflow. It
-      // must survive the viewport replacement and remain collapsible.
+      // must remain collapsible after another arrival.
       final guide = find
           .descendant(of: _item(next), matching: find.byType(InkWell))
           .first;
@@ -1101,6 +1101,68 @@ void main() {
       await chat.close();
     },
   );
+
+  for (final count in [1, 2]) {
+    testWidgets('a tap resumes following animated arrivals (count=$count)', (
+      tester,
+    ) async {
+      final chat = _Chat(tester)..animations.value = true;
+      final history = List.generate(40, (i) => chat.post(i, title: i == 4));
+      await chat.open(history, through: history.last.createdAt);
+      final bottom = tester.getBottomLeft(find.text('Trail 39')).dy;
+      final first = chat.post(201, title: false);
+      chat.relay.deliver(first);
+      await tester.pump(const Duration(milliseconds: 40));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 50));
+      final latest = count == 1 ? first : chat.post(202, title: false);
+      if (count == 2) {
+        chat.relay.deliver(latest);
+        await tester.pump(const Duration(milliseconds: 40));
+      }
+      final newest = find.text('Trail ${200 + count}');
+      final touch = await tester.startGesture(
+        tester.getCenter(find.text('Trail 36')),
+      );
+      await tester.pump(const Duration(milliseconds: 60));
+      expect(tester.getBottomLeft(newest).dy, greaterThan(bottom));
+      await touch.up();
+      await tester.pumpAndSettle();
+      expect(tester.getBottomLeft(newest).dy, closeTo(bottom, 1));
+      expect(newest.hitTestable(), findsOneWidget);
+      // A new arrival or a resize can also land under a resting finger.
+      final anchor = find.text('Trail 36');
+      final before = tester.getTopLeft(anchor);
+      final hold = await tester.startGesture(tester.getCenter(anchor));
+      final tail = count == 1 ? first : chat.post(203, title: false);
+      final row = find.byKey(ValueKey('message-row-${tail.id}'));
+      final edge = tester
+          .getBottomLeft(find.byKey(ValueKey('message-row-${latest.id}')))
+          .dy;
+      chat.relay.deliver(
+        count == 1
+            ? chat.relay.sign(
+                kind: EventKind.reaction,
+                author: _agent,
+                content: '👀',
+                createdAt: chat.now + 4,
+                tags: [
+                  ['h', _id],
+                  ['e', first.id],
+                ],
+              )
+            : tail,
+      );
+      await tester.pump(const Duration(milliseconds: 100));
+      await tester.pumpAndSettle(const Duration(milliseconds: 16));
+      expect(tester.getTopLeft(anchor), before);
+      expect(tester.getBottomLeft(row).dy, greaterThan(edge));
+      await hold.up();
+      await tester.pumpAndSettle();
+      expect(tester.getBottomLeft(row).dy, closeTo(edge, 1));
+      await chat.close();
+    });
+  }
 
   testWidgets(
     'following latest keeps the gallery page after a detached arrival',
@@ -1963,6 +2025,97 @@ void main() {
       await tester.pump(const Duration(milliseconds: 350));
       expect(chat.read(_id), arrival.createdAt);
       expect(marked(), isFalse);
+      await chat.close();
+    },
+  );
+
+  testWidgets(
+    'a short sheet keeps its gallery and shrinks again after overflow',
+    (tester) async {
+      final chat = _Chat(tester);
+      const first = 'https://example.org/first.png';
+      const second = 'https://example.org/second.png';
+      final relay = ['relayed-from', _agent.public];
+      final start = chat.post(1, title: false, extra: [relay]);
+      final gallery = chat.post(
+        2,
+        title: false,
+        text: 'Gallery\n![First]($first)\n![Second]($second)',
+        extra: [
+          relay,
+          ['imeta', 'url $first', 'm image/png'],
+          ['imeta', 'url $second', 'm image/png'],
+        ],
+      );
+      final guide = chat.post(
+        3,
+        title: false,
+        text: 'Long\n\n${List.filled(30, 'line').join('\n\n')}',
+        extra: [relay],
+      );
+      await chat.open([
+        chat.relay.sign(
+          kind: 10100,
+          author: _agent,
+          tags: const [],
+          content: '{}',
+        ),
+        chat.relay.sign(
+          kind: 0,
+          author: _agent,
+          tags: [agentAuthTag(_author, _agent.public)],
+          content: '{"name":"Fern"}',
+        ),
+        start,
+        gallery,
+        guide,
+      ], warmDirectory: true);
+      await tester.tap(_mark(start));
+      await tester.pumpAndSettle();
+      final sheet = find.byKey(_sheet);
+      final compact = tester.getSize(sheet).height;
+      Future<void> toggle(NostrEvent e) async {
+        await tester.tap(
+          find.descendant(of: _item(e), matching: find.byType(InkWell)).first,
+        );
+        await tester.pumpAndSettle();
+      }
+
+      await toggle(gallery);
+      final carousel = find.byKey(const ValueKey('message-media-carousel'));
+      final mounted = tester.element(carousel);
+      final secondPhoto = find.byKey(
+        const ValueKey('message-media-carousel-page:$second'),
+      );
+      final initial = tester.getTopLeft(secondPhoto).dx;
+      await tester.fling(carousel, const Offset(-200, 0), 1500);
+      await tester.pumpAndSettle();
+      final selected = tester.getTopLeft(secondPhoto).dx;
+      expect(selected, lessThan(initial));
+      void stillSelected() {
+        expect(tester.getTopLeft(secondPhoto).dx, closeTo(selected, 1));
+        expect(tester.element(carousel), same(mounted));
+      }
+
+      await toggle(guide);
+      expect(tester.getSize(sheet).height, greaterThan(compact));
+      await tester.drag(sheet, const Offset(0, -60));
+      await tester.pumpAndSettle();
+      stillSelected();
+      final arrival = chat.post(205);
+      chat.relay.deliver(arrival);
+      await tester.pump(const Duration(milliseconds: 100));
+      await tester.pumpAndSettle();
+      expect(find.text('4 minimized messages'), findsOneWidget);
+      stillSelected();
+      await chat.deleteMember(arrival, 206);
+      await toggle(guide);
+      await toggle(gallery);
+      expect(tester.getSize(sheet).height, closeTo(compact, 1));
+      expect(
+        tester.getBottomLeft(sheet).dy - tester.getBottomLeft(_item(guide)).dy,
+        closeTo(Grid.sm, 1),
+      );
       await chat.close();
     },
   );

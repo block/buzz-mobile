@@ -22,8 +22,8 @@ BSD-3-Clause license in `LICENSE`).
    laid out, so catching up after a burst can keep the same elements.
    `isAtStart` compares the current pixels with the leading scroll extent
    for tracked lists, even before the next item position report.
-   `scrollInterrupted` lets a caller skip catch-up if a touch stopped
-   the animation before a drag notification arrived.
+   Both viewport types apply the same row correction. A shrink-wrapped
+   list aligns its first row to the start when its contents fit again.
 
 Upstream's default 2-viewport cache extent and `_startScroll` fade behavior are
 kept unchanged. Smaller cache extents and clamped fade legs were intentionally
