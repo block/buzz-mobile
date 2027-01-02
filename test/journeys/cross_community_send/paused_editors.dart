@@ -7,6 +7,7 @@ void _pausedEditorJourneys() {
     'iOS lookup',
     'iOS lookup rename',
     'iOS lookup canvas',
+    'iOS lookup canvas action',
     'iOS lookup return',
     'iOS lookup return rename',
     'phone',
@@ -136,7 +137,14 @@ void _pausedEditorJourneys() {
                 ? name
                 : canvas
                 ? body
-                : {'action': 'save', 'name': name, 'description': description},
+                : {
+                    // Tapping Canvas also returns the pending details draft.
+                    'action': scenario == 'iOS lookup canvas action'
+                        ? 'canvas'
+                        : 'save',
+                    'name': name,
+                    'description': description,
+                  },
           );
           if (query != null) {
             await app.settle(const Duration(milliseconds: 400));
@@ -387,6 +395,7 @@ void _coveredEditorJourneys() {
         if (lateSave != null) {
           lateSave();
           await tester.pump();
+          expect(sheet.isActive, isFalse);
         }
         expect(
           relay.published.where((event) => event.kind == kind),
