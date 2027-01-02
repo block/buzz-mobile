@@ -15,6 +15,10 @@ import '../relay/nostr_models.dart';
 /// A local community and its signing identity.
 typedef TextOutboxScope = ({String communityId, String pubkey});
 
+/// A row write targets one signer. Releasing a removal fence applies to
+/// every signer in that community.
+typedef TextOutboxWake = ({String communityId, String? pubkey});
+
 /// The recoverable states of a queued text send. A pending send is delivered
 /// automatically; a failed one waits for Retry or Discard. An unconfirmed one
 /// may have been delivered and then deleted, so only the user can send it
@@ -131,7 +135,7 @@ final class TextOutboxStore {
 
   final Future<Directory?> Function() _directory;
   final _changes = StreamController<int>.broadcast();
-  final _deliverable = StreamController<int>.broadcast();
+  final _deliverable = StreamController<TextOutboxWake>.broadcast();
   int _revision = 0;
   Future<void> _tail = Future.value();
   final _retiring = <String, int>{};
@@ -147,7 +151,7 @@ final class TextOutboxStore {
   /// A row saved already failed waits for the person, so it only shows in
   /// [changes]: waking the runner for it would cut short another message's
   /// backoff.
-  Stream<int> get deliverableChanges => _deliverable.stream;
+  Stream<TextOutboxWake> get deliverableChanges => _deliverable.stream;
 
   /// Releases listeners after queued database operations have settled.
   void close() => unawaited(
@@ -174,7 +178,7 @@ final class TextOutboxStore {
     }
     _retiring.remove(communityId);
     _changes.add(++_revision);
-    _deliverable.add(_revision);
+    _deliverable.add((communityId: communityId, pubkey: null));
   }
 
   /// Commits a send and any event from an ambiguous publish in one write.
@@ -416,7 +420,7 @@ final class TextOutboxStore {
           : await _runOnDisk(path, create, operation);
       if (write) {
         _changes.add(++_revision);
-        if (wakesRunner) _deliverable.add(_revision);
+        if (wakesRunner && scope != null) _deliverable.add(scope);
       }
       return result;
     });

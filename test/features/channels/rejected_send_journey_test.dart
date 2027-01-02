@@ -505,8 +505,7 @@ void main() {
     final store = container.read(textOutboxStoreProvider);
     int attempts() => chat.published().where((c) => c == 'queued').length;
 
-    // The relay answers a passing error three times, so the runner backs off
-    // 2 s, 4 s and then 8 s before it tries again.
+    // Three temporary errors schedule retries after 2 s, 4 s and 8 s.
     for (var i = 0; i < 3; i++) {
       chat.relay.rejectNext(
         'error: try later',
@@ -514,13 +513,14 @@ void main() {
             event.kind == EventKind.streamMessage && event.content == 'queued',
       );
     }
-    unawaited(
-      store.enqueue(container.read(textOutboxScopeProvider)!, 'queued-id', (
+    final active = container.read(textOutboxScopeProvider)!;
+    void enqueue(TextOutboxScope scope, String text) => unawaited(
+      store.enqueue(scope, text, (
         channelId: _channel.id,
         parentId: null,
         rootId: null,
-        text: 'queued',
-        content: 'queued',
+        text: text,
+        content: text,
         recipients: const [],
         tags: const [],
         implicitSoloAgent: null,
@@ -529,11 +529,23 @@ void main() {
         mentions: null,
       ), originRelay: container.read(relayConfigProvider).baseUrl),
     );
+    enqueue(active, 'queued');
     await chat.waitFor(() => attempts() == 1, 'the first attempt');
+
+    // A previous membership's late write must leave this timer running.
+    enqueue((communityId: 'previous', pubkey: active.pubkey), 'late');
+    enqueue((
+      communityId: active.communityId,
+      pubkey: 'a' * 64,
+    ), 'other signer');
+    await chat.flush();
+    expect(attempts(), 1);
     await tester.pump(const Duration(milliseconds: 2100));
     await chat.waitFor(() => attempts() == 2, 'the second attempt');
-    await tester.pump(const Duration(milliseconds: 4100));
-    await chat.waitFor(() => attempts() == 3, 'the third attempt');
+    // A new row for this membership still wakes it before the 4 s timer.
+    enqueue(active, 'next');
+    await chat.flush();
+    expect(attempts(), 3);
 
     // Now it waits 8 s. Waiting for the disk below runs no fake time, so only
     // the explicit pump after it can end that wait. A refused message saved
@@ -572,6 +584,9 @@ void main() {
     // the outbox before the test ends.
     await tester.pump(const Duration(seconds: 8));
     await chat.waitFor(() => attempts() == 4, 'the fourth attempt');
+    await chat.waitFor(() => chat.published().contains('next'), 'the next row');
+    expect(chat.published(), isNot(contains('late')));
+    expect(chat.published(), isNot(contains('other signer')));
     await chat.waitFor(
       () => !chat.shown(find.text('Pending')),
       'the accepted row to go',

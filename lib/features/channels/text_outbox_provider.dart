@@ -81,13 +81,9 @@ final queueConversationTextProvider = Provider(
         bool failed = false,
         List<String>? sentDmPartners,
       }) async {
-        if (scope == null) {
-          throw ActiveCommunityChangedError('Queued send changed communities.');
-        }
-        final current =
-            ref.read(textOutboxScopeProvider) == scope &&
-            expectedCommunity.isSameCommunity(ref.read(relayConfigProvider));
-        if (!current) {
+        if (scope == null ||
+            scope != ref.read(textOutboxScopeProvider) ||
+            !expectedCommunity.isSameCommunity(ref.read(relayConfigProvider))) {
           // A lost OK belongs to the membership that wrote to the socket.
           // Never turn it into a new send or re-address it to the active one.
           if (possiblySent == null) {
@@ -98,19 +94,27 @@ final queueConversationTextProvider = Provider(
           final memberships = await ref
               .read(communityStorageProvider)
               .loadPersistedMemberships();
-          if (possiblySent.pubkey != scope.pubkey ||
-              pubkeyFromNsec(expectedCommunity.nsec) != scope.pubkey ||
-              !memberships.any(
-                (member) =>
-                    member.id == scope.communityId &&
+          // A push lease refresh can leave the scope briefly unavailable.
+          // Recover only an unambiguous match for the original relay and key.
+          final capturedId = scope?.communityId;
+          final member = memberships
+              .where(
+                (m) =>
+                    (capturedId == null || m.id == capturedId) &&
                     expectedCommunity.isSameCommunity(
-                      RelayConfig(baseUrl: member.relayUrl, nsec: member.nsec),
+                      RelayConfig(baseUrl: m.relayUrl, nsec: m.nsec),
                     ),
-              )) {
+              )
+              .singleOrNull;
+          final signer = possiblySent.pubkey;
+          if (member == null ||
+              (scope != null && scope.pubkey != signer) ||
+              pubkeyFromNsec(expectedCommunity.nsec) != signer) {
             throw StateError(
               'Couldn’t save the pending message for this account.',
             );
           }
+          scope = (communityId: member.id, pubkey: signer);
         }
         // A possibly delivered event is republished as signed, so its row
         // keeps the recipients it was signed with. Any other DM row keeps
@@ -325,7 +329,15 @@ final textOutboxRunnerProvider = Provider<void>((ref) {
     unawaited(drain());
   }
 
-  final subscription = store.deliverableChanges.listen((_) => wake());
+  final subscription = store.deliverableChanges.listen((change) {
+    // A late save for another account must not cancel this one's backoff.
+    final scope = activeScope();
+    if (scope != null &&
+        change.communityId == scope.communityId &&
+        (change.pubkey == null || change.pubkey == scope.pubkey)) {
+      wake();
+    }
+  });
   ref.listen(authProvider.select((auth) => auth.asData?.value.status), (_, _) {
     epoch++;
     wake();

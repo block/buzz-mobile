@@ -17,14 +17,14 @@ Future<void> _checkDestinations(
   );
   store = reopen();
   final runner = delivery(relay, holdUnstamped: true);
-  final wakes = <int>[];
+  final wakes = <TextOutboxWake>[];
   final subscription = store.deliverableChanges.listen(wakes.add);
   await runner.drain(_scope, () => true);
   await store.list(_scope);
   expect(wakes, isEmpty);
   await store.enqueue(_scope, 'new', _draft('new text'), originRelay: here);
   await runner.drain(_scope, () => true);
-  expect(wakes, isNotEmpty);
+  expect(wakes, contains(_scope));
   await subscription.cancel();
   expect(relay.published.map((e) => e.content), ['new text']);
   final held = await store.list(_scope);

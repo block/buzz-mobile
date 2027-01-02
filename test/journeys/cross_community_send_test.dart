@@ -253,6 +253,61 @@ void main() {
     );
   }
 
+  testWidgets('lost OK during a push lease refresh keeps the signed event', (
+    tester,
+  ) async {
+    final storage = _LeaseStorage();
+    final phone = await _Phone.start(
+      tester,
+      _Open.channel,
+      storage: storage,
+      sameKey: true,
+    );
+    final app = phone.app;
+    final relay = app.relay;
+    final container = phone.container;
+    final scope = container.read(textOutboxScopeProvider)!;
+    await phone.type(_typed);
+    storage.refresh = Completer<void>();
+    await container
+        .read(communityListProvider.notifier)
+        .reservePushLeaseGeneration(phone.first.id);
+    await tester.pump();
+    expect(container.read(textOutboxScopeProvider), isNull);
+    final ok = relay.holdOk();
+    final echo = relay.holdEcho();
+    await app.send(_typed);
+    final sent = relay.published.singleWhere(
+      (e) => e.kind == EventKind.streamMessage,
+    );
+    storage.refresh!.complete();
+    await tester.pump();
+    expect(container.read(textOutboxScopeProvider), scope);
+
+    final reconnect = relay.holdAuth();
+    relay.drop();
+    await app.settle();
+    ok.complete();
+    echo.complete();
+    final pending = await phone.outbox(phone.first);
+    expect(pending, hasLength(1));
+    expect(pending.single.signedEvent?.id, sent.id);
+    expect(pending.single.originRelay, phone.first.relayUrl);
+    expect(await phone.outbox(phone.second), isEmpty);
+    expect(phone.draft, isNot(_typed));
+    reconnect.complete();
+    await app.settle();
+    await phone.waitForDisk(() => phone.messagesTo(relay).length > 1);
+    expect(
+      relay.published
+          .where((e) => e.kind == EventKind.streamMessage)
+          .map((e) => e.id),
+      [sent.id, sent.id],
+    );
+    expect(await phone.outbox(phone.first), isEmpty);
+    await app.quit();
+  });
+
   testWidgets('a saved membership must still match a signed fallback', (
     tester,
   ) async {
@@ -470,6 +525,16 @@ void main() {
 
 typedef _Sent = ({String pubkey, String content, String tags});
 
+class _LeaseStorage extends CommunityStorage {
+  Completer<void>? refresh;
+
+  @override
+  Future<String?> loadActiveId() async {
+    await refresh?.future;
+    return super.loadActiveId();
+  }
+}
+
 /// A phone with two saved communities, looking at a conversation in [first]
 /// that a link opened.
 class _Phone {
@@ -495,6 +560,7 @@ class _Phone {
     bool hidden = false,
     bool unlisted = false,
     bool picked = false,
+    CommunityStorage? storage,
   }) async {
     final phone = _Phone._(tester);
     final directory = Directory.systemTemp.createTempSync('cross_community');
@@ -516,6 +582,8 @@ class _Phone {
       channels: {_channel: 'general'},
       useSavedCommunities: true,
       overrides: [
+        if (storage != null)
+          communityStorageProvider.overrideWithValue(storage),
         if (hidden)
           communityStorageProvider.overrideWithValue(
             CommunityStorage(visible: (community) => community.name == 'first'),
