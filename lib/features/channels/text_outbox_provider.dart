@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 
 import '../../shared/auth/auth_provider.dart';
+import '../../shared/community/community.dart';
 import '../../shared/community/community_provider.dart';
 import '../../shared/me/me_assistants.dart';
 import '../../shared/drafts/compose_drafts_provider.dart';
@@ -28,9 +29,22 @@ final textOutboxSupportedProvider = Provider<bool>(
 
 /// The active saved membership authorized to enqueue and deliver text.
 final textOutboxScopeProvider = Provider<TextOutboxScope?>((ref) {
-  final active = ref.watch(activeCommunityProvider).asData?.value;
-  final config = ref.watch(relayConfigProvider);
-  final pubkey = ref.watch(myPubkeyProvider);
+  return _membershipScope(
+    active: ref.watch(activeCommunityProvider).asData?.value,
+    config: ref.watch(relayConfigProvider),
+    pubkey: ref.watch(myPubkeyProvider),
+    communities: () => ref.watch(communityListProvider).asData?.value,
+  );
+});
+
+/// The membership the session is on: the active community, when the relay
+/// config is on it and it is still saved with the same key.
+TextOutboxScope? _membershipScope({
+  required Community? active,
+  required RelayConfig config,
+  required String? pubkey,
+  required List<Community>? Function() communities,
+}) {
   if (active == null ||
       pubkey == null ||
       !config.isSameCommunity(
@@ -38,29 +52,71 @@ final textOutboxScopeProvider = Provider<TextOutboxScope?>((ref) {
       )) {
     return null;
   }
-  final communities = ref.watch(communityListProvider).asData?.value;
-  if (communities?.any(
+  if (communities()?.any(
         (item) => item.id == active.id && item.nsec == active.nsec,
       ) !=
       true) {
     return null;
   }
   return (communityId: active.id, pubkey: pubkey);
-});
+}
 
-final _outboxChangesProvider = StreamProvider.autoDispose<int>((ref) {
-  return ref.watch(textOutboxStoreProvider).changes;
-});
+final _outboxChangesProvider = StreamProvider.autoDispose
+    .family<int, TextOutboxScope>((ref, scope) {
+      return ref.watch(textOutboxStoreProvider).changesFor(scope);
+    });
 
 /// The scope's recoverable text, updated after each durable change.
 final textOutboxMessagesProvider = FutureProvider.autoDispose
     .family<List<TextOutboxMessage>, TextOutboxScope>((ref, scope) {
-      ref.watch(_outboxChangesProvider);
+      ref.watch(_outboxChangesProvider(scope));
       return ref.read(textOutboxStoreProvider).list(scope);
     });
 
+/// In-memory proof of the membership at submit. Only [scope] goes to disk.
+/// A saved public key may be absent or stale after a credential change.
+final class SendMembership {
+  SendMembership._(this.scope, this._nsec);
+
+  final TextOutboxScope scope;
+  final String _nsec;
+
+  static SendMembership? capture(ProviderContainer container) {
+    final config = container.read(relayConfigProvider);
+    final nsec = config.nsec?.trim();
+    if (nsec == null || nsec.isEmpty) return null;
+    // During a lease refresh the session can still have its original signer.
+    final scope =
+        container.read(textOutboxScopeProvider) ??
+        _membershipScope(
+          active: container.read(activeCommunityProvider).value,
+          config: config,
+          pubkey: container.read(myPubkeyProvider),
+          communities: () => container.read(communityListProvider).value,
+        );
+    return scope == null ? null : SendMembership._(scope, nsec);
+  }
+
+  Community? savedCommunity(ProviderContainer container) {
+    final communities = container.read(communityListProvider).value;
+    for (final community in communities ?? const <Community>[]) {
+      if (community.id == scope.communityId &&
+          !community.accountSyncRemoved &&
+          community.nsec?.trim() == _nsec) {
+        return community;
+      }
+    }
+    return null;
+  }
+}
+
 /// Enqueues the settled composer payload and checks that it still belongs to
 /// the active community. A local write failure propagates to the composer.
+/// A refused row is decided from the saved memberships, with no wait: while
+/// that community and signer are still saved, it is written under the scope it
+/// was sent under, even when another community or account is shown (or none,
+/// during a reload in place), and waits there until the person returns.
+/// Otherwise it is dropped.
 final queueConversationTextProvider = Provider(
   (ref) =>
       ({
@@ -77,10 +133,14 @@ final queueConversationTextProvider = Provider(
         bool personal = false,
         String? implicitSoloAgent,
         NostrEvent? possiblySent,
-        bool failed = false,
+        SendMembership? refusal,
         List<String>? sentDmPartners,
       }) async {
-        if (scope == null || ref.read(textOutboxScopeProvider) != scope) {
+        if (scope == null ||
+            (refusal == null
+                ? ref.read(textOutboxScopeProvider) != scope
+                : refusal.scope != scope ||
+                      refusal.savedCommunity(ref.container) == null)) {
           throw ActiveCommunityChangedError('Queued send changed communities.');
         }
         // A possibly delivered event is republished as signed, so its row
@@ -154,13 +214,21 @@ final queueConversationTextProvider = Provider(
                         ],
                 ),
                 possiblySent: possiblySent,
-                failed: failed,
+                failed: refusal != null,
               );
         } catch (error) {
           debugPrint('Could not commit a queued send: ${error.runtimeType}');
           throw StateError(
             'Couldn’t save this message on your device. Try again.',
           );
+        }
+        // A removal that landed during the write leaves nothing on disk.
+        if (refusal != null && refusal.savedCommunity(ref.container) == null) {
+          await ref
+              .read(textOutboxStoreProvider)
+              .discard(scope, id)
+              .then((_) {}, onError: (Object _) {});
+          throw ActiveCommunityChangedError('Queued send changed communities.');
         }
       },
 );

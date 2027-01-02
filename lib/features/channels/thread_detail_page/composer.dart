@@ -64,10 +64,10 @@ class _ThreadComposer extends ConsumerWidget {
                   recipients,
                   tags, {
                   possiblySent,
-                  failed = false,
                   dmPartners,
+                  refusal,
                 }) => queueText(
-                  scope: scope,
+                  scope: refusal?.scope ?? scope,
                   id: id,
                   channelId: channelId,
                   channel: channel,
@@ -78,7 +78,7 @@ class _ThreadComposer extends ConsumerWidget {
                   parentId: head.id,
                   rootId: effectiveRootId,
                   possiblySent: possiblySent,
-                  failed: failed,
+                  refusal: refusal,
                   sentDmPartners: dmPartners,
                 )
               : null,

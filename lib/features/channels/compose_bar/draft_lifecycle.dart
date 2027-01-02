@@ -43,6 +43,11 @@ Future<void> _sendTextOnlyDraft({
   List<List<String>>? sentTags;
   List<String>? sentDmPartners;
   final queueAtSubmit = onQueueText;
+  // The membership this send was made under, which a refused copy stays with.
+  final membership = onQueueText == null
+      ? null
+      : SendMembership.capture(container);
+  String? savedElsewhere;
 
   bool draftChanged() =>
       draftRevision.value != submittedDraftRevision ||
@@ -89,6 +94,7 @@ Future<void> _sendTextOnlyDraft({
     final queue = queueAtSubmit;
     final tags = sentTags;
     if (queue == null ||
+        membership == null ||
         tags == null ||
         // The text is already kept where the send left it when the send never
         // cleared it and the editor, or for a composer that is gone the saved
@@ -103,14 +109,39 @@ Future<void> _sendTextOnlyDraft({
         payload.content,
         outgoing.pubkeys,
         tags,
-        failed: true,
         dmPartners: sentDmPartners,
+        refusal: membership,
       );
+      // Saved under the community it was sent in, which is no longer the one
+      // shown, so the person is told where to find it. With none shown, a
+      // community is reloading in place and the row appears once it is back.
+      final shown = container.read(textOutboxScopeProvider);
+      if (shown != null && shown != membership.scope) {
+        final name = membership.savedCommunity(container)?.name.trim();
+        savedElsewhere = name == null || name.isEmpty ? 'that community' : name;
+      }
     } catch (storageError) {
       debugPrint('Could not keep a refused send: ${storageError.runtimeType}');
       return storageError;
     }
     return null;
+  }
+
+  Future<void> reportFailure(Object error) async {
+    final notSaved = restoreClearedDraft()
+        ? null
+        : await keepRefusedSend(error);
+    if (messenger == null || !messenger.mounted) return;
+    messenger.showFeedbackSnackBar(
+      SnackBar(
+        content: Text(
+          savedElsewhere == null
+              ? _sendFailureMessage(notSaved ?? error)
+              : 'Not sent. Saved to Not sent in $savedElsewhere.',
+        ),
+      ),
+      kind: ToastKind.error,
+    );
   }
 
   try {
@@ -121,6 +152,15 @@ Future<void> _sendTextOnlyDraft({
     if (context.mounted && draftChanged()) {
       messenger?.showFeedbackSnackBar(
         const SnackBar(content: Text('Not sent. Message changed.')),
+        kind: ToastKind.error,
+      );
+      return;
+    }
+    // With an outbox but no identity to bind the send to, a refusal couldn't
+    // keep the text behind a newer draft, so keep it in the composer.
+    if (onQueueText != null && membership == null) {
+      messenger?.showFeedbackSnackBar(
+        const SnackBar(content: Text('Not sent. Try again in a moment.')),
         kind: ToastKind.error,
       );
       return;
@@ -189,15 +229,9 @@ Future<void> _sendTextOnlyDraft({
     restoreClearedDraft();
     _reportSendCancelledByCommunitySwitch(messenger);
   } catch (error) {
-    // The caller runs unawaited, so surface publish failures and restore the
-    // sent draft unless the user has already started a new one.
-    final notSaved = restoreClearedDraft()
-        ? null
-        : await keepRefusedSend(error);
-    messenger?.showFeedbackSnackBar(
-      SnackBar(content: Text(_sendFailureMessage(notSaved ?? error))),
-      kind: ToastKind.error,
-    );
+    // Restore or start saving now. Only the failure report needs to wait
+    // for disk, so the caller can release Send for the next draft.
+    unawaited(reportFailure(error));
   }
 }
 
