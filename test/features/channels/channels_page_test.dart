@@ -514,12 +514,45 @@ void main() {
       await tester.pumpAndSettle();
       expect(tester.widget<CustomScrollView>(results), same(unchanged));
       expect(tester.getBottomLeft(results).dy, bottom - 300);
-      expect(find.text('design-forum').evaluate().length, lessThanOrEqualTo(6));
+      final match = find.text('design-forum').hitTestable().first;
+      expect(tester.getBottomLeft(match).dy, lessThanOrEqualTo(bottom - 300));
       await send('query', 'nothing matches');
       expect(
         tester.getBottomLeft(find.text('No results')).dy,
         lessThan(bottom - 300),
       );
+      tester.view.physicalSize = const Size(844, 390);
+      tester.view.viewPadding = const FakeViewPadding(
+        left: 47,
+        right: 47,
+        bottom: 21,
+      );
+      tester.view.padding = const FakeViewPadding(left: 47, right: 47);
+      for (final (keyboard, scale) in [(273.0, 1.0), (224.0, 3.2)]) {
+        tester.view.viewInsets = FakeViewPadding(bottom: keyboard);
+        tester.platformDispatcher.textScaleFactorTestValue = scale;
+        addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+        await tester.pumpAndSettle();
+        final bounds = tester.getRect(results);
+        expect(bounds.bottom, lessThanOrEqualTo(390 - keyboard - 44));
+        expect(find.byType(FrostedAppBar), findsNothing);
+        final empty = tester.getRect(find.text('No results'));
+        expect(empty.top, greaterThanOrEqualTo(bounds.top));
+        expect(empty.bottom, lessThanOrEqualTo(bounds.bottom));
+        await send('query', 'design');
+        final first = find.text('design-forum').first;
+        expect(tester.getTopLeft(first).dy, greaterThanOrEqualTo(bounds.top));
+        expect(
+          tester.getBottomLeft(first).dy,
+          lessThanOrEqualTo(bounds.bottom),
+        );
+        await send('query', 'nothing matches');
+      }
+      tester.platformDispatcher.clearTextScaleFactorTestValue();
+      tester.view.physicalSize = const Size(466, 678);
+      tester.view.viewPadding = const FakeViewPadding(right: 76, bottom: 24);
+      tester.view.padding = tester.view.viewPadding;
+      tester.view.viewInsets = const FakeViewPadding(bottom: 300);
       await send('query', 'design');
       calls.clear();
       await tester.drag(results, const Offset(0, -125));
@@ -533,7 +566,7 @@ void main() {
       expect(offset(results), filtered);
       expect(find.text('general'), findsNothing);
       calls.clear();
-      await tester.tap(find.text('design-forum').at(2));
+      await tester.tap(find.text('design-forum').hitTestable().at(1));
       await tester.pumpAndSettle();
       expect(calls.where((c) => c.method == 'dismissKeyboard'), hasLength(1));
       expect(find.byType(ChannelDetailPage), findsOneWidget);

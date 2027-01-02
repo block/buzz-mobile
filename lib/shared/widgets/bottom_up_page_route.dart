@@ -101,13 +101,24 @@ class BottomUpPageRoute<T> extends PageRouteBuilder<T> {
   static bool hasRetainedControls(ModalRoute<dynamic>? route) =>
       route != null && (_retained[route] ?? 0) > 0;
 
+  static final _railBack = Expando<int>();
+
+  /// A pushed page projects Back into the first slot before it covers Home.
+  static bool reservesRailBack(ModalRoute<dynamic>? route) =>
+      route != null && (_railBack[route] ?? 0) > 0;
+
   /// Keep the presenting route's controls mounted through a modal's exit.
-  static VoidCallback retainControlsForSheet(ModalRoute<dynamic> route) {
+  static VoidCallback retainControlsForSheet(
+    ModalRoute<dynamic> route, {
+    bool reserveRailBack = false,
+  }) {
     final count = _coveringSheets[route] ??= ValueNotifier(0);
+    if (reserveRailBack) _railBack[route] = (_railBack[route] ?? 0) + 1;
     count.value++;
     _retained[route] = (_retained[route] ?? 0) + 1;
     return () {
       _retained[route] = _retained[route]! - 1;
+      if (reserveRailBack) _railBack[route] = _railBack[route]! - 1;
       count.value--;
     };
   }

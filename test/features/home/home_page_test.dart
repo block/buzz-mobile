@@ -168,6 +168,7 @@ void main() {
     bool longSolo = false,
     bool pinGeneral = false,
     bool manyPins = false,
+    bool manyChannels = false,
     bool inboxUnread = false,
     ValueListenable<bool>? inboxUnreadUpdates,
     bool disableAnimations = false,
@@ -209,7 +210,7 @@ void main() {
           (ref) => bestieUpdates ?? Stream.value(bestie),
         ),
         channelsProvider.overrideWith(
-          manyPins
+          manyPins || manyChannels
               ? _ManyChannels.new
               : hiddenDm
               ? _HiddenDmChannels.new
@@ -3211,6 +3212,39 @@ void main() {
       );
       await tester.pumpWidget(const SizedBox.shrink());
     }
+  }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
+
+  testWidgets('Duo gives See all Back the profile slot during the push', (
+    tester,
+  ) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(951, 669);
+    tester.view.viewPadding = const FakeViewPadding(left: 76);
+    tester.view.padding = tester.view.viewPadding;
+    addTearDown(tester.view.reset);
+    await pumpMessages(tester, await buildHome(manyChannels: true));
+    final profile = find.byKey(const ValueKey('home-rail-profile'));
+    final compose = find.byKey(const ValueKey('home-rail-new'));
+    final tabs = find.byType(MessagesNavigationBar);
+    final back = find.byKey(const ValueKey('duo-toolbar-Back'));
+    final slot = tester.getRect(profile);
+    expect(slot.center.dx, lessThan(76));
+    final composeRect = tester.getRect(compose);
+    final tabsRect = tester.getRect(tabs);
+    await tester.tap(find.text('See all').first);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(tester.getRect(back).overlaps(slot), isTrue);
+    expect(profile, findsNothing);
+    expect(nativeNavigationControl('Your profile'), findsNothing);
+    expect(tester.getRect(compose), composeRect);
+    expect(tester.getRect(tabs), tabsRect);
+    expect(find.byKey(const ValueKey('filter-selection')), findsOneWidget);
+    await tester.pumpAndSettle();
+    Navigator.of(tester.element(back), rootNavigator: true).pop();
+    await tester.pumpAndSettle();
+    expect(back, findsNothing);
+    expect(tester.getRect(profile), slot);
   }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
 
   testWidgets(

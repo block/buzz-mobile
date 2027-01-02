@@ -156,7 +156,10 @@ class _SectionChatsRoute extends MaterialPageRoute<void> {
       // Messages loses route currency before the slide covers its controls.
       // Release even when Back interrupts the push.
       push.whenCompleteOrCancel(
-        BottomUpPageRoute.retainControlsForSheet(presenting),
+        BottomUpPageRoute.retainControlsForSheet(
+          presenting,
+          reserveRailBack: true,
+        ),
       );
     }
     return push;
@@ -277,10 +280,17 @@ class _SectionChatsPage extends HookConsumerWidget {
       context,
       minimum: ios ? buzzNavigationActionSize : Grid.xl,
     );
-    final bottom = MediaQuery.viewPaddingOf(
-      context,
-    ).bottom.clamp(Grid.xs, double.infinity);
-    final clearance = bottom + fieldHeight + Grid.gutter;
+    // In landscape the keyboard can leave just 117 points for both the
+    // toolbar and the results. UIKit sizes its own compact search field.
+    final compactSearch = ios && editing.value && windowSize.height < 500;
+    final bottom = compactSearch
+        ? Grid.half
+        : MediaQuery.viewPaddingOf(
+            context,
+          ).bottom.clamp(Grid.xs, double.infinity);
+    final clearance = compactSearch
+        ? (nativeSearch ? buzzNavigationActionSize : fieldHeight) + Grid.twelve
+        : bottom + fieldHeight + Grid.gutter;
     final row = ios
         ? IosNavigationMetrics.of(context).portraitHeaderFor(windowSize)
         : null;
@@ -394,12 +404,11 @@ class _SectionChatsPage extends HookConsumerWidget {
             ),
           );
     final list = CustomScrollView(
-      // A built DM row tracks presence. Don't prebuild obscured rows.
-      scrollCacheExtent: const ScrollCacheExtent.pixels(0),
       key: PageStorageKey(editing.value ? 'section-search' : 'section-browse'),
       keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
       slivers: [
-        if (ios) SliverToBoxAdapter(child: SizedBox(height: fullHeight)),
+        if (ios && !compactSearch)
+          SliverToBoxAdapter(child: SizedBox(height: fullHeight)),
         rows,
       ],
     );
@@ -543,7 +552,7 @@ class _SectionChatsPage extends HookConsumerWidget {
                         child: search,
                       ),
                   ],
-                  if (ios) ...[
+                  if (ios && !compactSearch) ...[
                     if (duo)
                       NavigationBackdrop(
                         fade: true,
