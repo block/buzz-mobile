@@ -18,6 +18,23 @@ class ConversationCommunity {
   static bool retired(Route<dynamic>? route) =>
       route != null && _retired[route] == true;
 
+  /// A notification may now own the top route. Complete only this sheet,
+  /// letting a lookup above it follow the newly uncovered route.
+  static void dismissEditor(BuildContext context, [bool? result]) {
+    final route = ModalRoute.of(context);
+    if (route == null || !route.isActive) return;
+    if (route.isCurrent) {
+      route.navigator?.pop(result);
+    } else {
+      _retire(route, result);
+    }
+  }
+
+  static void _retire(Route<dynamic> route, [bool? result]) {
+    _retired[route] = true;
+    route.navigator?.removeRoute(route, result);
+  }
+
   final RelayConfig config;
   final String name;
   final String? communityId;
@@ -174,8 +191,7 @@ class ConversationGuard extends HookConsumerWidget {
       final route = ModalRoute.of(context);
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (context.mounted && route != null && route.isActive) {
-          ConversationCommunity._retired[route] = true;
-          route.navigator?.removeRoute(route);
+          ConversationCommunity._retire(route);
         }
       });
       return const SizedBox.shrink();

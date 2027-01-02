@@ -8,6 +8,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_hooks/flutter_hooks.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 
+import '../channels/channel_lookup.dart';
 import '../channels/conversation_guard.dart';
 import '../relay/relay_session_types.dart';
 import '../theme/theme.dart';
@@ -59,7 +60,12 @@ Future<void> showTextEditor({
         pageBackgroundColor: sheetTheme.colorScheme.surface,
         containerBackgroundColor:
             sheetTheme.colorScheme.surfaceContainerHighest,
-        onSave: save,
+        onSave: navigator == null
+            ? save
+            : (value) async {
+                if (!active()) await ChannelLookup.waitForNavigation(navigator);
+                await save(value);
+              },
         shouldRetryOnError: community == null
             ? shouldRetryOnError
             : (error) =>
@@ -84,6 +90,10 @@ Future<void> showTextEditor({
     }
   }
 
+  if (navigator != null && defaultTargetPlatform == TargetPlatform.iOS) {
+    await ChannelLookup.waitForNavigation(navigator);
+    if (!navigator.mounted) return;
+  }
   if (!context.mounted && navigator?.mounted != true) return;
   await showBuzzModalBottomSheet<void>(
     context: context.mounted ? context : navigator!.context,
@@ -147,17 +157,25 @@ class _TextEditSheet extends HookWidget {
         trimmed != initialValue.trim() &&
         (!requireNonEmpty || trimmed.isNotEmpty);
 
+    void dismiss() {
+      if (community == null) {
+        Navigator.of(context).pop();
+      } else {
+        ConversationCommunity.dismissEditor(context);
+      }
+    }
+
     Future<void> save() async {
       if (!hasChanges || isSaving.value) return;
       isSaving.value = true;
       error.value = null;
       try {
         await onSave(controller.text);
-        if (context.mounted) Navigator.of(context).pop();
+        if (context.mounted) dismiss();
       } catch (saveError) {
         if (!context.mounted) return;
         if (shouldRetryOnError?.call(saveError) == false) {
-          Navigator.of(context).pop();
+          dismiss();
           return;
         }
         error.value = 'Couldn’t save changes';

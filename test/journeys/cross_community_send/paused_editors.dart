@@ -1,8 +1,14 @@
 part of '../cross_community_send_test.dart';
 
 void _pausedEditorJourneys() {
+  _coveredEditorJourneys();
   for (final scenario in [
     'iOS recovery',
+    'iOS lookup',
+    'iOS lookup rename',
+    'iOS lookup canvas',
+    'iOS lookup return',
+    'iOS lookup return rename',
     'phone',
     'tablet',
     'tablet canvas',
@@ -10,20 +16,22 @@ void _pausedEditorJourneys() {
     'tablet message',
     'removed',
   ]) {
-    final native = scenario == 'iOS recovery';
+    final native = scenario.startsWith('iOS');
+    final lookup = scenario.contains('lookup');
     testWidgets(
       'paused editor returns through the sheet ($scenario)',
       (tester) async {
         final tablet = scenario.startsWith('tablet');
-        final canvas = scenario == 'tablet canvas';
+        final canvas = scenario.endsWith('canvas');
         final message = scenario == 'tablet message';
-        final rename = scenario == 'tablet rename';
+        final rename = scenario.endsWith('rename');
         final storage = _LeaseStorage();
         final phone = await _Phone.start(
           tester,
           _Open.channel,
           owner: true,
           solo: rename,
+          unlisted: lookup,
           storage: storage,
           listSize: native
               ? null
@@ -51,7 +59,14 @@ void _pausedEditorJourneys() {
           const bridge = MethodChannel('buzz/profile_text_editor');
           final messenger = tester.binding.defaultBinaryMessenger;
           messenger.setMockMethodCallHandler(bridge, (call) async {
-            if (call.method != 'presentChannel' || presented) return null;
+            if (canvas && call.method == 'presentChannel') {
+              return {
+                'action': 'canvas',
+                'name': name,
+                'description': description,
+              };
+            }
+            if (presented) return null;
             presented = true;
             return submission.future;
           });
@@ -95,26 +110,69 @@ void _pausedEditorJourneys() {
           }
         }
         await app.settle();
+        final query = lookup
+            ? phone.other.holdQuery(
+                matching: (f) => f['#d']?.contains(_otherChannel) == true,
+              )
+            : null;
         pendingPushNotificationLink.value = MessageDeepLink(
           communityId: phone.second.id,
           channelId: _otherChannel,
           messageId: phone.elsewhere.id,
         );
-        await app.settle();
+        await app.settle(const Duration(seconds: 1));
         expect(
           phone.container.read(activeCommunityProvider).value?.id,
           phone.second.id,
         );
-        app.expectSees([phone.elsewhere.content]);
+        if (query != null) {
+          app.expectSees(['Opening conversation']);
+        } else {
+          app.expectSees([phone.elsewhere.content]);
+        }
         if (native) {
-          submission.complete({
-            'action': 'save',
-            'name': name,
-            'description': description,
-          });
+          submission.complete(
+            rename
+                ? name
+                : canvas
+                ? body
+                : {'action': 'save', 'name': name, 'description': description},
+          );
+          if (query != null) {
+            await app.settle(const Duration(milliseconds: 400));
+            app.expectSees(['Opening conversation']);
+            if (scenario.contains('return')) {
+              // Returning interrupts B's lookup. Save the submitted value in A.
+              await phone.switchTo(phone.first);
+              query.complete();
+              await app.settle();
+              expect(find.text('Switch to first'), findsNothing);
+              final edit = app.relay.published.singleWhere(
+                (event) => event.kind == EventKind.nip29EditMetadata,
+              );
+              expect(edit.getTagValue('name'), name);
+              if (!rename) expect(edit.getTagValue('about'), description);
+              expect(
+                phone.other.published.where(
+                  (event) => event.kind == EventKind.nip29EditMetadata,
+                ),
+                isEmpty,
+              );
+              await app.quit();
+              return;
+            }
+            query.complete();
+          }
           await app.settle();
         } else {
           await app.back();
+        }
+        if (lookup) {
+          // The notification destination is underneath the recovery sheet.
+          expect(
+            find.text(phone.elsewhere.content, findRichText: true),
+            findsOneWidget,
+          );
         }
         app.expectSees([_notice]);
         final button = find.text('Switch to first').hitTestable();
@@ -220,5 +278,135 @@ void _pausedEditorJourneys() {
         native ? TargetPlatform.iOS : TargetPlatform.android,
       ),
     );
+  }
+}
+
+void _coveredEditorJourneys() {
+  for (final editor in ['details', 'rename', 'canvas', 'message']) {
+    for (final lookup in [false, true]) {
+      testWidgets('notification survives $editor save (lookup: $lookup)', (
+        tester,
+      ) async {
+        final phone = await _Phone.start(
+          tester,
+          _Open.channel,
+          owner: true,
+          solo: editor == 'rename',
+          listSize: const Size(1024, 768),
+        );
+        final app = phone.app;
+        final relay = app.relay;
+        Finder field(String key) => find.byKey(ValueKey(key));
+        Future<void> tap(Finder button) async {
+          await tester.ensureVisible(button);
+          await tester.tap(button);
+          await app.settle(const Duration(milliseconds: 500));
+        }
+
+        final message = editor == 'message';
+        final canvas = editor == 'canvas';
+        final details = editor == 'details';
+        if (message) {
+          await tester.longPress(
+            find.text('The plan', findRichText: true).first,
+          );
+          await app.settle();
+          await tap(find.text('Edit message'));
+        } else {
+          await tap(find.byTooltip('Open conversation details'));
+          await tap(
+            editor == 'rename'
+                ? find.text('Rename')
+                : field('channel-details-edit-action'),
+          );
+          if (canvas) await tap(field('manage-channel-canvas'));
+        }
+        final input = field(
+          message
+              ? 'message-edit-field'
+              : details
+              ? 'manage-channel-name'
+              : 'text-editor-input',
+        );
+        final sheet = ModalRoute.of(tester.element(input))!;
+        await tester.enterText(input, 'Updated');
+        await tester.pump();
+        final ok = relay.holdOk();
+        final save = message
+            ? find.text('Save')
+            : field(
+                details ? 'manage-channel-save-details' : 'text-editor-save',
+              );
+        // Message edits normally close on submit. Also exercise a Save
+        // callback dispatched just as the lookup takes the foreground.
+        final lateSave = message && lookup
+            ? tester
+                  .widget<FilledButton>(
+                    find.widgetWithText(FilledButton, 'Save'),
+                  )
+                  .onPressed!
+            : null;
+        if (lateSave == null) await tap(save);
+        final kind = message
+            ? EventKind.streamMessageEdit
+            : canvas
+            ? 40100
+            : EventKind.nip29EditMetadata;
+        expect(sheet.isActive, !message || lateSave != null);
+        final note = relay.sign(
+          kind: EventKind.streamMessage,
+          tags: [
+            ['h', _otherChannel],
+          ],
+          content: 'Another conversation',
+        );
+        relay.seed([
+          relay.sign(
+            kind: 39000,
+            tags: [
+              ['d', _otherChannel],
+              ['name', 'lobby'],
+              ['t', 'stream'],
+              ['public'],
+            ],
+          ),
+          note,
+        ]);
+        final query = lookup
+            ? relay.holdQuery(
+                matching: (f) => f['#d']?.contains(_otherChannel) == true,
+              )
+            : null;
+        pendingPushNotificationLink.value = MessageDeepLink(
+          communityId: phone.first.id,
+          channelId: _otherChannel,
+          messageId: note.id,
+        );
+        await app.settle(const Duration(seconds: 1));
+        app.expectSees([lookup ? 'Opening conversation' : note.content]);
+        if (lateSave != null) {
+          lateSave();
+          await tester.pump();
+        }
+        expect(
+          relay.published.where((event) => event.kind == kind),
+          hasLength(1),
+        );
+        ok.complete();
+        await app.settle(const Duration(seconds: 1));
+        expect(sheet.isActive, isFalse);
+        if (details) expect(await sheet.popped, isFalse);
+        if (query != null) {
+          app.expectSees(['Opening conversation']);
+          query.complete();
+          await app.settle();
+        }
+        app.expectSees([note.content]);
+        await app.back();
+        expect(input, findsNothing);
+        if (canvas) expect(field('manage-channel-name'), findsOneWidget);
+        await app.quit();
+      }, variant: TargetPlatformVariant.only(TargetPlatform.android));
+    }
   }
 }

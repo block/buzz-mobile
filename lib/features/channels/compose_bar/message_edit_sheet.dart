@@ -240,7 +240,7 @@ class _MessageEditSheet extends HookConsumerWidget {
           seeded.value != null &&
           _sameEditedDraft(seeded.value!, currentDraft());
       if (text.isEmpty || unchanged || text == message.content) {
-        Navigator.of(context).pop();
+        ConversationCommunity.dismissEditor(context);
         return;
       }
       // The edit keeps the tags this path always wrote and adds no
@@ -256,7 +256,7 @@ class _MessageEditSheet extends HookConsumerWidget {
               ref.read(customEmojiListProvider),
             ),
           );
-      Navigator.of(context).pop();
+      ConversationCommunity.dismissEditor(context);
     }
 
     return _KeyboardInset(

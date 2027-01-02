@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:buzz/shared/channels/channel_lookup.dart';
 import 'package:buzz/shared/channels/conversation_guard.dart';
 import 'package:buzz/shared/channels/open_channel_routes.dart';
 import 'package:buzz/shared/deeplink/deep_link.dart';
@@ -110,10 +111,8 @@ bool reuseShownChannel(
 }
 
 // Also covers search and two taps delivered before the barrier's first frame.
-final _resolving = <NavigatorState, Completer<void>>{};
-
 Future<void>? activeChannelLookup(BuildContext context) =>
-    _resolving[Navigator.of(context, rootNavigator: true)]?.future;
+    ChannelLookup.active(Navigator.of(context, rootNavigator: true));
 
 Future<Channel?> resolveChannelToOpen(
   BuildContext context,
@@ -142,8 +141,9 @@ Future<Channel?> resolveChannelToOpen(
   if (!canPresent && onShareWithoutNavigation == null) return null;
   final page = ModalRoute.of(context);
   final connection = container.read(relayConfigProvider);
-  if (_resolving.containsKey(navigator)) return null;
-  final finished = _resolving[navigator] = Completer<void>();
+  if (ChannelLookup.active(navigator) != null) return null;
+  final finished = Completer<void>();
+  ChannelLookup.track(navigator, finished.future);
   final signer = container.read(myPubkeyProvider);
   final progress = _LookupProgress();
   if (canPresent) unawaited(navigator.push(progress));
@@ -215,7 +215,6 @@ Future<Channel?> resolveChannelToOpen(
     config.close();
     identity.close();
     if (progress.isActive) navigator.removeRoute(progress);
-    _resolving.remove(navigator);
     finished.complete();
   }
   if (!navigator.mounted || !sameScope()) return null;

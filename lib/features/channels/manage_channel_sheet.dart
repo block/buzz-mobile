@@ -9,6 +9,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_hooks/flutter_hooks.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 
+import '../../shared/channels/channel_lookup.dart';
 import '../../shared/channels/conversation_guard.dart';
 import '../../shared/relay/relay_session_types.dart';
 import '../../shared/theme/theme.dart';
@@ -86,6 +87,10 @@ Future<bool?> showManageChannelSheet({
       nameDraft = result['name'] as String? ?? nameDraft;
       descriptionDraft = result['description'] as String? ?? descriptionDraft;
       try {
+        if (action == 'save' && !opening.matches(container)) {
+          await ChannelLookup.waitForNavigation(navigator);
+          if (!navigator.mounted) return false;
+        }
         // The native form returns the metadata draft for canvas actions too.
         if (!opening.matches(container)) break;
         if (action == 'canvas') {
@@ -139,6 +144,9 @@ Future<bool?> showManageChannelSheet({
         );
       }
     }
+  }
+  if (defaultTargetPlatform == TargetPlatform.iOS) {
+    await ChannelLookup.waitForNavigation(navigator);
   }
   if (!navigator.mounted) return false;
   // A nested canvas may have outlived the native details route. Only
@@ -297,7 +305,7 @@ class ManageChannelSheet extends HookConsumerWidget {
         );
         if (!context.mounted) return;
         onChannelUpdated?.call(updated);
-        Navigator.of(context).pop(false);
+        ConversationCommunity.dismissEditor(context, false);
       } catch (_) {
         if (context.mounted) {
           error.value = 'Couldn’t save changes';
