@@ -9,7 +9,7 @@ void _nativeEditorTests() {
       'failed Save after return',
       'cancel',
       if (editor == 'Canvas') 'cancel with pending details',
-      if (editor != 'Edit conversation') 'pause during native retry',
+      'pause during native retry',
       if (editor == 'Edit conversation') ...['canvas', 'removeCanvas'],
     ]) {
       testWidgets('native $editor after a community switch: $outcome', (
@@ -43,7 +43,11 @@ void _nativeEditorTests() {
           }
           if (titles.length > expectedTitles.length) return null;
           if (nativeRetry) {
-            if (titles.length < expectedTitles.length) return 'First attempt';
+            if (titles.length < expectedTitles.length) {
+              return call.method == 'presentChannel'
+                  ? {'action': 'save', 'name': 'First attempt'}
+                  : 'First attempt';
+            }
             retryArguments = call.arguments as Map<Object?, Object?>;
           }
           return result.future;
@@ -168,7 +172,7 @@ void _nativeEditorTests() {
         }
 
         Finder keyed(String name) => find.byKey(ValueKey(name));
-        Future<void> save(String key) async {
+        Future<void> tap(String key) async {
           await tester.ensureVisible(keyed(key));
           await tester.tap(keyed(key));
           await tester.pumpAndSettle();
@@ -192,13 +196,29 @@ void _nativeEditorTests() {
             read('text-editor-input'),
             rename ? 'Spring' : 'Canvas\nnotes',
           );
-          await save('text-editor-save');
+          await tap('text-editor-save');
         }
         if (canvas || (!rename && recovered)) {
           expect(keyed('text-editor-input'), findsNothing);
           expect(read('manage-channel-name'), fields['name']);
           expect(read('manage-channel-description'), fields['description']);
-          await save('manage-channel-save-details');
+          if (outcome == 'removeCanvas' || outcome == 'canvas') {
+            // A second switch can land just before the recovery sheet
+            // rebuilds, while Save or a removal confirmation is tappable.
+            final remove = outcome == 'removeCanvas';
+            if (remove) await tap('manage-channel-remove-canvas');
+            final button = remove
+                ? find.text('Remove')
+                : keyed('manage-channel-save-details');
+            await tester.ensureVisible(button);
+            active = 'B';
+            container.invalidate(activeCommunityProvider);
+            await tester.tap(button);
+            await tester.pumpAndSettle();
+            expect(saves, isEmpty);
+            await switchTo('A');
+          }
+          await tap('manage-channel-save-details');
         }
         expect(saves, [
           if (canvas && !cancelCanvas) ('A', 'Canvas\nnotes', null),
