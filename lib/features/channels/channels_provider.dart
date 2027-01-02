@@ -217,8 +217,7 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
 
   /// [channelId] from the list, else as it was opened ahead of the list.
   Channel? channelById(String channelId) =>
-      state.value?.where((channel) => channel.id == channelId).firstOrNull ??
-      ref.read(_openedAheadProvider)[channelId];
+      channelForLink(channelId) ?? ref.read(_openedAheadProvider)[channelId];
 
   bool get hasLoaded => _hasLoaded;
 
@@ -313,7 +312,7 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
         _restoreSnapshot(pubkey, relayBaseUrl);
     if (snapshot != null) _hasCachedSnapshot = true;
     listenSelf((_, next) {
-      final listed = next.value;
+      final listed = next.asData?.value;
       if (listed == null || !ref.exists(_openedAheadProvider)) return;
       ref.read(_openedAheadProvider.notifier).dropListed(listed);
     });
@@ -385,6 +384,7 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
     ref.onDispose(() {
       _buildGeneration++;
       _refreshCoordinator.retireInFlight();
+      _listFetch = null;
       _clearLiveSubscriptions();
       _loadingHighlights = null;
       _restoredMarkers.clear();
@@ -422,6 +422,10 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
       buildGeneration,
     );
   }
+
+  /// The initial load (including connection) or a running list refresh.
+  Future<List<Channel>>? get pendingChannelList =>
+      state.isLoading ? future : _listFetch;
 
   Future<List<Channel>>? _listFetch;
 

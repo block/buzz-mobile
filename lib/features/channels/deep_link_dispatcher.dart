@@ -335,6 +335,7 @@ class _DeepLinkDispatcherState extends ConsumerState<DeepLinkDispatcher> {
       final channel = await resolveChannelToOpen(
         context,
         channelId,
+        canDispatch: () => mounted && widget.dispatchMessageLinks,
         onShareWithoutNavigation: link is ShareDeepLink
             ? (target, recording) {
                 if (!mounted || !widget.dispatchMessageLinks) return;
@@ -359,17 +360,12 @@ class _DeepLinkDispatcherState extends ConsumerState<DeepLinkDispatcher> {
               }
             : null,
       );
-      if (!mounted || !widget.dispatchMessageLinks) {
-        if (link is ShareDeepLink && _shares.remove(link) != null) {
-          unawaited(deletePendingShare(link.shareId));
-        }
-        return;
-      }
-      if (channel != null) {
+      if (mounted && widget.dispatchMessageLinks && channel != null) {
         _pushChannel(channel, link);
       } else if (link is ShareDeepLink && _shares.remove(link) != null) {
-        // Identity or community changed. Never hand the files to another account.
+        // Setup or an account change interrupted the handoff.
         unawaited(deletePendingShare(link.shareId));
+        if (!mounted) return;
         ScaffoldMessenger.maybeOf(context)?.showFeedbackSnackBar(
           const SnackBar(content: Text('Sharing interrupted. Share again.')),
           kind: ToastKind.error,

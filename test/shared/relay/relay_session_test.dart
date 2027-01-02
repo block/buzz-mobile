@@ -325,6 +325,26 @@ void main() {
     },
   );
 
+  test('a late 429 from a superseded lookup leaves the gate open', () async {
+    var eligible = true;
+    final gate = RelayRateLimitGate();
+    final harness = _queryHarness(
+      gate: gate,
+      client: http_testing.MockClient((_) async {
+        // The list supplies the chat after the request has gone out.
+        eligible = false;
+        return http.Response('{"error":"rate-limited: retry in 4s"}', 429);
+      }),
+    );
+    addTearDown(harness.container.dispose);
+
+    await expectLater(
+      harness.session.queryWhileEligible(const [], () => eligible),
+      throwsA(isA<RelayException>().having((e) => e.statusCode, 'status', 429)),
+    );
+    expect(gate.isActive, isFalse);
+  });
+
   test('queryRelay arms the rate-limit gate from a 429 retry hint', () async {
     final gateTimers = <_ManualTimer>[];
     final gate = RelayRateLimitGate(
