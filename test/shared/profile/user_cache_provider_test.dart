@@ -533,6 +533,55 @@ void main() {
     expect(session.requestCount, 2);
   });
 
+  test('a shared read and the lookups around it never ask for a key twice', () {
+    fakeAsync((time) {
+      final session = _RecordingProfileSession();
+      final container = ProviderContainer(
+        overrides: [relaySessionProvider.overrideWith(() => session)],
+      );
+      final cache = container.read(userCacheProvider.notifier);
+      for (final (index, (lookUp, fails)) in [
+        (cache.requestLinked, false),
+        (cache.requestLinked, true),
+        (cache.requestInBackground, false),
+        (cache.requestInBackground, true),
+      ].indexed) {
+        final [early, late] = ['early$index', 'late$index'];
+        final before = session.requestCount;
+        final onTheWay = Completer<List<NostrEvent>>();
+        session._results.add(onTheWay.future);
+        lookUp([early]);
+        time.elapse(const Duration(milliseconds: 100));
+        expect(session.requestCount, before + 1);
+
+        // One is on its way, so only the other is read. A lookup of that one
+        // then waits for the read.
+        final reads = <List<String>>[];
+        final read = Completer<List<NostrEvent>>();
+        cache
+            .readMissing([early, late], (asked) {
+              reads.add(asked);
+              return read.future;
+            })
+            .then((_) {}, onError: (Object error) {});
+        lookUp([late]);
+        onTheWay.complete([]);
+        time.elapse(const Duration(seconds: 1));
+        expect(session.requestCount, before + 1);
+
+        // It asks only if the read fails.
+        fails ? read.completeError(StateError('relay')) : read.complete([]);
+        time.elapse(const Duration(seconds: 1));
+        expect(session.requestCount, before + (fails ? 2 : 1));
+        expect(reads, [
+          [late],
+        ]);
+        expect([early, late].every(cache.isCurrent), isTrue);
+      }
+      container.dispose();
+    });
+  });
+
   test('a background parse never holds up a preload', () async {
     final heldParse = Completer<void>();
     final parsing = Completer<void>();

@@ -76,6 +76,13 @@ class SearchPage extends HookConsumerWidget {
     final activeFilter = useState(_SearchFilter.all);
     final textController = useTextEditingController(text: searchState.query);
     final focusNode = useFocusNode();
+    final shown =
+        TickerMode.valuesOf(context).enabled &&
+        (ModalRoute.isCurrentOf(context) ?? true);
+    useEffect(
+      () => shown ? ref.read(searchProvider.notifier).pageShown() : null,
+      [shown],
+    );
     final nativeIos = defaultTargetPlatform == TargetPlatform.iOS;
     // The tab appears immediately. Keep its field on the same surface from
     // the first frame instead of replacing a placeholder with UIKit glass.
@@ -436,8 +443,12 @@ class _SearchBody extends ConsumerWidget {
         .take(searchPeopleShown)
         .toList();
 
-    // Only the active tab's results count, so a tab with none of its own
-    // says so rather than showing a blank list.
+    // Only the active tab's results and searches count, so a tab with none of
+    // its own says so rather than showing a blank list.
+    final loading =
+        (showChannels && state.channelsLoading) ||
+        (showPeople && state.peopleLoading) ||
+        (showMessages && state.messagesLoading);
     final hasAnyResults =
         (showChannels && state.channelResults.isNotEmpty) ||
         (showPeople && people.isNotEmpty) ||
@@ -465,9 +476,7 @@ class _SearchBody extends ConsumerWidget {
       onRetry: ref.read(searchProvider.notifier).retryMessages,
     );
 
-    if (!state.isLoading &&
-        !hasAnyResults &&
-        (channelsFailed || messagesFailed)) {
+    if (!loading && !hasAnyResults && (channelsFailed || messagesFailed)) {
       return _CentredAboveKeyboard(
         child: Column(
           mainAxisSize: MainAxisSize.min,
@@ -479,7 +488,7 @@ class _SearchBody extends ConsumerWidget {
       );
     }
 
-    if (!state.isLoading && !hasAnyResults) {
+    if (!loading && !hasAnyResults) {
       // The query is quoted in full, so the message wraps inside the page
       // gutters, and scrolls when a paste or a large text size makes it
       // taller than the space above the keyboard.
@@ -531,7 +540,7 @@ class _SearchBody extends ConsumerWidget {
                   onResultSelected: recordResultSelection,
                 ),
               if (messagesFailed) SliverToBoxAdapter(child: messagesNotice),
-              if (state.isLoading)
+              if (loading)
                 const SliverToBoxAdapter(
                   child: Padding(
                     padding: EdgeInsets.all(Grid.sm),
@@ -850,7 +859,8 @@ class _MessagesSection extends HookConsumerWidget {
     // Preload author profiles.
     final preloadPubkeys = {
       for (final hit in hits) hit.pubkey.toLowerCase(),
-      for (final hit in hits) ...mentionedPubkeysFromTags(hit.tags),
+      for (final hit in hits)
+        ...mentionedPubkeysFromTags(hit.editTags ?? hit.tags),
     }.toList()..sort();
     final preloadPubkeysKey = preloadPubkeys.join('\u0000');
     useEffect(() {

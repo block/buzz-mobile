@@ -87,9 +87,10 @@ class FakeRelay {
     ),
     // The production decoder runs in an isolate, whose result `fakeAsync`
     // cannot deliver. Parse inline with the same function instead.
-    queryDecoder: (response) async => parseRelayQueryEvents(
+    queryDecoder: (response, {maxInflatedBytes}) async => parseRelayQueryEvents(
       response.bodyBytes,
       response.headers['content-type'],
+      maxInflatedBytes: maxInflatedBytes,
     ),
     snapshotDecoder: (input) async => validateReadStateSnapshot(input),
     now: _now,

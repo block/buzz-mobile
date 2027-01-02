@@ -701,7 +701,7 @@ void main() {
       const body = '{"error":"nope"}';
       final harness = _queryHarness(
         client: http_testing.MockClient((_) async => json(body, status: 500)),
-        queryDecoder: (response) {
+        queryDecoder: (response, {maxInflatedBytes}) {
           decodes++;
           return decodeRelayQueryResponse(response);
         },
@@ -2786,7 +2786,10 @@ class _GatedDecoder {
   final started = Completer<void>();
   int calls = 0;
 
-  Future<List<NostrEvent>> call(http.Response response) async {
+  Future<List<NostrEvent>> call(
+    http.Response response, {
+    int? maxInflatedBytes,
+  }) async {
     calls++;
     started.complete();
     await gate.future;

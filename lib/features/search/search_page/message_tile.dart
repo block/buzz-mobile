@@ -28,13 +28,14 @@ class _MessageTile extends ConsumerWidget {
     required this.onResultSelected,
   });
 
+  /// The tags that go with the text shown.
+  List<List<String>> get _tags => hit.editTags ?? hit.tags;
+
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final rich = hit.content.length <= _richSearchPreviewLimit;
     // Identity links name their own keys: resolve those for display only.
-    final taggedPubkeys = rich
-        ? mentionedPubkeysFromTags(hit.tags)
-        : <String>{};
+    final taggedPubkeys = rich ? mentionedPubkeysFromTags(_tags) : <String>{};
     final linkedPubkeys = rich
         // Only links in the two-line preview render, so only those resolve.
         ? messagePreviewIdentityKeys(hit.content, maxLines: 2)
@@ -161,11 +162,11 @@ class _MessageTile extends ConsumerWidget {
       );
     }
     final profileMentionNames = {
-      for (final pubkey in mentionedPubkeysFromTags(hit.tags))
+      for (final pubkey in mentionedPubkeysFromTags(_tags))
         if (userCache[pubkey]?.displayName?.trim().isNotEmpty == true)
           pubkey: userCache[pubkey]!.displayName!.trim(),
     };
-    final mentionPubkeys = mentionedPubkeysFromTags(hit.tags);
+    final mentionPubkeys = mentionedPubkeysFromTags(_tags);
     final knownAgentPubkeys = channel == null
         ? ref.watch(knownAgentPubkeysProvider)
         : ref.watch(agentMentionPubkeysProvider(channel!.id));
@@ -189,7 +190,7 @@ class _MessageTile extends ConsumerWidget {
       mentionNames: mentionNames,
       mentionLabels: labels,
       agentMentionPubkeys: agentMentionPubkeys,
-      tags: hit.tags,
+      tags: _tags,
       maxLines: 2,
       baseStyle: activityPreviewTextStyle.copyWith(
         color: context.colors.onSurface,

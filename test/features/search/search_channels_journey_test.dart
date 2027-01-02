@@ -1,4 +1,6 @@
 import 'dart:async';
+import 'dart:convert';
+import 'dart:io' show gzip;
 
 import 'package:buzz/features/channels/channel.dart';
 import 'package:buzz/features/channels/membership_authority_store.dart';
@@ -9,14 +11,29 @@ import 'package:buzz/features/search/recent_searches_provider.dart';
 import 'package:buzz/features/search/search_page.dart';
 import 'package:buzz/features/search/search_provider.dart';
 import 'package:buzz/shared/channels/open_channel_directory_storage.dart';
+import 'package:buzz/shared/crypto/nip_oa.dart';
+import 'package:buzz/shared/hosted/builderlab_account.dart';
+import 'package:buzz/shared/hosted/hosted_relay_auth.dart';
 import 'package:buzz/shared/identity_archives/identity_archives.dart';
+import 'package:buzz/shared/profile/profile_event_parser.dart';
+import 'package:buzz/shared/profile/profile_snapshot.dart';
+import 'package:buzz/shared/profile/user_cache_provider.dart';
 import 'package:buzz/shared/profile/user_profile.dart';
+import 'package:buzz/shared/profile/verified_profile_owner.dart';
 import 'package:buzz/shared/relay/relay.dart';
+import 'package:buzz/shared/relay/relay_author_provider.dart';
+import 'package:buzz/shared/relay/relay_query_response.dart';
 import 'package:buzz/shared/widgets/buzz_loading_indicator.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
+import 'package:nostr/nostr.dart' as nostr;
+import 'package:pointycastle/digests/sha256.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
+import '../../helpers/signed_event.dart';
 import '../../helpers/widget_helpers.dart';
 
 // Channel search must find open channels the user has not joined, rank names
@@ -29,14 +46,54 @@ void main() {
     final session = _HeldSession();
     final actions = _HeldUserSearch();
     final channels = _DirectoryChannels();
+    final signIn = _HeldSignIn();
+    Future<String?> Function() relayKey = () async =>
+        throw http.ClientException('refused');
+    var keyReads = 0;
+    Future<List<String?>> checkOwners(List<NostrEvent> batch) async =>
+        batch.map(verifiedProfileOaOwnerPubkey).toList();
+    OwnerEvidenceVerifier ownerCheck = checkOwners;
+
+    // The last session saved these agents' profiles. Since then, one's owner
+    // has changed and the relay has lost the other's profile.
+    final viewer = nostr.Keys.generate();
+    final owner = nostr.Keys.generate();
+    final sold = nostr.Keys.generate();
+    final retired = nostr.Keys.generate();
+    SharedPreferences.setMockInitialValues({});
+    final profiles = ProfileSnapshotStorage(
+      await SharedPreferences.getInstance(),
+    );
+    await profiles.write(
+      profiles.capture(viewer.public, 'http://community.test'),
+      [
+        for (final keys in [sold, retired])
+          parseProfileEvent(
+            _profileOf(keys, 'Helper', [_authTag(owner, keys.public)]),
+          ),
+      ],
+    );
 
     await tester.pumpWidget(
       WidgetHelpers.testable(
         overrides: [
-          relayConfigProvider.overrideWith(_Community.new),
+          relayConfigProvider.overrideWith(() => _Community.signedIn(viewer)),
+          profileSnapshotStorageProvider.overrideWithValue(profiles),
           relaySessionProvider.overrideWith(() => session),
           channelActionsProvider.overrideWith((ref) => actions),
           channelsProvider.overrideWith(() => channels),
+          relayAuthorProvider('http://community.test').overrideWith((ref) {
+            keyReads++;
+            return relayKey();
+          }),
+          hostedRelayAuthProvider.overrideWithValue(signIn),
+          // Fake async can't run the isolates that check profiles.
+          ownerEvidenceVerifierProvider.overrideWithValue(
+            (batch) => ownerCheck(batch),
+          ),
+          profileEventBatchParserProvider.overrideWithValue(
+            (events) async => events.map(parseProfileEvent).toList(),
+          ),
           recentSearchesProvider.overrideWith(_NoRecentSearches.new),
           profileProvider.overrideWith(_Profile.new),
         ],
@@ -44,6 +101,15 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
+    // The people a row or conversation looks up over the socket.
+    final lookups = <String>[];
+    var profilesOf = (List<String> authors) => const <NostrEvent>[];
+    Future<void>? holdLookups;
+    session.lookUp = (authors) async {
+      lookups.addAll(authors);
+      await holdLookups;
+      return profilesOf(authors);
+    };
 
     final spinner = find.byType(BuzzLoadingIndicator);
     final unjoined = find.byKey(
@@ -148,8 +214,6 @@ void main() {
     final failed = find.byKey(const Key('search-messages-failed'));
     final retry = find.widgetWithText(TextButton, 'Retry messages');
     final noResults = find.text("No results for 'qqqq'");
-    // Drop the agent read that Ada's row started: only searches are answered.
-    session.searches.clear();
     await tester.enterText(find.byType(TextField), 'qqqq');
     await tester.pump(const Duration(milliseconds: 300));
     session.searches.removeAt(0).completeError(TimeoutException('relay'));
@@ -220,28 +284,533 @@ void main() {
     final general = find.byKey(const ValueKey('search-channel-row-general-id'));
     expect(general, findsOneWidget);
     expect(failed, findsOneWidget);
+    NostrEvent message(
+      String id,
+      String content, {
+      String? by,
+      int kind = EventKind.streamMessage,
+      int createdAt = 1,
+      List<List<String>> tags = const [],
+    }) => NostrEvent(
+      id: id.padLeft(64, '0'),
+      pubkey: by ?? 'b' * 64,
+      createdAt: createdAt,
+      kind: kind,
+      tags: [
+        const ['h', 'general-id'],
+        ...tags,
+      ],
+      content: content,
+      sig: '',
+    );
+    Finder rowOf(NostrEvent hit) =>
+        find.byKey(ValueKey('search-message-row-${hit.id}'));
+    Finder shows(NostrEvent hit, String text) => find.descendant(
+      of: rowOf(hit),
+      matching: find.textContaining(text, findRichText: true),
+    );
+
+    // Without its edits, a message could show text that an edit removed, so it
+    // waits for them. A forum post has none to wait for, and the other filters
+    // are done.
+    final hit = message('a', 'general notes');
+    final post = message('8', 'general post', kind: EventKind.forumPost);
+    final held = Completer<http.Response>();
+    session.answer = (_) => held.future;
     await tester.tap(retry);
-    session.searches.removeAt(0).complete([
-      NostrEvent(
-        id: 'a' * 64,
-        pubkey: 'b' * 64,
-        createdAt: 1,
-        kind: 9,
-        tags: const [
-          ['h', 'general-id'],
-        ],
-        content: 'general notes',
-        sig: '',
-      ),
-    ]);
+    session.searches.removeLast().complete([hit, post]);
     await tester.pump();
+    expect(rowOf(post), findsOneWidget);
+    expect(rowOf(hit), findsNothing);
+    expect(spinner, findsOneWidget);
+    for (final (filter, loads) in [
+      ('People', false),
+      ('Channels', false),
+      ('Messages', true),
+    ]) {
+      await tester.tap(find.text(filter));
+      await tester.pump();
+      expect(spinner, loads ? findsOneWidget : findsNothing, reason: filter);
+    }
+    held.completeError(TimeoutException('relay'));
+    await tester.pump();
+    expect(failed, findsOneWidget);
+    expect(rowOf(post), findsOneWidget);
+    expect(rowOf(hit), findsNothing);
+
+    // Each message shows its latest edit by someone who may edit it, however
+    // many edits another one has. The owner of an agent may edit its messages,
+    // which only the agent's signed profile proves, and the author the relay
+    // names may edit a message the relay signed for them.
+    final agent = nostr.Keys.generate();
+    final person = nostr.Keys.generate();
+    final garbled = nostr.Keys.generate();
+    final planner = nostr.Keys.generate();
+    final scribe = nostr.Keys.generate();
+    final clerk = nostr.Keys.generate();
+    final guide = nostr.Keys.generate();
+    final other = message('9', 'general venue');
+    final report = message('7', 'general report', by: agent.public);
+    final followUp = message('7a', 'general follow-up', by: agent.public);
+    final rota = message('7c', 'general rota', by: planner.public);
+    final memo = message('7e', 'general memo', by: scribe.public);
+    final ledger = message('8a', 'general ledger', by: clerk.public);
+    final guidebook = message('8c', 'general guidebook', by: guide.public);
+    final mention = message(
+      '4a',
+      'general review',
+      by: agent.public,
+      tags: [
+        ['p', 'e' * 64],
+      ],
+    );
+    final relayed = message(
+      '3',
+      'general minutes',
+      by: 'd' * 64,
+      tags: [
+        ['actor', 'b' * 64],
+      ],
+    );
+    final crowded = message('6', 'general secret');
+    final tied = message('1', 'general secret');
+    final plain = message('2a', 'general lunch', by: person.public);
+    final budget = message('5a', 'general budget', by: garbled.public);
+    final handover = message('6a', 'general handover', by: sold.public);
+    final farewell = message('6c', 'general farewell', by: retired.public);
+    NostrEvent edit(
+      String id,
+      String content,
+      int at, {
+      String? by,
+      String of = 'a',
+      List<List<String>> before = const [],
+    }) => message(
+      id,
+      content,
+      by: by,
+      kind: EventKind.streamMessageEdit,
+      createdAt: at,
+      tags: [
+        ...before,
+        ['e', of.padLeft(64, '0')],
+      ],
+    );
+    final newestFirst = [
+      edit('e', 'general stranger', 5, by: 'c' * 64),
+      edit('d', 'general plan', 4),
+      for (var i = 0; i < 1000; i++) edit('c$i', 'general draft', 3),
+      edit(
+        'f',
+        'general office',
+        2,
+        of: '9',
+        before: [
+          ['e', 'draft'],
+        ],
+      ),
+      edit('5', 'general summary', 2, by: owner.public, of: '7'),
+      edit('0b', 'general recap', 1, by: agent.public, of: '7'),
+      edit('4c', 'general stranger', 3, by: 'c' * 64, of: '4a'),
+      edit('4b', 'general summary', 2, by: owner.public, of: '4a'),
+      edit('2', 'general agenda', 2, of: '3'),
+      edit('0c', 'general outline', 1, by: 'd' * 64, of: '3'),
+      for (var i = 0; i < 1000; i++)
+        edit('b$i', 'general stranger', 3, by: 'c' * 64, of: '6'),
+      edit('4', 'general public', 2, of: '6'),
+      for (var i = 0; i < 6; i++) edit('d$i', 'general draft', 3, of: '1'),
+      edit('2b', 'general stranger', 2, by: 'c' * 64, of: '2a'),
+      edit('5b', 'general forecast', 2, by: owner.public, of: '5a'),
+      edit('6b', 'general takeover', 2, by: owner.public, of: '6a'),
+      edit('6d', 'general takeover', 2, by: owner.public, of: '6c'),
+      edit('7d', 'general shifts', 2, by: owner.public, of: '7c'),
+      edit('7f', 'general stranger', 2, by: 'c' * 64, of: '7e'),
+      edit('8b', 'general stranger', 2, by: 'c' * 64, of: '8a'),
+      edit('8d', 'general stranger', 2, by: 'c' * 64, of: '8c'),
+    ];
+    // The messages each read of edits asks for, and the people each read of
+    // profiles does.
+    final editReads = <List<String>>[];
+    final profileReads = <List<String>>[];
+    var editsRead = 0;
+    final firstProfiles = Completer<void>();
+    Future<void>? holdProfiles = firstProfiles.future;
+    profilesOf = (authors) => [
+      for (final (keys, name, tags) in [
+        (agent, 'Helper', [_authTag(owner, agent.public)]),
+        (person, 'Helper', const <List<String>>[]),
+        (garbled, 7, [_authTag(owner, garbled.public)]),
+        (sold, 'Helper', const <List<String>>[]),
+        (planner, 'Helper', [_authTag(owner, planner.public)]),
+        for (final keys in [scribe, clerk, guide])
+          (keys, 'Helper', const <List<String>>[]),
+      ])
+        if (authors.contains(keys.public))
+          _profileOf(keys, name, tags, createdAt: 2),
+    ];
+    Future<http.Response> answer(List<Map<String, dynamic>> filters) async {
+      if (filters.first['authors'] case final List<dynamic> authors) {
+        profileReads.add([...authors]);
+        await holdProfiles;
+        return _events(profilesOf([...authors]));
+      }
+      final ids = [for (final filter in filters) filter['#e'][0] as String];
+      editReads.add(ids);
+      final found = [
+        for (final (index, id) in ids.indexed)
+          ...newestFirst
+              .where((edit) => edit.tags.any((t) => t[0] == 'e' && t[1] == id))
+              .take(filters[index]['limit'] as int),
+      ];
+      editsRead += found.length;
+      return _events(found);
+    }
+
+    Future<void> type(String query) async {
+      await tester.enterText(find.byType(TextField), query);
+      await tester.pump(const Duration(milliseconds: 300));
+    }
+
+    Future<void> searchFinds(String query, List<NostrEvent> hits) async {
+      await type(query);
+      actions.searches.removeLast().complete(const []);
+      session.searches.removeLast().complete(hits);
+      await tester.pump();
+    }
+
+    // Waits for a search whose work leaves fake async, such as an isolate.
+    Future<void> settles() async {
+      for (var i = 0; i < 500 && spinner.evaluate().isNotEmpty; i++) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 10)),
+        );
+        await tester.pump();
+      }
+    }
+
+    // Retry reads only what is missing, over HTTP, so it needs no socket. The
+    // rows already shown stay. A saved profile settles nothing until the relay
+    // gives the current one.
+    session.answer = answer;
+    await searchFinds('general report', [
+      other,
+      report,
+      followUp,
+      plain,
+      handover,
+    ]);
+    // The read of the agent's profile is under way, so its other message waits
+    // for that name, and asks for it only once the read fails.
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(shows(followUp, 'general follow-up'), findsOneWidget);
+    expect(profileReads.single, contains(agent.public));
+    expect(lookups, isNot(contains(agent.public)));
+    firstProfiles.completeError(TimeoutException('relay'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(lookups.where((key) => key == agent.public), hasLength(1));
+    expect(failed, findsOneWidget);
+    expect(shows(other, 'general office'), findsOneWidget);
+    expect(rowOf(report), findsNothing);
+    expect(rowOf(plain), findsNothing);
+    expect(rowOf(handover), findsNothing);
+    holdProfiles = null;
+    editReads.clear();
+    profileReads.clear();
+    session.canSendHistoryNow = false;
+    await tester.tap(retry);
+    await tester.idle();
+    expect(session.searches, isEmpty);
+    await tester.pump();
+    session.canSendHistoryNow = true;
+    expect(editReads, [
+      [report.id, plain.id, handover.id],
+    ]);
+    expect(profileReads, [
+      unorderedEquals([person.public, sold.public]),
+    ]);
+    expect(failed, findsNothing);
+    expect(shows(other, 'general office'), findsOneWidget);
+    expect(shows(report, 'general summary'), findsOneWidget);
+    expect(shows(plain, 'general lunch'), findsOneWidget);
+    expect(shows(handover, 'general handover'), findsOneWidget);
+
+    // A profile that can't be read may still name the owner who made the edit.
+    // One the relay no longer has can't confirm the owner saved with it.
+    await searchFinds('general budget', [budget, farewell, other]);
+    await settles();
+    expect(failed, findsOneWidget);
+    expect(rowOf(budget), findsNothing);
+    expect(rowOf(farewell), findsNothing);
+    expect(shows(other, 'general office'), findsOneWidget);
+
+    // Without the relay's key, only the message that needs it is left out,
+    // since its newest edit may count. A key lookup that keeps failing ends.
+    for (final (query, lookup) in [
+      ('general minutes', relayKey),
+      ('general minute', () async => null),
+    ]) {
+      relayKey = lookup;
+      await searchFinds(query, [hit, relayed]);
+      await tester.pump(const Duration(seconds: 8));
+      expect(spinner, findsNothing);
+      expect(failed, findsOneWidget);
+      expect(shows(hit, 'general plan'), findsOneWidget);
+      expect(rowOf(relayed), findsNothing);
+    }
+
+    // A search the user clears stops asking for the key. One they leave goes on
+    // when they come back.
+    final navigator = tester.state<NavigatorState>(find.byType(Navigator));
+    Future<void> leave() async {
+      unawaited(
+        navigator.push(
+          PageRouteBuilder<void>(pageBuilder: (_, _, _) => const SizedBox()),
+        ),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 1));
+    }
+
+    Future<void> comeBack() async {
+      navigator.pop();
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 1));
+    }
+
+    Future<void> expectNoKeyReads() async {
+      keyReads = 0;
+      await tester.pump(const Duration(seconds: 20));
+      expect(keyReads, 0);
+    }
+
+    relayKey = () async => throw http.ClientException('refused');
+    keyReads = 0;
+    await searchFinds('general minutes', [hit, relayed]);
+    await tester.pump(const Duration(seconds: 1));
+    expect(keyReads, greaterThan(1));
+    await tester.enterText(find.byType(TextField), '');
+    await expectNoKeyReads();
+    await searchFinds('general minutes', [hit, relayed]);
+    await leave();
+    await expectNoKeyReads();
+    relayKey = () async => 'd' * 64;
+    await comeBack();
+    expect(keyReads, 1);
     expect(spinner, findsNothing);
     expect(failed, findsNothing);
-    expect(general, findsOneWidget);
+    expect(shows(hit, 'general plan'), findsOneWidget);
+    expect(shows(relayed, 'general agenda'), findsOneWidget);
+
+    // A conversation opened over Search during sign-in doesn't wait for the
+    // profile Search was about to ask for. Back on screen, Search waits for the
+    // conversation's lookup, and its own read is never sent.
+    final cache = ProviderScope.containerOf(
+      tester.element(find.byType(SearchPage)),
+    ).read(userCacheProvider.notifier);
+    var signedIn = Completer<void>();
+    session.answer = (filters) {
+      signIn.hold = signedIn.future;
+      return answer(filters);
+    };
+    profileReads.clear();
+    await searchFinds('general rota', [rota]);
+    await leave();
+    final lookedUp = Completer<void>();
+    holdLookups = lookedUp.future;
+    unawaited(cache.preload([planner.public]));
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(lookups, contains(planner.public));
+    // A check of its owner that is under way or failed settles nothing.
+    final checked = Completer<List<String?>>();
+    ownerCheck = (_) => checked.future;
+    await comeBack();
+    signedIn.complete();
+    signIn.hold = null;
+    session.answer = answer;
+    await tester.pump();
+    expect(spinner, findsOneWidget);
+    expect(profileReads, isEmpty);
+    lookedUp.complete();
+    await tester.pump();
+    await searchFinds('general rotas', [rota]);
+    expect(spinner, findsOneWidget);
+    expect(rowOf(rota), findsNothing);
+    checked.completeError(StateError('isolate'));
+    ownerCheck = (_) async => throw StateError('isolate');
+    await tester.pump();
+    expect(failed, findsOneWidget);
+    expect(rowOf(rota), findsNothing);
+    ownerCheck = checkOwners;
+    await tester.tap(retry);
+    await tester.pump();
+    expect(shows(rota, 'general shifts'), findsOneWidget);
+    expect(failed, findsNothing);
+    expect(profileReads, isEmpty);
+
+    // A profile read already sent goes on, and the conversation shares it.
+    final sent = Completer<void>();
+    holdProfiles = sent.future;
+    await searchFinds('general memo', [memo]);
+    await leave();
+    unawaited(cache.preload([scribe.public]));
+    await tester.pump(const Duration(milliseconds: 100));
+    sent.complete();
+    holdProfiles = null;
+    await comeBack();
+    expect(profileReads, [
+      [scribe.public],
+    ]);
+    expect(lookups, isNot(contains(scribe.public)));
+    expect(shows(memo, 'general memo'), findsOneWidget);
+    profileReads.clear();
+
+    // Only the author's owner may edit, so a person the message mentions is not
+    // looked up. Nor is a profile already read, with an owner or without, or an
+    // author who has none.
+    await searchFinds('general review', [mention, plain, hit]);
+    expect(shows(mention, 'general summary'), findsOneWidget);
+    expect(shows(hit, 'general plan'), findsOneWidget);
+    expect(shows(plain, 'general lunch'), findsOneWidget);
+    expect(profileReads, isEmpty);
+
+    // Edits by people who may not edit fill one message's read, and edits made
+    // in the same second fill another's. The latest text of both is unknown, so
+    // the search says it is incomplete.
+    editsRead = 0;
+    await searchFinds('general secret', [crowded, tied, other]);
+    expect(rowOf(crowded), findsNothing);
+    expect(rowOf(tied), findsNothing);
+    expect(shows(other, 'general office'), findsOneWidget);
+    expect(failed, findsOneWidget);
+    expect(editsRead, lessThan(20));
+
+    // Edits too large to read leave their message out too, sent plain or
+    // compressed. Unread, they must not pass for a message without edits. The
+    // limit is for the whole search, so nothing is read again in parts.
+    final large = utf8.encode('[${' ' * (4 * 1024 * 1024)}]');
+    for (final (query, body) in [
+      ('general size', large),
+      ('general sizes', gzip.encode(large)),
+    ]) {
+      var reads = 0;
+      session.answer = (_) async {
+        reads++;
+        return http.Response.bytes(body, 200);
+      };
+      await searchFinds(query, [hit, other, post]);
+      await settles();
+      expect(failed, findsOneWidget);
+      expect(rowOf(hit), findsNothing);
+      expect(rowOf(other), findsNothing);
+      expect(rowOf(post), findsOneWidget);
+      expect(reads, 1);
+    }
+
+    // When the relay limits these reads, search waits as long as it asks, also
+    // for the next query and on return. Conversations can still send.
+    session.answer = (_) async => http.Response(
+      '{"error":"rate-limited: quota exceeded; retry in 30s"}',
+      429,
+    );
+    await searchFinds('general limit', [hit]);
+    expect(failed, findsOneWidget);
+    expect(session.sendLimit.isActive, isFalse);
+    session.answer = answer;
+    editReads.clear();
+    await tester.tap(retry);
+    await tester.pump();
     expect(
-      find.byKey(ValueKey('search-message-row-${'a' * 64}')),
+      find.text('Try again in a moment or after reconnecting.'),
       findsOneWidget,
     );
+    await type('general limits');
+    await leave();
+    actions.searches.removeLast().complete(const []);
+    session.searches.removeLast().complete([hit]);
+    await comeBack();
+    expect(spinner, findsOneWidget);
+    expect(editReads, isEmpty);
+    await tester.pump(const Duration(seconds: 30));
+    expect(editReads, hasLength(1));
+    expect(shows(hit, 'general plan'), findsOneWidget);
+    expect(failed, findsNothing);
+
+    // An earlier search can meet a limit while the next one signs in. The next
+    // one then waits too, and still goes on if the limit ends while it waits
+    // for a profile a conversation is loading.
+    final limited = Completer<http.Response>();
+    session.answer = (_) => limited.future;
+    await searchFinds('general quota', [hit]);
+    signedIn = Completer<void>();
+    session.answer = (filters) {
+      signIn.hold = signedIn.future;
+      return answer(filters);
+    };
+    final clerkLoaded = Completer<void>();
+    holdLookups = clerkLoaded.future;
+    unawaited(cache.preload([clerk.public]));
+    await searchFinds('general quotas', [ledger, guidebook]);
+    limited.complete(
+      http.Response(
+        '{"error":"rate-limited: quota exceeded; retry in 2s"}',
+        429,
+      ),
+    );
+    await tester.pump();
+    signedIn.complete();
+    signIn.hold = null;
+    session.answer = answer;
+    await tester.pump(const Duration(seconds: 3));
+    expect(profileReads, isEmpty);
+    expect(spinner, findsOneWidget);
+    expect(failed, findsNothing);
+    expect(session.sendLimit.isActive, isFalse);
+    clerkLoaded.complete();
+    await tester.pump();
+    expect(profileReads, [
+      [guide.public],
+    ]);
+    expect(shows(ledger, 'general ledger'), findsOneWidget);
+    expect(shows(guidebook, 'general guidebook'), findsOneWidget);
+    expect(failed, findsNothing);
+
+    // Forum posts alone need no edits.
+    editReads.clear();
+    await searchFinds('general post', [post]);
+    expect(rowOf(post), findsOneWidget);
+    expect(editReads, isEmpty);
+
+    // A late reply to a search the user cleared starts nothing more.
+    signIn.started = 0;
+    await type('general notes');
+    await tester.enterText(find.byType(TextField), '');
+    await tester.pump();
+    session.searches.removeLast().complete([hit]);
+    await tester.pump();
+    expect(signIn.started, 0);
+
+    // A search the user leaves reads no edits until they come back, whether
+    // they left before the read or while it waited for a sign-in.
+    await type('general notes');
+    await leave();
+    actions.searches.removeLast().complete(const []);
+    session.searches.removeLast().complete([hit]);
+    await tester.pump();
+    expect(signIn.started, 0);
+    signedIn = Completer<void>();
+    signIn.hold = signedIn.future;
+    await comeBack();
+    expect(signIn.started, 1);
+    await leave();
+    signedIn.complete();
+    await tester.pump();
+    expect(editReads, isEmpty);
+    await comeBack();
+    expect(editReads, hasLength(1));
+    expect(find.widgetWithText(TextField, 'general notes'), findsOneWidget);
+    expect(shows(hit, 'general plan'), findsOneWidget);
+    expect(failed, findsNothing);
     // The row's channel role lookup arms a relay subscription timeout.
     await tester.pump(const Duration(milliseconds: 500));
   });
@@ -360,7 +929,9 @@ void main() {
     await tester.pumpWidget(
       WidgetHelpers.testable(
         overrides: [
-          relayConfigProvider.overrideWith(_Community.new),
+          relayConfigProvider.overrideWith(
+            () => _Community.signedIn(nostr.Keys.generate()),
+          ),
           relaySessionProvider.overrideWith(() => session),
           channelActionsProvider.overrideWith((ref) => actions),
           channelsProvider.overrideWith(() => channels),
@@ -852,19 +1423,108 @@ Channel _channel(String name, {required bool isMember}) => Channel(
   isMember: isMember,
 );
 
-class _Community extends RelayConfigNotifier {
-  @override
-  RelayConfig build() => const RelayConfig(baseUrl: 'http://community.test');
+/// The tag in [agentPubkey]'s profile that proves [owner] owns it.
+List<String> _authTag(nostr.Keys owner, String agentPubkey) {
+  final digest = SHA256Digest().process(
+    utf8.encode('nostr:agent-auth:${agentPubkey.toLowerCase()}:'),
+  );
+  final message = [
+    for (final byte in digest) byte.toRadixString(16).padLeft(2, '0'),
+  ].join();
+  return [
+    'auth',
+    owner.public,
+    '',
+    nostr.Schnorr.sign(secretKey: owner.secret, message: message),
+  ];
+}
 
-  void switchTo(String baseUrl) => state = RelayConfig(baseUrl: baseUrl);
+/// [keys]'s signed profile.
+NostrEvent _profileOf(
+  nostr.Keys keys,
+  Object name,
+  List<List<String>> tags, {
+  int createdAt = 1,
+}) => signedBy(
+  keys,
+  NostrEvent(
+    id: '',
+    pubkey: keys.public,
+    createdAt: createdAt,
+    kind: 0,
+    tags: tags,
+    content: jsonEncode({'name': name}),
+    sig: '',
+  ),
+);
+
+class _Community extends RelayConfigNotifier {
+  _Community() : _nsec = null;
+
+  /// Signed in as [viewer], whose key signs HTTP reads.
+  _Community.signedIn(nostr.Keys viewer)
+    : _nsec = nostr.Nip19.encode(
+        prefix: nostr.Nip19Prefix.nsec,
+        data: viewer.secret,
+      );
+
+  final String? _nsec;
+
+  @override
+  RelayConfig build() =>
+      RelayConfig(baseUrl: 'http://community.test', nsec: _nsec);
+
+  void switchTo(String baseUrl) =>
+      state = RelayConfig(baseUrl: baseUrl, nsec: _nsec);
+}
+
+http.Response _events(List<NostrEvent> events) =>
+    http.Response(jsonEncode(events), 200);
+
+/// Answers the HTTP reads that settle the text of the messages a search found.
+class _EditRelay {
+  Future<http.Response> Function(List<Map<String, dynamic>> filters) answer =
+      (_) async => _events(const []);
+
+  late final client = MockClient(
+    (request) => answer([...jsonDecode(request.body) as List<dynamic>]),
+  );
 }
 
 /// Holds every message search open until the test answers it.
 class _HeldSession extends RelaySessionNotifier {
+  _HeldSession() : this._(_EditRelay(), RelayRateLimitGate());
+
+  _HeldSession._(this._edits, this.sendLimit)
+    : super(
+        httpClient: _edits.client,
+        rateLimitGate: sendLimit,
+        // Fake async can't run the isolate that decodes replies.
+        queryDecoder: (response, {maxInflatedBytes}) async =>
+            parseRelayQueryEvents(
+              response.bodyBytes,
+              response.headers['content-type'],
+              maxInflatedBytes: maxInflatedBytes,
+            ),
+      );
+
+  final _EditRelay _edits;
+
+  /// Holds back what the session sends, such as a message.
+  final RelayRateLimitGate sendLimit;
+
+  set answer(
+    Future<http.Response> Function(List<Map<String, dynamic>> filters) answer,
+  ) => _edits.answer = answer;
+
   @override
   bool canSendHistoryNow = true;
 
   final searches = <Completer<List<NostrEvent>>>[];
+
+  /// Answers the profiles a row looks up. Without it they go unanswered, as
+  /// does what a row reads about its channel.
+  Future<List<NostrEvent>> Function(List<String> authors)? lookUp;
 
   @override
   SessionState build() => const SessionState(status: SessionStatus.connected);
@@ -874,9 +1534,41 @@ class _HeldSession extends RelaySessionNotifier {
     NostrFilter filter, {
     Duration timeout = const Duration(seconds: 8),
   }) {
+    final authors = filter.authors;
+    if (lookUp case final lookUp? when authors != null) {
+      if (filter.kinds case [0]) return lookUp(authors);
+    }
     final search = Completer<List<NostrEvent>>();
-    searches.add(search);
+    if (filter.search != null) searches.add(search);
     return search.future;
+  }
+}
+
+/// A hosted relay whose sign-ins the test counts and can [hold] open.
+class _HeldSignIn extends HostedRelayAuth {
+  _HeldSignIn() : super(BuilderlabAccountClient()) {
+    addTearDown(() {
+      dispose();
+      account.dispose();
+    });
+  }
+
+  var started = 0;
+  Future<void>? hold;
+
+  @override
+  bool protects(RelayConfig config) => true;
+
+  @override
+  Future<Map<String, String>> headers(
+    RelayConfig config, {
+    bool Function()? isCurrentSocket,
+    bool background = false,
+    bool fresh = false,
+  }) async {
+    started++;
+    await hold;
+    return const {'Nostr-Federated-Identity': 'assertion'};
   }
 }
 

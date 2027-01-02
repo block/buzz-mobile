@@ -9,7 +9,10 @@ import 'nostr_models.dart';
 
 /// Turns a successful relay query response into events.
 typedef RelayQueryDecoder =
-    Future<List<NostrEvent>> Function(http.Response response);
+    Future<List<NostrEvent>> Function(
+      http.Response response, {
+      int? maxInflatedBytes,
+    });
 
 /// Decodes a relay query response without blocking the UI isolate.
 ///
@@ -19,15 +22,28 @@ typedef RelayQueryDecoder =
 /// dispose and is the same shape as `parseProfileEventBatch`.
 ///
 /// Throws the same [FormatException]s as [parseRelayQueryEvents].
-Future<List<NostrEvent>> decodeRelayQueryResponse(http.Response response) =>
-    _decodeInIsolate(response.bodyBytes, response.headers['content-type']);
+Future<List<NostrEvent>> decodeRelayQueryResponse(
+  http.Response response, {
+  int? maxInflatedBytes,
+}) => _decodeInIsolate(
+  response.bodyBytes,
+  response.headers['content-type'],
+  maxInflatedBytes,
+);
 
 // Takes only the bytes and content type so the isolate closure cannot capture
 // the response, its headers, or any session state.
 Future<List<NostrEvent>> _decodeInIsolate(
   Uint8List bytes,
   String? contentType,
-) => Isolate.run(() => parseRelayQueryEvents(bytes, contentType));
+  int? maxInflatedBytes,
+) => Isolate.run(
+  () => parseRelayQueryEvents(
+    bytes,
+    contentType,
+    maxInflatedBytes: maxInflatedBytes,
+  ),
+);
 
 /// A relay response that went past the byte cap given for it, as received or
 /// once inflated.

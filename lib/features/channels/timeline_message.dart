@@ -493,7 +493,7 @@ List<TimelineMessage> _formatTimeline(
     if (event.kind != EventKind.streamMessageEdit) continue;
     if (deletedIds.contains(event.id)) continue;
 
-    final targetId = _firstEditTarget(event.tags);
+    final targetId = firstEditTarget(event.tags);
     if (targetId == null || deletedIds.contains(targetId)) continue;
     targets ??= {for (final item in events) item.id.toLowerCase(): item};
     final target = targets[targetId];
@@ -937,7 +937,8 @@ final _editHex = RegExp(r'^[0-9a-fA-F]{64}$');
 bool _isEditHex(String? value) =>
     value != null && value.length == 64 && _editHex.hasMatch(value);
 
-String? _firstEditTarget(List<List<String>> tags) {
+/// The message an edit with [tags] changes: its first `e` tag with a valid ID.
+String? firstEditTarget(List<List<String>> tags) {
   for (final tag in tags) {
     if (tag.length >= 2 && tag[0] == 'e' && _isEditHex(tag[1])) {
       return tag[1].toLowerCase();
@@ -999,19 +1000,9 @@ typedef EditAuthorityNeeds = ({List<String> owners, bool relayKey});
 
 /// Computes [EditAuthorityNeeds] for the edits in [events].
 EditAuthorityNeeds editAuthorityNeeds(List<NostrEvent> events) {
-  Map<String, NostrEvent>? targets;
   final owners = <String>{};
   var relayKey = false;
-  for (final edit in events) {
-    if (edit.kind != EventKind.streamMessageEdit) continue;
-    final targetId = _firstEditTarget(edit.tags);
-    if (targetId == null) continue;
-    targets ??= {for (final event in events) event.id.toLowerCase(): event};
-    final target = targets[targetId];
-    if (target == null ||
-        edit.pubkey.toLowerCase() == target.pubkey.toLowerCase()) {
-      continue;
-    }
+  for (final (:edit, :target) in _crossSignerEdits(events)) {
     final attributed = _attributedAuthor(target);
     relayKey |= attributed != null;
     if (!_ownerMayEdit(edit, target)) continue;
@@ -1019,6 +1010,37 @@ EditAuthorityNeeds editAuthorityNeeds(List<NostrEvent> events) {
     if (attributed != null) owners.add(attributed);
   }
   return (owners: owners.toList()..sort(), relayKey: relayKey);
+}
+
+/// The authors whose verified owner could make an edit in [events] count, now
+/// that [relayPubkey] is known to be the relay's signing key, or null when the
+/// relay has none. Unlike [EditAuthorityNeeds.owners], it leaves out people a
+/// message only mentions.
+Set<String> editOwnerCandidates(
+  List<NostrEvent> events,
+  String? relayPubkey,
+) => {
+  for (final (:edit, :target) in _crossSignerEdits(events))
+    if (_ownerMayEdit(edit, target)) _effectiveEditAuthor(target, relayPubkey),
+};
+
+/// The edits in [events] signed by someone other than their target's signer.
+Iterable<({NostrEvent edit, NostrEvent target})> _crossSignerEdits(
+  List<NostrEvent> events,
+) sync* {
+  Map<String, NostrEvent>? targets;
+  for (final edit in events) {
+    if (edit.kind != EventKind.streamMessageEdit) continue;
+    final targetId = firstEditTarget(edit.tags);
+    if (targetId == null) continue;
+    targets ??= {for (final event in events) event.id.toLowerCase(): event};
+    final target = targets[targetId];
+    if (target == null ||
+        edit.pubkey.toLowerCase() == target.pubkey.toLowerCase()) {
+      continue;
+    }
+    yield (edit: edit, target: target);
+  }
 }
 
 /// Get the last `e` tag value (reaction target convention).

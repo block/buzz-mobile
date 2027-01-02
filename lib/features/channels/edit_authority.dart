@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter_hooks/flutter_hooks.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:hooks_riverpod/misc.dart' show ProviderListenable;
@@ -67,11 +68,98 @@ EditAuthority readEditAuthority(
         if (profiles[author]?.ownerEvidence case final evidence?)
           author: ?verifiedEvidenceOwner(evidence, author),
     },
-    relayKey: needs.relayKey
-        ? read(_learnedRelayKeyProvider).value ??
-              read(savedRelayAuthorProvider).value
-        : null,
+    relayKey: needs.relayKey ? _heldRelayKey(read) : null,
   );
+}
+
+String? _heldRelayKey(T Function<T>(ProviderListenable<T> provider) read) =>
+    read(_learnedRelayKeyProvider).value ??
+    read(savedRelayAuthorProvider).value;
+
+/// What is known about who may edit, for text that must not show until its
+/// edits are settled: [unread] lists the authors whose profile the relay has
+/// not given this session, or that could not be read or checked, so an edit
+/// only their owner could make is not settled. [authority] names no owner for
+/// them: a profile restored at launch may name a former one.
+typedef EditEvidence = ({EditAuthority authority, Set<String> unread});
+
+/// The [EditEvidence] held now for the edits in [events]. Asks the relay for
+/// nothing, and checks owner attestations off the UI isolate.
+Future<EditEvidence> heldEditEvidence(Ref ref, List<NostrEvent> events) async {
+  final relayKey = _heldRelayKey(ref.read);
+  final authors = editOwnerCandidates(events, relayKey);
+  final profiles = ref.read(userCacheProvider);
+  final cache = ref.read(userCacheProvider.notifier);
+  final unread = authors.where((author) => !cache.isCurrent(author)).toSet();
+  final evidence = {
+    for (final author in authors.difference(unread))
+      author: ?profiles[author]?.ownerEvidence,
+  };
+  await ref.read(verifiedOwnersProvider.notifier).verify(evidence.values);
+  final owners = <String, String>{};
+  for (final MapEntry(key: author, value: profile) in evidence.entries) {
+    final checked = checkedEvidenceOwner(profile, author);
+    if (checked == null) unread.add(author);
+    if (checked?.owner case final owner?) owners[author] = owner;
+  }
+  return (authority: (owners: owners, relayKey: relayKey), unread: unread);
+}
+
+/// [heldEditEvidence] after loading what is not held yet: the relay's key
+/// first, since it decides whose profiles can matter, then those profiles.
+///
+/// [query] reads the profiles, and fails if it is stopped before it is sent.
+/// [whileWanted] runs each read, again if it was stopped, so a read first looks
+/// at what loaded meanwhile. The key lookup fails once the future it passes
+/// completes. The key stays null when it could not be read or the relay names
+/// none.
+Future<EditEvidence> loadEditEvidence(
+  Ref ref,
+  List<NostrEvent> events, {
+  required Future<List<NostrEvent>> Function(NostrFilter filter) query,
+  required Future<T> Function<T>(Future<T> Function(Future<void> unwanted) read)
+  whileWanted,
+}) async {
+  if (editAuthorityNeeds(events).relayKey && _heldRelayKey(ref.read) == null) {
+    final learned = ref.read(_learnedRelayKeyProvider);
+    try {
+      learned.value = await whileWanted(
+        (unwanted) async =>
+            _heldRelayKey(ref.read) ?? await _lookUpRelayKey(ref, unwanted),
+      );
+    } catch (error) {
+      debugPrint('Could not read the relay key an edit needs: $error');
+    }
+  }
+  final held = await heldEditEvidence(ref, events);
+  if (held.unread.isEmpty) return held;
+  final cache = ref.read(userCacheProvider.notifier);
+  try {
+    await whileWanted(
+      (_) => cache.readMissing(
+        held.unread,
+        (authors) => query(NostrFilters.profilesBatch(authors)),
+      ),
+    );
+  } catch (error) {
+    debugPrint('Could not read the profiles an edit needs: $error');
+  }
+  return heldEditEvidence(ref, events);
+}
+
+/// Asks the relay for its key. A failed lookup is retried, until [unwanted]
+/// completes or for longer than a search should wait.
+Future<String?> _lookUpRelayKey(Ref ref, Future<void> unwanted) async {
+  final relay = ref.read(relayConfigProvider).baseUrl;
+  final lookup = ref.listen(relayAuthorProvider(relay).future, (_, _) {});
+  try {
+    return await Future.any([
+      lookup.read(),
+      unwanted.then((_) => throw StateError('Relay key no longer wanted')),
+    ]).timeout(const Duration(seconds: 8));
+  } finally {
+    lookup.close();
+  }
 }
 
 /// Checks ownership for the Edit and Delete actions.
