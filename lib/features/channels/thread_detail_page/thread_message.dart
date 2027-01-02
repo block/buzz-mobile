@@ -73,7 +73,11 @@ class _ThreadMessage extends HookConsumerWidget {
               };
     final messageSnapshotKey = useMemoized(GlobalKey.new, const []);
     final swipeContentKey = useMemoized(GlobalKey.new, const []);
-    final mediaOffset = useMessageMediaOffset(message.content, message.tags);
+    final title = isThreadHead ? message.minimized : null;
+    final body = title != null && title.relay == null
+        ? title.bodyWithFiles
+        : message.content;
+    final mediaOffset = useMessageMediaOffset(body, message.tags);
     final pk = message.pubkey.toLowerCase();
     final ownMessage = currentPubkey?.toLowerCase() == pk;
     final showSenderIdentity = showMessageAuthorName(
@@ -345,7 +349,7 @@ class _ThreadMessage extends HookConsumerWidget {
                                       channelId: channelId,
                                       child: MessageContent(
                                         key: swipeContentKey,
-                                        content: message.content,
+                                        content: body,
                                         edited: message.edited,
                                         marksUnnotified: true,
                                         recipientTags: message.recipientTags,

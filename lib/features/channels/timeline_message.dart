@@ -420,7 +420,7 @@ VoidCallback? debugOnGroupMembershipEntries;
 typedef _FormattedTimelineEntry = ({
   NostrEvent event,
   NostrEvent? editEvent,
-  ({bool? editedTitle, NostrEvent? attachmentEdit, String author})? claims,
+  ({bool? editedTitle, String author})? claims,
   TimelineMessage message,
 });
 
@@ -497,7 +497,6 @@ List<TimelineMessage> _formatTimeline(
   Map<String, NostrEvent>? targets;
   final edits = <String, NostrEvent>{};
   final titleEdits = <String, NostrEvent>{};
-  final attachmentEdits = <String, NostrEvent>{};
   for (final event in events) {
     if (event.kind != EventKind.streamMessageEdit) continue;
     if (deletedIds.contains(event.id)) continue;
@@ -524,15 +523,11 @@ List<TimelineMessage> _formatTimeline(
     }
 
     keepLatest(edits);
-    // Text, attachment metadata and the signer's title decision can come
-    // from three different live edits. Resolve each independently.
-    if (target.kind == EventKind.streamMessage) {
-      if (event.pubkey == target.pubkey && titleDecision(event) != null) {
-        keepLatest(titleEdits);
-      }
-      if (event.tags.any((tag) => tag.firstOrNull == 'imeta')) {
-        keepLatest(attachmentEdits);
-      }
+    // Only the title decision survives a later edit that omits its tag.
+    if (target.kind == EventKind.streamMessage &&
+        event.pubkey == target.pubkey &&
+        titleDecision(event) != null) {
+      keepLatest(titleEdits);
     }
   }
 
@@ -646,15 +641,10 @@ List<TimelineMessage> _formatTimeline(
       final edit = edits[key];
       final titleEdit = titleEdits[key];
       final editedTitle = titleEdit == null ? null : titleDecision(titleEdit);
-      final attachmentEdit = attachmentEdits[key];
       final author = relayPubkey == null
           ? event.pubkey
           : _effectiveEditAuthor(event, relayPubkey);
-      final claims = (
-        editedTitle: editedTitle,
-        attachmentEdit: attachmentEdit,
-        author: author,
-      );
+      final claims = (editedTitle: editedTitle, author: author);
       final previous = previousById?[event.id];
       if (previous != null &&
           identical(previous.event, event) &&
@@ -675,6 +665,7 @@ List<TimelineMessage> _formatTimeline(
         );
         continue;
       }
+      final content = edit?.content ?? event.content;
       final effectiveTags = edit?.tags ?? event.tags;
       // Include both notify (`p`) and reference-only (`mention`) tags —
       // mirrors desktop's resolveMentionNames, so names in messages sent
@@ -688,16 +679,16 @@ List<TimelineMessage> _formatTimeline(
         pubkey: event.pubkey,
         createdAt: event.createdAt,
         createdAtMs: channelEventMilliseconds(event),
-        content: edit?.content ?? event.content,
+        content: content,
         tags: effectiveTags,
         recipientTags: event.tags,
         edited: edit != null,
         minimized: minimizedContent(
           event,
           editedTitle: editedTitle,
-          edit: edit,
+          content: content,
+          tags: effectiveTags,
           author: author,
-          attachmentEdit: attachmentEdit,
         ),
         mentionPubkeys: mentions,
         reactions: reactionsFor(event.id),

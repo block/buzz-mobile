@@ -93,7 +93,7 @@ class _MarkRow extends HookConsumerWidget {
     );
     final highlighted = useListenableSelector(
       marks.highlight,
-      () => marks.highlight.value == id,
+      () => marks.run(marks.highlight.value)?.first.message.id == id,
     );
     final scale = MediaQuery.textScalerOf(context);
     final large = scale.scale(14) > 18.2;
@@ -176,7 +176,7 @@ class _MarkRow extends HookConsumerWidget {
       onLongPress: hold,
       excludeSemantics: true,
       child: Material(
-        color: highlighted && thread
+        color: highlighted
             ? colors.primary.withValues(alpha: 0.14)
             : held
             ? colors.surfaceContainer

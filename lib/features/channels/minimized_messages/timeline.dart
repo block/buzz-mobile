@@ -93,6 +93,7 @@ class _Marks {
       (!conversation.solo || entry.summary != null);
 
   void thread(BuildContext context, TimelineMessage message) {
+    if (highlight.value == message.id) releaseLink();
     unawaited(
       pushThreadPage(
         context,
@@ -151,6 +152,14 @@ class _Marks {
     bool linked = false,
   }) async {
     if (disposed || held.value != null || run(id) == null) return;
+    // An owner lookup can fold a highlighted title into a different
+    // mark. Keep its destination until this group is actually opened.
+    final highlighted = highlight.value;
+    if (!linked && highlighted != null && run(highlighted) == run(id)) {
+      id = highlighted;
+      linked = true;
+      releaseLink();
+    }
     final jump = jumpTarget;
     if (jump != null && run(jump) == run(id)) {
       jumpTarget = null;
@@ -235,7 +244,9 @@ _Marks _useMarks(BuildContext context, WidgetRef ref, _MessageList list) {
       list.initialThreadRootId == null &&
       target != null &&
       marks.run(target) != null;
-  final current = ModalRoute.isCurrentOf(context) ?? true;
+  final current =
+      (ModalRoute.isCurrentOf(context) ?? true) &&
+      ConversationPaneScope.isActiveOf(context);
   useEffect(() {
     marks.pendingLink = target;
     if (marks.highlight.value != null) {
@@ -252,6 +263,8 @@ _Marks _useMarks(BuildContext context, WidgetRef ref, _MessageList list) {
       if (cancelled ||
           !context.mounted ||
           marks.disposed ||
+          ModalRoute.isCurrentOf(context) == false ||
+          !ConversationPaneScope.isActiveOf(context) ||
           target != marks.pendingLink) {
         return;
       }
@@ -442,7 +455,7 @@ bool _useDeferOpenRead(
       final message = entry.message;
       final content = message.minimized;
       if (content == null ||
-          !content.hasTitle ||
+          (content.relay == null && !content.hasTitle) ||
           (content.relay != null && (entry.summary?.replyCount ?? 0) > 0)) {
         previous = null;
         continue;

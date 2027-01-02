@@ -29,9 +29,7 @@ bool _hasReplies(MainTimelineEntry entry) =>
 String foldableAgentKeys(List<MainTimelineEntry> entries) {
   final keys = <String>{
     for (final entry in entries)
-      if (!_hasReplies(entry) &&
-          entry.message.minimized?.relay != null &&
-          entry.message.minimized!.hasTitle)
+      if (!_hasReplies(entry) && entry.message.minimized?.relay != null)
         entry.message.minimized!.relay!.agent,
   };
   return (keys.toList()..sort()).join(',');
@@ -57,12 +55,12 @@ FoldedTimeline foldMinimizedRuns(
     final relay = candidate?.relay;
     // Public relays with a thread keep their normal reply summary.
     if (candidate == null ||
-        !candidate.hasTitle ||
         unconfirmed.contains(message.id) ||
         (relay != null &&
             (verifiedOwners[relay.agent]?.toLowerCase() !=
                     message.pubkey.toLowerCase() ||
-                _hasReplies(entry)))) {
+                _hasReplies(entry))) ||
+        !candidate.hasTitle) {
       previous = null;
       for (final member in group) {
         slots[member.message.id] = rows.length;

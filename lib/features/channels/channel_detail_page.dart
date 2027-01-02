@@ -140,7 +140,6 @@ import 'pending_local_messages_provider.dart';
 import 'minimized_messages/setting.dart';
 import 'minimized_messages/preference.dart';
 import 'minimized_messages/grouping.dart';
-import 'message_media.dart';
 import 'message_skeleton_body.dart';
 import '../../shared/read_state/deferred_read_state_update.dart';
 import '../../shared/read_state/read_state_provider.dart';

@@ -44,34 +44,53 @@ RelayClaim? relayedFromClaim(NostrEvent event) {
   );
 }
 
+@visibleForTesting
+VoidCallback? debugOnRelayNotice;
+
+// A longer first paragraph may be real message text. Keep it intact.
+// Allow two extra UTF-16 code units for the paragraph separator.
+const _noticeLimit = 2048;
+String _prefix(String text) =>
+    text.length > _noticeLimit + 2 ? text.substring(0, _noticeLimit + 2) : text;
+
 String? relayNotice(String original) {
-  final end = original.indexOf('\n\n');
+  assert(() {
+    debugOnRelayNotice?.call();
+    return true;
+  }());
+  final end = _prefix(original).indexOf('\n\n');
   return end > 0 ? original.substring(0, end) : null;
 }
 
-final _mention = RegExp(r'\[((?:\\.|[^\[\]\\])*)\]\(nostr:[^)\s]+\)');
+// Consume escaped brackets even outside links. A failed match then never
+// restarts at a bracket inside the label, or scans past another link.
+final _mention = RegExp(r'\\.|\[((?:\\.|[^\[\]\\])*)\]\(nostr:[^)\s\[]+\)');
 String _labels(String value) => value.replaceAllMapped(
   _mention,
-  (m) => m[1]!.replaceAllMapped(RegExp(r'\\(.)'), (escape) => escape[1]!),
+  (m) =>
+      m[1]?.replaceAllMapped(RegExp(r'\\(.)'), (escape) => escape[1]!) ?? m[0]!,
 );
 
-String withoutRelayNotice(String content, String? notice) {
-  if (notice == null || notice.isEmpty) return content;
-  final end = content.indexOf('\n\n');
-  final first = end < 0 ? content : content.substring(0, end);
-  if (first != notice && _labels(first) != _labels(notice)) return content;
-  return end < 0
-      ? ''
-      : content.substring(end).replaceFirst(RegExp(r'^\s*\n'), '');
+int _relayBodyStart(String content, String original) {
+  final notice = relayNotice(original);
+  if (notice == null) return 0;
+  final prefix = _prefix(content);
+  final end = prefix.indexOf('\n\n');
+  if (end < 0 && content.length > _noticeLimit) return 0;
+  final first = end < 0 ? prefix : prefix.substring(0, end);
+  if (first != notice && _labels(first) != _labels(notice)) return 0;
+  if (end < 0) return content.length;
+  // Skip extra blank lines within the same budget, preserving indentation.
+  return end + RegExp(r'^\s*\n').firstMatch(prefix.substring(end))!.end;
 }
 
 /// Only the preview is laid out on the timeline. Keep the unabridged body
 /// and attachment metadata for the sheet.
 class MinimizedContent {
-  MinimizedContent(this.body, this.tags, this.relay, this.original);
+  MinimizedContent(this._content, this.tags, this.relay, this.original);
   // The formatter also serves Home actions and off-screen rows. Only a
   // rendered mark or sheet item needs a preview. Reuse it on rebuild.
-  late final _Preview _preview = _parsePreview(body, tags);
+  late final _Preview _preview = _parsePreview(_sample, tags);
   late final Set<String> linkedKeys = {
     for (final piece in _preview.pieces)
       if (piece is PreviewMention) piece.pubkey,
@@ -83,8 +102,22 @@ class MinimizedContent {
   // Empty Markdown blocks (rules, fence delimiters) and malformed file
   // tags cannot supply a title. Stop at the first visible line, without
   // parsing inline content or building any preview pieces.
-  late final bool hasTitle = _hasTitle(body, tags);
-  final String body;
+  late final bool hasTitle = _hasTitle(_sample, tags);
+  final String _content;
+  // The fold checks ownership before reading hasTitle. Don't copy an
+  // arbitrarily long suffix until the reader expands this message.
+  late final int _start = relay == null
+      ? 0
+      : _relayBodyStart(_content, original.content);
+  // Each of the 2,048 preview code points uses at most two code units.
+  late final String _sample = _start == 0
+      ? _content
+      : _content.substring(
+          _start,
+          (_start + 4096).clamp(_start, _content.length),
+        );
+  late final String body = _content.substring(_start);
+  late final String bodyWithFiles = _bodyWithFiles(body, tags);
   final List<List<String>> tags;
   final RelayClaim? relay;
   // Quiet conversation rules use the signed sender, audience and relay
@@ -95,9 +128,9 @@ class MinimizedContent {
 MinimizedContent? minimizedContent(
   NostrEvent original, {
   required bool? editedTitle,
-  required NostrEvent? edit,
+  required String content,
+  required List<List<String>> tags,
   required String author,
-  required NostrEvent? attachmentEdit,
 }) {
   if (original.kind != EventKind.streamMessage) return null;
   var relayTag = false;
@@ -136,22 +169,10 @@ MinimizedContent? minimizedContent(
     return null;
   }
   if (!relayTag && details) return null;
-  final content = edit?.content ?? original.content;
-  final body = relay == null
-      ? content
-      : withoutRelayNotice(content, relayNotice(original.content));
-  final media = attachmentEdit ?? original;
-  final tags = edit == null || identical(edit, media)
-      ? media.tags
-      : [
-          ...edit.tags,
-          for (final tag in media.tags)
-            if (tag.firstOrNull == 'imeta') tag,
-        ];
-  if (body.trim().isEmpty && !tags.any((t) => t.firstOrNull == 'imeta')) {
+  if (content.isEmpty && !tags.any((t) => t.firstOrNull == 'imeta')) {
     return null;
   }
-  return MinimizedContent(body, tags, relay, original);
+  return MinimizedContent(content, tags, relay, original);
 }
 
 String _short(String value) {
@@ -245,4 +266,21 @@ String _title(_Preview preview, Map<String, String> labels) {
       ? kind
       : 'attachment';
   return '${media.length} ${common}s';
+}
+
+/// A file-only message or an edit can leave the attachment solely in imeta.
+/// Feed it to the same renderer as an inline file.
+String _bodyWithFiles(String body, List<List<String>> tags) {
+  return [
+    if (body.isNotEmpty) body,
+    for (final file in parseImetaTags(tags).values)
+      if (!body.contains(file.url) && _safeFileLink(file.url))
+        '[${(file.filename ?? "Attachment").replaceAll(RegExp(r'[\[\]\\\r\n]'), ' ')}](${file.url})',
+  ].join('\n\n');
+}
+
+bool _safeFileLink(String url) {
+  if (RegExp(r'[\s()<>\[\]\\]').hasMatch(url)) return false;
+  final uri = Uri.tryParse(url);
+  return uri != null && uri.isScheme('https') && uri.host.isNotEmpty;
 }

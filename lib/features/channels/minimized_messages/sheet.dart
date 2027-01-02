@@ -59,20 +59,30 @@ class _MarkSheet extends HookConsumerWidget {
       listener.itemPositions.addListener(place);
       return () => listener.itemPositions.removeListener(place);
     }, [listener]);
-    final active =
+    final readable =
         isAppInUse(useAppLifecycleState()) &&
-        current &&
         ref.watch(readStateProvider.select((s) => s.isReady));
+    final active =
+        readable && current && ConversationPaneScope.isActiveOf(context);
+    // On iOS our own actions can cover the pane from the root navigator.
+    // Preserve Mark unread across that menu without running the dwell.
     final clear = useClearsCoveredUnread(
       ref,
-      active: active || isMessageActionsSheetOpen(ModalRoute.of(context)),
+      active:
+          active ||
+          (readable && isMessageActionsSheetOpen(ModalRoute.of(context))),
     );
     useReadingDwell(
       positions: listener.itemPositions,
       active: active,
       keys: [group.length, group.first.message.id, group.last.message.id],
       onDwell: () {
-        if (marks.disposed || marks.run(marks.held.value) != group) return;
+        if (marks.disposed ||
+            !ConversationPaneScope.isActiveOf(context) ||
+            ModalRoute.isCurrentOf(context) == false ||
+            marks.run(marks.held.value) != group) {
+          return;
+        }
         final shown = <TimelineMessage>[];
         for (final p in listener.itemPositions.value) {
           if (p.index >= group.length) continue;
@@ -469,7 +479,7 @@ class _MarkItem extends HookConsumerWidget {
                   IdentityLinkChannel(
                     channelId: marks.list.channelId,
                     child: MessageContent(
-                      content: _bodyWithFiles(message),
+                      content: content.bodyWithFiles,
                       tags: content.tags,
                       edited: message.edited,
                       marksUnnotified: true,
@@ -532,23 +542,4 @@ class _MarkItem extends HookConsumerWidget {
       ),
     );
   }
-}
-
-/// A file-only message or an edit can leave the attachment solely in imeta.
-/// Feed it to the same renderer as an inline file.
-String _bodyWithFiles(TimelineMessage message) {
-  final content = message.minimized!;
-  final body = content.body;
-  return [
-    if (body.isNotEmpty) body,
-    for (final file in parseImetaTags(content.tags).values)
-      if (!body.contains(file.url) && _safeFileLink(file.url))
-        '[${(file.filename ?? "Attachment").replaceAll(RegExp(r'[\[\]\\\r\n]'), ' ')}](${file.url})',
-  ].join('\n\n');
-}
-
-bool _safeFileLink(String url) {
-  if (RegExp(r'[\s()<>\[\]\\]').hasMatch(url)) return false;
-  final uri = Uri.tryParse(url);
-  return uri != null && uri.isScheme('https') && uri.host.isNotEmpty;
 }

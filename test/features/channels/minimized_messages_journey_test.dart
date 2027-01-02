@@ -1,7 +1,10 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:math' show max;
 
 import 'package:buzz/features/channels/edit_authority.dart';
+import 'package:buzz/features/channels/message_content.dart';
+import 'package:buzz/shared/widgets/adaptive_conversation_pane.dart';
 import 'package:buzz/shared/relay/relay_author_provider.dart';
 import 'package:buzz/features/channels/message_mention_pill.dart';
 import 'package:buzz/features/channels/reaction_row.dart';
@@ -70,13 +73,66 @@ Finder _mark(NostrEvent event, {bool skipOffstage = true}) =>
 Finder _item(NostrEvent event) =>
     find.byKey(ValueKey('minimized-item-${event.id}'));
 const _sheet = ValueKey('minimized-sheet-list');
+const _mapFile = [
+  'imeta',
+  'url https://example.org/map.pdf',
+  'm application/pdf',
+  'filename map.pdf',
+];
+
+void _expectHighlight(WidgetTester tester, NostrEvent first) {
+  final material = find
+      .descendant(of: _mark(first), matching: find.byType(Material))
+      .first;
+  expect(tester.widget<Material>(material).color, isNot(Colors.transparent));
+}
+
+void _expectMapInHead(WidgetTester tester) {
+  final thread = find.byType(ThreadDetailPage);
+  expect(thread, findsOneWidget);
+  expect(
+    find
+        .descendant(
+          of: thread,
+          matching: find.textContaining('map.pdf', findRichText: true),
+        )
+        .hitTestable(),
+    findsWidgets,
+  );
+  final bodies = tester.widgetList<MessageContent>(
+    find.descendant(of: thread, matching: find.byType(MessageContent)),
+  );
+  expect(
+    bodies.any((body) => body.content.contains('https://example.org/map.pdf')),
+    isTrue,
+  );
+}
+
+NavigatorState _coverPane(WidgetTester tester) {
+  final context = tester.element(
+    find.byType(ChannelDetailPage, skipOffstage: false),
+  );
+  final root = Navigator.of(context, rootNavigator: true);
+  expect(root, isNot(Navigator.of(context)));
+  unawaited(
+    root.push(
+      PageRouteBuilder<void>(
+        opaque: false,
+        transitionDuration: Duration.zero,
+        reverseTransitionDuration: Duration.zero,
+        pageBuilder: (_, _, _) => const Scaffold(body: Text('Viewer')),
+      ),
+    ),
+  );
+  return root;
+}
 
 // Keep history and live posts together, within the read retention window
 // and before the real clock that caps automatic reads.
 final _today = DateTime.now();
 final _noon = DateTime(_today.year, _today.month, _today.day - 1, 12);
 
-enum _JumpJourney { unread, caughtUp, backByButton, backByDrag }
+enum _JumpJourney { unread, covered, caughtUp, backByButton, backByDrag }
 
 class _Chat {
   _Chat(this.tester);
@@ -116,6 +172,7 @@ class _Chat {
     int? lastActivity,
     List<NostrEvent>? saved,
     bool warmDirectory = false,
+    bool nested = false,
     Duration? Function(int, Object)? retry,
     String Function()? relayKey,
   }) async {
@@ -203,6 +260,31 @@ class _Chat {
     if (forced != null) {
       expect(marks.markContextUnread('msg:$forced', channelId: _id), isTrue);
     }
+    Widget home = ChannelDetailPage(
+      channel: dm
+          ? Channel.fromJson({
+              ..._channel.toJson(),
+              'channel_type': 'dm',
+              if (lastActivity != null)
+                'last_message_at': DateTime.fromMillisecondsSinceEpoch(
+                  lastActivity * 1000,
+                ).toIso8601String(),
+              'participant_pubkeys': [relay.pubkey, _author.public],
+            })
+          : _channel,
+      initialMessageId: target,
+      personalChat: solo,
+    );
+    if (nested) {
+      final page = home;
+      final pane = ConversationPaneController()
+        ..open(_id, (_) => page, animate: false);
+      addTearDown(pane.dispose);
+      home = AdaptiveConversationPane(
+        controller: pane,
+        list: const SizedBox.shrink(),
+      );
+    }
     await tester.pumpWidget(
       UncontrolledProviderScope(
         container: scope,
@@ -219,21 +301,7 @@ class _Chat {
               child: child!,
             ),
           ),
-          home: ChannelDetailPage(
-            channel: dm
-                ? Channel.fromJson({
-                    ..._channel.toJson(),
-                    'channel_type': 'dm',
-                    if (lastActivity != null)
-                      'last_message_at': DateTime.fromMillisecondsSinceEpoch(
-                        lastActivity * 1000,
-                      ).toIso8601String(),
-                    'participant_pubkeys': [relay.pubkey, _author.public],
-                  })
-                : _channel,
-            initialMessageId: target,
-            personalChat: solo,
-          ),
+          home: home,
         ),
       ),
     );
@@ -337,7 +405,8 @@ void main() {
     'jump reveals the unread run, only sheet dwell reads members, bottom catches up',
     (tester) async {
       for (final journey in _JumpJourney.values) {
-        final animated = journey != _JumpJourney.unread;
+        final covered = journey == _JumpJourney.covered;
+        final animated = !covered && journey != _JumpJourney.unread;
         final returnToBottom =
             journey == _JumpJourney.backByButton ||
             journey == _JumpJourney.backByDrag;
@@ -352,6 +421,7 @@ void main() {
           [...run, ...tail],
           through: run[9].createdAt,
           forced: first.id,
+          nested: covered,
         );
         if (animated) {
           await tester.pump(const Duration(milliseconds: 350));
@@ -421,6 +491,15 @@ void main() {
         await tester.pump();
         expect(_item(first).hitTestable(), findsOneWidget);
         expect(find.text('New'), findsOneWidget);
+        if (covered) {
+          await tester.pump(const Duration(milliseconds: 100));
+          final root = _coverPane(tester);
+          await tester.pumpAndSettle(const Duration(milliseconds: 10));
+          await tester.pump(const Duration(milliseconds: 400));
+          expect(chat.read('msg:${first.id}'), isNull);
+          root.pop();
+          await tester.pump();
+        }
         await tester.pump(const Duration(milliseconds: 299));
         expect(chat.read('msg:${first.id}'), isNull);
         await tester.pump(const Duration(milliseconds: 2));
@@ -573,14 +652,14 @@ void main() {
     (tester) async {
       final chat = _Chat(tester);
       final run = List.generate(25, (i) => chat.post(i + 1));
-      final target = run[13];
+      final target = run[13] = chat.post(14, text: '', extra: [_mapFile]);
       final reply = chat.post(
         40,
         extra: [
           ['e', target.id, '', 'reply'],
         ],
       );
-      await chat.open([...run, reply], target: target.id);
+      await chat.open([...run, reply], target: target.id, nested: true);
       expect(_item(target).hitTestable(), findsOneWidget);
       expect(
         tester.widget<Material>(_item(target)).color,
@@ -589,13 +668,18 @@ void main() {
       final offset = tester.getTopLeft(_item(target));
       await tester.tap(_item(target));
       await tester.pumpAndSettle(const Duration(milliseconds: 10));
-      expect(find.byType(ThreadDetailPage), findsOneWidget);
+      _expectMapInHead(tester);
       expect(_mark(reply), findsNothing);
       expect(
         find.textContaining(reply.content, findRichText: true),
         findsWidgets,
       );
-      await tester.pageBack();
+      if (Theme.of(tester.element(find.byType(ThreadDetailPage))).platform ==
+          TargetPlatform.iOS) {
+        await tester.binding.handlePopRoute();
+      } else {
+        await tester.pageBack();
+      }
       await tester.pumpAndSettle(const Duration(milliseconds: 10));
       expect(tester.getTopLeft(_item(target)), offset);
       await tester.pump(const Duration(milliseconds: 350));
@@ -610,6 +694,10 @@ void main() {
       );
       await chat.close();
     },
+    variant: TargetPlatformVariant(<TargetPlatform>{
+      TargetPlatform.iOS,
+      TargetPlatform.android,
+    }),
   );
 
   testWidgets(
@@ -710,6 +798,39 @@ void main() {
         find.textContaining('guide.pdf', findRichText: true),
         findsWidgets,
       );
+      Future<void> edit(int n, String text, {bool attach = false}) async {
+        chat.relay.deliver(
+          chat.relay.sign(
+            kind: EventKind.streamMessageEdit,
+            author: _author,
+            content: text,
+            createdAt: chat.now + n,
+            tags: [
+              ['h', _id],
+              ['e', relay.id],
+              if (attach) _mapFile,
+            ],
+          ),
+        );
+        await tester.pump(const Duration(milliseconds: 100));
+        await tester.pumpAndSettle();
+      }
+
+      await edit(2, 'New map', attach: true);
+      expect(find.textContaining('map.pdf', findRichText: true), findsWidgets);
+      await edit(3, 'Walking directions');
+      final expanded = tester.widget<MessageContent>(
+        find.descendant(
+          of: _item(relay),
+          matching: find.byType(MessageContent),
+        ),
+      );
+      expect(expanded.content, 'Walking directions');
+      expect(expanded.tags.any((tag) => tag.firstOrNull == 'imeta'), isFalse);
+      expect(find.textContaining('.pdf', findRichText: true), findsNothing);
+      await edit(4, '');
+      expect(_item(relay), findsNothing);
+      expect(tester.takeException(), isNull);
       await chat.close();
     },
   );
@@ -1047,22 +1168,50 @@ void main() {
     (tester) async {
       final chat = _Chat(tester);
       final title = chat.post(3);
+      final edit = chat.relay.sign(
+        kind: EventKind.streamMessageEdit,
+        author: _author,
+        content: '',
+        createdAt: title.createdAt + 1,
+        tags: [
+          ['h', _id],
+          ['e', title.id],
+          _mapFile,
+        ],
+      );
       await chat.open([
         title,
+        edit,
         ...List.generate(24, (i) => chat.post(i + 4, title: false)),
       ], target: title.id);
       expect(find.byKey(_sheet), findsNothing);
       expect(_mark(title).hitTestable(), findsOneWidget);
-      final material = find
-          .descendant(of: _mark(title), matching: find.byType(Material))
-          .first;
-      expect(
-        tester.widget<Material>(material).color,
-        isNot(Colors.transparent),
-      );
+      _expectHighlight(tester, title);
       await tester.tap(_mark(title));
       await tester.pumpAndSettle();
-      expect(find.byType(ThreadDetailPage), findsOneWidget);
+      _expectMapInHead(tester);
+      chat.relay.deliver(
+        chat.relay.sign(
+          kind: EventKind.streamMessageEdit,
+          author: _author,
+          content: 'Map withdrawn',
+          createdAt: chat.now + 1,
+          tags: [
+            ['h', _id],
+            ['e', title.id],
+          ],
+        ),
+      );
+      await tester.pump(const Duration(milliseconds: 100));
+      await tester.pumpAndSettle();
+      final head = tester.widget<MessageContent>(
+        find.descendant(
+          of: find.byType(ThreadDetailPage),
+          matching: find.byType(MessageContent),
+        ),
+      );
+      expect(head.content, 'Map withdrawn');
+      expect(find.textContaining('map.pdf', findRichText: true), findsNothing);
       await chat.close();
     },
   );
@@ -1094,7 +1243,15 @@ void main() {
     await chat.close();
   });
 
-  for (final action in ['scroll', 'compose', 'wait']) {
+  for (final action in [
+    'scroll',
+    'compose',
+    'wait',
+    'cover',
+    'neighbor',
+    'existing head',
+    'opened',
+  ]) {
     testWidgets('delayed relay link respects the reader after $action', (
       tester,
     ) async {
@@ -1114,15 +1271,36 @@ void main() {
           ['relayed-from', _agent.public],
         ],
       );
-      await chat.open([
-        ...List.generate(
-          30,
-          (i) => i == 12 ? target : chat.post(i, title: false),
-        ),
-      ], target: target.id);
+      final title = chat.post(13);
+      final opened = action == 'opened';
+      final existing = action == 'existing head';
+      final head = existing ? chat.post(11) : target;
+      final neighbor = action == 'neighbor' || existing || opened;
+      await chat.open(
+        [
+          for (var i = 0; i < 30; i++)
+            if (existing && i == 11)
+              head
+            else if (i == 12)
+              target
+            else if (neighbor && i == 13)
+              title
+            else
+              chat.post(i, title: false),
+        ],
+        target: neighbor ? title.id : target.id,
+        nested: action == 'cover',
+      );
+      if (existing) expect(_mark(head).hitTestable(), findsOneWidget);
+      if (neighbor) expect(_mark(title).hitTestable(), findsOneWidget);
+      final cover = action == 'cover' ? _coverPane(tester) : null;
       expect(find.byKey(_sheet), findsNothing);
       expect(_mark(target), findsNothing);
-      if (action == 'scroll') {
+      if (opened) {
+        await tester.tap(_mark(title));
+        await tester.pumpAndSettle();
+        await tester.pageBack();
+      } else if (action == 'scroll') {
         await tester.drag(
           find.byKey(const ValueKey('channel-message-list')),
           const Offset(0, 450),
@@ -1143,10 +1321,32 @@ void main() {
       await tester.pumpAndSettle(const Duration(milliseconds: 10));
       chat.scope.read(userCacheProvider.notifier).cacheProfileEvent(profile);
       await tester.pumpAndSettle(const Duration(milliseconds: 10));
-      expect(_mark(target, skipOffstage: false), findsOneWidget);
+      if (cover != null) {
+        expect(find.byKey(_sheet, skipOffstage: false), findsNothing);
+        cover.pop();
+        await tester.pumpAndSettle(const Duration(milliseconds: 10));
+      }
+      expect(_mark(head, skipOffstage: false), findsOneWidget);
+      if (neighbor) {
+        if (!opened) _expectHighlight(tester, head);
+        await tester.tap(_mark(head));
+        await tester.pumpAndSettle();
+        expect(_item(title).hitTestable(), findsOneWidget);
+        expect(
+          tester.widget<Material>(_item(title)).color,
+          opened ? Colors.transparent : isNot(Colors.transparent),
+        );
+        await tester.tap(find.byTooltip('Close'));
+        await tester.pumpAndSettle();
+        await tester.tap(_mark(head));
+        await tester.pumpAndSettle();
+        expect(tester.widget<Material>(_item(title)).color, Colors.transparent);
+      }
       expect(
         find.byKey(_sheet),
-        action == 'wait' ? findsOneWidget : findsNothing,
+        action == 'wait' || neighbor || cover != null
+            ? findsOneWidget
+            : findsNothing,
       );
       await chat.close();
     });

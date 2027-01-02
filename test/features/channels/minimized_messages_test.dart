@@ -409,6 +409,9 @@ void main() {
     'public relays require checked ownership, preserve replies and only strip the unchanged notice',
     () {
       final owners = {_agent: _owner};
+      var notices = 0;
+      debugOnRelayNotice = () => notices++;
+      addTearDown(() => debugOnRelayNotice = null);
       final relay = _post(2, tags: [_relay], body: 'Through Fern\n\nRoute');
       expect(_fold([relay]).marks, isEmpty);
       final keys = buildMainTimelineEntries(
@@ -427,9 +430,39 @@ void main() {
         foldableAgentKeys(keys.reversed.toList()),
         foldableAgentKeys(keys),
       );
+      expect(
+        notices,
+        0,
+        reason: 'formatting, discovery and unverified folding',
+      );
       final upper = _post(1, signer: _owner.toUpperCase(), tags: [_relay]);
       expect(_fold([upper], owners: owners).marks, {upper.id});
       expect(_fold([relay], owners: {_agent: 'c' * 64}).marks, isEmpty);
+      expect(notices, 1, reason: 'only the verified uppercase signer');
+      final long = r'\[' * 100000;
+      final huge = _post(6, tags: [_relay], body: '$long\n\nRoute');
+      expect(relayNotice(huge.content), isNull);
+      final longEdit = _post(
+        7,
+        kind: 40003,
+        body: huge.content,
+        tags: [
+          ['e', relay.id],
+        ],
+      );
+      expect(
+        _fold([
+          relay,
+          longEdit,
+        ], owners: owners).rows.single.single.message.minimized!.body,
+        huge.content,
+      );
+      expect(
+        _fold([
+          huge,
+        ], owners: owners).rows.single.single.message.minimized!.body,
+        huge.content,
+      );
       for (final tags in [
         [_relay, _relay],
         [
@@ -488,6 +521,7 @@ void main() {
         ('Through Fern\n\n\n  New', '  New'),
         ('Different\n\nNew', 'Different\n\nNew'),
         ('Through Fern today', 'Through Fern today'),
+        ('Through Fern\n\n${'x' * 5000}', 'x' * 5000),
       ]) {
         final edit = _post(
           4,
@@ -499,10 +533,15 @@ void main() {
         );
         final result = _fold([relay, edit], owners: owners);
         expect(markKind(result.rows.single), MarkKind.relay);
-        expect(result.rows.single.single.message.minimized!.body, expected);
+        final displayed = result.rows.single.single.message.minimized!;
+        expect(displayed.body, expected);
+        if (expected.length > 4096) expect(displayed.title, '${'x' * 279}…');
       }
+      final plain = _post(3, tags: [_relay], body: 'No notice');
       expect(
-        withoutRelayNotice('No notice', relayNotice('No notice')),
+        _fold([
+          plain,
+        ], owners: owners).rows.single.single.message.minimized!.body,
         'No notice',
       );
     },
