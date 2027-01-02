@@ -19,6 +19,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/rendering.dart';
+import 'package:flutter/physics.dart';
 import 'package:flutter_hooks/flutter_hooks.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:gpt_markdown/gpt_markdown.dart';
@@ -30,6 +31,7 @@ import 'package:url_launcher/url_launcher.dart';
 
 import '../../shared/clipboard_utils.dart';
 import '../../shared/widgets/media_loading_placeholder.dart';
+import '../../shared/widgets/reduce_motion.dart';
 import '../../shared/widgets/modal_presentation.dart';
 import '../../shared/widgets/sheet_action_section.dart';
 import '../../shared/mentions/mention_bindings.dart';
@@ -69,6 +71,8 @@ import 'message_media_avatar.dart';
 import 'message_media_geometry.dart';
 import 'voice_note_attachment.dart';
 
+part 'message_content/details.dart';
+part 'message_content/image_preview.dart';
 part 'message_content/media_carousel.dart';
 part 'message_content/mention_markdown.dart';
 part 'message_content/media_stack.dart';
@@ -129,6 +133,8 @@ final _authCallbackScheme = Uri.parse(BrowserAuth.callback).scheme;
 /// and media-aware markdown images/videos.
 class MessageContent extends HookConsumerWidget {
   final String content;
+  final String? detailsId;
+  final bool openDetails;
 
   /// Paint conversation text bubbles while keeping attachments on the page.
   final bool bubble;
@@ -230,6 +236,8 @@ class MessageContent extends HookConsumerWidget {
   const MessageContent({
     super.key,
     required this.content,
+    this.detailsId,
+    this.openDetails = false,
     this.bubble = false,
     this.additionalTextWidth = 0,
     this.ownMessage = false,
@@ -261,6 +269,85 @@ class MessageContent extends HookConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    // Qualified mentions later in a message can disambiguate or invalidate
+    // an alias in its opening. Resolve once, before splitting the Markdown.
+    final loadedMentions = loadMentionProfiles(ref, tags, mentionNames);
+    final signedMentionPubkeys = loadedMentions.named;
+    final (resolvedMentionNames, mentionBindings) = _resolveTaggedMentions(
+      ref,
+      content,
+      mentionNames,
+      signedMentionPubkeys,
+    );
+    Widget body(String source, {bool details = false, bool last = true}) =>
+        HookConsumer(
+          builder: (context, ref, _) => _body(
+            context,
+            ref,
+            source,
+            loadedMentions,
+            resolvedMentionNames,
+            mentionBindings,
+            details: details,
+            last: last,
+          ),
+        );
+    final id = detailsId;
+    // A photo must never be clipped into the faded text line or hidden
+    // behind Show more. Let the normal attachment layout own mixed messages.
+    if (id != null &&
+        bubble &&
+        isDetailsMessage(tags) &&
+        !content.contains('![') &&
+        !tags.any((tag) => tag.firstOrNull == 'imeta')) {
+      return ConstrainedBox(
+        constraints: BoxConstraints(
+          maxWidth:
+              MediaQuery.sizeOf(context).width * messageTextMaxWidthFraction +
+              additionalTextWidth,
+        ),
+        child: MessageReplyDragTarget(
+          child: LocalSendBubbleSurface(
+            color: ownMessage
+                ? ChatColors.of(context).outgoing
+                : receivedMessageSurface(context.colors.brightness),
+            shape: const _MessageBubbleShape(),
+            child: Padding(
+              padding: EdgeInsets.symmetric(
+                horizontal: messageBubbleHorizontalInset,
+                vertical: messageBubbleVerticalInset,
+              ),
+              child: _DetailsBody(
+                ink: ownMessage
+                    ? ChatColors.of(context).foreground
+                    : context.colors.onSurface,
+                key: ValueKey(id),
+                id: id,
+                content: content,
+                initiallyOpen: openDetails,
+                style: baseStyle ?? chatBodyTextStyle,
+                builder: (source, {required last}) =>
+                    body(source, details: true, last: last),
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+    return body(content);
+  }
+
+  Widget _body(
+    BuildContext context,
+    WidgetRef ref,
+    String content,
+    ({Set<String> named, Set<String> addressed}) loadedMentions,
+    Map<String, String> resolvedMentionNames,
+    Map<String, Set<String>> mentionBindings, {
+    bool details = false,
+    bool last = true,
+  }) {
+    final edited = this.edited && last;
     final markdownTheme = GptMarkdownTheme.of(context);
     final resolvedChatColors = ChatColors.of(context);
     // The fallback palette is newly allocated; keep the nested theme stable so
@@ -305,14 +392,6 @@ class MessageContent extends HookConsumerWidget {
                   color: context.colors.onSurface,
                 ))
             ?.copyWith(color: _onOutgoingBubble ? ownTextColor : null);
-    final loadedMentions = loadMentionProfiles(ref, tags, mentionNames);
-    final signedMentionPubkeys = loadedMentions.named;
-    final (resolvedMentionNames, mentionBindings) = _resolveTaggedMentions(
-      ref,
-      content,
-      mentionNames,
-      signedMentionPubkeys,
-    );
     final resolvedAgentMentionPubkeys = {
       ...agentMentionPubkeys.map((pubkey) => pubkey.toLowerCase()),
     };
@@ -395,7 +474,7 @@ class MessageContent extends HookConsumerWidget {
     // message's, a thread reply's channel copy names everyone as a
     // reference, and a forward quotes the original without its recipients,
     // so none of them can say.
-    final recipients = recipientTags ?? (edited ? null : tags);
+    final recipients = recipientTags ?? (this.edited ? null : tags);
     // Edits retain the original event's tag list across row rebuilds.
     // For the effective tags use the fresh result from profile loading.
     final addressed = identical(recipients, tags)
@@ -420,8 +499,27 @@ class MessageContent extends HookConsumerWidget {
             ..sort((a, b) => a.key.compareTo(b.key))))
         '${entry.key}\u0000${entry.value}',
       ...(resolvedAgentMentionPubkeys.toList()..sort()),
-      ...(signedMentionPubkeys.toList()..sort()),
+      ...(loadedMentions.named.toList()..sort()),
     ].join('\u0001');
+
+    // The Markdown key can change without changing the paragraph size.
+    // Refresh the folded actions after the replacement has laid out.
+    final presentation = (
+      mentionPresentationKey,
+      channelSnapshot,
+      channelPresentationKey,
+    );
+    final previous = useRef(presentation);
+    if (details && previous.value != presentation) {
+      previous.value = presentation;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (context.mounted) {
+          context
+              .findAncestorRenderObjectOfType<_RenderDetailsHeight>()
+              ?.refreshBrief();
+        }
+      });
+    }
 
     // Decided here rather than by the caller: this is where the event's own
     // emoji tags and the community palette have already been merged, and a
@@ -477,7 +575,7 @@ class MessageContent extends HookConsumerWidget {
 
     final inlinePatterns = _useMessageInlinePatterns(
       ownBubble: _onOutgoingBubble,
-      content: content,
+      content: this.content,
       finalContent: finalContent,
       mentionNames: resolvedMentionNames,
       mentionLabels: mentionLabels,
@@ -615,6 +713,8 @@ class MessageContent extends HookConsumerWidget {
                       child: renderMarkdown(segment.text),
                     ),
                   )
+                else if (details)
+                  themedBody(segment.text, last: index == segments.length - 1)
                 else
                   Padding(
                     key: ValueKey('message-text-bubble-$index'),
@@ -1010,162 +1110,4 @@ List<CustomEmoji> _mergeCustomEmoji(
     if (seen.add(emoji.shortcode)) merged.add(emoji);
   }
   return merged;
-}
-
-class _MessageImagePreview extends HookConsumerWidget {
-  final String url;
-  final ImetaEntry? imeta;
-  final String semanticLabel;
-  final VoidCallback? onReply;
-  final MediaViewerMoreAction? onMore;
-
-  const _MessageImagePreview({
-    required this.url,
-    required this.imeta,
-    required this.semanticLabel,
-    required this.onReply,
-    required this.onMore,
-  });
-
-  @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final heroTag = useMemoized(() => Object());
-    final layout = _resolveImagePreviewLayout(context, imeta?.aspectRatio);
-    final previewDecodeWidth = layout.width ?? messageMediaMaxWidth(context);
-
-    return Padding(
-      padding: const EdgeInsets.only(top: Grid.half),
-      child: GestureDetector(
-        onTap: () => openImageViewer(
-          context,
-          imageUrl: url,
-          heroTag: heroTag,
-          semanticLabel: semanticLabel,
-          previewDecodeWidth: previewDecodeWidth,
-          aspectRatio: imeta?.aspectRatio,
-          onReply: onReply,
-          onMore: onMore,
-        ),
-        child: _MessageMediaPreviewFrame(
-          previewKey: ValueKey('message-media-image-preview:$url'),
-          backgroundColor: context.colors.surfaceContainerHighest,
-          width: layout.width,
-          height: layout.height,
-          child: MediaViewerHero(
-            tag: heroTag,
-            child: ClipRRect(
-              borderRadius:
-                  MessageAttachmentCorners.of(context) ??
-                  BorderRadius.circular(Radii.md),
-              child: MediaImage(
-                url: url,
-                decodeWidth: previewDecodeWidth,
-                variant: MediaVariant.covering(
-                  previewDecodeWidth * MediaQuery.devicePixelRatioOf(context),
-                  imeta?.aspectRatio,
-                  dataSaver: ref.watch(dataSaverProvider) ?? false,
-                ),
-                fit: layout.fit,
-                semanticLabel: semanticLabel,
-                frameBuilder: (context, child, frame, synchronous) =>
-                    frame != null || synchronous
-                    ? child
-                    : const MediaLoadingPlaceholder(label: 'Loading image'),
-                errorBuilder: (_, _, _) => _MediaPreviewFallback(
-                  icon: BuzzIcons.imageOff,
-                  label: 'Image unavailable',
-                ),
-              ),
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-class _MessageMediaPreviewFrame extends StatelessWidget {
-  final Key previewKey;
-  final Color backgroundColor;
-  final double? width;
-  final double? height;
-  final Widget child;
-
-  const _MessageMediaPreviewFrame({
-    required this.previewKey,
-    required this.backgroundColor,
-    this.width,
-    this.height,
-    required this.child,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    final resolvedWidth = width ?? messageMediaMaxWidth(context);
-
-    return Container(
-      key: previewKey,
-      width: resolvedWidth,
-      height: height,
-      clipBehavior: Clip.antiAlias,
-      decoration: BoxDecoration(
-        color: backgroundColor,
-        borderRadius:
-            MessageAttachmentCorners.of(context) ??
-            BorderRadius.circular(Radii.md),
-        border: Border.all(color: context.colors.outlineVariant),
-      ),
-      child: child,
-    );
-  }
-}
-
-_ImagePreviewLayout _resolveImagePreviewLayout(
-  BuildContext context,
-  double? aspectRatio,
-) {
-  final previewSize = messageImagePreviewSize(context, aspectRatio);
-  return _ImagePreviewLayout(
-    width: previewSize.width,
-    height: previewSize.height,
-    fit: aspectRatio == null ? BoxFit.contain : BoxFit.cover,
-  );
-}
-
-class _ImagePreviewLayout {
-  final double? width;
-  final double? height;
-  final BoxFit fit;
-
-  const _ImagePreviewLayout({this.width, this.height, required this.fit});
-}
-
-class _MediaPreviewFallback extends StatelessWidget {
-  final IconData icon;
-  final String label;
-
-  const _MediaPreviewFallback({required this.icon, required this.label});
-
-  @override
-  Widget build(BuildContext context) {
-    return ColoredBox(
-      color: context.colors.surfaceContainerHighest,
-      child: Center(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(icon, color: context.colors.onSurfaceVariant),
-            const SizedBox(height: Grid.quarter),
-            Text(
-              label,
-              style: context.textTheme.labelSmall?.copyWith(
-                color: context.colors.onSurfaceVariant,
-              ),
-              textAlign: TextAlign.center,
-            ),
-          ],
-        ),
-      ),
-    );
-  }
 }
