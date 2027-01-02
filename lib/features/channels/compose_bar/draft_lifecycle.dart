@@ -28,6 +28,7 @@ Future<void> _sendTextOnlyDraft({
   required VoidCallback cleanupStoredDraft,
   required FocusNode focusNode,
   required VoidCallback clearComposer,
+  required _DictationSubmission? submission,
   required Future<void> Function() addMentionedNonMembers,
   required _ComposeDraftPayload payload,
   required _OutgoingMentions outgoing,
@@ -115,6 +116,7 @@ Future<void> _sendTextOnlyDraft({
 
   try {
     await addMentionedNonMembers();
+    if (submission?.valid() == false) return;
     if (onQueueText != null && !context.mounted) return;
     // A draft that changed while adding ran is not the draft the user sent.
     // Keep it and send nothing.
@@ -128,7 +130,7 @@ Future<void> _sendTextOnlyDraft({
     final tags = sentTags = [...payload.mediaTags, ...outgoing.referenceTags];
     if (onQueueText != null && outbox.shouldQueue(submittedText)) {
       final id = await outbox.claim(submittedText);
-      if (!context.mounted || draftChanged()) {
+      if (!context.mounted || draftChanged() || submission?.valid() == false) {
         return;
       }
       if (id == null) {
@@ -152,6 +154,7 @@ Future<void> _sendTextOnlyDraft({
       clearedDraftMentions = controller.bindings;
       clearedDraftMentionsInvalid = controller.mentionsInvalid;
       clearComposer();
+      submission?.inserted.complete();
       clearedDraftRevision = draftRevision.value;
     }
 

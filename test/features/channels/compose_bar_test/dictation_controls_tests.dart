@@ -184,6 +184,7 @@ class _PartialRecorder extends _FakeVoiceNoteRecorder {
 }
 
 void dictationControlsTests() {
+  dictationSubmissionTests();
   testWidgets(
     'Send requires fresh confirmation when text changes during recognition',
     (tester) async {

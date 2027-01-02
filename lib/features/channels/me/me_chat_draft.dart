@@ -44,6 +44,7 @@ class _MeChatDraft extends HookConsumerWidget {
         pending.value?.agent ??
         manualAgent.value ??
         (choices.any((agent) => agent.pubkey == bestie) ? bestie : null);
+    final selectedProject = project.value;
     final profile = ref.watch(userCacheProvider)[selected];
     final agent = choices
         .where((agent) => agent.pubkey == selected)
@@ -130,7 +131,7 @@ class _MeChatDraft extends HookConsumerWidget {
       error.value = null;
       final donate = activeShareSuggestionDonor(ref);
       try {
-        final workspaceId = saved?.project ?? project.value;
+        final workspaceId = saved == null ? selectedProject : saved.project;
         final result = await _createMeChat(
           ref,
           sync,
@@ -301,7 +302,11 @@ class _MeChatDraft extends HookConsumerWidget {
               if (!scopeChanged && pending.value == null)
                 ComposeBar(
                   channelId: composerKey,
-                  soloDestination: jsonEncode([selected, project.value]),
+                  soloDestination: jsonEncode([selected, selectedProject]),
+                  currentSoloDestination: () => jsonEncode([
+                    pending.value?.agent ?? manualAgent.value ?? selected,
+                    project.value,
+                  ]),
                   onFocusRestorerChanged: focusOnOpen,
                   interactionLocked: workspace.busy,
                   hintText: 'Message $name',

@@ -13,6 +13,7 @@ class ComposeBar extends HookConsumerWidget {
   final ComposeBarOnSend onSend;
   final ComposeBarOnQueueText? onQueueText;
   final String? soloDestination;
+  final String? Function()? currentSoloDestination;
   final Future<void> Function()? onMissingRecipient;
 
   /// Temporarily freezes composition while its destination is being changed.
@@ -80,6 +81,7 @@ class ComposeBar extends HookConsumerWidget {
     required this.onSend,
     this.onQueueText,
     this.soloDestination,
+    this.currentSoloDestination,
     this.onMissingRecipient,
   });
   @override
@@ -97,11 +99,7 @@ class ComposeBar extends HookConsumerWidget {
     final androidImeFallbackTimer = useRef<Timer?>(null);
     final ownedFocusNode = useFocusNode();
     final focusNode = this.focusNode ?? ownedFocusNode;
-    final stylusHandwriting = useMemoized(
-      () => StylusHandwritingCutoff(controller, focusNode),
-      [controller, focusNode],
-    );
-    useEffect(() => stylusHandwriting.dispose, [stylusHandwriting]);
+    _useComposerHandwriting(controller, focusNode);
     useEffect(
       () => () {
         androidImeFallbackTimer.value?.cancel();
@@ -118,14 +116,7 @@ class ComposeBar extends HookConsumerWidget {
       return null;
     }, [draftIdentity, draftKey]);
     final attachmentSurface = useState(_AttachmentSurface.closed);
-    final iosAttachmentPopover = useMemoized(
-      _IOSAttachmentPopoverController.new,
-    );
-    useEffect(
-      () =>
-          () => unawaited(iosAttachmentPopover.dispose()),
-      [iosAttachmentPopover],
-    );
+    final iosAttachmentPopover = _useAttachmentPopover();
     final isSending = useState(false);
     final uploadError = useState<String?>(null);
     final uploadingCount = useState(0);
@@ -160,9 +151,14 @@ class ComposeBar extends HookConsumerWidget {
     );
     final uploadGeneration = useRef(0);
     final activeUploadCancellation = useRef<UploadCancellationToken?>(null);
-    final sendDictation = useRef<Future<void> Function()?>(null);
+    final sendDictation = useRef<Future<void> Function(_DictationSubmission)?>(
+      null,
+    );
     final voiceNote = _useComposerVoiceNote(
       sendDraft: sendDictation,
+      destination: soloDestination,
+      readDestination: currentSoloDestination,
+      isSending: isSending,
       controller: controller,
       inputTool: inputTool,
       scope: '$draftIdentity:$draftKey',
@@ -361,7 +357,6 @@ class ComposeBar extends HookConsumerWidget {
     final lastObservedEditingValue = useRef(controller.value);
 
     _usePlatformUndoBindings(controller, focusNode);
-    // The message edit sheet shares this mention picker.
     final mentionChooser = _useMentionChooser(
       ref,
       channelId: channelId,
@@ -525,7 +520,10 @@ class ComposeBar extends HookConsumerWidget {
         !isSending.value &&
         uploadingCount.value == 0;
 
-    Future<void> send([ComposeDraft? retry]) async {
+    Future<void> send([
+      ComposeDraft? retry,
+      _DictationSubmission? submission,
+    ]) async {
       if (retry == null
           ? !canSend()
           : interactionLocked || isSending.value || uploadingCount.value > 0) {
@@ -691,7 +689,9 @@ class ComposeBar extends HookConsumerWidget {
       );
 
       // Another submission may have finished the same asynchronous checks.
-      if (!context.mounted || isSending.value) return;
+      if (!context.mounted || isSending.value || submission?.valid() == false) {
+        return;
+      }
       isSending.value = true;
       try {
         if (queuedAttachments.isEmpty) {
@@ -706,6 +706,7 @@ class ComposeBar extends HookConsumerWidget {
             cleanupStoredDraft: cleanupStoredDraft,
             focusNode: focusNode,
             clearComposer: clearComposer,
+            submission: submission,
             addMentionedNonMembers: addMentionedNonMembers,
             payload: _ComposeDraftPayload.fromDraft(
               text: text,
@@ -1078,7 +1079,7 @@ class ComposeBar extends HookConsumerWidget {
         uploadError,
       ),
     );
-    sendDictation.value = () => send();
+    sendDictation.value = (submission) => send(null, submission);
     final mic = _useMicRow(voiceNote, reducedMotion, controller, textStyle);
     return _ComposerDockFrame(
       solo: soloDestination != null,

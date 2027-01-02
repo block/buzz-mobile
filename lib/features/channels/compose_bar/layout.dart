@@ -404,6 +404,11 @@ class _ComposeBarLayout extends HookWidget {
         final extraInset = expressiveToolbar && portrait
             ? portraitInset * (1 - progress) * (1 - voiceNoteInsetProgress)
             : 0.0;
+        // Keep the 32pt action circles concentric with the iOS capsule.
+        const verticalInset = 5.0;
+        final sideInset = defaultTargetPlatform == TargetPlatform.iOS
+            ? verticalInset
+            : Grid.xxs;
         final composer = KeyedSubtree(
           key: surfaceKey,
           child: Container(
@@ -421,9 +426,9 @@ class _ComposeBarLayout extends HookWidget {
                   : Border.all(color: Colors.black.withValues(alpha: 0.04)),
             ),
             padding: EdgeInsets.symmetric(
-              horizontal: Grid.xxs + Grid.half * voiceNoteInsetProgress,
+              horizontal: sideInset + Grid.half * voiceNoteInsetProgress,
               vertical:
-                  5 +
+                  verticalInset +
                   extraInset +
                   (landscapeVoiceNote ? 0 : Grid.half * voiceNoteInsetProgress),
             ),

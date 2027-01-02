@@ -261,3 +261,14 @@ const _composerIconStyle = ButtonStyle(
   side: WidgetStatePropertyAll(BorderSide.none),
   splashFactory: NoSplash.splashFactory,
 );
+
+void _useComposerHandwriting(
+  TextEditingController controller,
+  FocusNode focusNode,
+) {
+  final stylusHandwriting = useMemoized(
+    () => StylusHandwritingCutoff(controller, focusNode),
+    [controller, focusNode],
+  );
+  useEffect(() => stylusHandwriting.dispose, [stylusHandwriting]);
+}

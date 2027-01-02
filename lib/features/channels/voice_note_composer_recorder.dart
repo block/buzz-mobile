@@ -41,12 +41,14 @@ class VoiceNoteComposerRecorder extends HookConsumerWidget {
     this.reduceMotion = false,
     this.cancelTurns,
     this.onSendRecording,
+    this.sendEnabled = true,
     this.onStopping,
     this.onStopFailed,
   });
 
   final Animation<double>? cancelTurns;
   final bool isDictation;
+  final bool sendEnabled;
   final TextStyle? transcriptStyle;
   final bool reduceMotion;
   final ValueChanged<VoiceNoteRecording>? onSendRecording;
@@ -82,7 +84,7 @@ class VoiceNoteComposerRecorder extends HookConsumerWidget {
     final startedAt = useRef<DateTime?>(null);
     final routeAware = useMemoized(
       () => _VoiceNoteRouteAware(() {
-        if (context.mounted) onCancel();
+        if (context.mounted && !isStopping.value) onCancel();
       }),
       [onCancel],
     );
@@ -97,7 +99,7 @@ class VoiceNoteComposerRecorder extends HookConsumerWidget {
           return;
         }
         unawaited(recorder.cancel());
-        if (context.mounted) onCancel();
+        if (context.mounted && !isStopping.value) onCancel();
       });
       return subscription.close;
     }, [recorder, onCancel]);
@@ -124,7 +126,7 @@ class VoiceNoteComposerRecorder extends HookConsumerWidget {
     useEffect(() {
       if (paneActive) return null;
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (context.mounted) onCancel();
+        if (context.mounted && !isStopping.value) onCancel();
       });
       return null;
     }, [paneActive]);
@@ -218,6 +220,7 @@ class VoiceNoteComposerRecorder extends HookConsumerWidget {
       key: const ValueKey('voice-note-recorder-stop'),
       dimension: inlineDictation ? 32 : 36,
       tooltip: 'Stop recording',
+      outlined: !inlineDictation,
       starting: inlineDictation && !isStarted.value && error.value == null,
       iconSize: inlineDictation ? 24 : 18,
       icon: inlineDictation ? Icons.stop_rounded : BuzzIcons.square,
@@ -242,7 +245,7 @@ class VoiceNoteComposerRecorder extends HookConsumerWidget {
     final sendButton = inlineDictation && onSendRecording != null
         ? iosComposerSend(
             context,
-            onSend: error.value == null && !isStopping.value
+            onSend: sendEnabled && error.value == null && !isStopping.value
                 ? () => finish(send: true)
                 : null,
           )
@@ -257,7 +260,13 @@ class VoiceNoteComposerRecorder extends HookConsumerWidget {
             child: IconButton(
               tooltip: 'Discard voice note',
               padding: EdgeInsets.zero,
-              style: IconButton.styleFrom(overlayColor: Colors.transparent),
+              style: IconButton.styleFrom(
+                backgroundColor: context.buzz.affordanceSelected.withValues(
+                  alpha: 0.5,
+                ),
+                foregroundColor: context.colors.onSurface,
+                shape: const CircleBorder(),
+              ),
               onPressed: isStopping.value ? null : onCancel,
               icon: RotationTransition(
                 turns: cancelTurns ?? const AlwaysStoppedAnimation(-0.125),
@@ -299,7 +308,7 @@ class VoiceNoteComposerRecorder extends HookConsumerWidget {
             background: context.colors.surface,
             onPressed: isStopping.value ? null : onCancel,
           ),
-        const SizedBox(width: Grid.half),
+        SizedBox(width: inlineDictation ? Grid.xxs : Grid.half),
         if (error.value case final message?)
           Expanded(
             child: Text(
@@ -383,29 +392,32 @@ class VoiceNoteComposerRecorder extends HookConsumerWidget {
                           ),
                           ...recentSamples,
                         ];
-                        return ClipRect(
-                          child: TweenAnimationBuilder<double>(
-                            key: ValueKey(sampleSequence.value),
-                            tween: Tween(begin: reducedMotion ? 0 : 5, end: 0),
-                            duration: reducedMotion
-                                ? Duration.zero
-                                : const Duration(milliseconds: 90),
-                            curve: Curves.linear,
-                            builder: (context, offset, child) =>
-                                Transform.translate(
-                                  offset: Offset(offset, 0),
-                                  child: child,
-                                ),
-                            child: VoiceNoteWaveform(
-                              samples: waveform,
-                              progress: 1,
-                              fadeEdges: true,
-                              height: 24,
-                              minimumBarHeight: 3,
-                              maximumBarHeight: 20,
-                              colorOpacity: 0.75,
-                            ),
+                        final bars = TweenAnimationBuilder<double>(
+                          key: ValueKey(sampleSequence.value),
+                          tween: Tween(begin: reducedMotion ? 0 : 5, end: 0),
+                          duration: reducedMotion
+                              ? Duration.zero
+                              : const Duration(milliseconds: 90),
+                          curve: Curves.linear,
+                          builder: (context, offset, child) =>
+                              Transform.translate(
+                                offset: Offset(offset, 0),
+                                child: child,
+                              ),
+                          child: VoiceNoteWaveform(
+                            samples: waveform,
+                            progress: 1,
+                            fadeEdges: !inlineDictation,
+                            height: 24,
+                            minimumBarHeight: 3,
+                            maximumBarHeight: 20,
+                            colorOpacity: 0.75,
                           ),
+                        );
+                        return ClipRect(
+                          child: inlineDictation
+                              ? fadeWaveformEdges(bars)
+                              : bars,
                         );
                       },
                     ),
@@ -415,7 +427,7 @@ class VoiceNoteComposerRecorder extends HookConsumerWidget {
             ),
           ),
         ],
-        const SizedBox(width: Grid.half),
+        SizedBox(width: inlineDictation ? Grid.xxs : Grid.half),
         if (inlineDictation && sendButton != null)
           iosComposerActions(
             context,
@@ -497,6 +509,7 @@ class _RecorderButton extends StatelessWidget {
     required this.dimension,
     this.iconSize = 18,
     this.starting = false,
+    this.outlined = true,
     required this.tooltip,
     required this.icon,
     required this.foreground,
@@ -507,6 +520,7 @@ class _RecorderButton extends StatelessWidget {
   final double dimension;
   final double iconSize;
   final bool starting;
+  final bool outlined;
   final String tooltip;
   final IconData icon;
   final Color foreground;
@@ -532,7 +546,9 @@ class _RecorderButton extends StatelessWidget {
             ? background
             : background.withValues(alpha: 0.5),
         shape: const CircleBorder(),
-        side: BorderSide(color: Colors.black.withValues(alpha: 0.04), width: 1),
+        side: outlined
+            ? BorderSide(color: Colors.black.withValues(alpha: 0.04), width: 1)
+            : BorderSide.none,
       ),
       padding: EdgeInsets.zero,
       visualDensity: VisualDensity.compact,

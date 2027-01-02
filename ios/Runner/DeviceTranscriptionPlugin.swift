@@ -284,9 +284,8 @@ private final class LiveCapture: @unchecked Sendable {
       do {
         guard let locale = await SpeechTranscriber.supportedLocale(equivalentTo: .current) else { return }
         let module = SpeechTranscriber(locale: locale, preset: .progressiveTranscription)
-        if let request = try await AssetInventory.assetInstallationRequest(supporting: [module]) {
-          try await request.downloadAndInstall()
-        }
+        // Preview is optional. Only file recognition may install speech assets.
+        guard await AssetInventory.status(forModules: [module]) == .installed else { return }
         try Task.checkCancellation()
         guard let output = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: [module]),
           let converter = AVAudioConverter(from: format, to: output) else { throw TranscriptionFailure.unavailable }

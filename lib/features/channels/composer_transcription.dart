@@ -54,11 +54,13 @@ class ComposerTranscription {
     this.stopping,
     this.stopFailed,
     this.pendingStop,
+    this.busy,
   );
   final Widget? panel;
   final VoidCallback stopping;
   final VoidCallback stopFailed;
   final ValueNotifier<bool> pendingStop;
+  final ValueNotifier<bool> busy;
   final Future<void> Function(VoiceNoteRecording, [bool]) complete;
   final Future<bool> Function() isAvailable;
 }
@@ -595,5 +597,6 @@ ComposerTranscription useComposerTranscription({
       ownsStop.value = null;
     },
     pendingStop,
+    busy,
   );
 }

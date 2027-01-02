@@ -1,0 +1,274 @@
+part of '../compose_bar_test.dart';
+
+void dictationSubmissionTests() {
+  final ios = TargetPlatformVariant.only(TargetPlatform.iOS);
+  testWidgets('iOS draft and dictation controls share the capsule inset', (
+    tester,
+  ) async {
+    final recorder = _FinalDictationRecorder();
+    await tester.pumpWidget(
+      _buildComposeBar(
+        uploadService: _FakeVoiceNoteUploadService(),
+        voiceNoteRecorderFactory: () => recorder,
+        overrides: [
+          deviceTranscriptionProvider.overrideWithValue(_ComposerSpeech.new),
+        ],
+        onSend: (_, _, {mediaTags = const []}) async {},
+      ),
+    );
+    await tester.pumpAndSettle();
+    await _expandComposer(tester);
+    await tester.enterText(find.byType(TextField), 'See you tomorrow.');
+    await tester.pumpAndSettle();
+    final surface = find.byKey(const ValueKey('composer-surface'));
+    final send = find.byWidgetPredicate(
+      (w) =>
+          w is IosGlassNavigationButton &&
+          w.icon == IosGlassNavigationIcon.send,
+    );
+    void checkInsets({required bool recording}) {
+      final bar = tester.getRect(surface);
+      final button = tester.getRect(send);
+      final inset = bar.bottom - button.bottom;
+      expect(bar.right - button.right, closeTo(inset, 0.01));
+      final adjacent = tester.getRect(
+        find.byTooltip(recording ? 'Stop recording' : 'Dictate'),
+      );
+      expect(button.left - adjacent.right, closeTo(8, 0.01));
+      if (recording) {
+        final close = tester.getRect(
+          find.byKey(const ValueKey('voice-note-recorder-close')),
+        );
+        expect(close.left - bar.left, closeTo(inset, 0.01));
+        expect(close.top - bar.top, closeTo(inset, 0.01));
+        expect(close.size, button.size);
+        final stop = tester.widget<IconButton>(
+          find.widgetWithIcon(IconButton, Icons.stop_rounded),
+        );
+        expect(stop.style!.side!.resolve({}), BorderSide.none);
+        final discard = find.widgetWithIcon(IconButton, BuzzIcons.plus);
+        final style = tester.widget<IconButton>(discard).style!;
+        final context = tester.element(discard);
+        expect(style.foregroundColor!.resolve({}), context.colors.onSurface);
+        expect(
+          style.backgroundColor!.resolve({}),
+          context.buzz.affordanceSelected.withValues(alpha: 0.5),
+        );
+        final mask = tester.getRect(
+          find
+              .ancestor(
+                of: find.byKey(const ValueKey('voice-note-waveform')),
+                matching: find.byType(ShaderMask),
+              )
+              .first,
+        );
+        expect(mask.left - close.right, closeTo(8, 0.01));
+        expect(adjacent.left - mask.right, closeTo(8, 0.01));
+      }
+    }
+
+    checkInsets(recording: false);
+    await _tapComposerControl(tester, 'Dictate');
+    await tester.pumpAndSettle();
+    checkInsets(recording: true);
+    recorder.emit(0.85);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 35));
+    checkInsets(recording: true);
+    await _tapComposerControl(tester, 'Discard voice note');
+    await tester.pumpAndSettle();
+    checkInsets(recording: false);
+  }, variant: ios);
+
+  for (final change in ['destination', 'hidden draft']) {
+    testWidgets('dictation requires confirmation for changed $change', (
+      tester,
+    ) async {
+      var destination = 'Riley/work';
+      final files = _ComposerSpeechFiles()..finishRetention = Completer<void>();
+      final sent = <String>[];
+      await tester.pumpWidget(
+        _buildComposeBar(
+          destination: () => destination,
+          uploadService: _FakeVoiceNoteUploadService(),
+          voiceNoteRecorderFactory: _FinalDictationRecorder.new,
+          overrides: [
+            composerTranscriptionFilesProvider.overrideWithValue(files),
+            deviceTranscriptionProvider.overrideWithValue(_ComposerSpeech.new),
+          ],
+          onSend: (text, _, {mediaTags = const []}) async => sent.add(text),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await _expandComposer(tester);
+      final editor = tester
+          .widget<TextField>(find.byType(TextField))
+          .controller!;
+      await _tapComposerControl(tester, 'Dictate');
+      await tester.pumpAndSettle();
+      if (change == 'hidden draft') {
+        ProviderScope.containerOf(tester.element(find.byType(ComposeBar)))
+            .read(composeDraftsProvider.notifier)
+            .save(
+              key: composeDraftKey('channel-1'),
+              channelId: 'channel-1',
+              text: 'Restored.',
+            );
+        await tester.pumpAndSettle();
+      }
+      await _tapComposerControl(tester, 'Send');
+      await tester.pumpAndSettle();
+      if (change == 'destination') destination = 'Riley/home';
+      files.finishRetention!.complete();
+      await tester.pumpAndSettle();
+      expect(sent, isEmpty);
+      expect(
+        editor.text,
+        change == 'destination' ? 'Final words.' : 'Restored. Final words.',
+      );
+      expect(find.byType(TextField), findsOneWidget);
+    }, variant: ios);
+  }
+  testWidgets(
+    'late bound agent prefill requires confirmation after dictation Send',
+    (tester) async {
+      final viewer = 'f' * 64;
+      final agent = 'a' * 64;
+      final files = _ComposerSpeechFiles()..finishRetention = Completer<void>();
+      final sent = <String>[];
+      final service = _FakeVoiceNoteUploadService();
+      Widget build(List<TimelineMessage> scope) => _buildComposeBar(
+        currentPubkey: viewer,
+        channels: [_makeCurrentChannel()],
+        members: [
+          ChannelMember(
+            pubkey: agent,
+            displayName: 'Scout',
+            role: 'bot',
+            joinedAt: DateTime(2025),
+          ),
+        ],
+        prefillScopeMessages: scope,
+        uploadService: service,
+        voiceNoteRecorderFactory: _FinalDictationRecorder.new,
+        overrides: [
+          composerTranscriptionFilesProvider.overrideWithValue(files),
+          deviceTranscriptionProvider.overrideWithValue(_ComposerSpeech.new),
+        ],
+        onSend: (text, _, {mediaTags = const []}) async => sent.add(text),
+      );
+      await tester.pumpWidget(build([]));
+      await tester.pumpAndSettle();
+      await _tapComposerControl(tester, 'Dictate');
+      await tester.pumpAndSettle();
+      await _tapComposerControl(tester, 'Send');
+      await tester.pumpAndSettle();
+      await tester.pumpWidget(
+        build([
+          TimelineMessage(
+            id: 'latest',
+            pubkey: viewer,
+            createdAt: 10,
+            content: '',
+            tags: [
+              ['h', 'channel-1'],
+              ['p', agent],
+            ],
+          ),
+        ]),
+      );
+      await tester.pumpAndSettle();
+      files.finishRetention!.complete();
+      await tester.pumpAndSettle();
+      expect(sent, isEmpty);
+      expect(
+        tester.widget<TextField>(find.byType(TextField)).controller!.text,
+        '@Scout Final words.',
+      );
+    },
+    variant: ios,
+  );
+
+  for (final live in [true, false]) {
+    testWidgets('second dictation can stop before acknowledgement live=$live', (
+      tester,
+    ) async {
+      final insert = Completer<void>();
+      final ack = Completer<void>();
+      final speech = _ComposerSpeech();
+      var recordings = 0;
+      final sent = <String>[];
+      await tester.pumpWidget(
+        _buildComposeBar(
+          uploadService: _FakeVoiceNoteUploadService(),
+          voiceNoteRecorderFactory: () => ++recordings == 1 && !live
+              ? _FakeVoiceNoteRecorder()
+              : _FinalDictationRecorder(),
+          overrides: [
+            composerTranscriptionFilesProvider.overrideWithValue(
+              _ComposerSpeechFiles(),
+            ),
+            deviceTranscriptionProvider.overrideWithValue(() => speech),
+          ],
+          onSend: (text, _, {mediaTags = const []}) async {
+            sent.add(text);
+            await insert.future;
+            ComposerSendOrigin.didInsertLocalMessage();
+            await ack.future;
+          },
+        ),
+      );
+      await tester.pumpAndSettle();
+      await _tapComposerControl(tester, 'Dictate');
+      await tester.pumpAndSettle();
+      await _tapComposerControl(tester, 'Send');
+      speech.result.complete('File words.');
+      await tester.pumpAndSettle();
+      expect(sent, [live ? 'Final words.' : 'File words.']);
+      final navigator = Navigator.of(tester.element(find.byType(ComposeBar)));
+      unawaited(
+        navigator.push(
+          MaterialPageRoute<void>(builder: (_) => const Scaffold()),
+        ),
+      );
+      await tester.pumpAndSettle();
+      navigator.pop();
+      await tester.pumpAndSettle();
+      expect(
+        find.byType(VoiceNoteComposerRecorder),
+        live ? findsOneWidget : findsNothing,
+      );
+      expect(recordings, 1);
+      insert.complete();
+      await tester.pumpAndSettle();
+      await _tapComposerControl(tester, 'Dictate');
+      await tester.pumpAndSettle();
+      expect(recordings, 2);
+      expect(
+        tester
+            .widget<IosGlassNavigationButton>(
+              find.byWidgetPredicate(
+                (w) =>
+                    w is IosGlassNavigationButton &&
+                    w.icon == IosGlassNavigationIcon.send,
+              ),
+            )
+            .onPressed,
+        isNull,
+      );
+      await _tapComposerControl(tester, 'Stop recording');
+      await tester.pumpAndSettle();
+      expect(
+        tester.widget<TextField>(find.byType(TextField)).controller!.text,
+        'Final words.',
+      );
+      ack.complete();
+      await tester.pumpAndSettle();
+      expect(
+        tester.widget<TextField>(find.byType(TextField)).controller!.text,
+        'Final words.',
+      );
+      expect(sent, hasLength(1));
+    }, variant: ios);
+  }
+}
