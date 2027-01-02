@@ -17,6 +17,10 @@ extension on _SyncFixture {
           relay.retained.removeWhere(
             (d, _) => d.startsWith(threadFollowsDTagPrefix),
           );
+          // Only a complete read proves deletion.
+          await reconnect(phone);
+          expect(phone.threadFollows.containsKey(key), isTrue);
+          clock += readStateCompleteReadInterval.inSeconds;
           await reconnect(phone);
 
           expect(phone.threadFollows.containsKey(key), isFalse);
