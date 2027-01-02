@@ -44,12 +44,7 @@ class ConversationCommunity {
     return id == communityId;
   }
 
-  Widget get pausedEditor => SafeArea(
-    child: Padding(
-      padding: const EdgeInsets.all(Grid.md),
-      child: Semantics(liveRegion: true, child: Text(notice)),
-    ),
-  );
+  Widget get pausedEditor => _PausedEditor(this);
 
   static ConversationCommunity capture(BuildContext context) {
     final container = ProviderScope.containerOf(context, listen: false);
@@ -77,6 +72,74 @@ class ConversationCommunity {
   /// them on switch, even when a notification has pushed another route above.
   Widget transient(Widget child) =>
       ConversationGuard(community: this, transient: true, child: child);
+}
+
+/// The modal covers the community picker. Return without closing the draft.
+class _PausedEditor extends HookConsumerWidget {
+  const _PausedEditor(this.opening);
+
+  final ConversationCommunity opening;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final switching = useState(false);
+    final failed = useState(false);
+    final id = opening.communityId;
+    final available = communityListProvider.select((list) {
+      final members = list.asData?.value;
+      if (list.isLoading || members == null) return false;
+      return members.any(
+        (member) =>
+            member.id == id &&
+            opening.config.isSameCommunity(
+              RelayConfig(baseUrl: member.relayUrl, nsec: member.nsec),
+            ),
+      );
+    });
+
+    Future<void> resume() async {
+      if (id == null || switching.value || !ref.read(available)) return;
+      switching.value = true;
+      failed.value = false;
+      try {
+        await ref.read(communityListProvider.notifier).switchCommunity(id);
+        if (context.mounted) await ref.read(activeCommunityProvider.future);
+      } catch (_) {
+        if (context.mounted) failed.value = true;
+      } finally {
+        if (context.mounted) switching.value = false;
+      }
+    }
+
+    return SafeArea(
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.all(Grid.md),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Semantics(liveRegion: true, child: Text(opening.notice)),
+            if (id != null && ref.watch(available)) ...[
+              const SizedBox(height: Grid.sm),
+              FilledButton(
+                onPressed: switching.value ? null : resume,
+                child: Text('Switch to ${opening.name}'),
+              ),
+              if (failed.value)
+                Semantics(
+                  liveRegion: true,
+                  child: Text(
+                    'Couldn’t switch communities. Try again.',
+                    style: context.textTheme.bodySmall?.copyWith(
+                      color: context.colors.error,
+                    ),
+                  ),
+                ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
 }
 
 /// Unmount the whole reader, including the composer and its subscriptions.

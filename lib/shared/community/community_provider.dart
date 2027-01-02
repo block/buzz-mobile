@@ -731,6 +731,9 @@ class CommunityListNotifier extends AsyncNotifier<List<Community>> {
       final target = (await storage.loadAll())
           .where((c) => c.id == id)
           .firstOrNull;
+      // Removal may have finished while this switch was queued. Saving an
+      // absent ID would make auth select an unrelated fallback membership.
+      if (target == null) throw StateError('Community no longer available.');
       await ref.read(communityTransitionProvider).run();
       await storage.saveActiveId(id);
       _reportAs(target);

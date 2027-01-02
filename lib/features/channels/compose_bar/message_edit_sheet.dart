@@ -22,6 +22,7 @@ void showMessageEditSheet({
   showBuzzModalBottomSheet<void>(
     context: context,
     routeSettings: ConversationCommunity.editSheet,
+    useRootNavigator: true,
     isScrollControlled: true,
     showDragHandle: true,
     builder: (_) => sheet,

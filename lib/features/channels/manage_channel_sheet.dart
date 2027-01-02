@@ -152,6 +152,7 @@ Future<bool?> showManageChannelSheet({
     context: context.mounted ? context : navigator.context,
     title: 'Edit conversation',
     routeSettings: ConversationCommunity.editSheet,
+    useRootNavigator: true,
     isScrollControlled: true,
     useSafeArea: true,
     constraints: const BoxConstraints(maxWidth: 640),

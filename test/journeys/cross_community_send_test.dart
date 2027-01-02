@@ -17,6 +17,7 @@ import 'package:buzz/shared/relay/relay.dart';
 import 'package:buzz/shared/share/pending_share.dart';
 import 'package:buzz/shared/theme/buzz_icons.dart';
 import 'package:buzz/shared/widgets/adaptive_conversation_pane.dart';
+import 'package:buzz/shared/widgets/ios_navigation_bar.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
@@ -27,6 +28,8 @@ import 'package:http/testing.dart';
 
 import '../helpers/fake_relay.dart';
 import 'app_journey.dart';
+
+part 'cross_community_send/paused_editors.dart';
 
 const _channel = '11111111-1111-4111-8111-111111111111';
 const _otherChannel = '22222222-2222-4222-8222-222222222222';
@@ -48,6 +51,7 @@ enum _Open {
 }
 
 void main() {
+  _pausedEditorJourneys();
   for (final open in _Open.values) {
     for (final offline in [false, true]) {
       for (final sameKey in [false, true]) {
@@ -65,6 +69,7 @@ void main() {
           final connect = offline ? other.holdAuth() : null;
           await phone.switchTo(phone.second);
           phone.expectPaused();
+          expect(find.text('Switch to first'), findsNothing);
           await phone.expectIsolated();
           if (connect != null) {
             connect.complete();
@@ -771,6 +776,9 @@ class _Phone {
     bool hidden = false,
     bool unlisted = false,
     bool picked = false,
+    bool owner = false,
+    bool solo = false,
+    Size? listSize,
     CommunityStorage? storage,
   }) async {
     final phone = _Phone._(tester);
@@ -807,8 +815,34 @@ class _Phone {
         ),
       ],
       beforeLaunch: (app) {
+        if (listSize != null) tester.view.physicalSize = listSize;
         final relay = app.relay;
         final other = FakeRelay(keys: sameKey ? relay.keys : null);
+        if (solo) {
+          final details = relay.stored.singleWhere((e) => e.kind == 39000);
+          relay.stored.remove(details);
+          relay.seed([
+            relay.sign(
+              kind: 39000,
+              tags: [
+                ...details.tags,
+                ['t', 'buzz.solo'],
+              ],
+            ),
+          ]);
+        }
+        if (owner) {
+          relay.stored.removeWhere((event) => event.kind == 39002);
+          relay.seed([
+            relay.sign(
+              kind: 39002,
+              tags: [
+                ['d', _channel],
+                ['p', relay.pubkey, '', 'owner'],
+              ],
+            ),
+          ]);
+        }
         if (picked || (sameRelay && !sameKey)) {
           // Both accounts must belong to the channel to have a composer.
           final teammate = FakeRelay().keys;
@@ -913,6 +947,17 @@ class _Phone {
         });
       },
     );
+    if (phone.app.screen.contains('Starting Buzz')) {
+      await phone.waitForDisk(
+        () => !phone.app.screen.contains('Starting Buzz'),
+      );
+      await phone.app.settle();
+    }
+    if (listSize != null) {
+      await phone.app.openTab('Messages');
+      await phone.app.tapText('general');
+      return phone;
+    }
     if (picked) {
       phone.container
           .read(composeDraftsProvider.notifier)

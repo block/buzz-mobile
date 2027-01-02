@@ -89,6 +89,7 @@ Future<void> showTextEditor({
     context: context.mounted ? context : navigator!.context,
     title: title,
     routeSettings: community == null ? null : ConversationCommunity.editSheet,
+    useRootNavigator: community != null,
     isScrollControlled: true,
     requestFocus: true,
     builder: (_) => _TextEditSheet(
