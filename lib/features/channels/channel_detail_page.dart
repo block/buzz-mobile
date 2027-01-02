@@ -109,6 +109,7 @@ import 'huddle_agents_provider.dart';
 import 'channel_ids_by_name_provider.dart';
 import 'channels_provider.dart';
 import '../../shared/read_state/observed_unread_event.dart';
+import 'unread_messages_divider.dart';
 import 'compose_bar.dart';
 import 'composer_dock_size_reporter.dart';
 import 'date_formatters.dart';
@@ -326,9 +327,13 @@ class _ResolvedChannelDetailPage extends HookConsumerWidget {
       };
       initialOldestOrdinaryUnreadMessageIdRef.value =
           ordinaryUnreadEvents.firstOrNull?.id;
+      final readStateNotifier = ref.read(readStateProvider.notifier);
       initialForcedUnreadMessageIdsRef.value = {
         for (final entry in readState.forcedUnreadContexts.entries)
-          if (entry.value == channel.id && entry.key.startsWith('msg:'))
+          if (entry.value == channel.id &&
+              entry.key.startsWith('msg:') &&
+              (personalChat ||
+                  !readStateNotifier.isThreadOnlyForcedUnread(entry.key)))
             entry.key.substring('msg:'.length),
       };
       didCaptureInitialReadAt.value = true;

@@ -343,6 +343,38 @@ extension _ChannelThreadFollows on ChannelsNotifier {
   }
 }
 
+/// Opening thread history listens for its own evidence IDs.
+extension ThreadUnreadEvidence on ChannelsNotifier {
+  void Function() watchThreadUnreadEvidence(
+    String channelId,
+    ObservedUnreadChanges changes,
+  ) => _observedUnreadRevisions.watch(channelId, changes);
+
+  Map<String, ObservedUnreadEvent> threadUnreadEvidence(
+    String channelId,
+    Set<String> ids,
+  ) {
+    final events = _observedUnreadEventsByChannel[channelId];
+    if (events == null) return const {};
+    final selected = {for (final id in ids) id: ?events[id]};
+    if (selected.isEmpty) return selected;
+
+    final rules = _admissionRules();
+    final viewer = rules.myPk;
+    if (viewer == null ||
+        (!rules.muted.contains(channelId) && rules.unfollowed.isEmpty)) {
+      return selected;
+    }
+    return _judgeObserved(
+      channelId,
+      selected,
+      rules,
+      viewer,
+      channelById(channelId)?.isDm ?? false,
+    );
+  }
+}
+
 /// Unread admission for surfaces that read events outside the channel list.
 extension UnreadAdmission on ChannelsNotifier {
   /// The judged evidence cached for [channelId], to show when it is reused.
