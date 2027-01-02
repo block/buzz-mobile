@@ -36,8 +36,18 @@ class _SystemMessageRow extends HookConsumerWidget {
     final groupedMembership = _membershipDisplayEvent(sourceMessages);
 
     final identityNames = ref.watch(channelIdentityNamesProvider(channelId));
+    // A grant's operator is often in no channel and may have no profile:
+    // request both names once, not on every rebuild.
+    final isGrant = systemEvent.type == SystemEventType.ownerGranted;
+    if (isGrant) {
+      requestLinkedProfiles(ref, [
+        for (final key in [systemEvent.actorPubkey, systemEvent.targetPubkey])
+          if (key != null && key.trim().isNotEmpty) key.trim().toLowerCase(),
+      ]);
+    }
     String resolveLabel(String? pubkey) {
       if (pubkey == null) return 'Someone';
+      if (isGrant) return identityNames.labelFor(pubkey);
       final users = ref.read(userCacheProvider.notifier);
       final key = pubkey.toLowerCase();
       if (userCache[key] == null) {
@@ -78,6 +88,14 @@ class _SystemMessageRow extends HookConsumerWidget {
       ],
       SystemEventType.channelUnarchived => [
         const TextSpan(text: 'unarchived this conversation'),
+      ],
+      SystemEventType.ownerGranted => [
+        const TextSpan(text: 'made '),
+        if (target == null || target.isEmpty)
+          TextSpan(text: resolveLabel(target))
+        else
+          _systemNameSpan(context, target, channelId, resolveLabel),
+        const TextSpan(text: ' an owner'),
       ],
       SystemEventType.channelCreated => [
         const TextSpan(text: 'created this conversation'),

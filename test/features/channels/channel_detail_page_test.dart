@@ -1,9 +1,15 @@
+import '../../shared/relay/buzz_v1/recorded_marks.dart';
+import 'package:buzz/shared/relay/buzz_v1/activity_api.dart' show ReadIntent;
+import 'package:buzz/shared/relay/buzz_v1/activity_provider.dart'
+    show buzzV1ActivityProvider, BuzzV1ActivitySwitch;
 import 'package:buzz/shared/widgets/app_route_observer.dart';
 import 'package:buzz/shared/widgets/android_foldable.dart';
 import 'package:buzz/features/channels/text_outbox_provider.dart';
 import 'package:buzz/shared/outbox/text_outbox_store.dart';
 import 'package:buzz/shared/widgets/native_profile_sheet.dart';
 import 'package:buzz/features/forum/forum_thread_page.dart';
+import 'package:buzz/features/forum/forum_provider.dart';
+import 'package:buzz/features/forum/forum_models.dart' show ForumPostsResponse;
 import 'package:buzz/features/home/messages_navigation_bar.dart';
 import 'package:buzz/shared/widgets/reply_connector_painter.dart';
 import 'package:duo_kit/duo_kit.dart';
@@ -134,7 +140,7 @@ import 'package:buzz/features/activity/inbox_local_state_provider.dart';
 import 'package:buzz/shared/read_state/read_state_format.dart';
 import 'package:buzz/shared/read_state/read_state_provider.dart';
 import 'package:buzz/shared/read_state/message_read_state.dart';
-import 'package:buzz/features/channels/unread_badge/observed_unread_event.dart';
+import 'package:buzz/shared/read_state/observed_unread_event.dart';
 import 'package:buzz/features/channels/small_avatar.dart';
 import 'package:buzz/features/profile/profile_provider.dart';
 import 'package:buzz/features/profile/presence_cache_provider.dart';
@@ -4847,9 +4853,14 @@ void main() {
           version: 0,
         ),
       );
+      final sink = RecordedMarks();
+      BuzzV1ActivitySwitch.debugEnabledOverride = true;
+      addTearDown(() => BuzzV1ActivitySwitch.debugEnabledOverride = null);
+      final history = _FakeMessagesNotifier([]);
       final dmChannel = Channel(
         id: _channelId,
         name: 'DM',
+        lastMessageAt: DateTime.fromMillisecondsSinceEpoch(1300000),
         channelType: 'dm',
         visibility: 'private',
         description: 'Direct message',
@@ -4863,23 +4874,9 @@ void main() {
 
       await tester.pumpWidget(
         _buildTestable(
-          messages: [
-            _textMsg(
-              id: 'msg1',
-              pubkey: 'alice',
-              content: 'First',
-              createdAt: 1100,
-            ),
-            _textMsg(
-              id: 'reply1',
-              pubkey: 'alice',
-              content: 'Newest reply',
-              createdAt: 1300,
-              extraTags: const [
-                ['e', 'msg1', '', 'reply'],
-              ],
-            ),
-          ],
+          messages: const [],
+          messagesNotifier: history,
+          extraOverrides: [buzzV1ActivityProvider.overrideWith(() => sink)],
           channel: dmChannel,
           relaySessionNotifier: PresenceTestRelay()..emptySnapshots = true,
           users: const {
@@ -4890,6 +4887,38 @@ void main() {
       );
       await tester.pump();
 
+      expect(readState.opened, contains(_channelId));
+      expect(readState.markedContexts[_channelId], 1300);
+      expect(sink.marks, isEmpty);
+      history.setMessages([
+        _textMsg(
+          id: 'a' * 64,
+          pubkey: 'alice',
+          content: 'First',
+          createdAt: 1100,
+        ),
+        _textMsg(
+          id: 'b' * 64,
+          pubkey: 'alice',
+          content: 'Second',
+          createdAt: 1100,
+        ),
+        _textMsg(
+          id: 'reply1',
+          pubkey: 'alice',
+          content: 'Newest reply',
+          createdAt: 1300,
+          extraTags: [
+            ['e', 'a' * 64, '', 'reply'],
+          ],
+        ),
+      ]);
+      await tester.pump();
+      await tester.pump();
+      expect(
+        sink.marks.single.toWire(),
+        ReadIntent.markThrough(_channelId, 'b' * 64).toWire(),
+      );
       // No dwell needed: opening the DM reads through its newest message,
       // replies included.
       expect(readState.markedContexts[_channelId], 1300);
@@ -5283,6 +5312,82 @@ void main() {
             .label,
         'Mary Jane',
       );
+    });
+
+    testWidgets('a reply draws a name it only references as not notified', (
+      tester,
+    ) async {
+      final mary = 'a' * 64;
+      final sam = 'c' * 64;
+      final dee = 'd' * 64;
+      final editedReply = '2' * 64;
+      final root = _textMsg(
+        id: threadIdRoot,
+        pubkey: 'alice',
+        content: 'Question',
+        createdAt: 1000,
+      );
+      final replies = [
+        _textMsg(
+          id: 'reply-mention',
+          pubkey: 'bob',
+          content: 'ask @Mary Jane, cc @Sam Lee',
+          createdAt: 1100,
+          extraTags: [
+            ['e', threadIdRoot, '', 'reply'],
+            ['p', mary],
+            ['mention', sam],
+          ],
+        ),
+        // An edited reply keeps its original recipients.
+        _textMsg(
+          id: editedReply,
+          pubkey: 'bob',
+          content: 'and [@Dee](nostr:${fullNpub(dee)})',
+          createdAt: 1200,
+          extraTags: [
+            ['e', threadIdRoot, '', 'reply'],
+            ['mention', dee],
+          ],
+        ),
+        _edit(
+          id: 'reply-edited-edit',
+          pubkey: 'bob',
+          targetId: editedReply,
+          content: 'and [@Dee](nostr:${fullNpub(dee)}) too',
+          createdAt: 1300,
+        ),
+      ];
+      await tester.pumpWidget(
+        _buildTestable(
+          userCacheNotifier: _FakeUserCacheNotifier({
+            mary: UserProfile(pubkey: mary, displayName: 'Mary Jane'),
+            sam: UserProfile(pubkey: sam, displayName: 'Sam Lee'),
+            dee: UserProfile(pubkey: dee, displayName: 'Dee'),
+          }),
+          messages: [root, ...replies],
+          threadReplies: {threadIdRoot: replies},
+          home: ThreadDetailPage(
+            threadHead: formatTimeline([root]).single,
+            allMessages: formatTimeline([root, ...replies]),
+            channelId: _channelId,
+            currentPubkey: 'self',
+            isMember: true,
+            isArchived: false,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      bool quiet(String key) => tester
+          .widget<MessageMentionPill>(
+            find.byWidgetPredicate(
+              (w) => w is MessageMentionPill && w.pubkey == key,
+            ),
+          )
+          .quiet;
+      expect(quiet(mary), isFalse);
+      expect(quiet(sam), isTrue);
+      expect(quiet(dee), isTrue);
     });
 
     testWidgets('an open thread turns Today into Yesterday at midnight', (
@@ -6075,6 +6180,7 @@ void main() {
       final forumChannel = Channel(
         id: _channelId,
         name: 'design-forum',
+        lastMessageAt: DateTime.fromMillisecondsSinceEpoch(1300000),
         channelType: 'forum',
         visibility: 'open',
         description: 'Talk through design changes',
@@ -6084,14 +6190,72 @@ void main() {
         isMember: true,
       );
 
+      var latest = 1200;
+      final sink = RecordedMarks();
+      BuzzV1ActivitySwitch.debugEnabledOverride = true;
+      addTearDown(() => BuzzV1ActivitySwitch.debugEnabledOverride = null);
       await tester.pumpWidget(
-        _buildTestable(messages: const [], channel: forumChannel),
+        _buildTestable(
+          messages: const [],
+          channel: forumChannel,
+          readStateNotifier: _SynchronousReadStateNotifier(
+            const ReadStateState(
+              isReady: true,
+              pubkey: 'self',
+              contexts: {},
+              version: 0,
+            ),
+          ),
+          extraOverrides: [
+            buzzV1ActivityProvider.overrideWith(() => sink),
+            forumPostsProvider(_channelId).overrideWith(
+              (ref) async => ForumPostsResponse.fromEvents([
+                for (final at in [1400, latest])
+                  NostrEvent(
+                    id: '$at',
+                    pubkey: 'alice',
+                    kind: 45001,
+                    createdAt: at,
+                    content: 'Post',
+                    tags: const [
+                      ['h', _channelId],
+                    ],
+                    sig: '',
+                  ),
+              ]),
+            ),
+          ],
+        ),
       );
-      // Allow the forum posts future provider to settle. It will error
-      // because the stub relay has no real backend, but the ForumPostsView
-      // should still render (showing an error or loading state).
+      await tester.pump();
       await tester.pump(const Duration(seconds: 1));
+      expect(
+        sink.marks.single.toWire(),
+        ReadIntent.markThrough(_channelId, '1200').toWire(),
+      );
+      await tester.pumpAndSettle();
+      final scope = ProviderScope.containerOf(
+        tester.element(find.byType(ForumPostsView)),
+        listen: false,
+      );
+      FrostedScaffold page() =>
+          tester.widget<FrostedScaffold>(find.byType(FrostedScaffold).first);
+      final original = page();
+      Future<void> refresh() async {
+        scope.invalidate(forumPostsProvider(_channelId));
+        await tester.pump();
+        await tester.pumpAndSettle();
+      }
 
+      await refresh();
+      expect(
+        identical(original, page()),
+        isTrue,
+        reason: 'Identical forum posts should leave the parent alone',
+      );
+      latest = 1250;
+      await refresh();
+      expect(sink.marks.map((m) => m.messageId), ['1200', '1250']);
       // The old placeholder text should be gone.
       expect(find.text('Forum threads are not on mobile yet'), findsNothing);
       // The compose bar for stream messages should not appear.
@@ -8632,22 +8796,14 @@ void main() {
             await openSettings();
             expect(row, findsOneWidget);
           }
-          // The conversation's details reads, retries included, stall until
-          // the relay loses the channel. A link's own read answers first.
-          final channelReads = <Map<String, dynamic>>[];
-          bool conversationRead(Map<String, dynamic> filter) {
-            if (!stalling || !readsChannel(filter)) return false;
-            var index = channelReads.indexWhere((r) => identical(r, filter));
-            if (index < 0) {
-              channelReads.add(filter);
-              index = channelReads.length - 1;
-            }
-            return index >= (from == 'Search' ? 0 : 1);
-          }
-
+          // The link lookup uses HTTP. Only the conversation's details
+          // reads and retries need to stall on the socket.
           if (stalling) {
             for (var i = 0; i < 20; i++) {
-              relay.stallReplay(conversationRead, after: 0);
+              relay.stallReplay(
+                (filter) => stalling && readsChannel(filter),
+                after: 0,
+              );
             }
             await open();
             expect(container.read(details).hasValue, isFalse);
@@ -19114,6 +19270,32 @@ void main() {
       expect(find.byType(UserProfileSheet), findsOneWidget);
     });
 
+    testWidgets('an owner grant never re-fetches a profileless operator', (
+      tester,
+    ) async {
+      final users = _CountingUsers();
+      final messages = [
+        _systemMsg(
+          id: 'grant',
+          payload: {
+            'type': 'owner_granted',
+            'actor': 'operator',
+            'target': 'bob',
+          },
+        ),
+      ];
+      Widget page() =>
+          _buildTestable(messages: messages, userCacheNotifier: users);
+      await tester.pumpWidget(page());
+      await tester.pumpAndSettle();
+      users.touch();
+      await tester.pumpAndSettle();
+
+      expect(findRichText('made '), findsOneWidget);
+      expect(users.gets, isEmpty, reason: 'get() ignores confirmed misses');
+      expect(users.linked, containsAll(['operator', 'bob']));
+    });
+
     testWidgets('renders member_joined (added by other) system event', (
       tester,
     ) async {
@@ -20467,6 +20649,17 @@ void main() {
                   ['p', owner, '', 'owner'],
                 ],
               ),
+              // An uppercase key marks whom the message notified, but loads
+              // no profile the lowercase tags don't name.
+              _textMsg(
+                id: 'uppercase',
+                pubkey: 'alice',
+                content: 'Ship it',
+                createdAt: 999,
+                extraTags: [
+                  ['p', 'C' * 64],
+                ],
+              ),
               for (var i = 0; i < 4; i++)
                 _textMsg(
                   id: 'plain$i',
@@ -20496,6 +20689,95 @@ void main() {
         expect(pill.pubkey, mary);
         // A named mention asks for nothing more.
         expect(requested, {mary});
+      },
+    );
+
+    testWidgets('a message draws a name it only references as not notified', (
+      tester,
+    ) async {
+      final mary = 'a' * 64;
+      final sam = 'c' * 64;
+      await tester.pumpWidget(
+        _buildTestable(
+          userCacheNotifier: _FakeUserCacheNotifier({
+            mary: UserProfile(pubkey: mary, displayName: 'Mary Jane'),
+            sam: UserProfile(pubkey: sam, displayName: 'Sam Lee'),
+          }),
+          messages: [
+            _textMsg(
+              id: 'mention',
+              pubkey: 'alice',
+              content: 'thanks @Mary Jane, cc @Sam Lee',
+              extraTags: [
+                ['p', mary],
+                ['mention', sam],
+              ],
+            ),
+          ],
+        ),
+      );
+      await tester.pumpAndSettle();
+      bool quiet(String key) => tester
+          .widget<MessageMentionPill>(
+            find.byWidgetPredicate(
+              (w) => w is MessageMentionPill && w.pubkey == key,
+            ),
+          )
+          .quiet;
+      expect(quiet(mary), isFalse);
+      expect(quiet(sam), isTrue);
+    });
+
+    testWidgets(
+      'an edited message still draws a name its original only referenced as not notified',
+      (tester) async {
+        final mary = 'a' * 64;
+        final sam = 'c' * 64;
+        final original = '1' * 64;
+        String link(String label, String key) =>
+            '[@$label](nostr:${fullNpub(key)})';
+        await tester.pumpWidget(
+          _buildTestable(
+            userCacheNotifier: _FakeUserCacheNotifier({
+              mary: UserProfile(pubkey: mary, displayName: 'Mary Jane'),
+              sam: UserProfile(pubkey: sam, displayName: 'Sam Lee'),
+            }),
+            messages: [
+              _textMsg(
+                id: original,
+                pubkey: 'alice',
+                content: 'thanks ${link('Mary', mary)} cc ${link('Sam', sam)}',
+                extraTags: [
+                  ['p', mary],
+                  ['mention', sam],
+                ],
+              ),
+              // An edit carries no recipients; the original's still say
+              // whom the message notified.
+              _edit(
+                id: 'mention-edit',
+                targetId: original,
+                content:
+                    'thanks ${link('Mary', mary)}, cc ${link('Sam', sam)}!',
+                createdAt: 1100,
+              ),
+            ],
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(
+          tester.widget<MessageContent>(find.byType(MessageContent)).edited,
+          isTrue,
+        );
+        bool quiet(String key) => tester
+            .widget<MessageMentionPill>(
+              find.byWidgetPredicate(
+                (w) => w is MessageMentionPill && w.pubkey == key,
+              ),
+            )
+            .quiet;
+        expect(quiet(mary), isFalse);
+        expect(quiet(sam), isTrue);
       },
     );
 
@@ -29713,6 +29995,7 @@ class _FakeTypingNotifier extends ChannelTypingNotifier {
 
 class _SynchronousReadStateNotifier extends ReadStateNotifier {
   final ReadStateState _initialState;
+  final opened = <String>{};
   final Map<String, int> markedContexts = {};
 
   _SynchronousReadStateNotifier(this._initialState);
@@ -29727,7 +30010,9 @@ class _SynchronousReadStateNotifier extends ReadStateNotifier {
     bool clearForcedMessages = false,
     bool explicit = false,
     bool fromReadingDwell = false,
+    bool fromOpen = false,
   }) {
+    if (fromOpen) opened.add(contextId);
     markedContexts[contextId] = unixTimestamp;
     state = state.copyWithContext(contextId, unixTimestamp);
   }
@@ -29789,7 +30074,7 @@ class _SynchronousReadStateNotifier extends ReadStateNotifier {
   bool failClear = false;
 
   @override
-  bool clearForcedUnread(String contextId) {
+  bool clearForcedUnread(String contextId, {bool automatic = false}) {
     clearedForcedContexts.add(contextId);
     if (failClear && contextId == _channelId) {
       state = ReadStateState(
@@ -30753,4 +31038,25 @@ void _ephemeralCountdownTests() {
     });
     debugDefaultTargetPlatformOverride = null;
   });
+}
+
+/// Counts lookups; a profileless key stays absent.
+class _CountingUsers extends UserCacheNotifier {
+  final gets = <String>[];
+  final linked = <String>[];
+
+  @override
+  Map<String, UserProfile> build() => {};
+
+  @override
+  UserProfile? get(String pubkey) {
+    gets.add(pubkey);
+    return null;
+  }
+
+  @override
+  void requestLinked(Iterable<String> pubkeys) => linked.addAll(pubkeys);
+
+  /// Rebuilds every watcher without adding a profile.
+  void touch() => state = {...state};
 }

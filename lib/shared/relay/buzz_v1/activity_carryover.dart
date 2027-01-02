@@ -17,6 +17,8 @@ class CarryChannel {
     this.rowUnread = false,
     this.attention = false,
     this.forced = false,
+    this.unreadThreads = const {},
+    this.reopened = false,
   });
 
   final String id;
@@ -31,6 +33,12 @@ class CarryChannel {
 
   /// Marked unread by hand: the channel, or a message in it.
   final bool forced;
+
+  /// Roots with stored read evidence or a live Activity override.
+  final Set<String> unreadThreads;
+
+  /// Activity reopened the conversation even if NIP-RS has no position.
+  final bool reopened;
 }
 
 /// What NIP-RS holds and shows, read when the carryover asks.
@@ -64,8 +72,8 @@ abstract interface class CarryoverSource {
   /// so a channel that shows no unread has none.
   bool get evidenceReady;
 
-  /// NIP-RS stores no read position or unread at all, so nothing can be
-  /// carried, whatever the evidence shows. Read from NIP-RS alone, as it is
+  /// Neither NIP-RS nor Activity stores any state, so nothing can be
+  /// carried, whatever the evidence shows. Read from stored markers alone, as it is
   /// asked on every pass while the unread history is incomplete: never by
   /// walking the channel list's unread events, as [inputs] does.
   bool get storesNothing;
@@ -99,20 +107,39 @@ bool _rowUnread(CarryChannel channel, bool muted) =>
     ((channel.rowUnread || channel.attention) &&
         (channel.dm || !muted || channel.attention));
 
-/// One `carry_unread` per channel or DM the relay lists that NIP-RS shows
-/// unread with stored state. Threads are not carried yet: their rule waits
-/// for a follow-up.
+/// A thread and its parent can both be unread. Match each independently.
 List<ReadIntent> carryIntents(
   CarryInputs inputs,
   Set<String> muted,
   Map<String, ActivityRow> rows,
 ) => [
-  for (final channel in inputs.channels)
+  for (final channel in inputs.channels) ...[
     if (_listed(rows, channel.id) &&
-        _channelStored(inputs, channel.id) &&
-        _rowUnread(channel, muted.contains(channel.id)))
+        (channel.reopened ||
+            (_channelStored(inputs, channel.id) &&
+                _rowUnread(channel, muted.contains(channel.id)))))
       ReadIntent.carryUnread(channel.id),
+    for (final root in channel.unreadThreads)
+      if (rows[activityRowKey(ActivityRowKind.thread, root)]?.channelId ==
+          channel.id)
+        ReadIntent.carryUnread(channel.id, rootId: root),
+  ],
 ];
+
+// Keep existing channel keys. Neither validated identifier admits a colon.
+String _carryKey(ReadIntent intent) => intent.rootId == null
+    ? intent.channelId
+    : '${intent.channelId}:${intent.rootId}';
+
+ReadIntent _restoreCarry(String key) {
+  final separator = key.indexOf(':');
+  return separator < 0
+      ? ReadIntent.carryUnread(key)
+      : ReadIntent.carryUnread(
+          key.substring(0, separator),
+          rootId: key.substring(separator + 1),
+        );
+}
 
 /// `set_state muted` for each conversation muted here that the relay lists
 /// and doesn't show muted yet.
@@ -142,33 +169,74 @@ enum _Stop {
 
 /// One-time move from NIP-RS per docs/buzz-v1-activity.md. Apply the
 /// current mutes first. Once the roster and history are ready, freeze the
-/// unread channels and DMs. Checkpoint each response before retrying only
+/// unread conversations and threads. Checkpoint each response before retrying only
 /// unknown outcomes or sending another batch. A failed save retries first.
 class ActivityCarryover {
   ActivityCarryover({
     required ActivityStore store,
-    required this.send,
+    required Future<List<IntentOutcome>> Function(List<ReadIntent>) send,
+    this.canTransfer,
     required CarryoverSource source,
     this.onCompleted,
     required ValueListenable<bool> settled,
     math.Random? random,
-  }) : _store = store,
+  }) : _send = send,
+       _store = store,
        _source = source,
        _settled = settled,
        _random = random ?? math.Random() {
     _store.muteEdits?.addListener(_editAdded);
   }
 
-  void _editAdded() {
-    if (_running == null) {
-      unawaited(run());
-    } else {
-      _editArrived = true;
-    }
-  }
+  void _editAdded() => unawaited(run());
 
   final ActivityStore _store;
-  final Future<List<IntentOutcome>> Function(List<ReadIntent>) send;
+  final Future<List<IntentOutcome>> Function(List<ReadIntent>) _send;
+  final bool Function()? canTransfer;
+  Future<List<IntentOutcome>> send(List<ReadIntent> batch) async {
+    final result = await _send(batch);
+    // During rollout an older replica can reject a protected import.
+    // Retry the same operands with normal backoff, never as set_state.
+    final outcomes = batch.first.type == ReadIntentType.carryState
+        ? [
+            for (final outcome in result)
+              outcome == IntentOutcome.invalid
+                  ? IntentOutcome.unknown
+                  : outcome,
+          ]
+        : result;
+    if (outcomes.isNotEmpty && !outcomes.contains(IntentOutcome.unknown)) {
+      _failures = 0;
+    }
+    return outcomes;
+  }
+
+  // Only an unsent import may be replanned. Once a request could have
+  // reached the relay, retries must resolve those exact operands first.
+  Set<String>? _newImport;
+  bool _importing = false;
+  bool _withheld = false;
+
+  bool get _matchesImport {
+    final current = _readyMutes;
+    return current != null &&
+        (_newImport == null || setEquals(_newImport, current));
+  }
+
+  bool allowDispatch() {
+    if (_store.carried) return true;
+    if (!_importing) return _ready;
+    if (!_matchesImport) return false;
+    _newImport = null;
+    return true;
+  }
+
+  // A timeout obtaining credentials can expire the request before the
+  // hosted client even asks for permission to send it.
+  void transferFailed() {
+    if (_newImport != null) _withheld = true;
+  }
+
   final VoidCallback? onCompleted;
   final CarryoverSource _source;
 
@@ -181,9 +249,11 @@ class ActivityCarryover {
   int _failures = 0;
   int _unready = 0;
   bool _closed = false;
-  bool _editArrived = false;
+  bool _drainRequested = false;
 
   late final _journal = _store.migrationJournal;
+  // For carry_state, applied can mean a newer choice won. These channels
+  // may only be reversed with another protected import, never a live edit.
   late final _owned = Set<String>.from(_journal['owned'] ?? []);
   late final _pending = Map<String, bool>.from(_journal['pending'] ?? {});
   late final _known = Map<String, bool>.from(_journal['known'] ?? {});
@@ -195,6 +265,7 @@ class ActivityCarryover {
     _dirty = true;
     final saved = await _store.checkpoint(
       jsonEncode({
+        if (_pending.isNotEmpty || _known.isNotEmpty) 'carryState': true,
         'owned': _owned.toList(),
         'pending': _pending,
         'known': _known,
@@ -227,11 +298,18 @@ class ActivityCarryover {
       return Future.value();
     }
     if (_waiting != null) return Future.value();
-    return _running ??= _attempt().whenComplete(() {
+    // A reconnect can arrive as the offline attempt finishes. Coalesce it
+    // with edits received during the attempt and recheck pending work once.
+    final running = _running;
+    if (running != null) {
+      _drainRequested = true;
+      return running;
+    }
+    return _running = _attempt().whenComplete(() {
       _running = null;
-      if (_editArrived) {
-        _editArrived = false;
-        if (_store.carried && _store.muteEdits?.hasWork == true) {
+      if (_drainRequested) {
+        _drainRequested = false;
+        if (!_store.carried || _store.muteEdits?.hasWork == true) {
           unawaited(run());
         }
       }
@@ -248,7 +326,13 @@ class ActivityCarryover {
       stop = _Stop.unknown;
     }
     switch (stop) {
-      case null || _Stop.waiting:
+      case null:
+        _failures = 0;
+        return;
+      case _Stop.waiting:
+        // A relay deadline expires without a connection or lifecycle event.
+        final wait = _store.remainingWait;
+        if (wait != null && !_store.paused) _later(wait);
         return;
       case _Stop.unknown:
         _later(oneTimeBackoff(_failures++, _random));
@@ -261,20 +345,29 @@ class ActivityCarryover {
   // A refusal blocks new sends but does not undo a write already applied.
   // A clear or disposal retires the identity that submitted the write.
   bool get _ready =>
-      !_closed && !_store.paused && _settled.value && _store.listLoaded;
+      !_closed &&
+      !_store.paused &&
+      _settled.value &&
+      _store.listLoaded &&
+      (canTransfer?.call() ?? true);
 
   /// One pass. Null when the carryover settled.
   Future<_Stop?> _move() async {
     if (_dirty && !await _checkpoint()) return _Stop.unknown;
     if (_store.carried) return _drainEdits();
-    if (_plan != null) return _ready ? _finishPlan() : _Stop.waiting;
+    final edits = _store.muteEdits;
+    if (edits != null && !await edits.flush()) return _Stop.unknown;
+    if (_plan != null) {
+      return _ready ? _finishPlan() : _Stop.waiting;
+    }
     while (true) {
       final current = _readyMutes;
       if (current == null) return _Stop.waiting;
       final muted = Set.of(current);
       // Replay unresolved writes before reversing them. An already-muted
       // relay row alone never gives this installation ownership.
-      if (_pending.isEmpty) {
+      final fresh = _pending.isEmpty;
+      if (fresh) {
         for (final intent in muteIntents(muted, _store.state.rows)) {
           final id = intent.channelId;
           if (!_owned.contains(id) && _known[id] != true) _pending[id] = true;
@@ -285,17 +378,41 @@ class ActivityCarryover {
         for (final id in _owned.difference(muted)) {
           if (_known[id] != false) _pending[id] = false;
         }
+        // Journal only the batch that might be sent. Later batches are
+        // recalculated from current mutes after the first answer.
+        var count = 0;
+        _pending.removeWhere((_, _) => ++count > activityMaxIntents);
       }
       if (_pending.isNotEmpty) {
-        if (!await _checkpoint()) return _Stop.unknown;
-        if (_readyMutes == null) return _Stop.waiting;
+        if (!await _checkpoint()) {
+          if (fresh) _pending.clear();
+          return _Stop.unknown;
+        }
+
         final writes = [
           for (final e in _pending.entries.take(activityMaxIntents))
-            ReadIntent.setState(e.key, muted: e.value),
+            ReadIntent.carryState(e.key, muted: e.value),
         ];
         final access = _store.access;
-        final outcomes = await send(writes);
+        _newImport = fresh ? muted : null;
+        _withheld = !_matchesImport;
+        final List<IntentOutcome> outcomes;
+        try {
+          _importing = true;
+          outcomes = _withheld ? const [] : await send(writes);
+        } finally {
+          _importing = false;
+          _newImport = null;
+        }
         if (_closed || access != _store.access) return _Stop.waiting;
+        if (_withheld) {
+          if (fresh) {
+            _pending.clear();
+            if (!await _checkpoint()) return _Stop.unknown;
+          }
+          if (outcomes.isNotEmpty) return _Stop.unknown;
+          continue;
+        }
         for (var i = 0; i < writes.length; i++) {
           if (outcomes[i] == IntentOutcome.unknown) continue;
           final id = writes[i].channelId;
@@ -324,21 +441,27 @@ class ActivityCarryover {
         if (!await _store.settleMutes()) return _Stop.unknown;
         continue;
       }
-      if (!_source.confirmed) return _Stop.waiting;
-      if (!_evidenceReady()) return _Stop.evidence;
-      _plan = {
-        for (final intent in carryIntents(
-          _source.inputs(),
-          muted,
-          _store.state.rows,
-        ))
-          intent.channelId,
-      };
-      _store.muteEdits
-        ?..cutoff = _plan!.toList()
-        ..active = true;
-      return _finishPlan();
+      return _snapshot(muted);
     }
+  }
+
+  Future<_Stop?> _snapshot(Set<String> muted) async {
+    if (!_source.confirmed) return _Stop.waiting;
+    if (!_evidenceReady()) return _Stop.evidence;
+    _plan = {
+      for (final intent in carryIntents(
+        _source.inputs(),
+        muted,
+        _store.state.rows,
+      ))
+        _carryKey(intent),
+    };
+    final edits = _store.muteEdits;
+    if (edits != null && !await edits.freeze(_plan!.toList())) {
+      return _Stop.unknown;
+    }
+    if (!_ready) return _Stop.waiting;
+    return _finishPlan();
   }
 
   /// Decided: freeze unread decisions once. Later mute changes are ordered
@@ -350,15 +473,14 @@ class ActivityCarryover {
     while (remaining.isNotEmpty) {
       if (!_ready) return _Stop.waiting;
       final writes = [
-        for (final id in remaining.take(activityMaxIntents))
-          ReadIntent.carryUnread(id),
+        for (final id in remaining.take(activityMaxIntents)) _restoreCarry(id),
       ];
       final access = _store.access;
       final answers = await send(writes);
       if (_closed || access != _store.access) return _Stop.waiting;
       for (var i = 0; i < writes.length; i++) {
         if (answers[i] != IntentOutcome.unknown) {
-          remaining.remove(writes[i].channelId);
+          remaining.remove(_carryKey(writes[i]));
         }
       }
       if (!await _checkpoint() || answers.contains(IntentOutcome.unknown)) {
@@ -376,19 +498,18 @@ class ActivityCarryover {
     if (edits == null) return null;
     while (edits.hasWork) {
       if (!_ready) return _Stop.waiting;
-      final edit = await edits.firstSaved();
-      if (edit == null) {
-        if (edits.hasWork) return _Stop.unknown;
+      final batch = await edits.savedBatch();
+      if (batch.isEmpty) {
+        // A pending first row waits for discovery to wake the writer.
+        if (edits.hasWork) return _Stop.waiting;
         break;
       }
       if (!_ready) return _Stop.waiting;
       final access = _store.access;
-      final answer = await send([
-        ReadIntent.setState(edit.key, muted: edit.value),
-      ]);
+      final answer = await send(batch);
       if (_closed || access != _store.access) return _Stop.waiting;
-      if (answer.single == IntentOutcome.unknown ||
-          !await edits.acknowledge(edit)) {
+      if (!await edits.checkpointBatch(batch, answer) ||
+          answer.contains(IntentOutcome.unknown)) {
         return _Stop.unknown;
       }
     }

@@ -275,9 +275,6 @@ class ActivityStore extends ChangeNotifier {
     final saved = flags?.load();
     _flagsKnown = saved != null;
     _flags = saved ?? const ActivityFlags();
-    if (_flags.carried || _flags.journal.containsKey('plan')) {
-      muteEdits?.active = true;
-    }
     loaded = _load();
   }
 
@@ -342,7 +339,13 @@ class ActivityStore extends ChangeNotifier {
 
   final void Function(int)? onRefused;
   DateTime? _blockedUntil;
+  Duration? get remainingWait {
+    final remaining = _blockedUntil?.difference(clock.now());
+    return remaining != null && remaining > Duration.zero ? remaining : null;
+  }
+
   DateTime? get blockedUntil => _blockedUntil;
+
   bool get canSend =>
       !paused &&
       (_blockedUntil == null || !clock.now().isBefore(_blockedUntil!));
@@ -642,7 +645,9 @@ class ActivityStore extends ChangeNotifier {
       final page = await _request(since: marker);
       if (!page.reset) {
         final result = await list.after(page);
-        if (!dropped()) _unchangedFollows = page.unchangedFollows;
+        if (!dropped()) {
+          _unchangedFollows = page.unchangedFollows;
+        }
         return result;
       }
     }
@@ -676,6 +681,46 @@ class ActivityStore extends ChangeNotifier {
       _retryAt = null;
       unawaited(sync());
     });
+  }
+
+  /// A write returns rows without a new marker or totals. Keep reading deltas
+  /// from the previous marker. A racing list read wins, as does a newer preview.
+  Future<bool> applyWriteRows(
+    List<ActivityRow> rows,
+    int started,
+    bool Function() isolated,
+  ) async {
+    final before = _list;
+    bool current() =>
+        !_closed &&
+        !paused &&
+        _reading == null &&
+        _resume == null &&
+        isolated() &&
+        started == readsStarted &&
+        identical(before, _list);
+    if (!current()) return false;
+    for (final row in rows) {
+      final old = before.rows[row.key];
+      if (old == null) continue;
+      if (old.at > row.at ||
+          (old.at == row.at && old.preview?.id != row.preview?.id) ||
+          (old.preview != null && row.preview == null)) {
+        return false;
+      }
+    }
+    final (:list, :changes, :changed) = await before.after(
+      ActivityPage(rows: rows, removed: const []),
+    );
+    if (!current() || rows.any((row) => list.rows[row.key] != row)) {
+      return false;
+    }
+    if (changed) {
+      _list = list;
+      _persist(changes);
+      _emit();
+    }
+    return true;
   }
 
   /// One read, applied unless [clear] or [dispose] came first. Returns

@@ -175,6 +175,7 @@ void main() {
         'channel_created': SystemEventType.channelCreated,
         'channel_archived': SystemEventType.channelArchived,
         'channel_unarchived': SystemEventType.channelUnarchived,
+        'owner_granted': SystemEventType.ownerGranted,
       };
 
       for (final entry in types.entries) {
@@ -362,6 +363,13 @@ void main() {
         actorPubkey: 'pk1',
       );
       expect(event.describe(resolve), 'Alice unarchived this conversation');
+    });
+
+    test('owner_granted', () {
+      final event = SystemEvent.fromContent(
+        jsonEncode({'type': 'owner_granted', 'actor': 'pk1', 'target': 'pk2'}),
+      )!;
+      expect(event.describe(resolve), 'Alice made Bob an owner');
     });
 
     test('huddle_started', () {

@@ -5273,6 +5273,36 @@ void main() {
     },
   );
 
+  testWidgets('Folded Duo keeps the All Activity feed beside either rail', (
+    tester,
+  ) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(466, 678);
+    addTearDown(tester.view.reset);
+    void rail({required bool left}) {
+      tester.view.viewPadding = left
+          ? const FakeViewPadding(left: 76)
+          : const FakeViewPadding(right: 76);
+      tester.view.padding = tester.view.viewPadding;
+    }
+
+    rail(left: false);
+    await tester.pumpWidget(await buildHome());
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('All Activity'));
+    await tester.pumpAndSettle();
+    final feed = find.descendant(
+      of: find.byType(ActivityPage),
+      matching: find.byType(CustomScrollView),
+    );
+    expect(tester.getRect(feed).left, 0);
+    expect(tester.getRect(feed).right, 390);
+    rail(left: true);
+    await tester.pumpAndSettle();
+    expect(tester.getRect(feed).left, 76);
+    expect(tester.getRect(feed).right, 466);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
+
   testWidgets(
     'Android Inbox dot scales around a fixed center through a reversal',
     (tester) async {

@@ -13,6 +13,27 @@ extension ChannelCarryReadiness on ChannelsNotifier {
     discard.through = max(through, discard.through);
   }
 
+  // Authorship matters only if it can admit a reply Home didn't count.
+  bool _waitingForThreadInterest() {
+    if (_homeRoots.pending.isEmpty) return false;
+    final muted = _mutedChannelIds();
+    final unfollowed = _unfollowedRootIds();
+    final dms = {
+      for (final channel in _listState.asData?.value ?? const <Channel>[])
+        if (channel.isDm) channel.id,
+    };
+    return _homeRoots.pending.values.any((event) {
+      final id = event.channelId!;
+      final dm = dms.contains(id);
+      return !admitsUnread(event, id, isDm: dm, muted: muted) &&
+          !_unfollowedRootIdsIn(
+            dm,
+            muted.contains(id),
+            unfollowed,
+          ).contains(event.threadReference.rootId);
+    });
+  }
+
   bool get unreadCatchUpSettled =>
       _settledUnreadGeneration == _subscriptionVersion;
 }
@@ -27,6 +48,24 @@ class _Discard {
 /// Decided: start on page one, even when Home already loaded 1,000 posts.
 /// The caller's backoff owns retries. Only one batch can be outstanding.
 class CarryHistoryReader {
+  // One budget for all pending authors in this binding. Retries and time
+  // in the background consume it. Home can keep looking after carryover.
+  Timer? _rootDeadline;
+
+  bool _waitingForRoots(ChannelsNotifier home) {
+    if (!home._waitingForThreadInterest()) return false;
+    _rootDeadline ??= Timer(
+      const Duration(seconds: 8),
+      () => onRecovered?.call(),
+    );
+    return _rootDeadline!.isActive;
+  }
+
+  void resetRootWait() {
+    _rootDeadline?.cancel();
+    _rootDeadline = null;
+  }
+
   bool _reading = false;
   VoidCallback? onRecovered;
   final _work = <String, _CarryWindow>{};
@@ -39,7 +78,8 @@ class CarryHistoryReader {
         !home.unreadCatchUpSettled ||
         home._historyFollowRevision != home._followRevision ||
         ref.read(unreadHistoryIncompleteProvider) ||
-        !ref.read(appForegroundProvider)) {
+        !ref.read(appForegroundProvider) ||
+        _waitingForRoots(home)) {
       return false;
     }
     final muted = home._mutedChannelIds();

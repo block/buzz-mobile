@@ -35,7 +35,7 @@ import '../../shared/profile/user_profile.dart';
 import 'thread_follows/thread_follows_provider.dart';
 import 'unread_badge/is_high_priority_event.dart';
 import '../../shared/agents/quiet_agent_messages.dart';
-import 'unread_badge/observed_unread_event.dart';
+import '../../shared/read_state/observed_unread_event.dart';
 import 'unread_badge/should_notify_for_event.dart';
 
 part 'channel_directory.dart';
@@ -423,19 +423,26 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
     );
   }
 
+  Future<List<Channel>>? _listFetch;
+
   Future<List<Channel>> _fetch({
     bool subscribeLive = false,
     bool fetchLastMessage = true,
     bool fetchDirectory = false,
   }) async {
-    final channels = await _fetchChannels(
+    final fetch = _listFetch = _fetchChannels(
       subscribeLive: subscribeLive,
       fetchLastMessage: fetchLastMessage,
       fetchDirectory: fetchDirectory,
     );
-    _hasConfirmedMembership = true;
-    _hasLoaded = true;
-    return channels;
+    try {
+      final channels = await fetch;
+      _hasConfirmedMembership = true;
+      _hasLoaded = true;
+      return channels;
+    } finally {
+      if (identical(fetch, _listFetch)) _listFetch = null;
+    }
   }
 
   Future<List<Channel>> _fetchChannels({

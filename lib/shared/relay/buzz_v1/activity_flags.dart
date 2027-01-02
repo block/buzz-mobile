@@ -85,6 +85,9 @@ class PrefsActivityFlagStorage implements ActivityFlagStorage {
       final progress = records.singleOrNull?.substring('migration.v1:'.length);
       if (progress != null) {
         final data = jsonDecode(progress) as Map<String, dynamic>;
+        if (data.containsKey('carryState') && data['carryState'] is! bool) {
+          return null;
+        }
         for (final key in ['owned', 'plan']) {
           if (data.containsKey(key)) List<String>.from(data[key] as List);
         }

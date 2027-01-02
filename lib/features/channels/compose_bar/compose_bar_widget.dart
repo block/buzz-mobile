@@ -456,34 +456,11 @@ class ComposeBar extends HookConsumerWidget {
       channelQuery.value,
     );
 
-    // Load the catalog on the first colon query, then keep it so the next
-    // token reuses the index instead of rebuilding it.
-    final emojiIndexWanted = useRef(false);
-    if (emojiQuery.value != null) emojiIndexWanted.value = true;
-    final dataset = emojiIndexWanted.value
-        ? ref.watch(emojiDatasetOrEmptyProvider)
-        : null;
-    final emojiIndex = useMemoized(
-      () => dataset == null
-          ? null
-          : ShortcodeIndex<_EmojiChoice>([
-              for (final entry in customEmoji)
-                (
-                  code: entry.shortcode,
-                  text: ':${entry.shortcode}:',
-                  url: entry.url,
-                ),
-              for (final entry in dataset.all)
-                if (entry.skinIndex == 0)
-                  (code: entry.id, text: entry.native, url: null),
-            ], (entry) => entry.code),
-      [dataset, customEmoji],
+    final emojiSuggestions = _useEmojiSuggestions(
+      ref,
+      emojiQuery.value,
+      customEmoji,
     );
-    final emojiSuggestions = useMemoized(() {
-      final query = emojiQuery.value;
-      if (query == null || emojiIndex == null) return const <_EmojiChoice>[];
-      return emojiIndex.rank(query, limit: _emojiSuggestionLimit);
-    }, [emojiQuery.value, emojiIndex]);
 
     void selectEmoji(_EmojiChoice choice) =>
         _selectComposerEmoji(controller, focusNode, emojiQuery, choice);
@@ -522,6 +499,8 @@ class ComposeBar extends HookConsumerWidget {
       uploadError.value = null;
       focusNode.requestFocus();
     }
+
+    final previews = _usePreviews(attachments, draftRevision, reducedMotion);
 
     bool canSend() =>
         preparingAttachments.value == 0 &&
@@ -872,6 +851,7 @@ class ComposeBar extends HookConsumerWidget {
     }, [clipboardHasImage, pasteClipboardImage, controller, focusNode]);
     void uploadPastedImage(KeyboardInsertedContent content) =>
         _queuePastedImage(content, queueAttachment, uploadError);
+    _useIosKeyboardPaste(focusNode, attachments, uploadPastedImage);
 
     void chooseAttachment(
       Future<void> Function() choose, {
@@ -1174,9 +1154,7 @@ class ComposeBar extends HookConsumerWidget {
                     inputTool.value = null;
                     attachmentSurface.value = _AttachmentSurface.closed;
                   },
-                  attachments: attachments.value,
-                  onRemoveAttachment: (id) =>
-                      _removePendingAttachment(attachments, draftRevision, id),
+                  previews: previews,
                   uploadError: uploadError.value,
                   isExpanded: isComposerExpanded.value,
                   controller: controller,

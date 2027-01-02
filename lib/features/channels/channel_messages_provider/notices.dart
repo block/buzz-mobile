@@ -93,10 +93,13 @@ extension _ChannelNotices on ChannelMessagesNotifier {
             );
         final events = fresh.take(_maxNotices - _notices.length).toList();
         // Pages carry their rows' reactions; notices read apart need their
-        // own. Read them before the notices count as read, so a failure
-        // reads the whole page again.
+        // own, but only those the timeline shows as rows. Read them before
+        // the notices count as read, so a failure reads the whole page again.
+        await parseNotices(_noticeParser, events);
+        if (!_isCurrentInit(initVersion)) return;
         final aux = await readChannelMessageAux(session, channelId, [
-          for (final event in events) event.id,
+          for (final event in events)
+            if (showsNoticeRow(event)) event.id,
         ]);
         if (!_isCurrentInit(initVersion)) return;
         if (page.length < NostrFilters.channelNoticePageSize) {

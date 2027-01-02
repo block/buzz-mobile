@@ -1,3 +1,4 @@
+import 'package:buzz/features/channels/timeline_message.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'dart:math';
@@ -102,6 +103,12 @@ class FakeRelay {
     relaySessionProvider.overrideWith(() => session),
     relayConfigProvider.overrideWith(() => _FixedRelayConfig(keys.nsec)),
     authProvider.overrideWith(_SignedInAuth.new),
+    // Fake async can't run an isolate; parse notices inline instead.
+    noticeParserProvider.overrideWithValue(
+      (contents) async => [
+        for (final content in contents) SystemEvent.fromContent(content),
+      ],
+    ),
   ];
 
   /// Answers the next REQ with a filter [match] accepts with CLOSED [message]

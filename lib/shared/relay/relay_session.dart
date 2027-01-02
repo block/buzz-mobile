@@ -565,6 +565,9 @@ class RelaySessionNotifier extends Notifier<SessionState> {
   bool showsChannel(String channelId) =>
       _visibleChannelsByOwner.containsValue(channelId);
 
+  /// Whether a history request can go out without waiting for AUTH or backoff.
+  bool get canSendHistoryNow => _socketConnected && !_rateLimitGate.isActive;
+
   /// Force a reconnect (e.g., returning from background).
   Future<void> reconnect() async {
     // Pending headers can finish while disconnect yields and schedule a retry.

@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:buzz/shared/channels/open_channel_routes.dart';
 import 'package:buzz/shared/deeplink/deep_link.dart';
 import 'package:buzz/shared/relay/relay.dart';
+import 'package:buzz/shared/widgets/buzz_loading_indicator.dart';
 import 'package:buzz/shared/widgets/feedback_snackbar.dart';
 import 'package:buzz/shared/widgets/adaptive_conversation_pane.dart';
 import 'package:buzz/shared/widgets/native_profile_sheet.dart';
@@ -104,42 +105,49 @@ bool reuseShownChannel(
 }
 
 // Also covers search and two taps delivered before the barrier's first frame.
-final _resolving = <(Object?, RelayConfig, String)>{};
+final _resolving = <NavigatorState, Completer<void>>{};
+
+Future<void>? activeChannelLookup(BuildContext context) =>
+    _resolving[Navigator.of(context, rootNavigator: true)]?.future;
 
 Future<Channel?> resolveChannelToOpen(
   BuildContext context,
-  String channelId,
-) async {
+  String channelId, {
+  // A share can still reach its composer when another page must stay up.
+  void Function(Channel? channel, bool recording)? onShareWithoutNavigation,
+}) async {
   final container = ProviderScope.containerOf(context, listen: false);
   final notifier = container.read(channelsProvider.notifier);
+  // Search may have opened the share's composer before the list caught up.
+  // The route alone is not scoped to the current relay and identity.
+  if (onShareWithoutNavigation != null &&
+      container.read(openChannelRoutesProvider).latest(channelId) != null) {
+    final open = notifier.channelById(channelId);
+    if (open != null) return open;
+  }
   final listed = notifier.channelForLink(channelId);
   if (listed != null) return listed;
 
   final navigator = Navigator.of(context, rootNavigator: true);
-  if (!mayCoverConversation(context, navigator: navigator)) return null;
+  final canPresent = mayCoverConversation(
+    context,
+    navigator: navigator,
+    // Shares report one outcome after checking the target.
+    notify: onShareWithoutNavigation == null,
+  );
+  if (!canPresent && onShareWithoutNavigation == null) return null;
   final page = ModalRoute.of(context);
   final connection = container.read(relayConfigProvider);
-  final key = (page, connection, channelId);
-  if (!_resolving.add(key)) return null;
+  if (_resolving.containsKey(navigator)) return null;
+  final finished = _resolving[navigator] = Completer<void>();
   final signer = container.read(myPubkeyProvider);
-  final progress = RawDialogRoute<void>(
-    barrierDismissible: false,
-    transitionDuration: Duration.zero,
-    pageBuilder: (_, _, _) => const PopScope(
-      canPop: false,
-      child: Center(
-        child: CircularProgressIndicator(
-          semanticsLabel: 'Opening conversation',
-        ),
-      ),
-    ),
-  );
-  unawaited(navigator.push(progress));
+  final progress = _LookupProgress();
+  if (canPresent) unawaited(navigator.push(progress));
   final connected = Completer<void>();
   final interrupted = Completer<Channel?>();
   void stop() {
     if (!interrupted.isCompleted) {
-      interrupted.completeError(StateError('Session changed'));
+      interrupted.complete(null);
     }
   }
 
@@ -157,11 +165,14 @@ Future<Channel?> resolveChannelToOpen(
   final config = container.listen(relayConfigProvider, (_, _) => stop());
   final identity = container.listen(myPubkeyProvider, (_, _) => stop());
   bool sameScope() =>
+      !interrupted.isCompleted &&
       navigator.mounted &&
       identical(container.read(relayConfigProvider), connection) &&
       container.read(myPubkeyProvider) == signer;
   bool active() =>
-      progress.isCurrent && !interrupted.isCompleted && sameScope();
+      !finished.isCompleted &&
+      (progress.isCurrent || onShareWithoutNavigation != null) &&
+      sameScope();
 
   final relay = container.read(relaySessionProvider.notifier);
   final deadline = relay.elapsed + _lookupLimit;
@@ -200,14 +211,25 @@ Future<Channel?> resolveChannelToOpen(
     config.close();
     identity.close();
     if (progress.isActive) navigator.removeRoute(progress);
-    _resolving.remove(key);
+    _resolving.remove(navigator);
+    finished.complete();
   }
-  if (!current || !sameScope() || !(page?.isCurrent ?? true)) return null;
+  if (!navigator.mounted || !sameScope()) return null;
+  final canNavigate =
+      current &&
+      progress.origin?.isCurrent == true &&
+      (page?.navigator == navigator || page?.isCurrent != false);
+  if (!canNavigate || channel == null) {
+    if (onShareWithoutNavigation != null) {
+      onShareWithoutNavigation(channel, !canPresent);
+      return null;
+    }
+    if (!canNavigate) return null;
+  }
   if (channel != null) {
     notifier.rememberLinkedChannel(channel);
     return channel;
   }
-  if (!navigator.mounted) return null;
   ScaffoldMessenger.of(navigator.context).showFeedbackSnackBar(
     SnackBar(
       content: Text(
@@ -219,4 +241,28 @@ Future<Channel?> resolveChannelToOpen(
     kind: ToastKind.error,
   );
   return null;
+}
+
+/// Notifications can arrive on top of a chat even though the dispatcher
+/// lives on Home. Remember the route actually covered by this lookup.
+class _LookupProgress extends RawDialogRoute<void> {
+  _LookupProgress()
+    : super(
+        barrierDismissible: false,
+        transitionDuration: Duration.zero,
+        pageBuilder: (_, _, _) => const PopScope(
+          canPop: false,
+          child: Center(
+            child: BuzzLoadingIndicator(semanticLabel: 'Opening conversation'),
+          ),
+        ),
+      );
+
+  Route<dynamic>? origin;
+
+  @override
+  void didChangePrevious(Route<dynamic>? previousRoute) {
+    origin ??= previousRoute;
+    super.didChangePrevious(previousRoute);
+  }
 }

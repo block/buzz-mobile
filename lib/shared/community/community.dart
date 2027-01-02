@@ -24,6 +24,11 @@ class Community {
 
   static const _pushNotificationsEnabledKey = 'pushNotificationsEnabledV2';
 
+  /// Lease address of an accepted lease that opted into group push. Apps from
+  /// before group push ignore it here, where [pushSubscriptionState] would
+  /// reject it (see [BuzzPushLeaseSubscriptionState.toJson]).
+  static const _pushGroupsInstallationIdKey = 'pushGroupsInstallationId';
+
   final String id;
 
   /// Saved label, which may be a hosted relay's full host name.
@@ -163,6 +168,7 @@ class Community {
     'sensitiveActionPolicy': sensitiveActionPolicy.name,
     _pushNotificationsEnabledKey: pushNotificationsEnabled,
     'pushSubscriptionState': pushSubscriptionState.toJson(),
+    _pushGroupsInstallationIdKey: ?pushSubscriptionState.groupsInstallationId,
     if (pushLeaseInstallationId != null)
       'pushLeaseInstallationId': pushLeaseInstallationId,
     'starterSetupIncomplete': starterSetupIncomplete,
@@ -184,7 +190,7 @@ class Community {
         ? const BuzzPushLeaseSubscriptionState.desired()
         : BuzzPushLeaseSubscriptionState.fromJson(
             Map<String, dynamic>.from(json['pushSubscriptionState'] as Map),
-          );
+          ).withGroupsLease(json[_pushGroupsInstallationIdKey] as String?);
     if (!pushNotificationsEnabled &&
         pushSubscriptionState.pendingTombstoneGeneration == null) {
       pushSubscriptionState = pushSubscriptionState

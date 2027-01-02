@@ -114,6 +114,17 @@ void _mixedGalleryTests() {
       await tester.pumpAndSettle();
       expect(find.byTooltip('Remove attachment'), findsOneWidget);
       expect(events, isEmpty);
+      await tester.tap(find.byTooltip('Remove attachment'));
+      await tester.pump();
+      expect(find.byTooltip('Remove attachment'), findsNothing);
+      await tester.pumpAndSettle();
+      await _expandComposer(tester);
+      await tester.tap(find.byTooltip('Emoji'));
+      await tester.pumpAndSettle();
+      await native('gifSearch', {'id': 2, 'query': 'cat'});
+      expect(await native('selectGif', 'cat'), true);
+      await native('dismissed');
+      await tester.pumpAndSettle();
       await _expandComposer(tester);
       await _tapComposerControl(tester, 'Send');
       await tester.pumpAndSettle();

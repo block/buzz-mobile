@@ -1,5 +1,11 @@
 part of 'channels_sync_journey_test.dart';
 
+class _HeldActivity extends ActivityNotifier {
+  final first = Completer<HomeFeedResponse>();
+  @override
+  Future<HomeFeedResponse> build() => first.future;
+}
+
 void _carryJourneys() {
   List<NostrEvent> member(FakeRelay relay, String id) => [
     relay.sign(
@@ -20,15 +26,68 @@ void _carryJourneys() {
     ),
   ];
 
-  test('mute controls save opposite edits in order after the cutoff', () async {
+  test(
+    'carry evidence waits for the first Activity result after Home settles',
+    () async {
+      SharedPreferences.setMockInitialValues({});
+      final prefs = await SharedPreferences.getInstance();
+      fakeAsync((async) {
+        final relay = FakeRelay();
+        relay.seed(member(relay, _channel));
+        final activity = _HeldActivity();
+        final container = ProviderContainer(
+          overrides: [
+            ...relay.overrides,
+            savedPrefsProvider.overrideWithValue(prefs),
+            activityProvider.overrideWith(() => activity),
+          ],
+        );
+        addTearDown(container.dispose);
+        container.listen(channelsProvider, (_, _) {});
+        async.elapse(const Duration(seconds: 1));
+        final source = container.read(buzzV1CarrySourceProvider);
+        expect(source.evidenceReady, isTrue);
+        container.listen(activityProvider, (_, _) {});
+        expect(source.evidenceReady, isFalse);
+        activity.first.complete(
+          HomeFeedResponse(
+            mentions: [],
+            needsAction: [],
+            activity: [],
+            agentActivity: [],
+          ),
+        );
+        async.flushMicrotasks();
+        expect(source.evidenceReady, isTrue);
+      });
+    },
+  );
+
+  test('mute controls save opposite edits before the cutoff', () async {
     SharedPreferences.setMockInitialValues({});
     final prefs = await SharedPreferences.getInstance();
     BuzzV1ActivitySwitch.debugEnabledOverride = true;
     addTearDown(() => BuzzV1ActivitySwitch.debugEnabledOverride = null);
+    final root = Directory.systemTemp.createTempSync('activity-edits-');
+    addTearDown(() => root.deleteSync(recursive: true));
     final relay = FakeRelay();
+    final discovery = Completer<BuzzV1Support>();
     final container = ProviderContainer(
       overrides: [
         ...relay.overrides,
+        communityListProvider.overrideWithBuild(
+          (ref, notifier) async => [
+            Community.create(
+              name: 'Test',
+              relayUrl: 'https://relay.test',
+              nsec: relay.keys.nsec,
+            ),
+          ],
+        ),
+        buzzV1DiscoveryProvider.overrideWithValue(
+          (origin, {canSend}) => discovery.future,
+        ),
+        outboxDirectoryLookupProvider.overrideWithValue(() async => root),
         savedPrefsProvider.overrideWithValue(prefs),
       ],
     );
@@ -36,21 +95,25 @@ void _carryJourneys() {
     final key = activityStorageKey(relay.pubkey, 'https://relay.test');
     final edits = container.read(activityMuteEditsProvider(key));
     container.listen(channelMutesProvider, (_, _) {});
-    await Future<void>.delayed(Duration.zero);
+    await edits.flush();
+    await container.read(communityListProvider.future);
     final controls = container.read(channelMutesProvider.notifier);
-    controls.muteChannel(_added);
-    expect(edits.hasWork, isFalse);
-    edits.active = true;
     controls.muteChannel(_channel);
     controls.unmuteChannel(_channel);
     expect(edits.hasWork, isTrue);
     await edits.firstSaved();
-    final reopened = ActivityMuteEdits(prefs, key);
-    final first = (await reopened.firstSaved())!;
-    expect((first.key, first.value), (_channel, true));
-    expect(await reopened.acknowledge(first), isTrue);
+    final reopened = ActivityMuteEdits(prefs, key, () async => root);
+    expect(await reopened.savedBatch(), isEmpty);
+    reopened.resolveDiscovery(true);
+    final batch = await reopened.savedBatch();
+    final first = batch.single;
+    expect((first.channelId, first.muted), (_channel, true));
+    expect(
+      await reopened.checkpointBatch(batch, [IntentOutcome.applied]),
+      isTrue,
+    );
     final second = (await reopened.firstSaved())!;
-    expect((second.key, second.value), (_channel, false));
+    expect((second.channelId, second.muted), (_channel, false));
   });
 
   for (final mode in [

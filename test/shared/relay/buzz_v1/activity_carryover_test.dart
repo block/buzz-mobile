@@ -1,3 +1,8 @@
+import 'package:buzz/shared/outbox/text_outbox_store.dart'
+    show outboxDirectoryLookupProvider;
+import 'package:sqlite3/sqlite3.dart';
+import 'package:buzz/shared/relay/buzz_v1/activity_api.dart'
+    show activityMaxIntents, ReadIntent, IntentOutcome;
 import 'dart:async';
 import 'package:buzz/shared/theme/theme_provider.dart' show savedPrefsProvider;
 import 'package:hooks_riverpod/hooks_riverpod.dart' show ProviderContainer;
@@ -6,6 +11,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:buzz/shared/relay/buzz_v1/activity_mute_edits.dart';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 import 'dart:math' as math;
 
 import 'package:buzz/shared/read_state/read_state_format.dart';
@@ -94,31 +100,15 @@ typedef _Run = ({
   ValueNotifier<bool> settled,
 });
 
-class _EditPrefs extends Fake implements SharedPreferences {
-  List<String> saved = [];
-  bool failRemoval = true;
-  final failed = Completer<void>();
-
-  @override
-  Object? get(String key) => saved;
-
-  @override
-  Future<bool> setStringList(String key, List<String> value) async {
-    if (failRemoval && value.isEmpty) {
-      if (!failed.isCompleted) failed.complete();
-      return false;
-    }
-    saved = List.of(value);
-    return true;
-  }
-}
-
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
   late FakeBuzzV1Relay relay;
   late MemoryActivityFlagStorage flags;
   late SharedPreferences prefs;
+  late Directory root;
+  ActivityMuteEdits reopen() =>
+      ActivityMuteEdits(prefs, 'scope', () async => root);
 
   /// The saved record, as each start finds it.
   var storage = MemoryActivityStorage();
@@ -126,6 +116,8 @@ void main() {
       jsonDecode(File(_vectorsPath).readAsStringSync()) as Map<String, dynamic>;
 
   setUp(() async {
+    root = Directory.systemTemp.createTempSync('activity-edits-');
+    addTearDown(() => root.deleteSync(recursive: true));
     SharedPreferences.setMockInitialValues({});
     prefs = await SharedPreferences.getInstance();
     storage = MemoryActivityStorage();
@@ -138,8 +130,10 @@ void main() {
   _Run start(
     CarryoverSource source, {
     bool settled = true,
+    ActivityFlagStorage? savedFlags,
     ActivityMuteEdits? writer,
     void Function()? onRead,
+    Future<void> Function()? afterApply,
   }) {
     final client = BuzzV1Client(
       relayOrigin: Uri.parse(_relayUrl),
@@ -154,13 +148,17 @@ void main() {
 
       // Each start reads what the last one saved.
       storage: storage = MemoryActivityStorage(storage.saved),
-      flags: flags,
-      muteEdits: writer ?? ActivityMuteEdits(prefs, 'scope'),
+      flags: savedFlags ?? flags,
+      muteEdits: writer ?? reopen(),
 
       random: _Fixed(0),
     );
     final carryover = ActivityCarryover(
-      send: (writes) async => (await client.readState(writes)).outcomes,
+      send: (writes) async {
+        final response = await client.readState(writes);
+        if (afterApply != null) await afterApply();
+        return response.outcomes;
+      },
       store: store,
       source: source,
       settled: gate,
@@ -214,11 +212,14 @@ void main() {
     'target': {'channel_id': channel},
   };
 
-  Map<String, Object?> mute(String channel, {bool muted = true}) => {
+  Map<String, Object?> explicitMute(String channel, {bool muted = true}) => {
     'type': 'set_state',
     'target': {'channel_id': channel},
     'state': muted ? 'muted' : 'default',
   };
+
+  Map<String, Object?> mute(String channel, {bool muted = true}) =>
+      ReadIntent.carryState(channel, muted: muted).toWire();
 
   const unreadGeneral = CarryChannel(id: 'general', dm: false, rowUnread: true);
 
@@ -241,7 +242,7 @@ void main() {
   group('shared carry vectors', () {
     for (final vector in vectors['carry'] as List) {
       final name = (vector as Map)['name'];
-      test(name, skip: _threadCarry(vector), () async {
+      test(name, () async {
         for (final row in vector['rows'] as List) {
           relay.put(Map<String, Object?>.from(row as Map));
         }
@@ -274,6 +275,11 @@ void main() {
               CarryChannel(
                 id: channel['id'] as String,
                 dm: channel['dm'] as bool,
+                unreadThreads: {
+                  for (final thread in channel['threads'] as List)
+                    if (thread['unread_count'] as int > 0)
+                      thread['root'] as String,
+                },
                 rowUnread: (channel['nip_rs'] as Map)['observed'] as int > 0,
                 attention: (channel['nip_rs'] as Map)['attention'] as int > 0,
                 forced:
@@ -285,7 +291,12 @@ void main() {
         final run = start(source);
         await trigger(run);
 
-        final mutes = vector['expect_mutes'] as List;
+        // The shared vectors describe the targets using the legacy verb.
+        // A mobile import requires the protected verb for those same rows.
+        final mutes = [
+          for (final intent in vector['expect_mutes'] as List)
+            {...intent as Map, 'type': 'carry_state'},
+        ];
         final carries = vector['expect'] as List;
         expect(posts(), [
           if (mutes.isNotEmpty) mutes,
@@ -425,16 +436,14 @@ void main() {
     ]);
     flags.flags = const ActivityFlags(mutesMoved: true, carried: true);
     final run = start(_Source());
-    run.store.muteEdits!
-      ..active = true
-      ..record('third', true);
+    run.store.muteEdits!.record('third', true);
     await trigger(run);
     expect(sent(), [
-      mute('first'),
-      mute('second', muted: false),
-      mute('third'),
+      explicitMute('first'),
+      explicitMute('second', muted: false),
+      explicitMute('third'),
     ]);
-    expect(prefs.getStringList(key), isEmpty);
+    expect(prefs.containsKey(key), isFalse);
   });
 
   test('restart during mute POST remembers the later unmute', () async {
@@ -472,20 +481,18 @@ void main() {
         await run.store.sync();
         final writer = run.store.muteEdits!;
         if (edit) {
-          writer
-            ..active = true
-            ..record('general', true);
+          writer.record('general', true);
         }
         final hold = relay.hold = Completer<void>();
         final pass = run.carryover.run();
         await pumpEventQueue();
-        expect(sent(), [mute('general')]);
+        expect(sent(), [edit ? explicitMute('general') : mute('general')]);
         run.store.clear();
         relay.hold = null;
         hold.complete();
         await pass;
         if (edit) {
-          expect((await writer.firstSaved())?.key, 'general');
+          expect((await writer.firstSaved())?.channelId, 'general');
         } else {
           expect(flags.flags!.journal['pending'], {'general': true});
         }
@@ -616,6 +623,29 @@ void main() {
       expect(run.store.mutesMoved, isTrue);
     });
   });
+
+  test(
+    'only the current import batch is at risk while awaiting a reply',
+    () async {
+      final ids = {for (var i = 0; i <= activityMaxIntents; i++) 'room$i'};
+      for (final id in ids) {
+        relay.put(channelRow(id, at: 1));
+      }
+      final source = _Source(mutes: ids, contexts: {});
+      final run = start(source);
+      await run.store.sync();
+      final held = relay.hold = Completer<void>();
+      final work = run.carryover.run();
+      await pumpEventQueue();
+      final batch = flags.flags!.journal['pending'] as Map;
+      expect(batch, hasLength(activityMaxIntents));
+      source.mutes = batch.keys.cast<String>().toSet();
+      held.complete();
+      await work;
+      expect(posts(), hasLength(1));
+      expect(run.store.carried, isTrue);
+    },
+  );
 
   test('a carried flag that fails to save sends no '
       'carry again; the save is tried again after a backoff', () {
@@ -829,7 +859,7 @@ void main() {
         expect(run.store.carried, isTrue);
         expect(posts().skip(before + 1), [
           if (mode == 'clear') [carry('general')],
-          if (mode == 'edit') [mute('general')],
+          if (mode == 'edit') [explicitMute('general')],
         ]);
       },
     );
@@ -863,6 +893,104 @@ void main() {
     },
   );
 
+  test(
+    'early explicit unmute of an already muted row survives restart',
+    () async {
+      relay.put(channelRow('general', at: 1)..['state'] = 'muted');
+      final source = _Source(mutes: {'general'})..historyComplete = false;
+      final first = start(source);
+      await trigger(first);
+      expect(first.store.carried, isFalse);
+      source.mutes = {};
+      first.store.muteEdits!.record('general', false);
+      expect(await first.store.muteEdits!.flush(), isTrue);
+      expect(sent(), isEmpty);
+      first.carryover.dispose();
+      first.store.dispose();
+      final next = start(_Source());
+      await trigger(next);
+      expect(next.store.carried, isTrue);
+      expect(sent(), [explicitMute('general', muted: false)]);
+    },
+  );
+
+  test('invalid import retries before unreads on restart', () async {
+    relay.put(channelRow('general', at: 1));
+    relay.put(channelRow('quiet', at: 1));
+    final source = _Source(mutes: {'quiet'}, channels: [unreadGeneral]);
+    final first = start(source);
+    await first.store.sync();
+    relay.queued.add(answer(['invalid']));
+    await first.carryover.run();
+    final protected = mute('quiet');
+    expect(sent(), [protected]);
+    expect(first.store.carried, isFalse);
+    expect(flags.flags!.journal['carryState'], true);
+    first.carryover.dispose();
+    first.store.dispose();
+
+    final next = start(source);
+    source.mutes = null;
+    final mark = ReadIntent.markUnread('general');
+    next.store.muteEdits!.recordMarks([mark]);
+    await trigger(next);
+    expect(sent(), [protected]);
+    source.mutes = {'quiet'};
+    await next.carryover.run();
+    expect(sent(), [protected, protected, carry('general'), mark.toWire()]);
+    expect(next.store.carried, isTrue);
+  });
+
+  test('list lost during last unread and restart', () async {
+    relay
+      ..put(channelRow('general', at: 1))
+      ..put(channelRow('quiet', at: 1));
+    final source = _Source(mutes: {'quiet'}, channels: [unreadGeneral]);
+    final first = start(
+      source,
+      afterApply: () async {
+        if ((sent().last as Map)['type'] == 'carry_unread') {
+          source.mutes = null;
+        }
+      },
+    );
+    final mark = ReadIntent.markUnread('general');
+    first.store.muteEdits!.recordMarks([mark]);
+    await trigger(first);
+    final expected = [mute('quiet'), carry('general'), mark.toWire()];
+    expect(sent(), expected);
+    first.carryover.dispose();
+    first.store.dispose();
+
+    final next = start(source);
+    final read = ReadIntent.markThrough('general', 'a' * 64);
+    next.store.muteEdits!.recordMarks([read]);
+    await trigger(next);
+    expect(sent(), [...expected, read.toWire()]);
+  });
+
+  test(
+    'passive reversals stay protected but explicit taps use set_state',
+    () async {
+      relay.put(channelRow('general', at: 1));
+      final source = _Source(mutes: {'general'})..confirmed = false;
+      final run = start(source);
+      await trigger(run);
+      source.mutes = {};
+      await run.carryover.run();
+      expect(sent(), [
+        {...explicitMute('general'), 'type': 'carry_state'},
+        {...explicitMute('general', muted: false), 'type': 'carry_state'},
+      ]);
+      run.store.muteEdits!.record('general', false);
+      source.confirmed = true;
+      await run.carryover.run();
+      await pumpEventQueue();
+      await run.carryover.run();
+      expect(sent().last, explicitMute('general', muted: false));
+    },
+  );
+
   test('a late unmute during the final save applies separately', () async {
     relay.put(channelRow('general', at: 1));
     final source = _Source(mutes: {'general'}, channels: [unreadGeneral])
@@ -880,7 +1008,7 @@ void main() {
     await pass;
     expect(posts(), [
       [mute('general')],
-      [mute('general', muted: false)],
+      [explicitMute('general', muted: false)],
     ]);
   });
 
@@ -908,7 +1036,7 @@ void main() {
       expect(next.store.carried, isTrue);
       expect(posts(), [
         [mute('general')],
-        [mute('general', muted: false)],
+        [explicitMute('general', muted: false)],
       ]);
     },
   );
@@ -936,8 +1064,8 @@ void main() {
       expect(source.inputsReads, 1);
       expect(posts(), [
         [mute('general')],
-        [mute('general', muted: false)],
-        [mute('general')],
+        [explicitMute('general', muted: false)],
+        [explicitMute('general')],
       ]);
     },
   );
@@ -960,15 +1088,15 @@ void main() {
       unawaited(run.carryover.run());
       save.complete();
       await pumpEventQueue();
-      final persisted = await ActivityMuteEdits(prefs, 'scope').firstSaved();
+      final persisted = await reopen().firstSaved();
       final dispatched = posts();
       post.complete();
       await work;
       expect(dispatched, [
-        [mute('general')],
+        [explicitMute('general')],
       ]);
-      expect(persisted?.key, 'general');
-      expect(persisted?.value, isTrue);
+      expect(persisted?.channelId, 'general');
+      expect(persisted?.muted, isTrue);
     },
   );
 
@@ -985,13 +1113,13 @@ void main() {
       expect(flags.flags!.journal, isNot(contains('plan')));
       final edits = first.store.muteEdits!;
       edits.record('general', false);
-      expect((await edits.firstSaved())?.value, isFalse);
+      expect((await edits.firstSaved())?.muted, isFalse);
       first.carryover.dispose();
       first.store.dispose();
       flags.failSaves = null;
       final next = start(_Source(mutes: {}, channels: [unreadGeneral]));
       await trigger(next);
-      expect(sent(), [mute('general'), mute('general', muted: false)]);
+      expect(sent(), [mute('general'), explicitMute('general', muted: false)]);
       expect(next.store.carried, isTrue);
     },
   );
@@ -999,21 +1127,33 @@ void main() {
   test('a saved edit keeps recording when the first plan save fails', () async {
     relay.put(channelRow('general', at: 1));
     flags.failSaves = (value) => value.journal.containsKey('plan');
-    final source = _Source(mutes: {});
+    final source = _Source(channels: [unreadGeneral]);
     final first = start(source);
+    final edits = first.store.muteEdits!;
+    final earlier = ReadIntent.markThrough('general', 'a' * 64);
+    final thread = ReadIntent.markThrough(
+      'general',
+      'b' * 64,
+      rootId: 'c' * 64,
+    );
+    edits.recordMarks([earlier, thread]);
     await trigger(first);
     expect(first.store.carried, isFalse);
     expect(flags.flags!.journal, isNot(contains('plan')));
-    final edits = first.store.muteEdits!;
+    final later = ReadIntent.markThrough('general', 'd' * 64);
+    edits.recordMarks([later]);
     edits.record('general', true);
-    expect((await edits.firstSaved())?.value, isTrue);
+    expect((await edits.firstSaved())?.messageId, thread.messageId);
     first.carryover.dispose();
     first.store.dispose();
     expect(sent(), isEmpty);
 
     // The user unmutes before the reader reconnects to rebuild the plan.
     final container = ProviderContainer(
-      overrides: [savedPrefsProvider.overrideWithValue(prefs)],
+      overrides: [
+        savedPrefsProvider.overrideWithValue(prefs),
+        outboxDirectoryLookupProvider.overrideWithValue(() async => root),
+      ],
     );
     addTearDown(container.dispose);
     final writer = container.read(activityMuteEditsProvider('scope'));
@@ -1021,31 +1161,39 @@ void main() {
     flags.failSaves = null;
     final next = start(_Source(mutes: {}), writer: writer);
     await trigger(next);
-    expect(sent(), [mute('general'), mute('general', muted: false)]);
+    expect(sent(), [
+      carry('general'),
+      thread.toWire(),
+      later.toWire(),
+      explicitMute('general'),
+      explicitMute('general', muted: false),
+    ]);
     expect(next.store.carried, isTrue);
     expect(writer.hasWork, isFalse);
-    expect(ActivityMuteEdits(prefs, 'scope').hasWork, isFalse);
+    expect(await reopen().firstSaved(), isNull);
   });
 
   test('returning retries the final mute save without replaying it', () async {
-    prefs = _EditPrefs();
-    final disk = prefs as _EditPrefs;
-    final writer = ActivityMuteEdits(prefs, 'scope');
+    final writer = reopen();
     relay.put(channelRow('general', at: 1));
     final first = start(_Source(mutes: {}), writer: writer);
     await trigger(first);
+    final disk = sqlite3.open(root.listSync().single.path);
+    addTearDown(disk.close);
+    disk.execute(
+      "CREATE TRIGGER refuse BEFORE DELETE ON edits BEGIN SELECT RAISE(ABORT, 'refused'); END",
+    );
     writer.record('general', true);
-    await disk.failed.future;
     await pumpEventQueue();
-    expect(sent(), [mute('general')]);
-    expect(disk.saved, isNotEmpty);
+    expect(sent(), [explicitMute('general')]);
+    expect(disk.select('SELECT id FROM edits'), isNotEmpty);
     first.carryover.dispose();
     first.store.dispose();
 
-    disk.failRemoval = false;
+    disk.execute('DROP TRIGGER refuse');
     final next = start(_Source(mutes: {}), writer: writer);
     await trigger(next);
-    expect(disk.saved, isEmpty);
+    expect(disk.select('SELECT id FROM edits'), isEmpty);
     expect(writer.hasWork, isFalse);
     next.carryover.dispose();
     next.store.dispose();
@@ -1053,7 +1201,7 @@ void main() {
     // A later desktop unmute must survive a cold start.
     relay.put(channelRow('general', at: 2));
     await trigger(start(_Source(mutes: {})));
-    expect(sent(), [mute('general')]);
+    expect(sent(), [explicitMute('general')]);
   });
 
   test('opposite edits survive a switch during the final save', () async {
@@ -1077,8 +1225,8 @@ void main() {
     expect(next.store.carried, isTrue);
     expect(sent(), [
       mute('general'),
-      mute('general', muted: false),
-      mute('general'),
+      explicitMute('general', muted: false),
+      explicitMute('general'),
     ]);
     next.carryover.dispose();
     next.store.dispose();
@@ -1094,6 +1242,15 @@ void main() {
       flags = MemoryActivityFlagStorage(
         ActivityFlags(mutesMoved: true, progress: jsonEncode({'plan': ids})),
       );
+      final writer = reopen();
+      final marks = [
+        ReadIntent.markThrough(ids.first, 'a' * 64),
+        ReadIntent.markRead(ids.last, 'b' * 64, rootId: 'c' * 64),
+        ReadIntent.markUnread(ids.first),
+      ];
+      writer.recordMarks(marks);
+      await writer.firstSaved();
+      // A restart before the first transfer must retain every action.
       final run = start(_Source());
       await run.store.sync();
       final hold = relay.hold = Completer<void>();
@@ -1109,40 +1266,454 @@ void main() {
       await pass;
       run.settled.value = true;
       await run.carryover.run();
-      expect(posts().last, [carry(ids.last)]);
+      expect(posts().skip(1), [
+        [carry(ids.last)],
+        [marks.first.toWire(), marks[1].toWire()],
+        [marks.last.toWire()],
+      ]);
+      expect(await reopen().firstSaved(), isNull);
       expect(run.store.carried, isTrue);
     },
   );
 
+  test(
+    'after restart and drain a later edit cannot restore the cutoff',
+    () async {
+      final writer = reopen();
+      writer.record('general', true);
+      expect(await writer.freeze(['general']), isTrue);
+      final restored = reopen();
+      final batch = await restored.savedBatch();
+      expect(restored.cutoff, ['general']);
+      expect(
+        await restored.checkpointBatch(batch, [IntentOutcome.applied]),
+        isTrue,
+      );
+      restored.record('later', false);
+      expect(await restored.flush(), isTrue);
+      final next = reopen();
+      expect((await next.savedBatch()).single.channelId, 'later');
+      expect(next.cutoff, isNull);
+    },
+  );
+
+  test('a frozen cutoff survives a corrupt edit and an early tap', () async {
+    const key = 'buzz-v1-mute-edits.v1:scope';
+    await prefs.setStringList(key, ['cutoff:["general"]', '{broken']);
+    final writer = reopen();
+    writer.record('general', false);
+    expect(await writer.flush(), isTrue);
+    final restored = reopen();
+    expect((await restored.firstSaved())?.muted, isFalse);
+    expect(restored.cutoff, ['general']);
+  });
+
+  test(
+    'a malformed legacy entry preserves valid edits and later taps',
+    () async {
+      const key = 'buzz-v1-mute-edits.v1:scope';
+      await prefs.setStringList(key, [
+        '{"first":true}',
+        '{',
+        'mark:{}',
+        'cutoff:[1]',
+        '{"second":false}',
+      ]);
+      await prefs.setString('$key/1', 'unreadable');
+      final writer = reopen();
+      writer.record('third', true);
+      expect(await writer.flush(), isTrue);
+      expect(prefs.containsKey(key), isFalse);
+      final db = sqlite3.open(root.listSync().single.path);
+      addTearDown(db.close);
+      db.execute('BEGIN');
+      for (var i = 0; i <= activityMaxIntents; i++) {
+        db.execute('INSERT INTO edits(action) VALUES (?)', [
+          i == 0 ? '{' : '{"type":"future","target":{"channel_id":"first"}}',
+        ]);
+      }
+      db.execute('COMMIT');
+      writer.record('fourth', false);
+      expect(await writer.flush(), isTrue);
+      expect(
+        db.select('SELECT id FROM quarantined_edits'),
+        hasLength(activityMaxIntents + 1),
+      );
+      expect((await reopen().savedBatch()).map((e) => e.toWire()), [
+        const ReadIntent.setState('first', muted: true).toWire(),
+        const ReadIntent.setState('second', muted: false).toWire(),
+        const ReadIntent.setState('third', muted: true).toWire(),
+        const ReadIntent.setState('fourth', muted: false).toWire(),
+      ]);
+    },
+  );
+
+  for (final supported in [false, true]) {
+    test(
+      'restart preserves earlier retries and mute order (support $supported)',
+      () async {
+        final writer = reopen();
+        writer.record('general', false);
+        final initialBatch = await writer.savedBatch();
+        await writer.checkpointBatch(initialBatch, [IntentOutcome.unknown]);
+        writer.record('general', true, pending: true);
+        writer.recordMarks([ReadIntent.markRead('general', 'later')]);
+        expect(await writer.flush(), isTrue);
+
+        final retry = reopen();
+        final first = await retry.savedBatch();
+        expect(
+          first.single.toWire(),
+          const ReadIntent.setState('general', muted: false).toWire(),
+        );
+        await retry.checkpointBatch(first, [IntentOutcome.applied]);
+        expect(await retry.savedBatch(), isEmpty);
+        expect(retry.hasWork, isTrue);
+        retry.resolveDiscovery(supported);
+        expect(await retry.flush(), isTrue);
+
+        final restored = reopen();
+        // A later loss of support cannot undo an earlier confirmation.
+        restored.resolveDiscovery(false);
+        restored.resolveDiscovery(true);
+        if (supported) {
+          final mute = await restored.savedBatch();
+          expect(
+            mute.single.toWire(),
+            const ReadIntent.setState('general', muted: true).toWire(),
+          );
+          await restored.checkpointBatch(mute, [IntentOutcome.applied]);
+        }
+        expect((await restored.savedBatch()).single.messageId, 'later');
+
+        flags.flags = const ActivityFlags(mutesMoved: true, carried: true);
+        final run = start(_Source(), writer: restored);
+        final mark = ReadIntent.markUnread('general');
+        restored.recordMarks([mark], pending: true);
+        await trigger(run);
+        expect(sent(), [ReadIntent.markRead('general', 'later').toWire()]);
+        restored.resolveDiscovery(supported);
+        await run.carryover.run();
+        expect(sent(), [
+          ReadIntent.markRead('general', 'later').toWire(),
+          if (supported) mark.toWire(),
+        ]);
+        expect(restored.hasWork, isFalse);
+      },
+    );
+  }
+
+  test(
+    'batch mentions, retry unknowns before opposite actions and import once',
+    () async {
+      const key = 'buzz-v1-mute-edits.v1:scope';
+      final legacy = [
+        'mark:${jsonEncode(ReadIntent.markRead('room', 'old').toWire())}',
+      ];
+      await prefs.setStringList(key, legacy);
+      final writer = reopen();
+      writer.recordMarks([
+        for (var i = 1; i < 100; i++) ReadIntent.markRead('room', 'm$i'),
+        ReadIntent.markUnread('room'),
+        ReadIntent.markThrough('room', 'later'),
+      ]);
+      final batch = await writer.savedBatch();
+      expect(batch, hasLength(100));
+      expect(batch.first.messageId, 'old');
+      expect(prefs.containsKey(key), isFalse);
+      await writer.checkpointBatch(
+        batch,
+        List.filled(100, IntentOutcome.applied)..[31] = IntentOutcome.unknown,
+      );
+      // Simulate a crash before the old preference was removed.
+      await prefs.setStringList(key, legacy);
+      final retry = reopen();
+      for (final expected in ['m31', null, 'later']) {
+        final next = await retry.savedBatch();
+        expect(next.single.messageId, expected);
+        expect(
+          await retry.checkpointBatch(next, [IntentOutcome.applied]),
+          isTrue,
+        );
+      }
+      expect(retry.hasWork, isFalse);
+    },
+  );
+
+  test('a failed channel holds its next mark across restart', () async {
+    final previous = debugRunBuzzV1Decode;
+    debugRunBuzzV1Decode = Isolate.run;
+    addTearDown(() => debugRunBuzzV1Decode = previous);
+    final writer = reopen();
+    final reads = [
+      for (var i = 0; i < 101; i++)
+        ReadIntent.markThrough('channel$i', 'a' * 64),
+    ];
+    writer.recordMarks([...reads, ReadIntent.markUnread('channel0')]);
+    final stale = await writer.savedBatch();
+    final batch = await writer.savedBatch();
+    expect(
+      batch.map((e) => e.toWire()),
+      reads.take(100).map((e) => e.toWire()),
+    );
+    expect(
+      await writer.checkpointBatch(
+        stale,
+        List.filled(stale.length, IntentOutcome.applied),
+      ),
+      isFalse,
+    );
+    await writer.checkpointBatch(batch, [
+      IntentOutcome.unknown,
+      ...List.filled(99, IntentOutcome.applied),
+    ]);
+    final restored = reopen();
+    final retry = await restored.savedBatch();
+    expect(retry.map((e) => e.toWire()), [
+      reads.first.toWire(),
+      reads.last.toWire(),
+    ]);
+    await restored.checkpointBatch(retry, [
+      IntentOutcome.applied,
+      IntentOutcome.applied,
+    ]);
+    final tail = await restored.savedBatch();
+    expect(tail.map((e) => e.toWire()), [
+      ReadIntent.markUnread('channel0').toWire(),
+    ]);
+    await restored.checkpointBatch(tail, [IntentOutcome.applied]);
+    expect(await reopen().firstSaved(), isNull);
+
+    final backlog = [
+      for (var i = 0; i < 1101; i++) ReadIntent.markThrough('room$i', 'b' * 64),
+    ];
+    restored.recordMarks(backlog);
+    await restored.firstSaved();
+    final resumed = reopen();
+    final sent = <String>[];
+    while (resumed.hasWork) {
+      final page = await resumed.savedBatch();
+      expect(page.length, inInclusiveRange(1, activityMaxIntents));
+      sent.addAll(page.map((e) => e.channelId));
+      expect(
+        await resumed.checkpointBatch(
+          page,
+          List.filled(page.length, IntentOutcome.applied),
+        ),
+        isTrue,
+      );
+    }
+    expect(sent, backlog.map((e) => e.channelId));
+    resumed.recordAutomaticMarks(backlog);
+    await resumed.firstSaved();
+    final full = reopen();
+    full.recordAutomaticMarks([ReadIntent.markThrough('overflow', 'c' * 64)]);
+    full.recordMarks([const ReadIntent.markUnread('manual')]);
+    final kept = <String>[];
+    while (full.hasWork) {
+      final group = await full.savedBatch();
+      expect(group, isNotEmpty);
+      kept.addAll(group.map((e) => e.channelId));
+      expect(
+        await full.checkpointBatch(
+          group,
+          List.filled(group.length, IntentOutcome.applied),
+        ),
+        isTrue,
+      );
+    }
+    expect(kept, [
+      ...backlog.take(ActivityMuteEdits.automaticLimit).map((e) => e.channelId),
+      'manual',
+    ]);
+    full.recordAutomaticMarks([backlog.last]);
+    expect((await full.firstSaved())?.channelId, backlog.last.channelId);
+  });
+
+  test('an offline open and dwell save one read after disk recovery', () async {
+    var available = false;
+    final recovered = Completer<void>();
+    final writer = ActivityMuteEdits(prefs, 'scope', () async {
+      if (!available) return null;
+      recovered.complete();
+      return root;
+    });
+    const read = ReadIntent.markThrough('channel', 'message');
+    writer.recordAutomaticMarks([read]);
+    expect(await writer.flush(), isFalse);
+    available = true;
+    writer.recordAutomaticMarks([read]);
+    await pumpEventQueue();
+    expect(recovered.isCompleted, isTrue);
+    await writer.flush();
+    expect((await reopen().savedBatch()).map((e) => e.toWire()), [
+      read.toWire(),
+    ]);
+  });
+
+  test(
+    'a reopen after submission survives a delayed acknowledgement',
+    () async {
+      flags.flags = const ActivityFlags(mutesMoved: true, carried: true);
+      final writer = reopen();
+      final applied = Completer<void>();
+      final release = Completer<void>();
+      final run = start(
+        _Source(),
+        writer: writer,
+        afterApply: () async {
+          if (applied.isCompleted) return;
+          applied.complete();
+          await release.future;
+        },
+      );
+      final read = ReadIntent.markThrough('general', 'a' * 64);
+      relay.put(channelRow('general', at: 1));
+      await run.store.sync();
+      writer.recordAutomaticMarks([read]);
+      final pass = run.carryover.run();
+      await applied.future;
+      expect(posts().single, [read.toWire()]);
+      // Another device marks unread while the first response is in flight.
+      relay.put(channelRow('general', at: 1, unread: true));
+      writer.recordAutomaticMarks([read]);
+      writer.recordAutomaticMarks([read]);
+      release.complete();
+      await pass;
+      expect(posts(), [
+        [read.toWire()],
+        [read.toWire()],
+      ]);
+      expect(await reopen().firstSaved(), isNull);
+    },
+  );
+
+  test(
+    'offline repeated reads keep space and respect manual barriers',
+    () async {
+      final writer = reopen();
+      const read = ReadIntent.markThrough('channel', 'message');
+      const thread = ReadIntent.markThrough(
+        'channel',
+        'message',
+        rootId: 'root',
+      );
+      const other = ReadIntent.markThrough('other', 'message');
+      for (var i = 0; i < ActivityMuteEdits.automaticLimit; i++) {
+        writer.recordAutomaticMarks([read]);
+      }
+      writer.recordAutomaticMarks([other]);
+      await writer.firstSaved();
+      final next = reopen();
+      next.recordAutomaticMarks([other, other, thread, thread]);
+      next.recordMarks([thread, const ReadIntent.markUnread('channel')]);
+      next.recordAutomaticMarks([thread]);
+      next.record('channel', true);
+      next.recordAutomaticMarks([thread]);
+      final batch = await next.savedBatch();
+      expect(
+        batch.map((e) => e.toWire()),
+        [read, other, thread, thread].map((e) => e.toWire()),
+      );
+      await next.checkpointBatch(
+        batch,
+        List.filled(batch.length, IntentOutcome.unknown),
+      );
+      final retry = reopen();
+      for (final expected in [
+        batch,
+        [const ReadIntent.markUnread('channel')],
+        [thread],
+        [const ReadIntent.setState('channel', muted: true)],
+        [thread],
+      ]) {
+        final saved = await retry.savedBatch();
+        expect(saved.map((e) => e.toWire()), expected.map((e) => e.toWire()));
+        await retry.checkpointBatch(
+          saved,
+          List.filled(saved.length, IntentOutcome.applied),
+        );
+      }
+      expect(await retry.firstSaved(), isNull);
+      retry.recordAutomaticMarks([thread]);
+      expect((await retry.firstSaved())?.toWire(), thread.toWire());
+    },
+  );
+
+  for (final removal in ['before', 'after']) {
+    test(
+      'discarding a pending mute $removal a repeat keeps both reads',
+      () async {
+        const read = ReadIntent.markThrough('channel', 'message');
+        final writer = reopen();
+        writer.recordAutomaticMarks([read]);
+        writer.record('channel', true, pending: true);
+        expect(await writer.flush(), isTrue);
+
+        // Discovery drops the mute while the first read is still unsent.
+        final next = reopen();
+        if (removal == 'before') next.resolveDiscovery(false);
+        next.recordAutomaticMarks([read]);
+        if (removal == 'after') next.resolveDiscovery(false);
+        expect(await next.flush(), isTrue);
+
+        final batch = await reopen().savedBatch();
+        expect(batch.map((edit) => edit.toWire()), [
+          read.toWire(),
+          read.toWire(),
+        ]);
+      },
+    );
+  }
+
   test('restart during backoff skips an acknowledged carry', () async {
     relay
       ..put(channelRow('general', at: 1, unread: true))
-      ..put(channelRow('random', at: 1, unread: true));
+      ..put(threadRow(hex('a'), 'general', at: 1))
+      ..put(threadRow(hex('b'), 'general', at: 1));
     final source = _Source(
       channels: [
-        unreadGeneral,
-        const CarryChannel(id: 'random', dm: false, rowUnread: true),
+        CarryChannel(
+          id: 'general',
+          dm: false,
+          rowUnread: true,
+          unreadThreads: {hex('a'), hex('b')},
+        ),
       ],
-      contexts: {'general': 5, 'random': 5},
     );
-    final run = start(source);
+    final run = start(
+      source,
+      savedFlags: PrefsActivityFlagStorage(prefs, 'scope'),
+    );
     await run.store.sync();
     await pumpEventQueue();
-    // Only general has a known outcome when the app closes.
-    relay.queued.add(answer(['applied', 'unknown']));
+    // Only the second thread lacks a known outcome when the app closes.
+    relay.queued.add(answer(['applied', 'applied', 'unknown']));
     for (var i = 0; i < 3; i++) {
       relay.queued.add(answer(['unknown']));
     }
     unawaited(run.carryover.run());
     await pumpEventQueue();
     final settled = posts().first.first;
+    expect(run.store.carried, isFalse);
+    expect((posts().first.last as Map)['target'], {
+      'channel_id': 'general',
+      'root_id': hex('b'),
+    });
     run.carryover.dispose();
     run.store.dispose();
+    final journal = PrefsActivityFlagStorage(prefs, 'scope').load()!.journal;
+    expect(journal.containsKey('baseline'), isFalse);
+    expect(journal['plan'], ['general:${hex('b')}']);
     relay.queued.clear();
-    final next = start(source);
+    final next = start(
+      source,
+      savedFlags: PrefsActivityFlagStorage(prefs, 'scope'),
+    );
     await trigger(next);
     await pumpEventQueue();
     expect(next.store.carried, isTrue);
+    expect(posts().last, [posts().first.last]);
     expect(sent().where((v) => jsonEncode(v) == jsonEncode(settled)).length, 1);
   });
 
@@ -1183,18 +1754,4 @@ void main() {
     expect(backoff(30, 1), const Duration(minutes: 5));
     expect(backoff(30, 0), const Duration(seconds: 150));
   });
-}
-
-/// Why a shared carry vector is skipped: a channel the relay lists has
-/// unread threads, so its outcome turns on thread carry. Null when it runs.
-String? _threadCarry(Map<dynamic, dynamic> vector) {
-  final listed = {
-    for (final row in vector['rows'] as List) (row as Map)['channel_id'],
-  };
-  final threads = (vector['channels'] as List).any(
-    (channel) =>
-        listed.contains((channel as Map)['id']) &&
-        (channel['threads'] as List).isNotEmpty,
-  );
-  return threads ? 'thread carry is follow-up 200-1' : null;
 }

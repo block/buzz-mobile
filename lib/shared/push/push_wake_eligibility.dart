@@ -1,5 +1,6 @@
 import '../relay/nostr_models.dart';
 import 'push_subscription.dart';
+import 'push_wake_resolver.dart' show pushWakeMessagePageSize;
 
 /// Whether a subscription filter matches [event]. This is a port of
 /// `PushLeaseFilter.matches` in `BuzzPushKit`: change the two together.
@@ -21,18 +22,55 @@ bool pushFilterMatches(BuzzPushFilter filter, NostrEvent event) {
 /// Whether a subscription, with its ignore filters and hellthread
 /// suppression, selects [event]. This is a port of
 /// `PushLeaseMatcher.matches` in `BuzzPushKit`.
+///
+/// Without [countPTags] the hellthread limit is left to the relay, as for a
+/// lease opted into group push: the relay counts each group's members, which
+/// the phone cannot, and preview eligibility carries its decision.
 bool pushSubscriptionMatches(
   BuzzPushSubscription subscription,
-  NostrEvent event,
-) {
+  NostrEvent event, {
+  bool countPTags = true,
+}) {
   if (!pushFilterMatches(subscription.filter, event)) return false;
   if (subscription.ignore.any((ignore) => pushFilterMatches(ignore, event))) {
     return false;
   }
+  if (!countPTags) return true;
   final maximum = subscription.suppress?.pTagsMax;
   if (maximum != null && _tagCount(event, 'p') > maximum) return false;
   return true;
 }
+
+/// Whether [subscription] selects a mention of [reader] that the relay
+/// returned for a lease opted into group push, which may tag [reader] only
+/// through a group (`g`). It matches as main matches a `p` mention: as if the
+/// event tagged [reader] with `p`, under the subscription's kinds and ignore
+/// filters (my own messages, muted conversations). The hellthread limit is
+/// not counted: preview eligibility carries the relay's count of every
+/// member. This is a port of `PushLeaseMatcher.matchesMentioning` in
+/// `BuzzPushKit`.
+bool pushSubscriptionMatchesMentioning(
+  BuzzPushSubscription subscription,
+  NostrEvent event,
+  String reader,
+) => pushSubscriptionMatches(
+  subscription,
+  _hasAnyTag(event, 'p', [reader])
+      ? event
+      : NostrEvent(
+          id: event.id,
+          pubkey: event.pubkey,
+          createdAt: event.createdAt,
+          kind: event.kind,
+          tags: [
+            ...event.tags,
+            ['p', reader],
+          ],
+          content: event.content,
+          sig: event.sig,
+        ),
+  countPTags: false,
+);
 
 /// A relay-signed workflow message names its owner in
 /// `["p", owner, "", "owner"]` for attribution, not as a mention. Like the
@@ -62,3 +100,20 @@ bool _hasAnyTag(NostrEvent event, String name, List<String> values) {
         expected.contains(tag[1].toLowerCase()),
   );
 }
+
+/// The read a wake makes for a lease that opted into group push: mentions of
+/// [reader] since [since], those that tag it with `p` and those that tag a
+/// group it is in with `g` (NIP-LM, `buzz:mentions-groups`). The relay takes
+/// it only alone in a request, and refuses it without `kinds`. A `g` tag
+/// mentions a group on every kind a lease wakes for, so the relay takes them
+/// all.
+Map<String, dynamic> pushWakeMentionsFilter(String reader, int since) => {
+  'kinds': buzzPushEligibleKinds,
+  '#t': const ['buzz:mentions', 'buzz:mentions-groups'],
+  '#p': [reader],
+  'since': since,
+  'limit': pushWakeMessagePageSize,
+  // As the message fetch: the mention that caused the wake has just arrived,
+  // and a lagging replica may not have it yet.
+  'consistency': 'strong',
+};

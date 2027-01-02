@@ -33,6 +33,7 @@ class PushWakeRunner {
 
   Future<PushWakeResult>? _running;
   bool _rerun = false;
+  Completer<void> _joined = Completer<void>();
 
   /// Runs a wake, or joins the one in progress. [remaining] is the time the
   /// caller has left, when it started counting before this call (the native
@@ -45,6 +46,7 @@ class PushWakeRunner {
     final running = _running;
     if (running != null) {
       _rerun = true;
+      if (!_joined.isCompleted) _joined.complete();
       return running;
     }
     final runBudget = remaining != null && remaining < budget
@@ -65,8 +67,10 @@ class PushWakeRunner {
     var lastInterrupted = false;
     var unreported = false;
     var relayBusy = false;
+    var groupsPending = false;
     do {
       _rerun = false;
+      _joined = Completer<void>();
       final PushWakeResult result;
       try {
         final total = budget - elapsed.elapsed;
@@ -78,6 +82,8 @@ class PushWakeRunner {
                 : untilGeneric - elapsed.elapsed,
             // Only a pass a rerun could follow keeps time for one.
             reserve: total > minimumPass ? minimumPass : Duration.zero,
+            waitForGroups: notifications.isEmpty && !unreported,
+            joined: _joined.future,
           ),
         );
       } on Object {
@@ -103,6 +109,8 @@ class PushWakeRunner {
       // not have reached the busy community again, so an earlier pass's
       // report stands.
       relayBusy = result.relayBusy || (relayBusy && result.incomplete);
+      // The last pass looked for every group mention again.
+      groupsPending = result.groupsPending;
       failed
         ..clear()
         ..addAll(result.failedCommunityIds);
@@ -115,6 +123,7 @@ class PushWakeRunner {
       interrupted: interrupted || lastInterrupted || _rerun,
       unreported: unreported,
       relayBusy: relayBusy,
+      groupsPending: groupsPending,
     );
   }
 }

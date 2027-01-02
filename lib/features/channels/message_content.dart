@@ -60,6 +60,7 @@ import 'message_content/edited_marker.dart';
 import 'message_content/buzz_link_label.dart';
 import 'message_content/channel_token_pattern.dart';
 import 'message_mention_pill.dart';
+import '../../shared/mentions/mention_tags.dart';
 import 'mentions/mention_candidates_provider.dart';
 import 'message_gallery.dart';
 import 'message_gallery_frame.dart';
@@ -216,6 +217,16 @@ class MessageContent extends HookConsumerWidget {
   /// gutter while keeping its first image and count aligned with the body.
   final double mediaCarouselTrailingOverflow;
 
+  /// Draws the names this message shows but its `p` tags don't address as
+  /// not notified. Only a message's own body opts in: a status's emoji tags
+  /// and a preview's tags don't say whom the message notified.
+  final bool marksUnnotified;
+
+  /// The original message's tags, which say whom it notified, when [tags]
+  /// come from an edit. An edit carries no recipients, so without these an
+  /// edited body marks no one.
+  final List<List<String>>? recipientTags;
+
   const MessageContent({
     super.key,
     required this.content,
@@ -244,6 +255,8 @@ class MessageContent extends HookConsumerWidget {
     this.edited = false,
     this.mediaCarouselLeadingOverflow = 0,
     this.mediaCarouselTrailingOverflow = 0,
+    this.marksUnnotified = false,
+    this.recipientTags,
   });
 
   @override
@@ -292,7 +305,8 @@ class MessageContent extends HookConsumerWidget {
                   color: context.colors.onSurface,
                 ))
             ?.copyWith(color: _onOutgoingBubble ? ownTextColor : null);
-    final signedMentionPubkeys = loadMentionProfiles(ref, tags, mentionNames);
+    final loadedMentions = loadMentionProfiles(ref, tags, mentionNames);
+    final signedMentionPubkeys = loadedMentions.named;
     final (resolvedMentionNames, mentionBindings) = _resolveTaggedMentions(
       ref,
       content,
@@ -375,6 +389,31 @@ class MessageContent extends HookConsumerWidget {
       customEmojiFromTags(tags),
       ref.watch(customEmojiListProvider),
     );
+    // The keys this message notified, so the names it didn't notify draw as
+    // such. An edit carries no recipients, so an edited body asks the
+    // original's tags and marks no one without them. Untagged text isn't a
+    // message's, a thread reply's channel copy names everyone as a
+    // reference, and a forward quotes the original without its recipients,
+    // so none of them can say.
+    final recipients = recipientTags ?? (edited ? null : tags);
+    // Edits retain the original event's tag list across row rebuilds.
+    // For the effective tags use the fresh result from profile loading.
+    final addressed = identical(recipients, tags)
+        ? loadedMentions.addressed
+        : null;
+    final (notified, recipientKey) = useMemoized(() {
+      if (!marksUnnotified ||
+          recipients == null ||
+          recipients.isEmpty ||
+          isThreadChannelCopy(recipients) ||
+          isForwardedMessage(recipients)) {
+        return (null, null);
+      }
+      final keys = Set<String>.unmodifiable(
+        addressed ?? addressedKeys(recipients),
+      );
+      return (keys, (keys.toList()..sort()).join('\u0001'));
+    }, [marksUnnotified, recipients, addressed]);
     final mentionPresentationKey = [
       for (final entry
           in (resolvedMentionNames.entries.toList()
@@ -434,7 +473,7 @@ class MessageContent extends HookConsumerWidget {
         }
         return segment;
       });
-    }, [markdownContent, mentionPresentationKey, mentionLabels]);
+    }, [markdownContent, mentionPresentationKey, recipientKey, mentionLabels]);
 
     final inlinePatterns = _useMessageInlinePatterns(
       ownBubble: _onOutgoingBubble,
@@ -448,6 +487,7 @@ class MessageContent extends HookConsumerWidget {
       customEmoji: customEmoji,
       emojiSize: inlineCustomEmojiSize,
       tags: tags,
+      notified: notified,
       hasMediaReply: onMediaReply != null,
       hasMediaMore: onMediaMore != null,
       onMentionTap: onMentionTap,
@@ -466,11 +506,12 @@ class MessageContent extends HookConsumerWidget {
     );
 
     Widget renderMarkdown(String text) => KeyedSubtree(
-      key: channelSnapshot != null
-          ? ValueKey((text, mentionPresentationKey, channelSnapshot))
-          : ValueKey(
-              '$text\u0000$mentionPresentationKey\u0000$channelPresentationKey',
-            ),
+      key: ValueKey((
+        text,
+        mentionPresentationKey,
+        recipientKey,
+        channelSnapshot ?? channelPresentationKey,
+      )),
       child: _LinkPressHighlight(
         pressed: pressedLink,
         child: GptMarkdown(
@@ -512,6 +553,7 @@ class MessageContent extends HookConsumerWidget {
             resolvedChannelNames,
             linkRecognizers,
             imetaByUrl,
+            notified,
           ),
           imageBuilder: (context, maskedUrl, _, _) {
             final imageUrl = unmaskInlinePatterns(maskedUrl);

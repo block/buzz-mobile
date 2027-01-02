@@ -706,6 +706,56 @@ void main() {
   );
 
   journey(
+    'a refused key kept on this device signs out from the denied notice',
+    (tester, f) async {
+      f.relayAuthEnabled = true;
+      f.organizationEnabled = true;
+      await f.initialize(localIdentity: false);
+      // The organization binds another key than the one this device kept,
+      // so changing accounts cannot help. The notice covers Home's header.
+      f.organizationBound = f.secondKeys.public;
+      await f.signInOrganization();
+      final community = Community.create(
+        name: 'Example Organization',
+        relayUrl: 'wss://${HostedJourneyFixture.organizationRelayHost}',
+        pubkey: f.keys.public,
+        nsec: f.keys.nsec,
+      );
+      await f.storage.save(community);
+      await f.storage.saveActiveId(community.id);
+      await f.mount(tester, openEntry: false);
+      final sessionSubscription = f.container.listen(
+        relaySessionProvider,
+        (_, _) {},
+      );
+      addTearDown(sessionSubscription.close);
+      await f.settle(tester);
+      const refused = 'Denied access to this community.';
+      expect(find.text(refused), findsOneWidget);
+      expectAboveTabBar(tester, 'Sign out');
+      expect(await AccountIdentityStore().identities(), isEmpty);
+
+      await f.tap(tester, 'Sign out');
+      expect(find.text('Sign out?'), findsOneWidget);
+      await tester.tap(
+        find.descendant(
+          of: find.byType(Dialog),
+          matching: find.widgetWithText(FilledButton, 'Sign out'),
+        ),
+      );
+      await f.settle(tester);
+      expect(await f.storage.loadAll(), isEmpty);
+      expect(find.text(refused), findsNothing);
+      // The refused key stays on this device for a later sign-in to offer.
+      expect(
+        (await AccountIdentityStore().identities()).map((i) => i.pubkey),
+        contains(f.keys.public),
+      );
+    },
+    requiresBuilderlab: false,
+  );
+
+  journey(
     'a hosted community gets assertions only once its relay requires NIP-FI',
     (tester, f) async {
       f.relayAuthEnabled = true;
