@@ -10,6 +10,24 @@ class _SlowDraftPhotoLibrary extends _FakePhotoLibrary {
 }
 
 void soloDraftTests() {
+  testWidgets('a new chat draft shows no Mention button', (tester) async {
+    for (final draft in [true, false]) {
+      await tester.pumpWidget(
+        _buildComposeBar(
+          uploadService: _testUploadService(nostr.Keys.generate().nsec),
+          draftMembers: draft ? const [] : null,
+          onSend: (_, _, {mediaTags = const []}) async {},
+        ),
+      );
+      await _expandComposer(tester);
+      // Its chooser can't list the drafted members, so the tap would leave a
+      // bare `@` with nothing to pick.
+      expect(find.byTooltip('Mention'), draft ? findsNothing : findsOneWidget);
+      expect(find.byTooltip('Emoji'), findsOneWidget);
+      await tester.pumpWidget(const SizedBox.shrink());
+    }
+  });
+
   for (final solo in [true, false]) {
     testWidgets(
       'blocks caption send while selected photos resolve (solo=$solo)',

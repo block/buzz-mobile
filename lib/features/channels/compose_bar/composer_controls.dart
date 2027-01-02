@@ -19,6 +19,7 @@ class _ComposerControls extends StatelessWidget {
     required this.hasAttachments,
     required this.textStyle,
     required this.onEmoji,
+    required this.onMention,
     required this.enabled,
     required this.onAttachments,
     required this.attachmentSurface,
@@ -35,6 +36,10 @@ class _ComposerControls extends StatelessWidget {
   final double expansion;
   final TextStyle textStyle;
   final VoidCallback onEmoji;
+
+  /// Starts a mention at the caret, so `@` needs no symbols keyboard. Null
+  /// hides the button and gives its width back to the draft.
+  final VoidCallback? onMention;
   final Animation<double> dictationTurns;
   final bool reducedMotion;
   final bool enabled;
@@ -52,7 +57,8 @@ class _ComposerControls extends StatelessWidget {
         // The smile outline sits 6 pt inside its button. Send fills its circle.
         const leadingStep = buttonWidth + Grid.xxs;
         const trailingStep = leadingStep + 6;
-        const leading = leadingStep + buttonWidth + 2;
+        final mentionStep = onMention == null ? 0.0 : leadingStep;
+        final leading = leadingStep + mentionStep + buttonWidth + 2;
         // Android has no device transcription backend yet, so no Dictate.
         final showDictate = defaultTargetPlatform == TargetPlatform.iOS;
         final trailingButtons = (showDictate ? 1 : 0) + (showSend ? 1 : 0);
@@ -164,6 +170,24 @@ class _ComposerControls extends StatelessWidget {
                     ),
                   ),
                 ),
+                if (onMention case final onMention?)
+                  Positioned(
+                    left: 2 * leadingStep,
+                    bottom: 0,
+                    width: buttonWidth,
+                    child: Center(
+                      child: SizedBox.square(
+                        key: const ValueKey('composer-mention'),
+                        dimension: buttonWidth,
+                        child: IconButton(
+                          tooltip: 'Mention',
+                          style: _composerIconStyle,
+                          icon: const Icon(BuzzIcons.atSign, size: 24),
+                          onPressed: enabled ? onMention : null,
+                        ),
+                      ),
+                    ),
+                  ),
                 if (showDictate)
                   AnimatedPositioned(
                     duration: transitionDuration,

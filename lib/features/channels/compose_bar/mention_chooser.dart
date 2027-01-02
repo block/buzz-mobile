@@ -110,6 +110,9 @@ class _MentionChooser {
   /// Closes the chooser; the text is untouched.
   final VoidCallback close;
 
+  /// Opens the query at the caret again after [close], without an edit.
+  final VoidCallback reopen;
+
   /// Follows one editor change. Returns true while a query is open after
   /// it, or when the typed character selected a name and the text changed;
   /// false when the caret is not at a query.
@@ -122,6 +125,7 @@ class _MentionChooser {
     required this.rows,
     required this.insert,
     required this.close,
+    required this.reopen,
     required this.track,
   });
 }
@@ -244,6 +248,7 @@ _MentionChooser _useMentionChooser(
     rows: rows,
     insert: insert,
     close: () => query.value = null,
+    reopen: () => track(controller.value, controller.value),
     track: track,
   );
 }
