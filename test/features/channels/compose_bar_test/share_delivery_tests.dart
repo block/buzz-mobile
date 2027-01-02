@@ -532,7 +532,14 @@ class _OpenChannelPage extends HookConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    useOpenChannelRoute(ref, 'channel-1');
+    // A signed-in channel registers with its opening membership.
+    useOpenChannelRoute(
+      ref,
+      'channel-1',
+      registers: ref.watch(
+        activeCommunityProvider.select((s) => s.value != null),
+      ),
+    );
     return child;
   }
 }

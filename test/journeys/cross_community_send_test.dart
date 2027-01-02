@@ -97,26 +97,59 @@ void main() {
     }
   }
 
-  testWidgets('Back from a notification keeps the previous chat paused', (
-    tester,
-  ) async {
-    final phone = await _Phone.start(tester, _Open.channel);
-    final app = phone.app;
-    await phone.type(_typed);
-    pendingPushNotificationLink.value = MessageDeepLink(
-      communityId: phone.second.id,
-      channelId: _otherChannel,
-      messageId: phone.elsewhere.id,
+  for (final duplicate in [false, true]) {
+    testWidgets(
+      'Back from a notification keeps the previous chat paused (duplicate: $duplicate)',
+      (tester) async {
+        final phone = await _Phone.start(
+          tester,
+          _Open.channel,
+          sameKey: duplicate,
+          sameRelay: duplicate,
+        );
+        final app = phone.app;
+        await phone.type(_typed);
+        if (duplicate) {
+          // A tap for the current membership still uses the same composer.
+          final field = find.byType(TextField);
+          final composer = tester.element(field);
+          pendingPushNotificationLink.value = MessageDeepLink(
+            communityId: phone.first.id,
+            channelId: _channel,
+            messageId: phone.root.id,
+          );
+          await app.settle();
+          expect(tester.element(field), same(composer));
+          expect(phone.draft, _typed);
+
+          // Finish activation after the frame that dispatch waits for. The
+          // original page is still registered when the tap is handled.
+          phone.container
+              .read(communityTransitionProvider)
+              .beforeActivation(() => tester.binding.endOfFrame);
+        }
+        final message = duplicate ? phone.root : phone.elsewhere;
+        pendingPushNotificationLink.value = MessageDeepLink(
+          communityId: phone.second.id,
+          channelId: duplicate ? _channel : _otherChannel,
+          messageId: message.id,
+        );
+        await app.settle();
+        expect(
+          phone.container.read(activeCommunityProvider).value?.id,
+          phone.second.id,
+        );
+        app.expectSees([message.content]);
+        expect(find.text(_notice), findsNothing);
+        await app.back();
+        phone.expectPaused();
+        await phone.expectIsolated();
+        await phone.switchTo(phone.first);
+        await phone.checkDraft();
+        await app.quit();
+      },
     );
-    await app.settle();
-    app.expectSees(['Hello from the second community']);
-    await app.back();
-    phone.expectPaused();
-    await phone.expectIsolated();
-    await phone.switchTo(phone.first);
-    await phone.checkDraft();
-    await app.quit();
-  });
+  }
 
   for (final sameRelay in [false, true]) {
     for (final queue in [false, true]) {

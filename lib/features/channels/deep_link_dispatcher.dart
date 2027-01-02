@@ -391,12 +391,14 @@ class _DeepLinkDispatcherState extends ConsumerState<DeepLinkDispatcher> {
     if (reuseShownChannel(context, channel.id, link)) return;
     final navigator = Navigator.of(context);
     if (link is ShareDeepLink) {
-      _deliverShare(channel, link);
       // A page already open for the conversation keeps the draft and its
       // attachments with one composer. Nothing covering it is closed, since
       // that could discard another draft; its composer takes the share once
       // the person goes back to it.
-      final open = ref.read(openChannelRoutesProvider).latest(channel.id);
+      final open = ref
+          .read(openChannelRoutesProvider)
+          .latest(channel.id, communityId: _shares[link]!.target!.communityId);
+      _deliverShare(channel, link);
       if (open != null) {
         if (!isOpenChannelShown(open.route, navigator)) {
           ScaffoldMessenger.maybeOf(context)?.showFeedbackSnackBar(

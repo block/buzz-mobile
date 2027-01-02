@@ -1,3 +1,6 @@
+import 'package:buzz/shared/channels/conversation_guard.dart';
+import 'package:buzz/shared/community/community_provider.dart';
+import 'package:buzz/shared/relay/relay_provider.dart';
 import 'package:buzz/shared/widgets/adaptive_conversation_pane.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_hooks/flutter_hooks.dart';
@@ -17,12 +20,14 @@ class ChannelMessageTarget {
 class OpenChannelRoute {
   const OpenChannelRoute(
     this.route,
+    this.opening,
     this.messageTarget,
     this.initialTarget,
     this.timelineHosted,
   );
 
   final Route<Object?> route;
+  final ConversationCommunity opening;
 
   final ValueNotifier<ChannelMessageTarget?> messageTarget;
 
@@ -51,6 +56,9 @@ class OpenChannelRoute {
 /// composer, so one composer owns the draft and its attachments. Opening a
 /// conversation that is already open goes back to that page.
 class OpenChannelRoutes {
+  OpenChannelRoutes(this._ref);
+
+  final Ref _ref;
   final _routes = <String, List<OpenChannelRoute>>{};
 
   /// A popped chat still has live listeners during its reverse animation,
@@ -66,12 +74,23 @@ class OpenChannelRoutes {
   }
 
   /// The newest route showing [channelId]'s timeline that is still on a
-  /// navigator.
-  OpenChannelRoute? latest(String channelId, {NavigatorState? shownOn}) {
+  /// navigator in the active community. A switch can finish before the
+  /// previous page's guard has rebuilt and removed its registration.
+  OpenChannelRoute? latest(
+    String channelId, {
+    NavigatorState? shownOn,
+    String? communityId,
+  }) {
     final routes = _routes[channelId];
     if (routes == null) return null;
+    final config = _ref.read(relayConfigProvider);
+    final activeId = _ref.read(activeCommunityProvider).value?.id;
     for (final open in routes.reversed) {
-      if (open.route.isActive &&
+      final opening = open.opening;
+      if (opening.config.isSameCommunity(config) &&
+          opening.communityId == activeId &&
+          (communityId == null || opening.communityId == communityId) &&
+          open.route.isActive &&
           open.timelineHosted.value &&
           (shownOn == null || isOpenChannelShown(open.route, shownOn))) {
         return open;
@@ -120,7 +139,7 @@ bool isOpenChannelShown(Route<Object?> route, NavigatorState top) {
 }
 
 final openChannelRoutesProvider = Provider<OpenChannelRoutes>(
-  (ref) => OpenChannelRoutes(),
+  OpenChannelRoutes.new,
 );
 
 /// Records that this page's route shows [channelId] while it is mounted.
@@ -142,6 +161,7 @@ useOpenChannelRoute(
   String? initialThreadRootId,
 }) {
   final route = ModalRoute.of(useContext());
+  final opening = ConversationCommunity.of(ref.context);
   final messageTarget = useValueNotifier<ChannelMessageTarget?>(null, [
     channelId,
     route,
@@ -162,9 +182,15 @@ useOpenChannelRoute(
         .read(openChannelRoutesProvider)
         ._register(
           channelId,
-          OpenChannelRoute(route, messageTarget, initialTarget, timelineHosted),
+          OpenChannelRoute(
+            route,
+            opening ?? ConversationCommunity.capture(ref.context),
+            messageTarget,
+            initialTarget,
+            timelineHosted,
+          ),
         );
-  }, [channelId, route, registers, initialTarget]);
+  }, [channelId, route, registers, initialTarget, opening]);
   final listened = useValueListenable(messageTarget);
   final delivered = registers ? listened : null;
   return (

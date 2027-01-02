@@ -91,7 +91,11 @@ bool reuseShownChannel(
   if (link is! ChannelDeepLink && link is! MessageDeepLink) return false;
   final open = ProviderScope.containerOf(context, listen: false)
       .read(openChannelRoutesProvider)
-      .latest(channelId, shownOn: Navigator.of(context));
+      .latest(
+        channelId,
+        shownOn: Navigator.of(context),
+        communityId: link is MessageDeepLink ? link.communityId : null,
+      );
   if (open == null) return false;
   if (link is MessageDeepLink) {
     // An earlier target still being placed keeps this page; the new one
@@ -120,7 +124,6 @@ Future<Channel?> resolveChannelToOpen(
   final container = ProviderScope.containerOf(context, listen: false);
   final notifier = container.read(channelsProvider.notifier);
   // Search may have opened the share's composer before the list caught up.
-  // The route alone is not scoped to the current relay and identity.
   if (onShareWithoutNavigation != null &&
       container.read(openChannelRoutesProvider).latest(channelId) != null) {
     final open = notifier.channelById(channelId);
