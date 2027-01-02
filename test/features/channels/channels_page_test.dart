@@ -1,3 +1,4 @@
+import 'package:buzz/shared/widgets/bottom_up_page_route.dart';
 import 'package:buzz/shared/widgets/buzz_search_field.dart';
 import 'package:buzz/shared/theme/expressive.dart';
 import 'dart:math' as math;
@@ -735,7 +736,12 @@ void main() {
         tester.element(find.text('See all')),
       )!;
       await tester.tap(find.text('See all'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 80));
+      expect(messagesRoute.isCurrent, isFalse);
+      expect(BottomUpPageRoute.hasRetainedControls(messagesRoute), isTrue);
       await tester.pumpAndSettle();
+      expect(BottomUpPageRoute.hasRetainedControls(messagesRoute), isFalse);
       final teamHeader = tester.widget<IosNavigationBar>(
         find.byWidgetPredicate(
           (w) => w is IosNavigationBar && w.title == 'Team',
@@ -773,6 +779,15 @@ void main() {
       expect(messagesRoute.isCurrent, isTrue);
       expect(messagesRoute.secondaryAnimation!.value, 0);
       await tester.pumpAndSettle();
+
+      // Back can interrupt the push before it reaches its final frame.
+      await tester.tap(find.text('See all'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 80));
+      expect(BottomUpPageRoute.hasRetainedControls(messagesRoute), isTrue);
+      messagesRoute.navigator!.pop();
+      await tester.pumpAndSettle();
+      expect(BottomUpPageRoute.hasRetainedControls(messagesRoute), isFalse);
       expect(find.text('See all'), findsOneWidget);
       expect(find.byType(TextField), findsNothing);
     }

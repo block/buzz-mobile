@@ -12,6 +12,7 @@ import '../../../shared/theme/buzz_icons.dart';
 import '../../../shared/theme/theme.dart';
 import '../../../shared/widgets/adaptive_conversation_pane.dart';
 import '../../../shared/widgets/android_page_header.dart';
+import '../../../shared/widgets/bottom_up_page_route.dart';
 import '../../../shared/widgets/buzz_navigation_metrics.dart';
 import '../../../shared/widgets/buzz_search_field.dart';
 import '../../../shared/widgets/concentric_sheet_surface.dart';
@@ -74,6 +75,7 @@ class SectionShowMore extends StatelessWidget {
             .getInheritedWidgetOfExactType<MessagesSectionOptions>();
         await Navigator.of(context, rootNavigator: true).push<void>(
           _SectionChatsRoute(
+            presentingRoute: ModalRoute.of(context),
             builder: (routeContext) {
               Widget pageFor(SectionChatContent content) => _SectionChatsPage(
                 title: content.title,
@@ -135,8 +137,24 @@ class SectionShowMore extends StatelessWidget {
 }
 
 class _SectionChatsRoute extends MaterialPageRoute<void> {
-  _SectionChatsRoute({required super.builder})
+  _SectionChatsRoute({required super.builder, required this.presentingRoute})
     : super(allowSnapshotting: false);
+
+  final ModalRoute<dynamic>? presentingRoute;
+
+  @override
+  TickerFuture didPush() {
+    final push = super.didPush();
+    final presenting = presentingRoute;
+    if (defaultTargetPlatform == TargetPlatform.iOS && presenting != null) {
+      // Messages loses route currency before the slide covers its controls.
+      // Release even when Back interrupts the push.
+      push.whenCompleteOrCancel(
+        BottomUpPageRoute.retainControlsForSheet(presenting),
+      );
+    }
+    return push;
+  }
 
   // Messages suppresses native controls while its secondary animation runs.
   // Slide only the incoming list so Messages can restore them at pop start.
