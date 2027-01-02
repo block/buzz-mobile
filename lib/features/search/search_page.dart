@@ -2,9 +2,11 @@ import 'package:buzz/shared/theme/expressive.dart';
 import 'package:buzz/shared/widgets/expressive_list.dart';
 import 'package:buzz/shared/widgets/profile_workspace.dart';
 
+import '../../shared/verified_profiles/verified_profile_directory.dart';
 import '../../shared/widgets/top_edge_fade.dart';
 
 import 'dart:async';
+import 'dart:io' show Platform;
 
 import 'package:buzz/shared/widgets/feedback_snackbar.dart';
 import 'package:buzz/shared/widgets/adaptive_conversation_pane.dart';
@@ -25,14 +27,23 @@ import '../../shared/identity_names/identity_names_provider.dart';
 import '../../shared/mentions/agent_identity_provider.dart';
 import '../../shared/mentions/mention_tags.dart';
 import '../../shared/theme/theme.dart';
+import '../../shared/widgets/activity_avatar.dart';
 import '../../shared/widgets/avatar_image.dart';
+import '../../shared/widgets/reduce_motion.dart';
 import '../../shared/widgets/buzz_loading_indicator.dart';
 import '../../shared/widgets/buzz_search_field.dart';
 import '../../shared/widgets/filter_chip_bar.dart';
 import '../../shared/widgets/top_level_page_header.dart';
 import '../../shared/widgets/concentric_sheet_surface.dart';
 import '../../shared/widgets/ios_glass_navigation_button.dart';
-import '../../shared/widgets/message_author_meta.dart';
+import '../../shared/utils/inbox_timestamp.dart';
+import '../../shared/widgets/activity_badge.dart';
+import '../../shared/widgets/activity_row_header.dart';
+import '../../shared/hosted/organization_environment.dart';
+import '../../shared/hosted/hosted_environment.dart';
+import '../../shared/relay/relay.dart' show relaySessionProvider, SessionStatus;
+import '../../shared/relay/relay_provider.dart' show relayConfigProvider;
+import '../../shared/utils/string_utils.dart' show unknownIdentityLabel;
 import '../channels/channel.dart';
 import '../channels/channel_detail_page.dart';
 import '../channels/open_conversation.dart';
@@ -40,7 +51,6 @@ import '../channels/channel_identity_names_provider.dart';
 import '../channels/channel_link_navigation.dart';
 import '../channels/channel_management_provider.dart';
 import '../channels/channels_provider.dart';
-import '../channels/small_avatar.dart';
 import '../channels/message_content.dart';
 import '../channels/message_content/preview_text.dart'
     show messagePreviewIdentityKeys;
@@ -49,14 +59,25 @@ import '../forum/forum_thread_page.dart';
 import '../profile/profile_provider.dart';
 import '../../shared/profile/user_cache_provider.dart';
 import '../../shared/profile/user_profile.dart';
+import '../../shared/profile/verified_profile_owner.dart';
 import '../../shared/relay/thread_reference.dart';
 import 'recent_searches_provider.dart';
 import 'search_provider.dart';
 
+import '../../shared/agents/owned_agent_directory.dart';
+import 'name_match.dart';
+import '../../shared/me/me_sync.dart';
+
+part 'search_page/channel_section.dart';
+part 'search_page/ranked_sections.dart';
+part 'search_page/directory.dart';
+part 'search_page/agent_owner_badge.dart';
 part 'search_page/centred_above_keyboard.dart';
 part 'search_page/message_tile.dart';
+part 'search_page/native_field.dart';
+part 'search_page/scroll_edge.dart';
 
-enum _SearchFilter { all, messages, channels, people }
+enum _SearchFilter { all, messages, channels, people, agents, chats }
 
 class SearchPage extends HookConsumerWidget {
   const SearchPage({this.tabReselection, this.embedded = false, super.key});
@@ -68,7 +89,10 @@ class SearchPage extends HookConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final searchState = ref.watch(searchProvider);
+    final source = ref.watch(searchProvider);
+    final searchState = source.copyWith(
+      userResults: ref.watch(_searchDirectory),
+    );
     final currentPubkey = ref
         .watch(profileProvider)
         .whenData((value) => value?.pubkey)
@@ -77,8 +101,6 @@ class SearchPage extends HookConsumerWidget {
     final textController = useTextEditingController(text: searchState.query);
     final focusNode = useFocusNode();
     final nativeIos = defaultTargetPlatform == TargetPlatform.iOS;
-    // The tab appears immediately. Keep its field on the same surface from
-    // the first frame instead of replacing a placeholder with UIKit glass.
     final glassField = nativeIos && !embedded;
     final searchSurfaceColor =
         lightHeaderFill(context) ?? navigationSearchSurface(context);
@@ -86,6 +108,45 @@ class SearchPage extends HookConsumerWidget {
     final toolbar = DuoToolbarScope.maybeOf(context);
     final hasStrip = toolbar?.strip != null;
     final phoneTab = nativeIos && embedded;
+    final useNativeField = phoneTab && Platform.isIOS;
+    final nativeField = useMemoized(_NativeFieldController.new);
+    final upwardTravel = useRef(0.0);
+    final sections = _sections(ref, searchState);
+    final pending =
+        searchState.query.isNotEmpty &&
+        (searchState.isLoading || _waitingForAgents(ref));
+    // Render each pill with its section. Append later matches so they
+    // never move an existing control under a finger.
+    final matches = {
+      _SearchFilter.all,
+      if (searchState.messageResults.isNotEmpty) _SearchFilter.messages,
+      if (sections.channels.isNotEmpty) _SearchFilter.channels,
+      if (sections.people.isNotEmpty) _SearchFilter.people,
+      if (sections.agents.isNotEmpty) _SearchFilter.agents,
+      if (sections.chats.isNotEmpty) _SearchFilter.chats,
+      if (pending) activeFilter.value,
+    };
+    final available = useMemoized(() => <_SearchFilter>{}, [searchState.query])
+      ..retainAll(matches)
+      ..addAll(matches);
+    final showFilters = available.length > 1;
+    final selected = available.contains(activeFilter.value)
+        ? activeFilter.value
+        : _SearchFilter.all;
+    // A pending source can still restore the selected category.
+    if (!pending && selected != activeFilter.value) {
+      final missing = activeFilter.value;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (context.mounted &&
+            activeFilter.value == missing &&
+            identical(ref.read(searchProvider), source)) {
+          activeFilter.value = _SearchFilter.all;
+        }
+      });
+    }
+    final stripInsets = phoneTab && showFilters
+        ? toolbar?.contentInsets ?? EdgeInsets.zero
+        : EdgeInsets.zero;
     final androidPhoneTab =
         embedded &&
         defaultTargetPlatform == TargetPlatform.android &&
@@ -99,11 +160,28 @@ class SearchPage extends HookConsumerWidget {
     final portraitInsets = phoneTab && !hasStrip
         ? duoPortraitSearchInsets(context, fieldHeight)
         : null;
+    // UISearchBar in minimal style insets its visible field by eight
+    // points on each side. Keep the Duo camera and rail offsets intact.
+    final barInset = useNativeField ? Grid.xxs : 0.0;
     final filtersHeight = (phoneTab && hasStrip) || androidPhoneTab
         ? topLevelFilterRowHeight(context)
         : FilterChipBar.slidingFilterHeight(context) + Grid.half * 2;
 
-    void activateSearch() => focusNode.requestFocus();
+    void activateSearch() {
+      if (useNativeField) {
+        nativeField.focus();
+      } else {
+        focusNode.requestFocus();
+      }
+    }
+
+    void submit(String value) {
+      final query = value.trim();
+      if (query.isNotEmpty) {
+        ref.read(searchProvider.notifier).submitPending(query);
+        ref.read(recentSearchesProvider.notifier).record(query);
+      }
+    }
 
     // Opening search as its own route means the user wants to type, so raise
     // the keyboard right away instead of waiting for a tap on the field.
@@ -119,6 +197,7 @@ class SearchPage extends HookConsumerWidget {
       final reselection = tabReselection;
       if (reselection == null) return null;
       void reactivateSearch() {
+        if (useNativeField) return nativeField.focus();
         focusNode.requestFocus();
         WidgetsBinding.instance.addPostFrameCallback((_) {
           if (context.mounted) focusNode.requestFocus();
@@ -140,7 +219,11 @@ class SearchPage extends HookConsumerWidget {
         text: query,
         selection: TextSelection.collapsed(offset: query.length),
       );
-      activateSearch();
+      if (useNativeField) {
+        nativeField.focus(query);
+      } else {
+        activateSearch();
+      }
       ref.read(recentSearchesProvider.notifier).record(query);
       ref.read(searchProvider.notifier).search(query);
     }
@@ -174,186 +257,208 @@ class SearchPage extends HookConsumerWidget {
           right: !hasStrip,
           top: !hasStrip && portraitInsets == null,
           bottom: false,
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              NavigationBackdrop(
-                // Embedded results scroll below the field, so there is
-                // nothing behind this header to blur.
-                active: hasStrip && !embedded,
-                suppressNativeView: !hasStrip || embedded,
-                child: Padding(
-                  padding: EdgeInsets.only(
-                    top: hasStrip ? MediaQuery.paddingOf(context).top : 0,
-                    left: toolbar?.contentInsets.left ?? 0,
-                    right: toolbar?.contentInsets.right ?? 0,
-                  ),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      Padding(
-                        padding:
-                            portraitInsets ??
-                            EdgeInsets.fromLTRB(
-                              Grid.gutter,
-                              phoneTab && hasStrip
-                                  ? duoSearchFieldTop(context, fieldHeight)
-                                  : phoneTab
-                                  ? (kToolbarHeight - controlSize) / 2
-                                  : expandedIos
-                                  ? Grid.twelve
-                                  : compactDuo
-                                  ? Grid.xs
-                                  : Grid.half,
-                              Grid.gutter,
-                              androidPhoneTab
-                                  ? phoneFilterTopGap +
-                                        Grid.half -
-                                        (expressiveAndroid ? Grid.xxs : 0)
-                                  : phoneTab && hasStrip
-                                  ? phoneFilterTopGap
-                                  : phoneTab
-                                  ? Grid.xs
-                                  : Grid.xxs,
-                            ),
-                        child: Row(
-                          children: [
-                            if (!embedded && !hasStrip) ...[
-                              if (nativeIos)
-                                IosGlassNavigationButton(
-                                  key: const Key('search-close'),
-                                  icon: IosGlassNavigationIcon.close,
-                                  semanticLabel: 'Close search',
-                                  onPressed: closeSearch,
-                                  controlSize: 48,
-                                  foregroundColor: searchPrimaryColor,
-                                )
-                              else
-                                SizedBox.square(
-                                  key: const Key('search-close'),
-                                  dimension: 48,
-                                  child: IconButton(
-                                    tooltip: 'Close search',
-                                    onPressed: closeSearch,
-                                    style: IconButton.styleFrom(
-                                      side: context.navigationControlStroke,
-                                      backgroundColor: searchSurfaceColor,
-                                      foregroundColor: searchPrimaryColor,
-                                    ),
-                                    icon: const Icon(
-                                      BuzzIcons.x,
-                                      size: buzzSearchControlIconSize,
-                                    ),
-                                  ),
-                                ),
-                              const SizedBox(width: Grid.xxs),
-                            ],
-                            Expanded(
-                              child: SizedBox(
-                                key: const Key('search-field-container'),
-                                height: fieldHeight,
-                                child: ConcentricSheetSurface(
-                                  enabled: glassField,
-                                  usesGlass: true,
-                                  providesSheetSurface: false,
-                                  padding: EdgeInsets.zero,
-                                  color: searchSurfaceColor,
-                                  minimumRadius: fieldHeight / 2,
-                                  contentClipRadius: fieldHeight / 2,
-                                  child: BuzzSearchField.page(
-                                    context,
-                                    embedded: embedded,
-                                    height: fieldHeight,
-                                    controller: textController,
-                                    focusNode: focusNode,
-                                    onChanged: (value) => ref
-                                        .read(searchProvider.notifier)
-                                        .search(value),
-                                    onSubmitted: (value) {
-                                      final query = value.trim();
-                                      if (query.isNotEmpty) {
-                                        ref
-                                            .read(
-                                              recentSearchesProvider.notifier,
-                                            )
-                                            .record(query);
-                                      }
-                                    },
-                                  ),
-                                ),
-                              ),
-                            ),
-                            if (embedded &&
-                                defaultTargetPlatform == TargetPlatform.android)
-                              ListenableBuilder(
-                                listenable: Listenable.merge([
-                                  focusNode,
-                                  textController,
-                                ]),
-                                builder: (context, _) {
-                                  final hasQuery =
-                                      textController.text.isNotEmpty;
-                                  final visible =
-                                      hasQuery || focusNode.hasFocus;
-                                  return androidSearchAction(
-                                    context,
-                                    visible: visible,
-                                    tooltip: hasQuery
-                                        ? 'Clear search'
-                                        : 'Dismiss keyboard',
-                                    onPressed: () {
-                                      if (!hasQuery) {
-                                        focusNode.unfocus();
-                                        return;
-                                      }
-                                      textController.clear();
-                                      ref.read(searchProvider.notifier).clear();
-                                      activateSearch();
-                                    },
-                                  );
-                                },
-                              ),
-                          ],
-                        ),
-                      ),
-                      SizedBox(
-                        key: const ValueKey('search-header-filters'),
-                        height: filtersHeight,
-                        child: FilterChipBar<_SearchFilter>(
-                          sliding: true,
-                          barVerticalPadding: Grid.half,
-                          selected: activeFilter.value,
-                          onSelected: (filter) {
-                            if (activeFilter.value == filter) return;
-                            unawaited(HapticFeedback.selectionClick());
-                            activeFilter.value = filter;
-                          },
-                          items: [
-                            for (final filter in _SearchFilter.values)
-                              FilterChipItem(id: filter, label: filter.label),
-                          ],
-                        ),
-                      ),
-                      if (!phoneTab) const SizedBox(height: Grid.xxs),
-                    ],
-                  ),
+          child: _SearchLayout(
+            softEdge: phoneTab && !MediaQuery.highContrastOf(context),
+            showFilters: showFilters,
+            embedded: embedded,
+            hasStrip: hasStrip,
+            phoneTab: phoneTab,
+            contentInsets: toolbar?.contentInsets ?? EdgeInsets.zero,
+            topInset: hasStrip ? MediaQuery.paddingOf(context).top : 0,
+            fieldPadding:
+                portraitInsets?.copyWith(
+                  left: portraitInsets.left - barInset,
+                  right: portraitInsets.right - barInset,
+                ) ??
+                EdgeInsets.fromLTRB(
+                  Grid.gutter - barInset,
+                  phoneTab && hasStrip
+                      ? duoSearchFieldTop(context, fieldHeight)
+                      : phoneTab
+                      ? (kToolbarHeight - controlSize) / 2
+                      : expandedIos
+                      ? Grid.twelve
+                      : compactDuo
+                      ? Grid.xs
+                      : Grid.half,
+                  Grid.gutter - barInset,
+                  androidPhoneTab
+                      ? phoneFilterTopGap +
+                            Grid.half -
+                            (expressiveAndroid ? Grid.xxs : 0)
+                      : phoneTab && hasStrip
+                      ? phoneFilterTopGap
+                      : phoneTab
+                      ? Grid.xs
+                      : Grid.xxs,
                 ),
-              ),
-              Expanded(
-                child: Padding(
-                  padding: toolbar?.contentInsets ?? EdgeInsets.zero,
-                  child: TopEdgeFade(
-                    child: _SearchBody(
-                      phoneTab: phoneTab,
-                      state: searchState,
-                      filter: activeFilter.value,
-                      currentPubkey: currentPubkey,
-                      onRecentSearchSelected: runRecentSearch,
+            fieldHeight: fieldHeight,
+            field: Row(
+              children: [
+                if (!embedded && !hasStrip) ...[
+                  if (nativeIos)
+                    IosGlassNavigationButton(
+                      key: const Key('search-close'),
+                      icon: IosGlassNavigationIcon.close,
+                      semanticLabel: 'Close search',
+                      onPressed: closeSearch,
+                      controlSize: 48,
+                      foregroundColor: searchPrimaryColor,
+                    )
+                  else
+                    SizedBox.square(
+                      key: const Key('search-close'),
+                      dimension: 48,
+                      child: IconButton(
+                        tooltip: 'Close search',
+                        onPressed: closeSearch,
+                        style: IconButton.styleFrom(
+                          side: context.navigationControlStroke,
+                          backgroundColor: searchSurfaceColor,
+                          foregroundColor: searchPrimaryColor,
+                        ),
+                        icon: const Icon(
+                          BuzzIcons.x,
+                          size: buzzSearchControlIconSize,
+                        ),
+                      ),
                     ),
+                  const SizedBox(width: Grid.xxs),
+                ],
+                Expanded(
+                  child: SizedBox(
+                    key: const Key('search-field-container'),
+                    height: fieldHeight,
+                    child: useNativeField
+                        ? _NativeField(
+                            controller: nativeField,
+                            initialText: textController.text,
+                            onChanged: (value) {
+                              textController.text = value;
+                              ref.read(searchProvider.notifier).search(value);
+                            },
+                            onSubmitted: submit,
+                          )
+                        : ConcentricSheetSurface(
+                            enabled: glassField,
+                            usesGlass: true,
+                            providesSheetSurface: false,
+                            padding: EdgeInsets.zero,
+                            color: searchSurfaceColor,
+                            minimumRadius: fieldHeight / 2,
+                            contentClipRadius: fieldHeight / 2,
+                            child: BuzzSearchField.page(
+                              context,
+                              embedded: embedded,
+                              height: fieldHeight,
+                              controller: textController,
+                              focusNode: focusNode,
+                              onChanged: (value) => ref
+                                  .read(searchProvider.notifier)
+                                  .search(value),
+                              onSubmitted: submit,
+                            ),
+                          ),
                   ),
                 ),
+                if (embedded && defaultTargetPlatform == TargetPlatform.android)
+                  ListenableBuilder(
+                    listenable: Listenable.merge([focusNode, textController]),
+                    builder: (context, _) {
+                      final hasQuery = textController.text.isNotEmpty;
+                      final visible = hasQuery || focusNode.hasFocus;
+                      return androidSearchAction(
+                        context,
+                        visible: visible,
+                        tooltip: hasQuery ? 'Clear search' : 'Dismiss keyboard',
+                        onPressed: () {
+                          if (!hasQuery) {
+                            focusNode.unfocus();
+                            return;
+                          }
+                          textController.clear();
+                          ref.read(searchProvider.notifier).clear();
+                          activateSearch();
+                        },
+                      );
+                    },
+                  ),
+              ],
+            ),
+            filters: SizedBox(
+              key: const ValueKey('search-header-filters'),
+              width: double.infinity,
+              height: !phoneTab && !showFilters ? 0 : filtersHeight,
+              child: !phoneTab && !showFilters
+                  ? null
+                  : _FilterEdges(
+                      child: FilterChipBar<_SearchFilter>(
+                        sliding: true,
+                        slidingInsets: stripInsets,
+                        barVerticalPadding: Grid.half,
+                        selected: selected,
+                        onSelected: (filter) {
+                          if (activeFilter.value == filter) return;
+                          unawaited(HapticFeedback.selectionClick());
+                          activeFilter.value = filter;
+                        },
+                        items: [
+                          for (final filter in available)
+                            FilterChipItem(id: filter, label: filter.label),
+                        ],
+                      ),
+                    ),
+            ),
+
+            body: NotificationListener<ScrollNotification>(
+              onNotification: (event) {
+                if (event.depth != 0 || event.metrics.axis != Axis.vertical) {
+                  return false;
+                }
+                if (event is ScrollStartNotification) {
+                  upwardTravel.value = 0;
+                  if (!phoneTab &&
+                      event.dragDetails != null &&
+                      focusNode.hasFocus) {
+                    focusNode.unfocus();
+                  }
+                  return false;
+                }
+                // A finger moving up reveals later results. Ignore momentum,
+                // keyboard inset changes and pulls back toward the top.
+                if (!phoneTab || upwardTravel.value >= Grid.twelve) {
+                  return false;
+                }
+                final drag = switch (event) {
+                  ScrollUpdateNotification() => event.dragDetails,
+                  OverscrollNotification() => event.dragDetails,
+                  _ => null,
+                };
+                if (drag == null) return false;
+                final dy = drag.delta.dy;
+                upwardTravel.value = dy < 0 ? upwardTravel.value - dy : 0;
+                if (upwardTravel.value >= Grid.twelve) {
+                  if (useNativeField) {
+                    nativeField.dismiss();
+                  } else if (focusNode.hasFocus) {
+                    focusNode.unfocus();
+                  }
+                }
+                return false;
+              },
+              child: _SearchBody(
+                phoneTab: phoneTab,
+                stripInsets: stripInsets,
+                state: pending && !searchState.isLoading
+                    ? searchState.copyWith(isLoading: true)
+                    : searchState,
+                filter: selected,
+                sections: sections,
+                currentPubkey: currentPubkey,
+                onRecentSearchSelected: runRecentSearch,
+                onResultOpened: nativeField.dismiss,
               ),
-            ],
+            ),
           ),
         ),
       ),
@@ -361,23 +466,30 @@ class SearchPage extends HookConsumerWidget {
   }
 }
 
-class _SearchBody extends ConsumerWidget {
+class _SearchBody extends HookConsumerWidget {
   final SearchState state;
   final _SearchFilter filter;
+  final _Sections sections;
   final String? currentPubkey;
   final ValueChanged<String> onRecentSearchSelected;
 
+  final VoidCallback onResultOpened;
   final bool phoneTab;
+  final EdgeInsets stripInsets;
   const _SearchBody({
+    required this.stripInsets,
     required this.phoneTab,
+    required this.onResultOpened,
     required this.state,
     required this.filter,
+    required this.sections,
     required this.currentPubkey,
     required this.onRecentSearchSelected,
   });
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    final frozen = useMemoized(() => <_SearchFilter>[], [state.query, filter]);
     if (state.query.isEmpty) {
       final recentSearches = ref.watch(recentSearchesProvider);
       if (recentSearches.isNotEmpty) {
@@ -422,30 +534,39 @@ class _SearchBody extends ConsumerWidget {
       );
     }
 
+    final (:channels, :chats, :people, :agents) = sections;
+    final showChats =
+        filter == _SearchFilter.all || filter == _SearchFilter.chats;
     final showChannels =
         filter == _SearchFilter.all || filter == _SearchFilter.channels;
     final showPeople =
         filter == _SearchFilter.all || filter == _SearchFilter.people;
     final showMessages =
         filter == _SearchFilter.all || filter == _SearchFilter.messages;
-    // Known-archived people leave the results. The search asks for more
-    // people than are shown, so they do not push live people out.
-    final archived = ref.watch(hiddenArchivedIdentitiesProvider);
-    final people = state.userResults
-        .where((user) => !archived.contains(user.pubkey.toLowerCase()))
-        .take(searchPeopleShown)
-        .toList();
-
+    final showAgents =
+        filter == _SearchFilter.all || filter == _SearchFilter.agents;
     // Only the active tab's results count, so a tab with none of its own
     // says so rather than showing a blank list.
     final hasAnyResults =
-        (showChannels && state.channelResults.isNotEmpty) ||
+        (showChannels && channels.isNotEmpty) ||
+        (showChats && chats.isNotEmpty) ||
         (showPeople && people.isNotEmpty) ||
+        (showAgents && agents.isNotEmpty) ||
         (showMessages && state.messageResults.isNotEmpty);
-    void recordResultSelection() =>
-        ref.read(recentSearchesProvider.notifier).record(state.query);
+    void recordResultSelection() {
+      onResultOpened();
+      ref.read(recentSearchesProvider.notifier).record(state.query);
+    }
+
     // A failed directory means unjoined open channels may be missing, so the
     // page must not claim there are no results.
+    final peopleFailed = showPeople && state.peopleSearchFailed;
+    final peopleNotice = _SearchFailed(
+      key: const Key('search-people-failed'),
+      message: "People search couldn't finish.",
+      retryLabel: 'Retry people',
+      onRetry: ref.read(searchProvider.notifier).retryPeople,
+    );
     final channelsFailed = showChannels && state.channelSearchFailed;
     final channelsNotice = _SearchFailed(
       key: const Key('search-channels-failed'),
@@ -467,11 +588,12 @@ class _SearchBody extends ConsumerWidget {
 
     if (!state.isLoading &&
         !hasAnyResults &&
-        (channelsFailed || messagesFailed)) {
+        (channelsFailed || messagesFailed || peopleFailed)) {
       return _CentredAboveKeyboard(
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
+            if (peopleFailed) peopleNotice,
             if (channelsFailed) channelsNotice,
             if (messagesFailed) messagesNotice,
           ],
@@ -501,52 +623,66 @@ class _SearchBody extends ConsumerWidget {
       );
     }
 
-    return CustomScrollView(
-      key: const Key('search-results-list'),
-      slivers: [
-        SliverPadding(
-          padding: EdgeInsets.only(
-            bottom:
-                Grid.xl +
-                MediaQuery.paddingOf(context).bottom +
-                MediaQuery.viewInsetsOf(context).bottom,
-          ),
-          sliver: SliverMainAxisGroup(
-            slivers: [
-              if (showChannels && state.channelResults.isNotEmpty)
-                _ChannelsSection(
-                  channels: state.channelResults,
-                  onResultSelected: recordResultSelection,
-                ),
-              if (channelsFailed) SliverToBoxAdapter(child: channelsNotice),
-              if (showPeople && people.isNotEmpty)
-                _PeopleSection(
-                  users: people,
-                  onResultSelected: recordResultSelection,
-                ),
-              if (showMessages && state.messageResults.isNotEmpty)
-                _MessagesSection(
-                  hits: state.messageResults,
-                  currentPubkey: currentPubkey,
-                  onResultSelected: recordResultSelection,
-                ),
-              if (messagesFailed) SliverToBoxAdapter(child: messagesNotice),
-              if (state.isLoading)
-                const SliverToBoxAdapter(
-                  child: Padding(
-                    padding: EdgeInsets.all(Grid.sm),
-                    child: Center(
-                      child: BuzzLoadingIndicator(
-                        size: 36,
-                        semanticLabel: 'Loading more search results',
+    final ranked = _rankedSections(
+      ref,
+      state,
+      filter,
+      channels,
+      chats,
+      people,
+      agents,
+      currentPubkey,
+      recordResultSelection,
+      frozen,
+    );
+    return NotificationListener<ScrollStartNotification>(
+      onNotification: (event) {
+        if (event.depth == 0 &&
+            event.dragDetails != null &&
+            event.metrics.axis == Axis.vertical) {
+          for (final kind in ranked.keys) {
+            if (!frozen.contains(kind)) frozen.add(kind);
+          }
+        }
+        return false;
+      },
+      child: CustomScrollView(
+        physics: const AlwaysScrollableScrollPhysics(),
+        key: const Key('search-results-list'),
+        slivers: [
+          const SliverToBoxAdapter(child: _HeaderSpace()),
+          SliverPadding(
+            padding: EdgeInsets.only(
+              left: stripInsets.left,
+              right: stripInsets.right,
+              bottom:
+                  Grid.xl +
+                  MediaQuery.paddingOf(context).bottom +
+                  MediaQuery.viewInsetsOf(context).bottom,
+            ),
+            sliver: SliverMainAxisGroup(
+              slivers: [
+                ...ranked.values,
+                if (peopleFailed) SliverToBoxAdapter(child: peopleNotice),
+                if (channelsFailed) SliverToBoxAdapter(child: channelsNotice),
+                if (messagesFailed) SliverToBoxAdapter(child: messagesNotice),
+                if (state.isLoading)
+                  const SliverToBoxAdapter(
+                    child: Padding(
+                      padding: EdgeInsets.all(Grid.sm),
+                      child: Center(
+                        child: BuzzLoadingIndicator(
+                          size: 36,
+                          semanticLabel: 'Loading more search results',
+                        ),
                       ),
                     ),
                   ),
-                ),
-            ],
+              ],
+            ),
           ),
-        ),
-      ],
+        ],
+      ),
     );
   }
 }
@@ -607,6 +743,7 @@ class _RecentSearches extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return ListView(
+      physics: const AlwaysScrollableScrollPhysics(),
       key: const Key('recent-searches-list'),
       padding: EdgeInsets.only(
         bottom:
@@ -615,6 +752,7 @@ class _RecentSearches extends StatelessWidget {
             MediaQuery.viewInsetsOf(context).bottom,
       ),
       children: [
+        const _HeaderSpace(),
         Padding(
           padding: EdgeInsets.fromLTRB(
             Grid.gutter,
@@ -625,11 +763,12 @@ class _RecentSearches extends StatelessWidget {
           child: Row(
             children: [
               Expanded(
-                child: Text(
-                  'Recent searches',
-                  key: const Key('recent-searches-heading'),
-                  style: activityContextTextStyle.copyWith(
-                    color: context.colors.onSurfaceVariant,
+                child: Semantics(
+                  headingLevel: 2,
+                  child: Text(
+                    'Recently searched',
+                    key: const Key('recent-searches-heading'),
+                    style: navigationBucketHeadingStyle(context),
                   ),
                 ),
               ),
@@ -638,7 +777,7 @@ class _RecentSearches extends StatelessWidget {
                 onPressed: onClear,
                 child: Text(
                   'Clear',
-                  style: activityContextTextStyle.copyWith(
+                  style: navigationSectionTextStyle.copyWith(
                     color: context.colors.primary,
                   ),
                 ),
@@ -647,7 +786,7 @@ class _RecentSearches extends StatelessWidget {
           ),
         ),
         for (var index = 0; index < searches.length; index++)
-          segmentedRow(
+          _resultRow(
             context,
             index,
             searches.length,
@@ -663,16 +802,10 @@ class _RecentSearches extends StatelessWidget {
                   ),
                   child: Row(
                     children: [
-                      Icon(
-                        BuzzIcons.clock,
-                        size: 18,
-                        color: context.colors.onSurfaceVariant,
-                      ),
-                      const SizedBox(width: Grid.twelve),
                       Expanded(
                         child: Text(
                           searches[index],
-                          style: contentListTitleTextStyle.copyWith(
+                          style: activityUsernameTextStyle.copyWith(
                             color: context.colors.onSurface,
                           ),
                         ),
@@ -687,129 +820,242 @@ class _RecentSearches extends StatelessWidget {
                 ),
               ),
             ),
+            hasLeading: false,
           ),
       ],
     );
   }
 }
 
-class _ChannelsSection extends ConsumerWidget {
-  final List<Channel> channels;
-  final VoidCallback onResultSelected;
-  const _ChannelsSection({
-    required this.channels,
-    required this.onResultSelected,
-  });
-  @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    return SliverList.builder(
-      itemCount: channels.length + 1,
-      itemBuilder: (context, index) {
-        if (index == 0) return const _SectionLabel(label: 'Channels');
-        final channel = channels[index - 1];
-        return segmentedRow(
-          context,
-          index - 1,
-          channels.length,
-          ListTile(
-            key: ValueKey('search-channel-row-${channel.id}'),
-            contentPadding: const EdgeInsets.symmetric(horizontal: Grid.gutter),
-            leading: Icon(
-              channelIcon(channel),
-              key: ValueKey('search-channel-leading-${channel.id}'),
-              size: 20,
-            ),
-            title: Text(
-              channel.name,
-              key: ValueKey('search-channel-title-${channel.id}'),
-              style: contentListTitleTextStyle,
-            ),
-            subtitle: channel.isMember
-                ? Text(
-                    '${channel.memberCount} member${channel.memberCount == 1 ? '' : 's'}',
-                    style: contentListBodyTextStyle.copyWith(
-                      color: context.colors.onSurfaceVariant,
-                    ),
-                  )
-                : null,
-            trailing: !channel.isMember && !channel.isDm
-                ? Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: Grid.half + 2,
-                      vertical: 3,
-                    ),
-                    decoration: BoxDecoration(
-                      color: context.colors.primary.withValues(alpha: 0.1),
-                      borderRadius: BorderRadius.circular(Radii.sm),
-                    ),
-                    child: Text(
-                      'Open',
-                      style: context.textTheme.labelSmall?.copyWith(
-                        color: context.colors.primary,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                  )
-                : null,
-            onTap: () {
-              onResultSelected();
-              _openSearchChannel(context, channel);
-            },
+// ListTile's default baseline spacing varies with subtitle presence. Lay out
+// the text as one block so the tallest content sets the row height.
+Widget _searchTile({
+  required Key key,
+  required Widget leading,
+  required Widget title,
+  Widget? subtitle,
+  required VoidCallback onTap,
+}) {
+  final ownerBadge = leading is _AgentOwnerBadge;
+  final tile = ListTile(
+    key: key,
+    contentPadding: const EdgeInsets.symmetric(horizontal: Grid.gutter),
+    minVerticalPadding: Grid.twelve,
+    minTileHeight: activityAvatarSize + 2 * Grid.twelve,
+    titleAlignment: ListTileTitleAlignment.center,
+    horizontalTitleGap: Grid.xs,
+    minLeadingWidth: activityAvatarSize,
+    leading: ownerBadge
+        ? const SizedBox.square(dimension: activityAvatarSize)
+        : leading,
+    title: subtitle == null
+        ? title
+        : Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [title, subtitle],
           ),
-        );
-      },
-    );
-  }
+    onTap: onTap,
+  );
+  if (!ownerBadge) return tile;
+  // The avatar plus its ring exceeds ListTile's leading height limit.
+  // Give the artwork the full row height while the tile owns taps and text.
+  return Stack(
+    children: [
+      tile,
+      PositionedDirectional(
+        start: Grid.gutter,
+        top: 0,
+        bottom: 0,
+        child: IgnorePointer(child: Center(child: leading)),
+      ),
+    ],
+  );
 }
+
+Widget _resultRow(
+  BuildContext context,
+  int index,
+  int count,
+  Widget child, {
+  bool hasLeading = true,
+}) {
+  // Expressive lists already separate their cards with a gap.
+  if (expressiveAndroid) return segmentedRow(context, index, count, child);
+  final inset = index > 0 && hasLeading;
+  return Column(
+    children: [
+      Divider(
+        key: index == 0
+            ? const Key('search-section-divider')
+            : const Key('search-result-divider'),
+        height: 1,
+        thickness: 0,
+        indent: inset
+            ? Grid.gutter + activityAvatarSize + Grid.xs
+            : Grid.gutter,
+        endIndent: Grid.gutter,
+        color: context.colors.outlineVariant,
+      ),
+      child,
+    ],
+  );
+}
+
+bool _hideSearchKeys(WidgetRef ref) {
+  final relay = Uri.parse(
+    ref.watch(relayConfigProvider.select((c) => c.baseUrl)),
+  );
+  return OrganizationEnvironment.protects(relay) ||
+      HostedEnvironment.requiresAuth(relay.host);
+}
+
+String _searchName(String name, String key, bool hideKeys) =>
+    hideKeys && name == shortPubkey(key) ? unknownIdentityLabel : name;
 
 class _PeopleSection extends ConsumerWidget {
   final List<DirectoryUser> users;
   final VoidCallback onResultSelected;
 
-  const _PeopleSection({required this.users, required this.onResultSelected});
+  final bool isAgents;
+  final String? viewer;
+  const _PeopleSection({
+    super.key,
+    this.isAgents = false,
+    this.viewer,
+    required this.users,
+    required this.onResultSelected,
+  });
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    final hideKeys = _hideSearchKeys(ref);
+
+    final profiles = {
+      for (final user in users)
+        user.pubkey: ref.watch(
+          userCacheProvider.select((cache) => cache[user.pubkey.toLowerCase()]),
+        ),
+    };
+    final agents = {
+      if (isAgents)
+        for (final user in users) user.pubkey,
+    };
+    final directory = isAgents
+        ? ref.watch(agentOwnersProvider).asData?.value
+        : null;
+    final owners = {
+      if (isAgents)
+        for (final user in users)
+          user.pubkey:
+              directory?[user.pubkey.toLowerCase()] ??
+              ref.watch(verifiedProfileOwnerProvider(user.pubkey)) ??
+              user.agentOwnerPubkey,
+    };
+    final ownerNames = isAgents
+        ? watchIdentityNames(ref, owners.values.whereType<String>())
+        : null;
+    final fullNames = {
+      for (final owner in owners.values.whereType<String>())
+        owner: ref.watch(
+          verifiedProfilesProvider.select((all) => all[owner]?.fullName),
+        ),
+    };
+    String ownership(String key) {
+      final owner = owners[key];
+      if (owner == null) return 'Agent';
+      if (owner == viewer?.toLowerCase()) return 'Your agent';
+      if (!ownerNames!.hasName(owner) && fullNames[owner] == null) {
+        return 'Agent';
+      }
+      return '${fullNames[owner] ?? ownerNames.labelFor(owner)}’s agent';
+    }
+
+    final verifiedPeople = {
+      for (final user in users)
+        if (!agents.contains(user.pubkey))
+          user.pubkey: ref.watch(
+            verifiedProfilesProvider.select(
+              (all) => all[user.pubkey.toLowerCase()],
+            ),
+          ),
+    };
     // The shown results are the comparison context.
     final names = watchIdentityNames(
       ref,
       [for (final user in users) user.pubkey],
-      agentPubkeys: {
-        for (final user in users)
-          if (user.isAgent) user.pubkey,
-      },
+      agentPubkeys: agents,
       fallbackNames: {for (final user in users) user.pubkey: user.label},
     );
     return SliverList.builder(
       itemCount: users.length + 1,
       itemBuilder: (context, index) {
-        if (index == 0) return const _SectionLabel(label: 'People');
+        if (index == 0) {
+          return _SectionLabel(label: isAgents ? 'Agents' : 'People');
+        }
         final user = users[index - 1];
-        return segmentedRow(
+        final verified = verifiedPeople[user.pubkey];
+        final name = _searchName(
+          verified?.fullName ?? names.labelFor(user.pubkey),
+          user.pubkey,
+          hideKeys,
+        );
+        final handle = user.nip05Handle?.trim();
+        final detail = isAgents
+            ? ownership(user.pubkey)
+            : verified != null
+            ? '@${verified.username}'
+            : hideKeys
+            ? (handle ?? '')
+            : user.secondaryLabel;
+        final avatar = ActivityAvatar(
+          key: ValueKey('search-person-leading-${user.pubkey}'),
+          imageUrl: user.avatarUrl,
+          pubkey: user.pubkey,
+          profile: profiles[user.pubkey],
+          fallbackInitial: user.initial,
+          isAgent: agents.contains(user.pubkey),
+        );
+        final owner = owners[user.pubkey];
+        return _resultRow(
           context,
           index - 1,
           users.length,
-          ListTile(
+          _searchTile(
             key: ValueKey('search-person-row-${user.pubkey}'),
-            contentPadding: const EdgeInsets.symmetric(horizontal: Grid.gutter),
-            leading: AvatarImage(
-              key: ValueKey('search-person-leading-${user.pubkey}'),
-              imageUrl: user.avatarUrl,
-              radius: 20,
-              fallback: Text(user.initial),
-              isAgent: user.isAgent,
-            ),
+            leading: owner == null
+                ? avatar
+                : _AgentOwnerBadge(
+                    agent: user.pubkey,
+                    owner: owner,
+                    isViewer: owner == viewer?.toLowerCase(),
+                    ownerName:
+                        fullNames[owner] ??
+                        (ownerNames!.hasName(owner)
+                            ? ownerNames.labelFor(owner)
+                            : null),
+                    child: avatar,
+                  ),
             title: Text(
-              names.labelFor(user.pubkey),
+              name,
               key: ValueKey('search-person-title-${user.pubkey}'),
-              style: contentListTitleTextStyle,
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: activityUsernameTextStyle,
             ),
-            subtitle: Text(
-              user.secondaryLabel,
-              style: contentListBodyTextStyle.copyWith(
-                color: context.colors.onSurfaceVariant,
-              ),
-            ),
+            subtitle: detail.isEmpty || (!isAgents && detail == name)
+                ? null
+                : Text(
+                    detail,
+                    key: isAgents
+                        ? ValueKey('search-agent-owner-${user.pubkey}')
+                        : null,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: chatBodyTextStyle.copyWith(
+                      color: context.colors.onSurfaceVariant,
+                    ),
+                  ),
             onTap: () async {
               onResultSelected();
               final channel = await ref
@@ -863,7 +1109,7 @@ class _MessagesSection extends HookConsumerWidget {
       itemBuilder: (context, index) {
         if (index == 0) return const _SectionLabel(label: 'Messages');
         final hit = hits[index - 1];
-        return segmentedRow(
+        return _resultRow(
           context,
           index - 1,
           hits.length,
@@ -887,6 +1133,8 @@ extension on _SearchFilter {
     _SearchFilter.messages => 'Messages',
     _SearchFilter.channels => 'Channels',
     _SearchFilter.people => 'People',
+    _SearchFilter.agents => 'Agents',
+    _SearchFilter.chats => 'Chats',
   };
 }
 

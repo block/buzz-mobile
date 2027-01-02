@@ -107,7 +107,11 @@ class FilterChipBar<T> extends StatelessWidget {
   /// Horizontal spacing around the chip row.
   final double horizontalPadding;
 
+  /// Extra space inside the scrollable so end chips clear a side rail.
+  final EdgeInsets slidingInsets;
+
   const FilterChipBar({
+    this.slidingInsets = EdgeInsets.zero,
     super.key,
     required this.items,
     required this.selected,
@@ -298,10 +302,12 @@ class FilterChipBar<T> extends StatelessWidget {
         : const Duration(milliseconds: 280);
     return SingleChildScrollView(
       scrollDirection: Axis.horizontal,
-      padding: EdgeInsets.symmetric(
-        horizontal: horizontalPadding,
-        vertical: barVerticalPadding,
-      ),
+      padding:
+          slidingInsets +
+          EdgeInsets.symmetric(
+            horizontal: horizontalPadding,
+            vertical: barVerticalPadding,
+          ),
       child: Stack(
         children: [
           for (final (active, choice) in items.indexed)
@@ -338,6 +344,7 @@ class FilterChipBar<T> extends StatelessWidget {
                   selected: _isSelected(item),
                   label: item.label,
                   margin: horizontalPadding,
+                  insets: slidingInsets,
                   child: Builder(
                     builder: (anchor) {
                       void activate() => item.menu == null
@@ -603,6 +610,7 @@ class FilterChipBar<T> extends StatelessWidget {
 /// changes while selected, as a menu chip's does when a choice renames it.
 class _RevealWhenSelected extends HookWidget {
   const _RevealWhenSelected({
+    this.insets = EdgeInsets.zero,
     required this.selected,
     required this.label,
     required this.margin,
@@ -614,6 +622,7 @@ class _RevealWhenSelected extends HookWidget {
 
   /// Space kept visible beside the chip once revealed.
   final double margin;
+  final EdgeInsets insets;
   final Widget child;
 
   @override
@@ -629,9 +638,9 @@ class _RevealWhenSelected extends HookWidget {
         // flush against the screen edge and the next control still peeks in.
         box.showOnScreen(
           rect: Rect.fromLTRB(
-            -margin,
+            -margin - insets.left,
             0,
-            box.size.width + margin,
+            box.size.width + margin + insets.right,
             box.size.height,
           ),
           duration: reduceMotion
@@ -641,7 +650,7 @@ class _RevealWhenSelected extends HookWidget {
         );
       });
       return null;
-    }, [selected, label]);
+    }, [selected, label, insets]);
     return child;
   }
 }

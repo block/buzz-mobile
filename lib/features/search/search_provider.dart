@@ -66,6 +66,7 @@ class SearchState {
   /// The open-channel directory failed to load, so channel results may be
   /// missing open channels the user has not joined.
   final bool channelSearchFailed;
+  final bool peopleSearchFailed;
 
   const SearchState({
     this.query = '',
@@ -75,6 +76,7 @@ class SearchState {
     this.isLoading = false,
     this.messageSearchFailure = MessageSearchFailure.none,
     this.channelSearchFailed = false,
+    this.peopleSearchFailed = false,
   });
 
   const SearchState.initial()
@@ -84,6 +86,7 @@ class SearchState {
       channelResults = const [],
       isLoading = false,
       messageSearchFailure = MessageSearchFailure.none,
+      peopleSearchFailed = false,
       channelSearchFailed = false;
 
   SearchState copyWith({
@@ -94,6 +97,7 @@ class SearchState {
     bool? isLoading,
     MessageSearchFailure? messageSearchFailure,
     bool? channelSearchFailed,
+    bool? peopleSearchFailed,
   }) => SearchState(
     query: query ?? this.query,
     messageResults: messageResults ?? this.messageResults,
@@ -102,6 +106,7 @@ class SearchState {
     isLoading: isLoading ?? this.isLoading,
     messageSearchFailure: messageSearchFailure ?? this.messageSearchFailure,
     channelSearchFailed: channelSearchFailed ?? this.channelSearchFailed,
+    peopleSearchFailed: peopleSearchFailed ?? this.peopleSearchFailed,
   );
 }
 
@@ -153,8 +158,13 @@ List<Channel> rankSearchChannels(Iterable<Channel> channels, String query) {
     final byName = a.channel.name.compareTo(b.channel.name);
     return byName != 0 ? byName : a.channel.id.compareTo(b.channel.id);
   });
+  // A long run of matching Solo titles must not crowd out channels.
+  var chats = 0, regular = 0;
   return [
-    for (final entry in ranked.take(searchChannelResultLimit)) entry.channel,
+    for (final entry in ranked)
+      if ((entry.channel.isSolo ? chats++ : regular++) <
+          searchChannelResultLimit)
+        entry.channel,
   ];
 }
 
@@ -241,11 +251,26 @@ class SearchNotifier extends Notifier<SearchState> {
     // debounce cannot show "No results" before the lookups start.
     _messagesPending = true;
     _usersPending = true;
-    state = SearchState(query: trimmed, isLoading: true);
+    // Local titles and verified people can render on the same keystroke.
+    state = SearchState(
+      query: trimmed,
+      isLoading: true,
+      channelResults: rankSearchChannels(
+        ref.read(channelsProvider).asData?.value ?? const <Channel>[],
+        trimmed,
+      ),
+    );
 
-    _debounce = Timer(const Duration(milliseconds: 300), () {
+    _debounce = Timer(const Duration(milliseconds: 150), () {
       _executeSearch(trimmed, generation);
     });
+  }
+
+  /// The keyboard Search action skips any remaining typing delay.
+  void submitPending(String query) {
+    if (query != state.query || _debounce?.isActive != true) return;
+    _debounce!.cancel();
+    _executeSearch(query, _generation);
   }
 
   void _executeSearch(String query, int generation) {
@@ -253,7 +278,6 @@ class SearchNotifier extends Notifier<SearchState> {
 
     // Like desktop, a bare "#" lists joined channels without the directory.
     if (_searchesOpenChannels(query)) _loadDirectory();
-    _refreshChannels();
     _searchMessages(query, generation);
     _searchUsers(query, generation);
   }
@@ -410,18 +434,35 @@ class SearchNotifier extends Notifier<SearchState> {
   /// so archived people the page leaves out do not leave it short.
   static const _peopleSearchLimit = 3 * searchPeopleShown;
 
+  void retryPeople() {
+    if (!state.peopleSearchFailed || _usersPending) return;
+    _usersPending = true;
+    state = state.copyWith(peopleSearchFailed: false, isLoading: true);
+    _searchUsers(state.query, _generation);
+  }
+
   Future<void> _searchUsers(String query, int generation) async {
+    final username =
+        query.startsWith('@') &&
+            query.length > 1 &&
+            !query.substring(1).contains('@')
+        ? query.substring(1)
+        : query;
     List<DirectoryUser>? users;
     try {
       users = await ref
           .read(channelActionsProvider)
-          .searchUsers(query, limit: _peopleSearchLimit);
+          .searchUsers(username, limit: _peopleSearchLimit);
     } catch (_) {
-      // User search failure is non-critical — keep existing results.
+      // Preserve local matches and let the user retry this lookup.
     }
     if (!ref.mounted || generation != _generation) return;
     _usersPending = false;
-    state = state.copyWith(userResults: users, isLoading: _isLoading);
+    state = state.copyWith(
+      userResults: users,
+      peopleSearchFailed: users == null,
+      isLoading: _isLoading,
+    );
   }
 
   /// Whether [a] and [b] hold the same channels under the same names, so a

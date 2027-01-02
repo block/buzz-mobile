@@ -5,6 +5,16 @@ import 'package:flutter_test/flutter_test.dart';
 // Channel rows rank like buzz-app search: match rank, archived half a step
 // behind, joined channels first on a tie, open channels by name, top eight.
 void main() {
+  test('Solo titles and channel names have separate result limits', () {
+    final ranked = rankSearchChannels([
+      for (var i = 0; i < 12; i++)
+        _channel('notes $i', isMember: true, solo: true),
+      _channel('notes team', isMember: true),
+    ], 'notes');
+    expect(ranked.where((c) => c.isSolo), hasLength(searchChannelResultLimit));
+    expect(ranked.last.name, 'notes team');
+  });
+
   test('search ranks channels like desktop', () {
     final cases = <(String, List<Channel>, String, List<String>)>[
       (
@@ -89,11 +99,13 @@ Channel _channel(
   String name, {
   required bool isMember,
   bool archived = false,
+  bool solo = false,
   String visibility = 'open',
   String channelType = 'stream',
 }) => Channel(
   id: '$name-id',
   name: name,
+  labels: solo ? const ['buzz.solo'] : const [],
   channelType: channelType,
   visibility: visibility,
   description: '',
