@@ -5,6 +5,8 @@ void _pausedEditorJourneys() {
   for (final scenario in [
     'iOS recovery',
     'iOS lookup',
+    'iOS lookup missing',
+    'iOS lookup failed',
     'iOS lookup rename',
     'iOS lookup canvas',
     'iOS lookup canvas action',
@@ -26,6 +28,11 @@ void _pausedEditorJourneys() {
         final canvas = scenario.endsWith('canvas');
         final message = scenario == 'tablet message';
         final rename = scenario.endsWith('rename');
+        final lookupError = switch (scenario) {
+          'iOS lookup missing' => 'Conversation not found here',
+          'iOS lookup failed' => 'Could not open the conversation',
+          _ => null,
+        };
         final storage = _LeaseStorage();
         final phone = await _Phone.start(
           tester,
@@ -59,6 +66,13 @@ void _pausedEditorJourneys() {
         if (native) {
           const bridge = MethodChannel('buzz/profile_text_editor');
           final messenger = tester.binding.defaultBinaryMessenger;
+          if (lookupError != null) {
+            // Let iOS create the toast's composition layer.
+            messenger.setMockMethodCallHandler(
+              SystemChannels.platform_views,
+              (_) async => null,
+            );
+          }
           messenger.setMockMethodCallHandler(bridge, (call) async {
             if (canvas && call.method == 'presentChannel') {
               return {
@@ -169,13 +183,20 @@ void _pausedEditorJourneys() {
               await app.quit();
               return;
             }
+            if (scenario == 'iOS lookup missing') {
+              phone.other.stored.removeWhere((event) => event.kind == 39000);
+            } else if (scenario == 'iOS lookup failed') {
+              phone.other.failQuery(
+                (f) => f['#d']?.contains(_otherChannel) == true,
+              );
+            }
             query.complete();
           }
           await app.settle();
         } else {
           await app.back();
         }
-        if (lookup) {
+        if (lookup && lookupError == null) {
           // The notification destination is underneath the recovery sheet.
           expect(
             find.text(phone.elsewhere.content, findRichText: true),
@@ -185,6 +206,14 @@ void _pausedEditorJourneys() {
         app.expectSees([_notice]);
         final button = find.text('Switch to first').hitTestable();
         expect(button, findsOneWidget, reason: app.screen.toString());
+        if (lookupError != null) {
+          app.expectSees([lookupError]);
+          // The app overlay sits above the navigator and its recovery sheet.
+          expect(
+            Overlay.of(tester.element(find.text(lookupError))),
+            same(Overlay.of(tester.element(button), rootOverlay: true)),
+          );
+        }
         if (scenario == 'removed') {
           // An invalid active ID would make startup pick the first remaining
           // membership. Ensure that would be a different account.

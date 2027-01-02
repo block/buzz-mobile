@@ -6,7 +6,7 @@ import 'package:buzz/shared/channels/open_channel_routes.dart';
 import 'package:buzz/shared/deeplink/deep_link.dart';
 import 'package:buzz/shared/relay/relay.dart';
 import 'package:buzz/shared/widgets/buzz_loading_indicator.dart';
-import 'package:buzz/shared/widgets/feedback_snackbar.dart';
+import 'package:buzz/shared/widgets/buzz_toast.dart';
 import 'package:buzz/shared/widgets/adaptive_conversation_pane.dart';
 import 'package:buzz/shared/widgets/native_profile_sheet.dart';
 import 'package:flutter/material.dart';
@@ -139,6 +139,7 @@ Future<Channel?> resolveChannelToOpen(
     notify: onShareWithoutNavigation == null,
   );
   if (!canPresent && onShareWithoutNavigation == null) return null;
+  final overlay = Overlay.of(context, rootOverlay: true);
   final page = ModalRoute.of(context);
   final connection = container.read(relayConfigProvider);
   if (ChannelLookup.active(navigator) != null) return null;
@@ -233,14 +234,12 @@ Future<Channel?> resolveChannelToOpen(
     notifier.rememberLinkedChannel(channel);
     return channel;
   }
-  ScaffoldMessenger.of(navigator.context).showFeedbackSnackBar(
-    SnackBar(
-      content: Text(
-        failure != null
-            ? 'Could not open the conversation'
-            : 'Conversation not found here',
-      ),
-    ),
+  if (!overlay.mounted) return null;
+  showBuzzToastOn(
+    overlay,
+    failure != null
+        ? 'Could not open the conversation'
+        : 'Conversation not found here',
     kind: ToastKind.error,
   );
   return null;
