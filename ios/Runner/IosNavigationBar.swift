@@ -27,7 +27,7 @@ final class IosNavigationBarFactory: NSObject, FlutterPlatformViewFactory {
 
   func create(withFrame frame: CGRect, viewIdentifier viewId: Int64, arguments args: Any?) -> FlutterPlatformView {
     if #available(iOS 26.0, *), let params = args as? [String: Any], let query = params["sectionSearch"] as? String {
-      return SectionSearchView(frame: frame, id: viewId, messenger: messenger, parent: parent(), query: query)
+      return SectionSearchView(frame: frame, id: viewId, messenger: messenger, parent: parent(), query: query, dark: params["dark"] as? Bool == true)
     }
     if let params = args as? [String: Any], params["materialOnly"] as? Bool == true {
       let material = NavigationMaterial(effect: UIBlurEffect(style: .systemUltraThinMaterial))
@@ -48,15 +48,6 @@ private final class NavigationMaterial: UIVisualEffectView, FlutterPlatformView 
 /// reconnects or catches up. Its duration is unknown, so it sweeps in and then
 /// pulses until the refresh ends, then fades. The navigation view owns it so
 /// it survives title rebuilds.
-/// Places the compact title between Flutter's header controls the way the
-/// Flutter header does: centered while it fits, otherwise slid toward the
-/// free side, never past either edge.
-enum CompactTitlePlacement {
-  static func x(width: CGFloat, center: CGFloat, within bounds: ClosedRange<CGFloat>) -> CGFloat {
-    min(max(center - width / 2, bounds.lowerBound), max(bounds.lowerBound, bounds.upperBound - width))
-  }
-}
-
 final class NavigationRefreshBar: UIView {
   private static let pulseKey = "refresh-pulse"
   private let fill = UIView()
@@ -1206,57 +1197,3 @@ extension UIWindow {
   }
 }
 #endif
-
-@available(iOS 26.0, *)
-private final class SectionSearchView: NSObject, FlutterPlatformView, UISearchResultsUpdating {
-  private let content = UIViewController()
-  private let navigation: UINavigationController
-  private let search = UISearchController(searchResultsController: nil)
-  private let channel: FlutterMethodChannel
-  private let host = UIView()
-
-  init(frame: CGRect, id: Int64, messenger: FlutterBinaryMessenger, parent: UIViewController?, query: String) {
-    navigation = UINavigationController(rootViewController: content)
-    channel = FlutterMethodChannel(name: "buzz/section_search/\(id)", binaryMessenger: messenger)
-    super.init()
-    host.frame = frame
-    content.definesPresentationContext = true
-    content.view.backgroundColor = .clear
-    search.obscuresBackgroundDuringPresentation = false
-    search.hidesNavigationBarDuringPresentation = false
-    search.searchBar.text = query
-    search.searchResultsUpdater = self
-    let item = content.navigationItem
-    item.searchController = search
-    item.preferredSearchBarPlacement = .integrated
-    item.searchBarPlacementAllowsToolbarIntegration = true
-    item.hidesSearchBarWhenScrolling = false
-    content.toolbarItems = [item.searchBarPlacementBarButtonItem]
-    navigation.setNavigationBarHidden(true, animated: false)
-    navigation.setToolbarHidden(false, animated: false)
-    parent?.addChild(navigation)
-    navigation.view.backgroundColor = .clear
-    navigation.view.translatesAutoresizingMaskIntoConstraints = false
-    host.addSubview(navigation.view)
-    host.keyboardLayoutGuide.usesBottomSafeArea = false
-    NSLayoutConstraint.activate([
-      navigation.view.leadingAnchor.constraint(equalTo: host.leadingAnchor),
-      navigation.view.trailingAnchor.constraint(equalTo: host.trailingAnchor),
-      navigation.view.topAnchor.constraint(equalTo: host.topAnchor),
-      navigation.view.bottomAnchor.constraint(equalTo: host.keyboardLayoutGuide.topAnchor),
-    ])
-    navigation.didMove(toParent: parent)
-  }
-
-  func view() -> UIView { host }
-
-  func updateSearchResults(for searchController: UISearchController) {
-    channel.invokeMethod("query", arguments: searchController.searchBar.text ?? "")
-  }
-
-  deinit {
-    navigation.willMove(toParent: nil)
-    navigation.view.removeFromSuperview()
-    navigation.removeFromParent()
-  }
-}

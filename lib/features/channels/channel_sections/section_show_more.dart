@@ -27,6 +27,8 @@ import '../channels_page/filters.dart';
 import '../dm_channel_labels.dart';
 import '../open_conversation.dart';
 
+part 'section_show_more/search_toolbar.dart';
+
 typedef SectionChatRowBuilder =
     Widget Function(Channel channel, [VoidCallback? onTap]);
 
@@ -68,6 +70,10 @@ class SectionShowMore extends StatelessWidget {
   Widget build(BuildContext context) => Semantics(
     button: true,
     label: 'See all $title',
+    customSemanticsActions: {
+      if (onOptions case final open?)
+        CustomSemanticsAction(label: '$title options'): () => open(context),
+    },
     child: InkWell(
       onLongPress: onOptions == null ? null : () => onOptions!(context),
       onTap: () async {
@@ -224,17 +230,29 @@ class _SectionChatsPage extends HookConsumerWidget {
     final nativeSearch =
         ios && IosNavigationMetrics.of(context).systemScrollEdge;
     final nativeChannel = useState<MethodChannel?>(null);
+    final dark = Theme.of(context).brightness == Brightness.dark;
     useEffect(() {
       final channel = nativeChannel.value;
       channel?.setMethodCallHandler((call) async {
         if (call.method == 'query') controller.text = call.arguments as String;
+        if (call.method == 'active') {
+          editing.value = call.arguments as bool;
+          if (!editing.value) controller.clear();
+        }
       });
       return () => channel?.setMethodCallHandler(null);
     }, [nativeChannel.value]);
+    useEffect(() {
+      nativeChannel.value?.invokeMethod<void>('dark', dark);
+      return null;
+    }, [nativeChannel.value, dark]);
+    void dismissKeyboard() {
+      nativeChannel.value?.invokeMethod<void>('dismissKeyboard');
+      focus.unfocus();
+    }
+
     final duo = ios && strip != null;
-    final duoScroll = useScrollController();
     void cancel() {
-      if (duo && duoScroll.hasClients) duoScroll.jumpTo(0);
       focus.unfocus();
       controller.clear();
       editing.value = false;
@@ -245,26 +263,23 @@ class _SectionChatsPage extends HookConsumerWidget {
         : const Duration(milliseconds: 240);
     final transition = useAnimationController(duration: duration);
     useEffect(() {
-      if (android) return null;
+      if (android || nativeSearch) return null;
       transition.animateTo(
         editing.value ? 1 : 0,
         duration: duration,
         curve: Curves.easeInOutCubic,
       );
       return null;
-    }, [editing.value, duration, android]);
+    }, [editing.value, duration, android, nativeSearch]);
     final progress = useAnimation(transition);
     final windowSize = ProfileWorkspace.windowSizeOf(context);
     final fieldHeight = buzzSearchPageFieldHeight(
       context,
       minimum: ios ? buzzNavigationActionSize : Grid.xl,
     );
-    final bottom = MediaQuery.paddingOf(
+    final bottom = MediaQuery.viewPaddingOf(
       context,
     ).bottom.clamp(Grid.xs, double.infinity);
-    final keyboard = ios && nativeSearch
-        ? MediaQuery.viewInsetsOf(context).bottom
-        : 0.0;
     final clearance = bottom + fieldHeight + Grid.gutter;
     final row = ios
         ? IosNavigationMetrics.of(context).portraitHeaderFor(windowSize)
@@ -366,27 +381,22 @@ class _SectionChatsPage extends HookConsumerWidget {
             child: Center(child: Text('No results')),
           )
         : SliverPadding(
-            padding: EdgeInsets.only(
-              left: rowInset,
-              right: rowInset,
-              bottom: ios ? clearance + keyboard : 0,
-            ),
+            padding: EdgeInsets.only(left: rowInset, right: rowInset),
             sliver: SliverList.builder(
               itemCount: matches.length,
               itemBuilder: (context, i) {
                 final channel = matches[i];
-                return buildRow(
-                  channel,
-                  () => openConversation(context, conversationFor(channel)),
-                );
+                return buildRow(channel, () {
+                  dismissKeyboard();
+                  openConversation(context, conversationFor(channel));
+                });
               },
             ),
           );
     final list = CustomScrollView(
-      controller: duo ? duoScroll : null,
-      key: duo
-          ? null
-          : PageStorageKey(editing.value ? 'section-search' : 'section-browse'),
+      // A built DM row tracks presence. Don't prebuild obscured rows.
+      scrollCacheExtent: const ScrollCacheExtent.pixels(0),
+      key: PageStorageKey(editing.value ? 'section-search' : 'section-browse'),
       keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
       slivers: [
         if (ios) SliverToBoxAdapter(child: SizedBox(height: fullHeight)),
@@ -415,6 +425,11 @@ class _SectionChatsPage extends HookConsumerWidget {
           child: NotificationListener<ScrollNotification>(
             onNotification: (event) {
               if (event.depth == 0 && event.metrics.axis == Axis.vertical) {
+                if (event is ScrollStartNotification &&
+                    event.dragDetails != null &&
+                    nativeSearch) {
+                  dismissKeyboard();
+                }
                 offset.value = event.metrics.pixels;
               }
               return false;
@@ -483,46 +498,32 @@ class _SectionChatsPage extends HookConsumerWidget {
                                     ),
                             ),
                           if (!ios) search,
-                          Expanded(child: list),
+                          Expanded(
+                            child: ios
+                                ? _SectionViewport(
+                                    clearance: clearance,
+                                    native: nativeSearch,
+                                    child: list,
+                                  )
+                                : list,
+                          ),
                         ],
                       ),
                     ),
                   ),
                   if (ios) ...[
-                    Positioned(
-                      left: 0,
-                      right: 0,
-                      bottom: keyboard,
-                      height: clearance,
-                      child: IgnorePointer(
-                        child: DecoratedBox(
-                          decoration: BoxDecoration(
-                            gradient: LinearGradient(
-                              begin: Alignment.topCenter,
-                              end: Alignment.bottomCenter,
-                              colors: [
-                                context.colors.surface.withValues(alpha: 0),
-                                context.colors.surface.withValues(alpha: 0.85),
-                                context.colors.surface,
-                              ],
-                              stops: const [0, 0.45, 1],
-                            ),
-                          ),
-                        ),
-                      ),
-                    ),
                     if (nativeSearch)
                       Positioned.fill(
                         child: Padding(
                           padding: toolbar?.contentInsets ?? EdgeInsets.zero,
-                          child: _ToolbarRegion(
+                          child: _NativeToolbar(
                             height: clearance,
-                            keyboard: keyboard,
                             child: UiKitView(
                               viewType: IosNavigationBar.viewType,
                               creationParamsCodec: const StandardMessageCodec(),
                               creationParams: {
                                 'sectionSearch': controller.text,
+                                'dark': dark,
                               },
                               onPlatformViewCreated: (id) {
                                 if (!context.mounted) return;
@@ -591,38 +592,4 @@ class _SectionChatsPage extends HookConsumerWidget {
       ),
     );
   }
-}
-
-// Keep the native controller pane-sized for UIKit layout, but let Flutter
-// handle rows above its toolbar.
-class _ToolbarRegion extends SingleChildRenderObjectWidget {
-  const _ToolbarRegion({
-    required this.height,
-    required this.keyboard,
-    required super.child,
-  });
-  final double height;
-  final double keyboard;
-
-  @override
-  _ToolbarBox createRenderObject(BuildContext context) =>
-      _ToolbarBox(height, keyboard);
-
-  @override
-  void updateRenderObject(BuildContext context, _ToolbarBox renderObject) {
-    renderObject
-      ..height = height
-      ..keyboard = keyboard;
-  }
-}
-
-class _ToolbarBox extends RenderProxyBox {
-  _ToolbarBox(this.height, this.keyboard);
-  double height;
-  double keyboard;
-
-  @override
-  bool hitTest(BoxHitTestResult result, {required Offset position}) =>
-      position.dy >= size.height - keyboard - height &&
-      super.hitTest(result, position: position);
 }

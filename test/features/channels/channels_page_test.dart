@@ -399,6 +399,152 @@ void main() {
     debugDefaultTargetPlatformOverride = null;
   });
 
+  testWidgets(
+    'native section search isolates keyboard frames and restores browsing',
+    (tester) async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(466, 678);
+      tester.view.viewPadding = const FakeViewPadding(right: 76, bottom: 24);
+      tester.view.padding = const FakeViewPadding(right: 76, bottom: 24);
+      addTearDown(tester.view.reset);
+      final dark = ValueNotifier(false);
+      addTearDown(dark.dispose);
+      var options = 0;
+      final relay = FakeRelay();
+      final calls = <MethodCall>[];
+      const bridge = MethodChannel('buzz/section_search/891');
+      final messenger = tester.binding.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(bridge, (call) async {
+        calls.add(call);
+        return null;
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(bridge, null));
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            ...relay.overrides,
+            savedPrefsProvider.overrideWithValue(emptyPrefs),
+            appLifecycleProvider.overrideWith(_CommunitySettingsLifecycle.new),
+          ],
+          child: IosNavigationMetricsHost(
+            child: ValueListenableBuilder(
+              valueListenable: dark,
+              builder: (_, value, child) => MaterialApp(
+                theme: value ? AppTheme.dark() : AppTheme.light(),
+                home: child,
+              ),
+              child: Scaffold(
+                body: SectionShowMore(
+                  title: 'Team',
+                  onOptions: (_) => options++,
+                  channels: [for (var i = 0; i < 40; i++) ...testChannels],
+                  buildRow: (channel, [onTap]) => SizedBox(
+                    height: 50,
+                    child: TextButton(
+                      onPressed: onTap,
+                      child: Text(channel.name),
+                    ),
+                  ),
+                  conversationFor: (channel) =>
+                      ConversationTarget(channel: channel),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      final row = find.text('See all');
+      final semantics = tester.widget<Semantics>(
+        find.byWidgetPredicate(
+          (w) => w is Semantics && w.properties.label == 'See all Team',
+        ),
+      );
+      semantics.properties.customSemanticsActions![const CustomSemanticsAction(
+        label: 'Team options',
+      )]!();
+      expect(options, 1);
+      IosNavigationMetrics.update(tester.element(row), {
+        'systemScrollEdge': true,
+      });
+      await tester.tap(row);
+      await tester.pumpAndSettle();
+      final native = tester.widget<UiKitView>(
+        find.byWidgetPredicate(
+          (w) =>
+              w is UiKitView &&
+              w.creationParams is Map &&
+              (w.creationParams as Map).containsKey('sectionSearch'),
+        ),
+      );
+      expect((native.creationParams as Map)['dark'], false);
+      native.onPlatformViewCreated!(891);
+      await tester.pumpAndSettle();
+      dark.value = true;
+      await tester.pumpAndSettle();
+      expect(calls.lastWhere((c) => c.method == 'dark').arguments, true);
+      Future<void> send(String method, Object value) async {
+        await messenger.handlePlatformMessage(
+          bridge.name,
+          bridge.codec.encodeMethodCall(MethodCall(method, value)),
+          (_) {},
+        );
+        await tester.pumpAndSettle();
+      }
+
+      final browse = find.byKey(const PageStorageKey('section-browse'));
+      final results = find.byKey(const PageStorageKey('section-search'));
+      double offset(Finder f) => tester
+          .state<ScrollableState>(
+            find.descendant(of: f, matching: find.byType(Scrollable)).first,
+          )
+          .position
+          .pixels;
+      await tester.drag(browse, const Offset(0, -240));
+      await tester.pumpAndSettle();
+      final before = offset(browse);
+      expect(before, greaterThan(0));
+      await send('active', true);
+      expect(offset(results), 0);
+      await send('query', 'design');
+      final unchanged = tester.widget<CustomScrollView>(results);
+      final bottom = tester.getBottomLeft(results).dy;
+      tester.view.viewInsets = const FakeViewPadding(bottom: 300);
+      await tester.pumpAndSettle();
+      expect(tester.widget<CustomScrollView>(results), same(unchanged));
+      expect(tester.getBottomLeft(results).dy, bottom - 300);
+      expect(find.text('design-forum').evaluate().length, lessThanOrEqualTo(6));
+      await send('query', 'nothing matches');
+      expect(
+        tester.getBottomLeft(find.text('No results')).dy,
+        lessThan(bottom - 300),
+      );
+      await send('query', 'design');
+      calls.clear();
+      await tester.drag(results, const Offset(0, -125));
+      await tester.pumpAndSettle();
+      expect(calls.where((c) => c.method == 'dismissKeyboard'), hasLength(1));
+      final filtered = offset(results);
+      expect(filtered, greaterThan(0));
+      tester.view.resetViewInsets();
+      tester.view.physicalSize = const Size(951, 669);
+      await tester.pumpAndSettle();
+      expect(offset(results), filtered);
+      expect(find.text('general'), findsNothing);
+      calls.clear();
+      await tester.tap(find.text('design-forum').at(2));
+      await tester.pumpAndSettle();
+      expect(calls.where((c) => c.method == 'dismissKeyboard'), hasLength(1));
+      expect(find.byType(ChannelDetailPage), findsOneWidget);
+      expect(offset(results), filtered);
+      await send('active', false);
+      expect(offset(browse), before);
+      await tester.pumpWidget(const SizedBox());
+      debugDefaultTargetPlatformOverride = null;
+    },
+  );
+
   testWidgets('See all opens a searchable section page and selects a chat', (
     tester,
   ) async {
@@ -699,6 +845,19 @@ void main() {
 
       await tester.dragFrom(const Offset(150, 450), const Offset(0, -160));
       await tester.pumpAndSettle();
+      double listOffset(String mode) => tester
+          .state<ScrollableState>(
+            find
+                .descendant(
+                  of: find.byKey(PageStorageKey('section-$mode')),
+                  matching: find.byType(Scrollable),
+                )
+                .first,
+          )
+          .position
+          .pixels;
+      final browseOffset = listOffset('browse');
+      expect(browseOffset, greaterThan(0));
       await openSearch();
       final capsule = find.byType(BuzzSearchField);
       expect(tester.getBottomLeft(capsule).dy, closeTo(678 - 24, 1));
@@ -721,7 +880,7 @@ void main() {
       expect(field, findsOneWidget);
       expect(railSearch, findsNothing);
       expect(tester.testTextInput.isVisible, isFalse);
-      expect(find.text('general'), findsOneWidget);
+      expect(listOffset('browse'), browseOffset);
       tester
           .widget<IosNavigationBar>(
             find.descendant(of: back, matching: find.byType(IosNavigationBar)),
