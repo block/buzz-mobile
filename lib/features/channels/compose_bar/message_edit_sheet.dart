@@ -18,7 +18,11 @@ void showMessageEditSheet({
 }) {
   // One instance for the sheet's life: the route calls its builder again on
   // every keyboard frame, and an identical widget is not rebuilt.
-  final sheet = _MessageEditSheet(message: message, channelId: channelId);
+  final sheet = _MessageEditSheet(
+    message: message,
+    channelId: channelId,
+    pane: ConversationPaneScope.maybeOf(context),
+  );
   showBuzzModalBottomSheet<void>(
     context: context,
     routeSettings: ConversationCommunity.editSheet,
@@ -32,8 +36,13 @@ void showMessageEditSheet({
 class _MessageEditSheet extends HookConsumerWidget {
   final TimelineMessage message;
   final String channelId;
+  final ConversationPaneController? pane;
 
-  const _MessageEditSheet({required this.message, required this.channelId});
+  const _MessageEditSheet({
+    required this.message,
+    required this.channelId,
+    required this.pane,
+  });
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -139,6 +148,7 @@ class _MessageEditSheet extends HookConsumerWidget {
       () =>
           seeded.value != null &&
           !_sameEditedDraft(seeded.value!, currentDraft()),
+      sheetOwner: pane,
     );
     final seedBound = [for (final m in seed.mentions) (m.range, m.pubkey)];
     useEffect(() {

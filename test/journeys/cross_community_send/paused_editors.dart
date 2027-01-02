@@ -58,12 +58,14 @@ void _pausedEditorJourneys() {
           addTearDown(() => messenger.setMockMethodCallHandler(bridge, null));
         }
         if (message) {
-          await tester.longPress(
-            find.text('The plan', findRichText: true).first,
-          );
+          final bubble = find.text('The plan', findRichText: true).first;
+          final pane = ConversationPaneScope.maybeOf(tester.element(bubble))!;
+          await tester.longPress(bubble);
           await app.settle();
           await tap(find.text('Edit message'));
           await tester.enterText(field('message-edit-field'), body);
+          // Home must still refuse to replace this chat under a changed edit.
+          expect(pane.open(_otherChannel, (_) => const SizedBox()), isFalse);
         } else {
           if (native) {
             tester
