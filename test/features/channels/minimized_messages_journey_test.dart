@@ -313,6 +313,22 @@ class _Chat {
     }
   }
 
+  Future<void> deleteMember(NostrEvent member, int at) async {
+    relay.deliver(
+      relay.sign(
+        kind: EventKind.deletion,
+        author: _author,
+        createdAt: now + at,
+        tags: [
+          ['h', _id],
+          ['e', member.id],
+        ],
+      ),
+    );
+    await tester.pump(const Duration(milliseconds: 100));
+    await tester.pumpAndSettle();
+  }
+
   int? read(String id) => scope.read(readStateProvider).contexts[id];
   Future<void> close() async {
     await tester.pumpWidget(const SizedBox.shrink());
@@ -765,7 +781,14 @@ void main() {
         find.textContaining('guide.pdf', findRichText: true),
         findsWidgets,
       );
-      final next = chat.post(201);
+      final next = chat.post(
+        201,
+        title: false,
+        text: 'Trail guide\n\n${List.filled(36, 'Turn left').join('\n')}',
+        extra: [
+          ['relayed-from', _agent.public],
+        ],
+      );
       chat.relay.deliver(next);
       await tester.pump(const Duration(milliseconds: 100));
       await tester.pumpAndSettle();
@@ -828,6 +851,30 @@ void main() {
       expect(expanded.content, 'Walking directions');
       expect(expanded.tags.any((tag) => tag.firstOrNull == 'imeta'), isFalse);
       expect(find.textContaining('.pdf', findRichText: true), findsNothing);
+      // Expanding the second post makes a fitting group overflow. It
+      // must survive the viewport replacement and remain collapsible.
+      final guide = find
+          .descendant(of: _item(next), matching: find.byType(InkWell))
+          .first;
+      final guideBody = find.descendant(
+        of: _item(next),
+        matching: find.byType(MessageContent),
+      );
+      await tester.tap(guide);
+      await tester.pumpAndSettle();
+      chat.relay.deliver(chat.post(205));
+      await tester.pump(const Duration(milliseconds: 100));
+      await tester.pumpAndSettle();
+      expect(find.text('3 minimized messages'), findsOneWidget);
+      expect(guide.hitTestable(), findsOneWidget);
+      expect(
+        tester.getSize(guideBody).height,
+        greaterThan(tester.getSize(find.byKey(_sheet)).height),
+      );
+      await tester.tap(guide);
+      await tester.pumpAndSettle();
+      expect(guideBody, findsNothing);
+      expect(_item(relay).hitTestable(), findsOneWidget);
       await edit(4, '');
       expect(_item(relay), findsNothing);
       expect(tester.takeException(), isNull);
@@ -991,6 +1038,71 @@ void main() {
   );
 
   testWidgets(
+    'animated latest stays above the composer on send, edit and reaction',
+    (tester) async {
+      final chat = _Chat(tester)..animations.value = true;
+      final history = List.generate(30, (i) => chat.post(i, title: i == 4));
+      await chat.open(history, through: history.last.createdAt);
+      await tester.tap(find.byKey(const ValueKey('collapsed-composer-input')));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(EditableText).first, 'Meet at noon');
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('Send'));
+      await tester.pumpAndSettle(const Duration(milliseconds: 16));
+      final sent = chat.relay.published.singleWhere(
+        (e) => e.content == 'Meet at noon',
+      );
+      final row = find.byKey(ValueKey('message-row-${sent.id}'));
+      void aboveComposer() {
+        final composer = find.byKey(const ValueKey('composer-surface'));
+        expect(
+          tester.getBottomLeft(row).dy,
+          lessThanOrEqualTo(tester.getTopLeft(composer).dy),
+        );
+        expect(row.hitTestable(), findsOneWidget);
+      }
+
+      aboveComposer();
+      chat.relay.deliver(
+        chat.relay.sign(
+          kind: EventKind.streamMessageEdit,
+          author: chat.relay.keys,
+          content: 'Meet at noon\nBring water\nTake the east fork',
+          createdAt: sent.createdAt + 1,
+          tags: [
+            ['h', _id],
+            ['e', sent.id],
+          ],
+        ),
+      );
+      await tester.pump(const Duration(milliseconds: 100));
+      await tester.pumpAndSettle(const Duration(milliseconds: 16));
+      expect(
+        find.textContaining('Take the east fork', findRichText: true),
+        findsWidgets,
+      );
+      aboveComposer();
+      chat.relay.deliver(
+        chat.relay.sign(
+          kind: EventKind.reaction,
+          author: _author,
+          content: '👀',
+          createdAt: sent.createdAt + 2,
+          tags: [
+            ['h', _id],
+            ['e', sent.id],
+          ],
+        ),
+      );
+      await tester.pump(const Duration(milliseconds: 100));
+      await tester.pumpAndSettle(const Duration(milliseconds: 16));
+      expect(find.byType(ReactionRow).hitTestable(), findsOneWidget);
+      aboveComposer();
+      await chat.close();
+    },
+  );
+
+  testWidgets(
     'following latest keeps the gallery page after a detached arrival',
     (tester) async {
       final chat = _Chat(tester);
@@ -1005,13 +1117,30 @@ void main() {
           ['imeta', 'url $second', 'm image/png'],
         ],
       );
+      final update = chat.post(
+        23,
+        title: false,
+        extra: [
+          ['relayed-from', _agent.public],
+        ],
+      );
       await chat.open([
-        for (var i = 0; i < 30; i++) chat.post(i, title: i == 4),
+        chat.relay.sign(
+          kind: 0,
+          author: _agent,
+          tags: [agentAuthTag(_author, _agent.public)],
+          content: '{"name":"Fern"}',
+        ),
+        for (var i = 0; i < 30; i++)
+          i == 23 ? update : chat.post(i, title: false),
         gallery,
       ], through: gallery.createdAt);
+      await tester.pump(const Duration(milliseconds: 200));
+      await tester.pumpAndSettle();
       final list = find.byKey(const ValueKey('channel-message-list'));
       await tester.drag(list, const Offset(0, 620));
       await tester.pumpAndSettle();
+      expect(_mark(update), findsOneWidget);
       final anchor = find.text('Trail 22');
       expect(anchor.hitTestable(), findsOneWidget);
       final top = tester.getTopLeft(anchor);
@@ -1040,6 +1169,21 @@ void main() {
       );
       await tester.pumpAndSettle();
       expect(page(), 'Photo 2 of 2');
+      chat.relay.deliver(
+        chat.post(
+          202,
+          text: 'First reply',
+          title: false,
+          extra: [
+            ['e', update.id, '', 'reply'],
+          ],
+        ),
+      );
+      await tester.pump(const Duration(milliseconds: 100));
+      await tester.pumpAndSettle();
+      expect(page(), 'Photo 2 of 2');
+      expect(_mark(update), findsNothing);
+      expect(find.byKey(ValueKey('message-row-${update.id}')), findsOneWidget);
       final latest = chat.post(202, title: false);
       chat.relay.deliver(latest);
       await tester.pump(const Duration(milliseconds: 100));
@@ -1102,7 +1246,14 @@ void main() {
       expect(page(), 'Photo 2 of 2');
 
       await burst(205);
-      await tester.drag(list, const Offset(0, 620));
+      final beforeTouch = tester.getTopLeft(find.text('Trail 204'));
+      final drag = await tester.startGesture(tester.getCenter(list));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 16));
+      expect(tester.getTopLeft(find.text('Trail 204')), beforeTouch);
+      await drag.moveBy(const Offset(0, 20));
+      await drag.moveBy(const Offset(0, 600));
+      await drag.up();
       await tester.pumpAndSettle();
       expect(find.text('Trail 206').hitTestable(), findsNothing);
       await chat.close();
@@ -1423,19 +1574,64 @@ void main() {
     await chat.close();
   });
 
-  for (final failure in ['none', 'directory', 'owners']) {
+  testWidgets('member suggestions load before the agent directory', (
+    tester,
+  ) async {
+    final chat = _Chat(tester);
+    final member = nostr.Keys('d' * 64);
+    final pending = chat.relay.holdReq(
+      matching: (q) => (q['kinds'] as List?)?.contains(10100) == true,
+    );
+    await chat.open([
+      chat.post(1, title: false),
+      chat.relay.sign(
+        kind: 0,
+        author: member,
+        tags: const [],
+        content: '{"name":"Marlow"}',
+      ),
+    ], additionalMember: member.public);
+    await tester.tap(find.byKey(const ValueKey('collapsed-composer-input')));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(EditableText).first, '@');
+    await tester.pump(const Duration(milliseconds: 350));
+    await tester.pumpAndSettle();
+    expect(chat.scope.read(agentDirectoryProvider).isLoading, isTrue);
+    expect(chat.scope.read(userCacheProvider)[member.public]?.name, 'Marlow');
+    expect(
+      find.textContaining('Marlow', findRichText: true).hitTestable(),
+      findsWidgets,
+    );
+    pending.complete();
+    await tester.pumpAndSettle();
+    await chat.close();
+  });
+
+  for (final failure in [
+    'none',
+    'directory',
+    'directory retry',
+    'owners',
+    'retry',
+    'exhausted',
+  ]) {
     testWidgets(
       'cold history reuses a pending directory read (failure=$failure)',
       (tester) async {
         final chat = _Chat(tester);
         final missing = nostr.Keys('c' * 64);
         final member = nostr.Keys('d' * 64);
-        final directory = [_agent, if (failure == 'none') member];
-        bool held(Map<String, dynamic> q) => failure == 'directory'
+        final holdingDirectory = failure.startsWith('directory');
+        final directory = [_agent, if (!holdingDirectory) member];
+        bool held(Map<String, dynamic> q) => holdingDirectory
             ? (q['kinds'] as List?)?.contains(10100) == true
             : (q['kinds'] as List?)?.contains(0) == true &&
                   (q['authors'] as List?)?.contains(_agent.public) == true;
         final pending = chat.relay.holdReq(matching: held);
+        final retries = failure.endsWith('retry') || failure == 'exhausted';
+        if (failure == 'exhausted') {
+          chat.relay.refuseReq(held, 'restricted: unavailable');
+        }
         if (failure != 'none') {
           chat.relay.refuseReq(held, 'restricted: unavailable');
         }
@@ -1470,8 +1666,14 @@ void main() {
           ],
           groupChannel: failure == 'none',
           additionalMember: failure == 'none' ? member.public : null,
-          retry: (_, _) => null,
+          retry: (count, _) =>
+              retries && count == 0 ? const Duration(seconds: 1) : null,
         );
+        if (!holdingDirectory) {
+          chat.scope.read(userCacheProvider.notifier).preloadForDisplay([
+            member.public.toUpperCase(),
+          ]);
+        }
         int requests(nostr.Keys agent) => chat.relay.reqs
             .expand((req) => req.skip(2).cast<Map<String, dynamic>>())
             .where(
@@ -1485,22 +1687,40 @@ void main() {
         expect(chat.scope.read(agentOwnersProvider).isLoading, isTrue);
         expect(find.text('Trail 1'), findsOneWidget);
         expect(find.text('Trail 3'), findsOneWidget);
-        expect(requests(_agent), failure == 'directory' ? 0 : 1);
+        expect(requests(_agent), holdingDirectory ? 0 : 1);
+        if (!holdingDirectory) expect(requests(member), 1);
         expect(requests(missing), 0);
 
         pending.complete();
         await tester.pump();
-        // With provider retries disabled only the cache fallback can fold
-        // these rows. Drain foreground and background profile batches.
+        if (retries) {
+          await tester.pump(const Duration(milliseconds: 300));
+          await tester.pumpAndSettle();
+          if (holdingDirectory) {
+            expect(chat.scope.read(agentDirectoryProvider).retrying, isTrue);
+            expect(requests(_agent), 0);
+          } else {
+            expect(chat.scope.read(agentOwnersProvider).retrying, isTrue);
+            expect(requests(_agent), 1);
+            expect(requests(member), 1);
+          }
+          await tester.pump(const Duration(seconds: 1));
+        }
+        // Drain foreground and background profile batches.
         for (var i = 0; i < 5 && requests(missing) == 0; i++) {
           await tester.pump(const Duration(milliseconds: 50));
         }
         await tester.pumpAndSettle(const Duration(milliseconds: 10));
-        // A refused owner lookup needs one replacement profile request.
-        expect(requests(_agent), failure == 'owners' ? 2 : 1);
+        // Only a final failure needs a direct replacement request.
+        final expectedRequests = switch (failure) {
+          'owners' || 'retry' => 2,
+          'exhausted' => 3,
+          _ => 1,
+        };
+        expect(requests(_agent), expectedRequests);
         expect(requests(missing), 1);
-        if (failure == 'none') {
-          expect(requests(member), 1);
+        if (!holdingDirectory) {
+          expect(requests(member), expectedRequests);
           expect(
             chat.scope.read(userCacheProvider)[member.public]?.name,
             'Guide',
@@ -1666,22 +1886,6 @@ void main() {
       final chosen = run[2];
       bool marked() =>
           chat.scope.read(readStateProvider).isForcedUnread('msg:${chosen.id}');
-      Future<void> deleteMember(NostrEvent member, int at) async {
-        chat.relay.deliver(
-          chat.relay.sign(
-            kind: EventKind.deletion,
-            author: _author,
-            createdAt: chat.now + at,
-            tags: [
-              ['h', _id],
-              ['e', member.id],
-            ],
-          ),
-        );
-        await tester.pump(const Duration(milliseconds: 100));
-        await tester.pumpAndSettle();
-      }
-
       Future<void> markAndClose(
         NostrEvent first, {
         NostrEvent? behindSheet,
@@ -1725,14 +1929,14 @@ void main() {
       await tester.pumpAndSettle();
       await tester.pump(const Duration(milliseconds: 350));
       expect(marked(), isFalse);
-      await deleteMember(run.first, 1);
+      await chat.deleteMember(run.first, 1);
       expect(find.text('4 minimized messages'), findsOneWidget);
       expect(_item(run.first), findsNothing);
       for (final event in run.skip(1)) {
         expect(_item(event).hitTestable(), findsOneWidget);
       }
       await markAndClose(run[1]);
-      await deleteMember(run.last, 2);
+      await chat.deleteMember(run.last, 2);
       await tester.pump(const Duration(milliseconds: 350));
       await tester.pump();
       expect(
@@ -1759,6 +1963,75 @@ void main() {
       await tester.pump(const Duration(milliseconds: 350));
       expect(chat.read(_id), arrival.createdAt);
       expect(marked(), isFalse);
+      await chat.close();
+    },
+  );
+
+  testWidgets(
+    'an expanded post stays in place when an earlier sheet item is deleted',
+    (tester) async {
+      final chat = _Chat(tester);
+      final run = List.generate(
+        40,
+        (i) => chat.post(
+          i + 1,
+          title: false,
+          extra: [
+            ['relayed-from', _agent.public],
+          ],
+        ),
+      );
+      final target = run[20];
+      await chat.open(
+        [
+          chat.relay.sign(
+            kind: 10100,
+            author: _agent,
+            tags: const [],
+            content: '{}',
+          ),
+          chat.relay.sign(
+            kind: 0,
+            author: _agent,
+            tags: [agentAuthTag(_author, _agent.public)],
+            content: '{"name":"Fern"}',
+          ),
+          ...run,
+        ],
+        warmDirectory: true,
+        target: target.id,
+      );
+      await tester.pumpAndSettle();
+      final item = _item(target);
+      await tester.tap(item);
+      await tester.pumpAndSettle();
+      final body = find.descendant(
+        of: item,
+        matching: find.byType(MessageContent),
+      );
+      expect(body.hitTestable(), findsOneWidget);
+      final top = tester.getTopLeft(item);
+      await chat.deleteMember(run[2], 1);
+      expect(find.text('39 minimized messages'), findsOneWidget);
+      expect(tester.getTopLeft(item).dy, closeTo(top.dy, 1));
+      expect(body.hitTestable(), findsOneWidget);
+      // Scroll away from the original center and remove a row between
+      // that center and the post now being read.
+      await tester.drag(find.byKey(_sheet), const Offset(0, -520));
+      await tester.pumpAndSettle();
+      final next = _item(run[31]);
+      await tester.tap(next);
+      await tester.pumpAndSettle();
+      final nextBody = find.descendant(
+        of: next,
+        matching: find.byType(MessageContent),
+      );
+      expect(nextBody.hitTestable(), findsOneWidget);
+      final nextTop = tester.getTopLeft(next);
+      await chat.deleteMember(run[25], 2);
+      expect(find.text('38 minimized messages'), findsOneWidget);
+      expect(tester.getTopLeft(next).dy, closeTo(nextTop.dy, 1));
+      expect(nextBody.hitTestable(), findsOneWidget);
       await chat.close();
     },
   );

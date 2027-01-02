@@ -176,14 +176,19 @@ void main() {
         await tester.pump();
         expect(tester.element(latest), same(mounted));
         expect(tester.getBottomLeft(latest), edge);
+        expect(controller.isAtStart, isFalse);
         controller.jumpToStart();
         await tester.pumpAndSettle();
+        expect(controller.isAtStart, isTrue);
         expect(tester.getBottomLeft(find.text('newest')), edge);
         expect(tester.element(latest), same(mounted));
         ids.value = ids.value.sublist(1);
         await tester.pumpAndSettle();
         expect(tester.getBottomLeft(latest), edge);
         expect(tester.element(latest), same(mounted));
+        await tester.pumpWidget(const SizedBox.shrink());
+        expect(controller.isAtStart, isNull);
+        controller.jumpToStart();
       },
     );
 

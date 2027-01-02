@@ -9,6 +9,8 @@ class _Marks {
   final focus = <String, FocusNode>{};
   final held = ValueNotifier<String?>(null);
   final changes = ValueNotifier<int>(0);
+  // Keep the keyed sliver after the last relay gets its first reply.
+  bool trackCenter = false;
   bool disposed = false;
   String? pendingLink;
   String? jumpTarget;

@@ -243,17 +243,37 @@ class ItemScrollController {
     _scrollableListState!._jumpTo(index: index, alignment: alignment);
   }
 
+  /// A pointer can stop an animation before a drag notification arrives.
+  bool get scrollInterrupted => _scrollInterrupted;
+  bool _scrollInterrupted = false;
+
+  /// Whether the tracked list meets its current leading extent, including
+  /// padding. Item positions may still describe the previous frame.
+  /// Null for untracked lists or before layout.
+  bool? get isAtStart {
+    final state = _scrollableListState;
+    if (state == null || !state.widget.trackCenter) return null;
+    final controller = state.primary.scrollController;
+    if (!controller.hasClients) return null;
+    final position = controller.position;
+    if (!position.hasContentDimensions || !position.hasPixels) return null;
+    return (position.pixels - position.minScrollExtent).abs() < 0.5;
+  }
+
   /// Jump to the start including padding. With center tracking, keep the
   /// same slivers if the first row has already been laid out.
   void jumpToStart() {
-    final state = _scrollableListState!;
-    if (state.widget.itemCount == 0) return;
+    final state = _scrollableListState;
+    if (state == null || state.widget.itemCount == 0) return;
     if (!state.widget.trackCenter) return jumpTo(index: 0);
     state._stopScroll(canceled: true);
     final list = state.primary;
+    final controller = list.scrollController;
+    if (!controller.hasClients || !controller.position.hasContentDimensions) {
+      return;
+    }
     final positions = list.itemPositionsNotifier.itemPositions.value;
     if (positions.any((item) => item.index == 0)) {
-      final controller = list.scrollController;
       controller.jumpTo(controller.position.minScrollExtent);
     } else {
       jumpTo(index: 0);
@@ -291,6 +311,7 @@ class ItemScrollController {
     assert(_scrollableListState != null);
     assert(opacityAnimationWeights.length == 3);
     assert(duration > Duration.zero);
+    _scrollInterrupted = false;
     return _scrollableListState!._scrollTo(
       index: index,
       alignment: alignment,
@@ -523,7 +544,10 @@ class _ScrollablePositionedListState extends State<ScrollablePositionedList>
       builder: (context, constraints) {
         final cacheExtent = _cacheExtent(constraints);
         return Listener(
-          onPointerDown: (_) => _stopScroll(canceled: true),
+          onPointerDown: (_) {
+            widget.itemScrollController?._scrollInterrupted = true;
+            _stopScroll(canceled: true);
+          },
           child: Stack(
             children: <Widget>[
               PostMountCallback(

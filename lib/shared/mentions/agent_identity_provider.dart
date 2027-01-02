@@ -155,18 +155,15 @@ Map<String, NostrEvent> _newestProfiles(List<NostrEvent> events) {
 Map<String, NostrEvent> agentDirectoryProfiles(Ref ref) =>
     ref.read(_agentDirectoryMemoProvider).profiles ?? const {};
 
-/// Null while the directory or its owner lookup is pending. Either can
-/// fail and start retrying while the owners future still looks pending.
-/// Let background lookups fall back immediately in that case.
+/// Reuse an in-flight owner read even during Riverpod's retry delay.
+/// Only a terminal failure releases the direct profile lookup.
 final loadedAgentProfilesProvider = Provider<Map<String, NostrEvent>?>((ref) {
-  final directoryFailed = ref.watch(
-    agentDirectoryProvider.select((directory) => directory.hasError),
-  );
-  final (pending, failed) = ref.watch(
-    agentOwnersProvider.select((owners) => (owners.isLoading, owners.hasError)),
-  );
-  if (directoryFailed || failed) return const {};
-  if (pending) return null;
+  final directory = ref.watch(agentDirectoryProvider);
+  if (directory.isLoading || directory.retrying) return null;
+  if (directory.hasError) return const {};
+  final owners = ref.watch(agentOwnersProvider);
+  if (owners.isLoading || owners.retrying) return null;
+  if (owners.hasError) return const {};
   return ref.watch(_agentDirectoryMemoProvider).profiles ?? const {};
 });
 

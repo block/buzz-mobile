@@ -94,6 +94,7 @@ class _MessageList extends HookConsumerWidget {
     final marks = _useMarks(context, ref, this);
     final displayEntries = marks.folded.rows;
     final markIds = marks.folded.marks;
+    if (markIds.isNotEmpty) marks.trackCenter = true;
     final typingRow = _useTypingRow(
       this,
       marks.folded.typingEntries,
@@ -459,7 +460,7 @@ class _MessageList extends HookConsumerWidget {
       context,
       itemScrollController: itemScrollController,
       isAutoScrolling: isAutoScrolling,
-      trackCenter: markIds.isNotEmpty,
+      trackCenter: marks.trackCenter,
       reversedIndexOf: reversedIndexOf,
       latestAlignment: latestAlignment,
       timelineBottomInset: timelineBottomInset,
@@ -559,7 +560,7 @@ class _MessageList extends HookConsumerWidget {
         if (!context.mounted ||
             !itemScrollController.isAttached ||
             !canRealign() ||
-            latestIsAtBoundary()) {
+            (itemScrollController.isAtStart ?? latestIsAtBoundary())) {
           return;
         }
         // Keep up with resizes without restarting a smooth scroll each time.
@@ -759,9 +760,7 @@ class _MessageList extends HookConsumerWidget {
       return null;
     }, [channelId]);
 
-    // Composer size changes and keyboard metrics changes arrive in separate
-    // layout passes. Preserve the latest-message anchor for both, but only
-    // while the user has not deliberately left the tail.
+    // Composer and keyboard sizes settle in separate layouts.
     useEffect(() {
       composerDockHeight?.addListener(realignLatestAfterLayoutChange);
       realignLatestAfterLayoutChange();
@@ -916,7 +915,7 @@ class _MessageList extends HookConsumerWidget {
               timelineViewportHeight.value =
                   notification.metrics.viewportDimension;
               // A reaction or edit can grow the leading sliver in place.
-              if (markIds.isNotEmpty && marks.held.value == null) {
+              if (marks.trackCenter && marks.held.value == null) {
                 realignLatestAfterLayoutChange();
               }
               return false;
@@ -964,9 +963,9 @@ class _MessageList extends HookConsumerWidget {
             child: withTimelineInset(
               (bottom) => ScrollablePositionedList.builder(
                 key: const ValueKey('channel-message-list'),
-                trackCenter: markIds.isNotEmpty,
+                trackCenter: marks.trackCenter,
                 preserveVisibleItem:
-                    markIds.isNotEmpty &&
+                    marks.trackCenter &&
                     !isAutoScrolling.value &&
                     (!mayFollowLatest() || marks.held.value != null),
                 itemKeyBuilder: marks.folded.keyForIndex,

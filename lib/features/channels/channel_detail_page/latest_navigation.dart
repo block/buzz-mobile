@@ -13,7 +13,6 @@ void Function({String? targetMessageId, bool afterArrival}) _useScrollToLatest(
   required ValueChanged<int> onArrived,
 }) {
   final reduceMotion = trackCenter && reduceMotionOf(context);
-  final arrivedDuringScroll = useRef(false);
   final latestNavigationRequest = useState(0);
   final latestNavigationTargetId = useRef<String?>(null);
 
@@ -37,18 +36,18 @@ void Function({String? targetMessageId, bool afterArrival}) _useScrollToLatest(
       if (reduceMotion && arrivalInset != null) {
         itemScrollController.jumpToStart();
       } else {
-        arrivedDuringScroll.value = false;
         await itemScrollController.scrollTo(
           index: targetIndex,
           alignment: latestAlignment(inset: arrivalInset),
           duration: jumpToLatestScrollDuration,
           curve: jumpToLatestScrollCurve,
         );
-        // The animation targets a pixel offset. A burst can move the
+        if (trackCenter && itemScrollController.scrollInterrupted) return;
+        // The animation targets a pixel offset. A burst or resize can move the
         // leading edge again while the same row stays in the center.
         if (context.mounted &&
             itemScrollController.isAttached &&
-            arrivedDuringScroll.value &&
+            itemScrollController.isAtStart == false &&
             mayFollowLatest()) {
           itemScrollController.jumpToStart();
         }
@@ -63,11 +62,7 @@ void Function({String? targetMessageId, bool afterArrival}) _useScrollToLatest(
   latestNavigation.value = performLatestNavigation;
 
   void scrollToLatest({String? targetMessageId, bool afterArrival = false}) {
-    if (!itemScrollController.isAttached) return;
-    if (isAutoScrolling.value) {
-      if (trackCenter && afterArrival) arrivedDuringScroll.value = true;
-      return;
-    }
+    if (!itemScrollController.isAttached || isAutoScrolling.value) return;
     isAutoScrolling.value = true;
     onStart();
     latestNavigationTargetId.value = targetMessageId;

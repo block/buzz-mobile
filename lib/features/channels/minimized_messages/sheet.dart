@@ -40,25 +40,36 @@ class _MarkSheet extends HookConsumerWidget {
       },
       [group],
     );
-    final openedSingle = useRef(single);
+    final previousIndices = usePrevious(indices);
+    final expandedIds = useMemoized(() => <String>{if (single) id});
+    final shrinkWrap = useState(true);
+    final placed = useRef(false);
     final listener = useMemoized(ItemPositionsListener.create);
     final controller = useMemoized(ItemScrollController.new);
     // Lay out from the start. A shrink-wrapped list positions an initial
     // anchor against its height limit, even when the rows need much less.
     useEffect(() {
+      if (!shrinkWrap.value) return null;
       void place() {
-        listener.itemPositions.removeListener(place);
-        final index = indices[target] ?? 0;
-        if (index == 0 || !controller.isAttached) return;
+        if (!controller.isAttached || listener.itemPositions.value.isEmpty) {
+          return;
+        }
+        // A fitting group can grow while open. Switch viewports when
+        // needed, but only jump to the target on initial placement.
+        final index = placed.value ? 0 : indices[target] ?? 0;
+        placed.value = true;
         final fits = listener.itemPositions.value.any(
           (p) => p.index == group.length - 1 && p.itemTrailingEdge <= 1,
         );
-        if (!fits) controller.jumpTo(index: index, alignment: .24);
+        if (fits) return;
+        // Only the full viewport can compensate for visible row movement.
+        shrinkWrap.value = false;
+        if (index > 0) controller.jumpTo(index: index, alignment: .24);
       }
 
       listener.itemPositions.addListener(place);
       return () => listener.itemPositions.removeListener(place);
-    }, [listener]);
+    }, [listener, indices, shrinkWrap.value]);
     final readable =
         isAppInUse(useAppLifecycleState()) &&
         ref.watch(readStateProvider.select((s) => s.isReady));
@@ -168,7 +179,13 @@ class _MarkSheet extends HookConsumerWidget {
                 Flexible(
                   child: ScrollablePositionedList.builder(
                     key: const ValueKey('minimized-sheet-list'),
-                    shrinkWrap: true,
+                    shrinkWrap: shrinkWrap.value,
+                    // A fitting group always starts at zero. Compensate
+                    // only for regrouping, not a thread preview resizing.
+                    trackCenter: !shrinkWrap.value,
+                    preserveVisibleItem:
+                        !shrinkWrap.value &&
+                        !mapEquals(previousIndices, indices),
                     itemCount: group.length,
                     itemScrollController: controller,
                     findItemIndex: (key) =>
@@ -210,7 +227,7 @@ class _MarkSheet extends HookConsumerWidget {
                             marks: marks,
                             entry: entry,
                             single: single,
-                            initiallyExpanded: openedSingle.value && key == id,
+                            expandedIds: expandedIds,
                             highlight: linked && key == id,
                           ),
                         ],
@@ -357,13 +374,13 @@ class _MarkItem extends HookConsumerWidget {
     required this.marks,
     required this.entry,
     required this.single,
-    required this.initiallyExpanded,
+    required this.expandedIds,
     required this.highlight,
   });
   final _Marks marks;
   final MainTimelineEntry entry;
   final bool single;
-  final bool initiallyExpanded;
+  final Set<String> expandedIds;
   final bool highlight;
 
   @override
@@ -372,7 +389,7 @@ class _MarkItem extends HookConsumerWidget {
     final content = message.minimized!;
     final id = message.id;
     final thread = marks.opensThread(entry);
-    final expanded = useState(initiallyExpanded);
+    final expanded = useState(expandedIds.contains(id));
     final mentions = single || expanded.value
         ? _watchMessageMentions(ref, marks.list.channelId, message)
         : null;
@@ -393,6 +410,11 @@ class _MarkItem extends HookConsumerWidget {
       if (thread) {
         marks.thread(context, message);
       } else {
+        if (expanded.value) {
+          expandedIds.remove(id);
+        } else {
+          expandedIds.add(id);
+        }
         expanded.value = !expanded.value;
       }
     }

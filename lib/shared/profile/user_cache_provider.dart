@@ -25,7 +25,7 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
   static const _snapshotWriteDelay = Duration(seconds: 2);
 
   final Set<String> _pending = {};
-  final _waitingForDirectory = <String>{};
+  final _waitingForOwners = <String>{};
   final Map<String, ({int createdAt, String eventId})> _profileEventOrders = {};
   int _generation = 0;
   bool _flushInFlight = false;
@@ -92,7 +92,7 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
   Map<String, UserProfile> build() {
     final config = ref.watch(relayConfigProvider);
     _generation++;
-    _waitingForDirectory.clear();
+    _waitingForOwners.clear();
     _profileEventOrders.clear();
     _unrevalidated.clear();
     _legacyProfiles.clear();
@@ -396,11 +396,14 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
     return {for (final pubkey in requested) pubkey: ?state[pubkey]};
   }
 
-  /// Optional roster, header and mention preloads share the directory's
-  /// request. Explicit identity checks and sends still use [preload].
+  /// Start member lookups immediately. Only join an existing profile
+  /// request when the directory already identifies the key as covered.
   void preloadForDisplay(List<String> keys) {
     if (keys.isEmpty) return;
-    if (!ref.exists(agentOwnersProvider)) {
+    final agents = ref.exists(agentOwnersProvider)
+        ? ref.read(agentDirectoryProvider).asData?.value
+        : null;
+    if (agents == null || agents.isEmpty) {
       unawaited(preload(keys));
       return;
     }
@@ -409,29 +412,26 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
       requestWithProfiles(keys, profiles);
       return;
     }
-    final agents = ref.read(agentDirectoryProvider).asData?.value;
-    if (agents != null) {
-      final covered = {for (final agent in agents) agent.pubkey};
-      final ready = keys.where((key) => !covered.contains(key)).toList();
-      if (ready.isNotEmpty) unawaited(preload(ready));
-      keys = keys.where(covered.contains).toList();
-      if (keys.isEmpty) return;
+    final covered = {for (final agent in agents) agent.pubkey.toLowerCase()};
+    final ready = <String>[];
+    final waiting = _waitingForOwners.isNotEmpty;
+    for (final key in keys) {
+      final normalized = key.toLowerCase();
+      if (covered.contains(normalized)) {
+        _waitingForOwners.add(normalized);
+      } else {
+        ready.add(normalized);
+      }
     }
-    final waiting = _waitingForDirectory.isNotEmpty;
-    _waitingForDirectory.addAll(keys);
-    if (waiting) return;
-    // Once the directory arrives, release members outside it immediately.
-    // Only directory agents need to wait for the second (owner) read.
-    final ready = agents == null
-        ? agentDirectoryProvider.select((d) => d.asData != null || d.hasError)
-        : loadedAgentProfilesProvider.select((profiles) => profiles != null);
-    late final ProviderSubscription<bool> subscription;
-    subscription = ref.listen(ready, (_, next) {
-      if (!next) return;
+    if (ready.isNotEmpty) unawaited(preload(ready));
+    if (waiting || _waitingForOwners.isEmpty) return;
+    late final ProviderSubscription<Map<String, NostrEvent>?> subscription;
+    subscription = ref.listen(loadedAgentProfilesProvider, (_, next) {
+      if (next == null) return;
       subscription.close();
-      final pending = _waitingForDirectory.toList();
-      _waitingForDirectory.clear();
-      preloadForDisplay(pending);
+      final pending = _waitingForOwners.toList();
+      _waitingForOwners.clear();
+      requestWithProfiles(pending, next);
     });
   }
 
