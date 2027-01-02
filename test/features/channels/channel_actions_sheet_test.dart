@@ -1633,7 +1633,13 @@ void main() {
           await tap(keyed('manage-channel-canvas'));
           await tester.enterText(text, 'Canvas notes');
         }
+        await tester.pumpAndSettle();
+        // The tap can land after the switch but before the next frame
+        // replaces the editor with its paused notice.
+        final save = keyed('text-editor-save');
+        await tester.ensureVisible(save);
         relay.update(baseUrl: 'https://other.example.org');
+        await tester.tap(save);
         await tester.pumpAndSettle();
         expect(find.textContaining('Switch back to'), findsWidgets);
         expect(find.byType(TextField), findsNothing);
@@ -1692,7 +1698,21 @@ void main() {
         find.byKey(const ValueKey('manage-channel-name')),
         'Draft name',
       );
-      await tester.tap(find.byKey(const ValueKey('manage-channel-canvas')));
+      final canvas = find.byKey(const ValueKey('manage-channel-canvas'));
+      final container = ProviderScope.containerOf(
+        tester.element(canvas),
+        listen: false,
+      );
+      final original = container.read(relayConfigProvider);
+      final relay = container.read(relayConfigProvider.notifier);
+      relay.update(baseUrl: 'https://other.example.org');
+      await tester.tap(canvas);
+      await tester.pumpAndSettle();
+      expect(find.textContaining('Switch back to'), findsOneWidget);
+      expect(find.byType(TextField), findsNothing);
+      relay.update(baseUrl: original.baseUrl, nsec: original.nsec);
+      await tester.pumpAndSettle();
+      await tester.tap(canvas);
       await tester.pumpAndSettle();
       expect(
         tester

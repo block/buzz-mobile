@@ -86,6 +86,7 @@ Future<bool?> showManageChannelSheet({
             final saved = await _editCanvas(
               context,
               container,
+              opening,
               channel.id,
               initialContent: canvasLoaded ? canvasContent : null,
             );
@@ -172,10 +173,14 @@ Future<Channel> _saveDetails(
 Future<String?> _editCanvas(
   BuildContext context,
   ProviderContainer container,
+  ConversationCommunity opening,
   String channelId, {
   String? initialContent,
 }) async {
-  final opening = ConversationCommunity.resolve(context);
+  // The list's editor can receive a tap before its paused frame builds.
+  bool active() =>
+      opening.config.isSameCommunity(container.read(relayConfigProvider));
+  if (!active()) return null;
   if (initialContent == null &&
       container.read(channelCanvasProvider(channelId)).hasError) {
     container.invalidate(channelCanvasProvider(channelId));
@@ -187,7 +192,7 @@ Future<String?> _editCanvas(
               .timeout(const Duration(seconds: 5)))
           .content ??
       '';
-  if (!context.mounted) return null;
+  if (!context.mounted || !active()) return null;
   String? saved;
   await showTextEditor(
     context: context,
@@ -198,11 +203,7 @@ Future<String?> _editCanvas(
     multiline: true,
     onSave: (value) async {
       final trimmed = value.trim();
-      if (!opening.config.isSameCommunity(
-        container.read(relayConfigProvider),
-      )) {
-        throw StateError('Community changed.');
-      }
+      if (!active()) throw StateError('Community changed.');
       await container
           .read(channelActionsProvider)
           .setCanvas(channelId: channelId, content: trimmed);
@@ -293,6 +294,7 @@ class ManageChannelSheet extends HookConsumerWidget {
         final saved = await _editCanvas(
           context,
           ProviderScope.containerOf(context, listen: false),
+          opening,
           channel.id,
           initialContent: canvasLoaded ? canvasContent : null,
         );

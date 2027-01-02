@@ -323,7 +323,8 @@ void main() {
     final pane = ConversationPaneController()
       ..open('loose', (_) => const SizedBox());
     final actions = <String>[];
-    var communityActions = actions;
+    final communityActions = <String>[];
+    const other = 'https://other.example.org';
     await tester.pumpWidget(
       ProviderScope(
         overrides: [
@@ -340,7 +341,12 @@ void main() {
           savedPrefsProvider.overrideWithValue(prefs),
           readStateProvider.overrideWith(() => _MenuReadState(actions)),
           channelActionsProvider.overrideWith(
-            (ref) => _MenuChannelActions(ref, communityActions),
+            (ref) => _MenuChannelActions(
+              ref,
+              ref.watch(relayConfigProvider).baseUrl == other
+                  ? communityActions
+                  : actions,
+            ),
           ),
           defaultAgentProvider.overrideWith((ref) => Stream.value(null)),
           myPubkeyProvider.overrideWithValue('owner'),
@@ -430,10 +436,16 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('Rename'));
     await tester.pumpAndSettle();
-    communityActions = <String>[];
-    container.invalidate(channelActionsProvider);
     await tester.enterText(find.byType(TextField).last, 'New name');
-    await tester.pump();
+    final original = container.read(relayConfigProvider);
+    final relay = container.read(relayConfigProvider.notifier);
+    relay.update(baseUrl: other);
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Switch back to'), findsOneWidget);
+    expect(find.text('Save'), findsNothing);
+    relay.update(baseUrl: original.baseUrl, nsec: original.nsec);
+    await tester.pumpAndSettle();
+    expect(find.text('New name'), findsOneWidget);
     await tester.tap(find.text('Save').last);
     await tester.pumpAndSettle();
     expect(actions.last, 'rename loose');

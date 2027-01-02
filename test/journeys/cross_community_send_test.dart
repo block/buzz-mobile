@@ -156,19 +156,10 @@ void main() {
                   content: _typed,
                   mentionPubkeys: const [],
                 );
-          Object? rejection;
-          var complete = false;
-          unawaited(
-            attempt.then(
-              (_) => complete = true,
-              onError: (Object error) {
-                rejection = error;
-                complete = true;
-              },
-            ),
+          await phone.expectRejected(
+            attempt,
+            isA<ActiveCommunityChangedError>(),
           );
-          await phone.waitForDisk(() => complete);
-          expect(rejection, isA<ActiveCommunityChangedError>());
           expect(phone.messagesTo(phone.app.relay), isEmpty);
           await phone.expectIsolated();
           await phone.switchTo(phone.first);
@@ -213,11 +204,15 @@ void main() {
     await phone.app.quit();
   });
 
-  for (final leave in [false, true]) {
+  for (final (open, leave) in [
+    (_Open.thread, false),
+    (_Open.thread, true),
+    (_Open.channel, false),
+  ]) {
     testWidgets(
-      'lost reply OK keeps the exact event across a switch (leave: $leave)',
+      'lost reply OK keeps the exact event across a switch (${open.name}, leave: $leave)',
       (tester) async {
-        final phone = await _Phone.start(tester, _Open.thread);
+        final phone = await _Phone.start(tester, open);
         final app = phone.app;
         final relay = app.relay;
         await phone.type(_typed);
@@ -237,7 +232,7 @@ void main() {
         final pending = (await phone.outbox(phone.first)).single;
         expect(pending.signedEvent?.id, event.id);
         expect(pending.originRelay, phone.first.relayUrl);
-        expect(pending.draft.parentId, phone.root.id);
+        expect(pending.draft.parentId, open.inThread ? phone.root.id : null);
         await phone.switchTo(phone.first);
         await phone.waitForDisk(() => phone.messagesTo(relay).length > 1);
         expect(
@@ -257,6 +252,32 @@ void main() {
       },
     );
   }
+
+  testWidgets('a saved membership must still match a signed fallback', (
+    tester,
+  ) async {
+    final phone = await _Phone.start(tester, _Open.channel, sameKey: true);
+    final container = phone.container;
+    final opening = container.read(relayConfigProvider);
+    await phone.switchTo(phone.second);
+    // Even with the right key, a scope saved for another relay cannot
+    // receive the original relay's signed event.
+    final attempt = container.read(queueConversationTextProvider)(
+      expectedCommunity: opening,
+      scope: container.read(textOutboxScopeProvider),
+      id: 'wrong-relay',
+      channelId: _channel,
+      channel: null,
+      text: phone.root.content,
+      content: phone.root.content,
+      recipients: const [],
+      tags: const [],
+      possiblySent: phone.root,
+    );
+    await phone.expectRejected(attempt, isA<StateError>());
+    await phone.expectIsolated();
+    await phone.app.quit();
+  });
 
   testWidgets(
     'rate limited reply restores the picked mention after a newer draft',
@@ -728,6 +749,22 @@ class _Phone {
     );
     await waitForDisk(() => rows != null);
     return rows!;
+  }
+
+  Future<void> expectRejected(Future<void> attempt, Matcher matcher) async {
+    var complete = false;
+    Object? rejection;
+    unawaited(
+      attempt.then<void>(
+        (_) => complete = true,
+        onError: (Object error) {
+          rejection = error;
+          complete = true;
+        },
+      ),
+    );
+    await waitForDisk(() => complete);
+    expect(rejection, matcher);
   }
 
   Future<void> waitForDisk(bool Function() done) async {
