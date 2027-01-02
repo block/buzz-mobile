@@ -22,6 +22,41 @@ void main() {
       await backend.dispose();
     },
   );
+  testWidgets('only the active interruption suppresses direct Send', (
+    tester,
+  ) async {
+    const channel = MethodChannel('buzz/transcription');
+    final messenger = tester.binding.defaultBinaryMessenger;
+    late String id;
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      id = call.arguments['id'] as String;
+      return call.method == 'endLive'
+          ? {'path': 'partial.m4a', 'text': 'Prefix'}
+          : null;
+    });
+    final backend = LiveDictationBackend((_) {});
+    await backend.start(const RecordConfig(), path: 'partial.m4a');
+    Future<void> interrupt(String owner) async {
+      await messenger.handlePlatformMessage(
+        channel.name,
+        channel.codec.encodeMethodCall(
+          MethodCall('interrupted', {'id': owner}),
+        ),
+        (_) {},
+      );
+    }
+
+    await interrupt('previous');
+    expect(backend.partialRecording, isFalse);
+    await interrupt(id);
+    await interrupt(id);
+    await backend.interrupted;
+    expect(await backend.stop(), 'partial.m4a');
+    expect(backend.partialRecording, isTrue);
+    expect(backend.finalTranscript, isNull);
+    await backend.dispose();
+  });
+
   testWidgets('live text and waveform belong to the current capture only', (
     tester,
   ) async {

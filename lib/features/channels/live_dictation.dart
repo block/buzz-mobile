@@ -8,7 +8,14 @@ import 'voice_note_recording.dart';
 
 /// The native tap writes the same audio that drives the live preview.
 class LiveDictationBackend
-    implements VoiceNoteRecorderBackend, FinalizedDictation {
+    implements
+        VoiceNoteRecorderBackend,
+        FinalizedDictation,
+        InterruptibleDictation {
+  final _interruption = Completer<void>();
+  @override
+  Future<void> get interrupted => _interruption.future;
+
   LiveDictationBackend(this.onText);
   final void Function(String) onText;
   static const _channel = MethodChannel('buzz/transcription');
@@ -39,11 +46,13 @@ class LiveDictationBackend
     _active = this;
     _started = true;
     _channel.setMethodCallHandler((call) async {
-      if (call.method != 'preview' ||
-          call.arguments['id'] != _id ||
-          !_started) {
+      if (!_started || call.arguments['id'] != _id) return;
+      if (call.method == 'interrupted') {
+        partialRecording = true;
+        if (!_interruption.isCompleted) _interruption.complete();
         return;
       }
+      if (call.method != 'preview' || partialRecording) return;
       final value = call.arguments['value'];
       if (value is String) onText(value);
       if (value is double) _levels.add(Amplitude(current: value, max: 0));
@@ -64,7 +73,8 @@ class LiveDictationBackend
       'id': _id,
       'discard': discard,
     });
-    partialRecording = !discard && result?['partial'] == true;
+    partialRecording =
+        !discard && (partialRecording || result?['partial'] == true);
     if (partialRecording) return result?['path'] as String?;
     final text = (result?['text'] as String?)?.trim();
     if (!discard && text != null && text.isNotEmpty) finalTranscript = text;

@@ -57,6 +57,10 @@ class VoiceNoteRecording {
   final List<double> waveform;
 }
 
+abstract interface class InterruptibleDictation {
+  Future<void>? get interrupted;
+}
+
 abstract interface class FinalizedDictation {
   bool get partialRecording;
   String? get finalTranscript;
@@ -120,7 +124,14 @@ class _DeviceVoiceNoteRecorderBackend implements VoiceNoteRecorderBackend {
 }
 
 /// Device-backed [VoiceNoteRecorder] with cancellation-safe lifecycle fences.
-class DeviceVoiceNoteRecorder implements VoiceNoteRecorder {
+class DeviceVoiceNoteRecorder
+    implements VoiceNoteRecorder, InterruptibleDictation {
+  @override
+  Future<void>? get interrupted => switch (_recorder) {
+    InterruptibleDictation(:final interrupted) => interrupted,
+    _ => null,
+  };
+
   DeviceVoiceNoteRecorder({
     VoiceNoteRecorderBackend? backend,
     Future<Directory> Function()? temporaryDirectory,

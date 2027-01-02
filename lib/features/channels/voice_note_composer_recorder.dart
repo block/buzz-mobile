@@ -13,6 +13,7 @@ import 'package:buzz/shared/theme/buzz_icons.dart';
 import '../../shared/relay/app_lifecycle_provider.dart';
 import '../../shared/theme/theme.dart';
 import '../../shared/widgets/adaptive_conversation_pane.dart';
+import '../../shared/widgets/buzz_toast.dart';
 import 'voice_note_recording.dart';
 import 'ios_composer_send.dart';
 import 'live_dictation.dart';
@@ -182,6 +183,20 @@ class VoiceNoteComposerRecorder extends HookConsumerWidget {
           if (active) {
             startedAt.value = clock.now();
             isStarted.value = true;
+            if (recorder case InterruptibleDictation(
+              :final interrupted,
+            ) when isDictation) {
+              unawaited(
+                interrupted?.then((_) async {
+                  if (!active || !context.mounted || isStopping.value) return;
+                  showBuzzToast(
+                    context,
+                    'Dictation interrupted. Recording stopped.',
+                  );
+                  await finish();
+                }),
+              );
+            }
           }
         } on StateError catch (recordingError) {
           if (active) error.value = recordingError.message;

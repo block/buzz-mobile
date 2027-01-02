@@ -1,5 +1,12 @@
 part of '../compose_bar_test.dart';
 
+class _InterruptedRecorder extends _PartialRecorder
+    implements InterruptibleDictation {
+  final failure = Completer<void>();
+  @override
+  Future<void> get interrupted => failure.future;
+}
+
 void dictationSubmissionTests() {
   final ios = TargetPlatformVariant.only(TargetPlatform.iOS);
   testWidgets('iOS draft and dictation controls share the capsule inset', (
@@ -78,6 +85,50 @@ void dictationSubmissionTests() {
     await _tapComposerControl(tester, 'Discard voice note');
     await tester.pumpAndSettle();
     checkInsets(recording: false);
+  }, variant: ios);
+
+  testWidgets('dictation interruption opens recovery without Stop or Send', (
+    tester,
+  ) async {
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      SystemChannels.platform_views,
+      (_) async => null,
+    );
+    final recorder = _InterruptedRecorder();
+    final files = _ComposerSpeechFiles()..finishRetention = Completer<void>();
+    final speech = _ComposerSpeech();
+    await tester.pumpWidget(
+      _buildComposeBar(
+        disableAnimations: true,
+        uploadService: _FakeVoiceNoteUploadService(),
+        voiceNoteRecorderFactory: () => recorder,
+        overrides: [
+          composerTranscriptionFilesProvider.overrideWithValue(files),
+          deviceTranscriptionProvider.overrideWithValue(() => speech),
+        ],
+        onSend: (_, _, {mediaTags = const []}) async =>
+            fail('Interrupted audio must not send'),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await _tapComposerControl(tester, 'Dictate');
+    await tester.pumpAndSettle();
+    recorder.failure.complete();
+    // The iOS toast waits for its shader before drawing the warning.
+    for (var frame = 0; frame < 20; frame++) {
+      await tester.pump(const Duration(milliseconds: 16));
+    }
+    expect(find.textContaining('Dictation interrupted'), findsOneWidget);
+    files.finishRetention!.complete();
+    await tester.pump(const Duration(seconds: 5));
+    await tester.pumpAndSettle();
+    expect(files.retainCalls, 1);
+    expect(find.textContaining('Recording incomplete'), findsOneWidget);
+    expect(speech.started.isCompleted, isFalse);
+    speech.result.complete('Saved part.');
+    await tester.tap(find.text('Retry'));
+    await tester.pumpAndSettle();
+    expect(find.text('Saved part.'), findsOneWidget);
   }, variant: ios);
 
   for (final change in ['destination', 'hidden draft']) {

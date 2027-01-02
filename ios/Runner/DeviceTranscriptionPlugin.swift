@@ -47,7 +47,7 @@ final class DeviceTranscriptionPlugin {
           guard let self, self.capture?.id == id else { return }
           self.channel.invokeMethod("preview", arguments: ["id": id, "value": value])
         }
-        Task {
+        Task { [self] in
           defer { self.configuringAudio = false }
           do {
             self.capture = try await Task.detached(priority: .userInitiated) {
@@ -61,6 +61,18 @@ final class DeviceTranscriptionPlugin {
               }
             }.value
             reply(nil)
+            // A stopped engine produces no more audio callbacks. Check outside
+            // the tap, including when a route change leaves the engine silent.
+            Task { [weak self] in
+              while !Task.isCancelled {
+                do { try await Task.sleep(nanoseconds: 200_000_000) } catch { return }
+                guard let self, let live = self.capture, live.id == id else { return }
+                if live.detectInterruption() {
+                  self.channel.invokeMethod("interrupted", arguments: ["id": id])
+                  return
+                }
+              }
+            }
           } catch {
             reply(FlutterError(code: "capture", message: error.localizedDescription, details: nil))
           }
@@ -347,6 +359,16 @@ private final class LiveCapture: @unchecked Sendable {
     }
     var iterator = result.stream.makeAsyncIterator()
     return await iterator.next()
+  }
+
+  // Latch the failure before notifying Flutter, even if audio later resumes.
+  func detectInterruption() -> Bool {
+    let interrupted = continuity?.isPartial(running: engine.isRunning) == true
+    // Never wait for file I/O on the platform thread.
+    guard lock.try() else { return false }
+    defer { lock.unlock() }
+    if interrupted { failed = true }
+    return failed
   }
 
   func end(discard: Bool) {
