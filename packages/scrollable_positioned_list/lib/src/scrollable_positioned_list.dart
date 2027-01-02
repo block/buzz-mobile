@@ -59,6 +59,8 @@ class ScrollablePositionedList extends StatefulWidget {
     this.minCacheExtent,
     this.itemKeyBuilder,
     this.findItemIndex,
+    this.trackCenter = false,
+    this.preserveVisibleItem = false,
   })  : assert(itemCount != null),
         assert(itemBuilder != null),
         itemPositionsNotifier = itemPositionsListener as ItemPositionsNotifier?,
@@ -94,6 +96,8 @@ class ScrollablePositionedList extends StatefulWidget {
         assert(separatorBuilder != null),
         itemKeyBuilder = null,
         findItemIndex = null,
+        trackCenter = false,
+        preserveVisibleItem = false,
         itemPositionsNotifier = itemPositionsListener as ItemPositionsNotifier?,
         scrollOffsetNotifier = scrollOffsetListener as ScrollOffsetNotifier?,
         super(key: key);
@@ -104,6 +108,14 @@ class ScrollablePositionedList extends StatefulWidget {
 
   /// Current index of the item [itemKeyBuilder] gave this key, or null.
   final int? Function(Key key)? findItemIndex;
+
+  /// Keep the center item in its sliver by key even when the viewport
+  /// should move, for example while following new messages.
+  final bool trackCenter;
+
+  /// Track the center and keep a visible keyed item stationary as preceding
+  /// items change.
+  final bool preserveVisibleItem;
 
   /// Number of items the [itemBuilder] can produce.
   final int itemCount;
@@ -229,6 +241,39 @@ class ItemScrollController {
   /// * 0.5 aligns the left edge of the item with the center of the view.
   void jumpTo({required int index, double alignment = 0}) {
     _scrollableListState!._jumpTo(index: index, alignment: alignment);
+  }
+
+  /// Whether the tracked list meets its current leading extent, including
+  /// padding. Item positions may still describe the previous frame.
+  /// Null for untracked lists or before layout.
+  bool? get isAtStart {
+    final state = _scrollableListState;
+    if (state == null || !state.widget.trackCenter) return null;
+    final controller = state.primary.scrollController;
+    if (!controller.hasClients) return null;
+    final position = controller.position;
+    if (!position.hasContentDimensions || !position.hasPixels) return null;
+    return (position.pixels - position.minScrollExtent).abs() < 0.5;
+  }
+
+  /// Jump to the start including padding. With center tracking, keep the
+  /// same slivers if the first row has already been laid out.
+  void jumpToStart() {
+    final state = _scrollableListState;
+    if (state == null || state.widget.itemCount == 0) return;
+    if (!state.widget.trackCenter) return jumpTo(index: 0);
+    state._stopScroll(canceled: true);
+    final list = state.primary;
+    final controller = list.scrollController;
+    if (!controller.hasClients || !controller.position.hasContentDimensions) {
+      return;
+    }
+    final positions = list.itemPositionsNotifier.itemPositions.value;
+    if (positions.any((item) => item.index == 0)) {
+      controller.jumpTo(controller.position.minScrollExtent);
+    } else {
+      jumpTo(index: 0);
+    }
   }
 
   /// Animate the list over [duration] using the given [curve] such that the
@@ -384,9 +429,83 @@ class _ScrollablePositionedListState extends State<ScrollablePositionedList>
     super.dispose();
   }
 
+  // Keep the same keyed row in the center sliver. Choosing a new visible
+  // center would move the intervening rows across delegates, losing state.
+  void _trackCenter(ScrollablePositionedList old) {
+    if (_isTransitioning || primary.target >= old.itemCount) return;
+    final keyAt = old.itemKeyBuilder;
+    final find = widget.findItemIndex;
+    if (keyAt == null || find == null) return;
+    final key = keyAt(primary.target);
+    if (key == null) return;
+    final next = find(key);
+    if (next != null) {
+      if (next >= widget.itemCount) return;
+      if (widget.preserveVisibleItem) {
+        // A row between the center and the reader can change even when
+        // the center itself keeps its index.
+        primary.anchorRevision++;
+      } else if (primary.target == 0 && next > 0) {
+        // The leading padding now belongs to the new sliver. Lay out the
+        // center at its old content edge without changing scroll pixels.
+        final controller = primary.scrollController;
+        final padding = old.padding;
+        if (padding != null &&
+            controller.hasClients &&
+            controller.position.hasViewportDimension &&
+            controller.position.viewportDimension > 0) {
+          final inset = old.scrollDirection == Axis.vertical
+              ? (old.reverse ? padding.bottom : padding.top)
+              : (old.reverse ? padding.right : padding.left);
+          primary.alignment += inset / controller.position.viewportDimension;
+        }
+      } else if (next == 0 && primary.target > 0) {
+        // The center sliver once again includes the leading padding.
+        primary.alignment = 0;
+      }
+      primary.target = next;
+      return;
+    }
+
+    if (!widget.preserveVisibleItem) return;
+    // If the center disappeared, prefer a cached row just outside the
+    // visible range on the same side. This keeps visible rows together
+    // even if the deleted row's immediate neighbors change height.
+    final controller = primary.scrollController;
+    if (!controller.hasClients ||
+        !controller.position.hasViewportDimension ||
+        controller.position.viewportDimension <= 0) return;
+    final offset = controller.offset / controller.position.viewportDimension;
+    final center = primary.alignment - offset;
+    var distance = double.infinity;
+    final previous = primary.target;
+    var hasOutside = false;
+    for (final item in primary.itemPositionsNotifier.itemPositions.value) {
+      if (item.index >= old.itemCount) continue;
+      final before = center < 0 && item.itemTrailingEdge <= 0;
+      final after = center > 1 && item.itemLeadingEdge >= 1;
+      final outside = before || after;
+      final gap = outside
+          ? (before ? -item.itemTrailingEdge : item.itemLeadingEdge - 1)
+          : (item.index - previous).abs().toDouble();
+      if (hasOutside && !outside) continue;
+      if (hasOutside == outside && gap >= distance) continue;
+      final candidate = keyAt(item.index);
+      final index = candidate == null ? null : find(candidate);
+      if (index == null || index == 0 || index >= widget.itemCount) continue;
+      hasOutside = outside;
+      distance = gap;
+      primary.target = index;
+      primary.alignment = item.itemLeadingEdge + offset;
+    }
+  }
+
   @override
   void didUpdateWidget(ScrollablePositionedList oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (widget.trackCenter || widget.preserveVisibleItem) {
+      _trackCenter(oldWidget);
+    }
     if (oldWidget.itemScrollController?._scrollableListState == this) {
       oldWidget.itemScrollController?._detach();
     }
@@ -420,7 +539,9 @@ class _ScrollablePositionedListState extends State<ScrollablePositionedList>
       builder: (context, constraints) {
         final cacheExtent = _cacheExtent(constraints);
         return Listener(
-          onPointerDown: (_) => _stopScroll(canceled: true),
+          onPointerDown: (_) {
+            _stopScroll(canceled: true);
+          },
           child: Stack(
             children: <Widget>[
               PostMountCallback(
@@ -437,6 +558,7 @@ class _ScrollablePositionedListState extends State<ScrollablePositionedList>
                       separatorBuilder: widget.separatorBuilder,
                       itemCount: widget.itemCount,
                       positionedIndex: primary.target,
+                      anchorRevision: primary.anchorRevision,
                       controller: primary.scrollController,
                       itemPositionsNotifier: primary.itemPositionsNotifier,
                       scrollDirection: widget.scrollDirection,
@@ -677,6 +799,7 @@ class _ListDisplayDetails {
 
   /// The index of the item to scroll to.
   int target = 0;
+  int anchorRevision = 0;
 
   /// The desired alignment for [target].
   ///

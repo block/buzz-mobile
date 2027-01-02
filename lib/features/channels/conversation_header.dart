@@ -302,7 +302,9 @@ Map<String, bool> _selectHeaderPortraits(
           knownAgentPubkeysProvider.select((agents) => agents.contains(key)),
         );
     final person = ref.watch(userCacheProvider.select((users) => users[key]));
-    if (person == null) ref.read(userCacheProvider.notifier).preload([key]);
+    if (person == null) {
+      ref.read(userCacheProvider.notifier).preloadForDisplay([key]);
+    }
     avatars.add(
       IosNavigationAction(
         label: person?.label ?? key,

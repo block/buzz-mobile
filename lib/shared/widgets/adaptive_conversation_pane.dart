@@ -67,19 +67,6 @@ Rect? bookDivisionOf(BuildContext context) {
   return native.windowSize == geometry.size ? native.bookDivision : null;
 }
 
-double _splitListWidth(
-  double width,
-  Rect? book,
-  double leftInset,
-  double? preferred,
-  double? fraction,
-) {
-  if (book != null) return book.center.dx - leftInset;
-  if (fraction != null) return (width - 1) * fraction;
-  return preferred?.clamp(0.0, (width - 1) / 2) ??
-      (width / 3).clamp(280.0, 360.0);
-}
-
 /// The usable width of the list pane in a side-by-side workspace [width]
 /// wide without a fold strip, short of any hinge, as
 /// [AdaptiveConversationPane] lays it out.

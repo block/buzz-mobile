@@ -10,11 +10,13 @@ Future<bool> _preloadMembers(
   final notifier = ref.read(userCacheProvider.notifier);
   try {
     final members = await ref.read(channelMembersProvider(channelId).future);
-    await notifier.preload(members.map((member) => member.pubkey).toList());
-    if (refreshDmParticipants) {
-      return await notifier.refresh(participantPubkeys);
+    final keys = members.map((member) => member.pubkey).toList();
+    if (!refreshDmParticipants) {
+      notifier.preloadForDisplay(keys);
+      return true;
     }
-    return true;
+    await notifier.preload(keys);
+    return await notifier.refresh(participantPubkeys);
   } catch (_) {
     // Identity remains unresolved, so agent-only actions stay hidden.
     return false;

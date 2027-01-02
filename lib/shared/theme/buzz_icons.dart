@@ -387,6 +387,9 @@ abstract final class BuzzIcons {
   /// Tabler `code-dots`.
   static const squareCode = IconData(0xf61a, fontFamily: 'BuzzTabler');
 
+  /// Tabler `stack-2`.
+  static const stack2 = IconData(0xeef7, fontFamily: 'BuzzTabler');
+
   /// Tabler `star`.
   static const star = IconData(0xeb2e, fontFamily: 'BuzzTabler');
 

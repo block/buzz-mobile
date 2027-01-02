@@ -17,6 +17,10 @@ void main() {
         ]);
         addTearDown(ids.dispose);
         final positions = ItemPositionsListener.create();
+        final controller = ItemScrollController();
+        var trackCenter = false;
+        var preserve = false;
+        var centerHeight = 60.0;
 
         await tester.pumpWidget(
           MaterialApp(
@@ -29,6 +33,12 @@ void main() {
                   };
                   return ScrollablePositionedList.builder(
                     reverse: true,
+                    itemScrollController: controller,
+                    padding: trackCenter
+                        ? const EdgeInsets.only(bottom: 80)
+                        : null,
+                    trackCenter: trackCenter,
+                    preserveVisibleItem: preserve,
                     itemPositionsListener: positions,
                     itemCount: items.length,
                     itemKeyBuilder: (index) => ValueKey('slot-${items[index]}'),
@@ -41,7 +51,11 @@ void main() {
                     // old index would sit at a different offset.
                     itemBuilder: (context, index) => SizedBox(
                       key: ValueKey('row-${items[index]}'),
-                      height: items[index] == 'msg-new' ? 120 : 60,
+                      height: items[index] == 'msg-new'
+                          ? 120
+                          : items[index] == 'msg-20'
+                          ? centerHeight
+                          : 60,
                       child: Text(items[index]),
                     ),
                   );
@@ -104,8 +118,127 @@ void main() {
         expect(reported[0]!.itemTrailingEdge, closeTo(0.2, 0.02));
         expect(reported[1]!.itemLeadingEdge, closeTo(0.2, 0.02));
         expect(reported[2]!.itemLeadingEdge, closeTo(0.3, 0.02));
+
+        controller.jumpTo(index: ids.value.indexOf('msg-20'), alignment: .35);
+        await tester.pumpAndSettle();
+        final list = find.byType(ScrollablePositionedList);
+        await tester.drag(list, const Offset(0, -700));
+        await tester.pumpAndSettle();
+        final row = find.text('msg-10');
+        expect(row.hitTestable(), findsOneWidget);
+        expect(
+          tester.getBottomLeft(find.text('msg-20', skipOffstage: false)).dy,
+          lessThan(tester.getTopLeft(list).dy),
+        );
+        final oldElement = tester.element(row);
+        final top = tester.getTopLeft(row);
+        preserve = true;
+        centerHeight += 30;
+        ids.value = ['msg-next', ...ids.value];
+        await tester.pump();
+        expect(tester.element(row), same(oldElement));
+        expect(tester.getTopLeft(row), top);
+
+        // Tracking alone keeps elements but lets the visible rows move
+        // when another row appears between them and the center.
+        trackCenter = true;
+        preserve = false;
+        ids.value = [...ids.value]
+          ..insert(ids.value.indexOf('msg-18'), 'extra');
+        await tester.pump();
+        expect(tester.element(row), same(oldElement));
+        expect(tester.getTopLeft(row).dy, closeTo(top.dy + 60, .5));
+
+        // A synchronous jump and a parent rebuild can share a frame.
+        // Preserve the requested alignment even if the old row survives.
+        preserve = true;
+        final target = ids.value.indexOf('msg-16');
+        controller.jumpTo(index: target, alignment: .35);
+        ids.value = [...ids.value];
+        await tester.pumpAndSettle();
+        expect(
+          positions.itemPositions.value
+              .singleWhere((p) => p.index == target)
+              .itemLeadingEdge,
+          closeTo(.35, .01),
+        );
+
+        // On the first arrival the composer padding moves from the center
+        // sliver to the leading one. The old row must not dip behind it.
+        preserve = false;
+        controller.jumpTo(index: 0);
+        ids.value = [...ids.value];
+        await tester.pumpAndSettle();
+        final latest = find.text('msg-next');
+        final edge = tester.getBottomLeft(latest);
+        final mounted = tester.element(latest);
+        ids.value = ['newest', ...ids.value];
+        await tester.pump();
+        expect(tester.element(latest), same(mounted));
+        expect(tester.getBottomLeft(latest), edge);
+        expect(controller.isAtStart, isFalse);
+        controller.jumpToStart();
+        await tester.pumpAndSettle();
+        expect(controller.isAtStart, isTrue);
+        expect(tester.getBottomLeft(find.text('newest')), edge);
+        expect(tester.element(latest), same(mounted));
+        ids.value = ids.value.sublist(1);
+        await tester.pumpAndSettle();
+        expect(tester.getBottomLeft(latest), edge);
+        expect(tester.element(latest), same(mounted));
+        await tester.pumpWidget(const SizedBox.shrink());
+        expect(controller.isAtStart, isNull);
+        controller.jumpToStart();
       },
     );
+
+    for (final overflowing in [false, true]) {
+      testWidgets(
+        'shrinking a keyed sheet keeps all fitting rows visible on the first frame (overflowing=$overflowing)',
+        (tester) async {
+          final positions = ItemPositionsListener.create();
+          Future<void> show(List<int> ids) async {
+            await tester.pumpWidget(
+              MaterialApp(
+                home: Scaffold(
+                  body: ScrollablePositionedList.builder(
+                    shrinkWrap: true,
+                    trackCenter: true,
+                    preserveVisibleItem: true,
+                    initialScrollIndex: overflowing ? 1 : 0,
+                    initialAlignment: overflowing ? .24 : 0,
+                    itemPositionsListener: positions,
+                    itemCount: ids.length,
+                    itemKeyBuilder: (i) => ValueKey(ids[i]),
+                    findItemIndex: (key) {
+                      final index = ids.indexOf((key as ValueKey<int>).value);
+                      return index < 0 ? null : index;
+                    },
+                    itemBuilder: (_, i) =>
+                        SizedBox(height: 60, child: Text('Row ${ids[i]}')),
+                  ),
+                ),
+              ),
+            );
+          }
+
+          await show(List.generate(overflowing ? 20 : 5, (i) => i));
+          await tester.pumpAndSettle();
+          await show(overflowing ? [0, 1, 2] : [0, 2, 3, 4]);
+          final count = overflowing ? 3 : 4;
+          final list = find.byType(ScrollablePositionedList);
+          expect(tester.getSize(list).height, 60 * count);
+          expect(
+            tester.getTopLeft(find.text('Row 0')).dy,
+            tester.getTopLeft(list).dy,
+          );
+          expect(positions.itemPositions.value, hasLength(count));
+          for (final row in positions.itemPositions.value) {
+            expect(row.itemLeadingEdge, closeTo(row.index / count, .01));
+          }
+        },
+      );
+    }
 
     testWidgets(
       'repeated jump to oldest edge and jump to unread from oldest edge both '

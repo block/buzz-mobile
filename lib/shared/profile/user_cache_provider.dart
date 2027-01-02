@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 
+import '../mentions/agent_identity_provider.dart';
 import '../relay/relay.dart';
 import '../verified_profiles/verified_profile_directory.dart';
 import 'user_profile.dart';
@@ -24,6 +25,7 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
   static const _snapshotWriteDelay = Duration(seconds: 2);
 
   final Set<String> _pending = {};
+  final _waitingForOwners = <String>{};
   final Map<String, ({int createdAt, String eventId})> _profileEventOrders = {};
   int _generation = 0;
   bool _flushInFlight = false;
@@ -90,6 +92,7 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
   Map<String, UserProfile> build() {
     final config = ref.watch(relayConfigProvider);
     _generation++;
+    _waitingForOwners.clear();
     _profileEventOrders.clear();
     _unrevalidated.clear();
     _legacyProfiles.clear();
@@ -393,6 +396,74 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
     return {for (final pubkey in requested) pubkey: ?state[pubkey]};
   }
 
+  /// Start member lookups immediately. Only join an existing profile
+  /// request when the directory already identifies the key as covered.
+  void preloadForDisplay(List<String> keys) {
+    if (keys.isEmpty) return;
+    final agents = ref.exists(agentOwnersProvider)
+        ? ref.read(agentDirectoryProvider).asData?.value
+        : null;
+    if (agents == null || agents.isEmpty) {
+      unawaited(preload(keys));
+      return;
+    }
+    final profiles = ref.read(loadedAgentProfilesProvider);
+    if (profiles != null) {
+      requestWithProfiles(keys, profiles);
+      return;
+    }
+    final covered = {for (final agent in agents) agent.pubkey.toLowerCase()};
+    final ready = <String>[];
+    final waiting = _waitingForOwners.isNotEmpty;
+    for (final key in keys) {
+      final normalized = key.toLowerCase();
+      if (covered.contains(normalized)) {
+        _waitingForOwners.add(normalized);
+      } else {
+        ready.add(normalized);
+      }
+    }
+    if (ready.isNotEmpty) unawaited(preload(ready));
+    if (waiting || _waitingForOwners.isEmpty) return;
+    late final ProviderSubscription<Map<String, NostrEvent>?> subscription;
+    subscription = ref.listen(loadedAgentProfilesProvider, (_, next) {
+      if (next == null) return;
+      subscription.close();
+      final pending = _waitingForOwners.toList();
+      _waitingForOwners.clear();
+      requestWithProfiles(pending, next);
+    });
+  }
+
+  /// Admit signed directory profiles in the background and fetch only
+  /// missing keys. Mention suggestions track verified names as in [preload].
+  /// Ownership checks alone don't need that work.
+  void requestWithProfiles(
+    Iterable<String> pubkeys,
+    Map<String, NostrEvent> known, {
+    bool background = false,
+  }) {
+    final fetched = <String, NostrEvent>{};
+    final missing = <String>[];
+    for (final key in pubkeys) {
+      if (known[key.toLowerCase()] case final event?) {
+        fetched[event.pubkey] = event;
+      } else {
+        missing.add(key);
+      }
+    }
+    if (fetched.isNotEmpty) {
+      if (!background) _trackVerified(fetched.keys);
+      unawaited(admit(fetched.values.toList()).catchError((Object _) => false));
+    }
+    if (missing.isEmpty) return;
+    if (background) {
+      requestInBackground(missing);
+    } else {
+      unawaited(preload(missing));
+    }
+  }
+
   /// Preload profiles for a list of pubkeys (e.g. channel members).
   /// Returns whether the batch completed successfully.
   Future<bool> preload(List<String> pubkeys) {
@@ -513,10 +584,17 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
     _batchTimer = null;
     if (_pending.isEmpty) return;
 
-    final pubkeys = _pending.toList();
+    // A signed directory profile can arrive during the batch delay.
+    // Complete pending preload callers even if that answered every key.
+    final pubkeys = _pending.where((key) => !_isCached(key)).toList();
     _pending.clear();
     final completer = _batchCompleter ?? Completer<bool>();
     _batchCompleter = null;
+    if (pubkeys.isEmpty) {
+      completer.complete(true);
+      _scheduleBackgroundBatch();
+      return;
+    }
     _flightCompleter = completer;
 
     _flushInFlight = true;

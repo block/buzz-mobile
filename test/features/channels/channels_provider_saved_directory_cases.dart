@@ -40,10 +40,16 @@ class _SavedDirectoryHarness {
 
   /// Starts the app on [session] over [storage], or the saved file.
   Future<void> launch({OpenChannelDirectoryStorage? storage}) async {
+    // Carry only the directory file across launches. A cached membership
+    // snapshot would hide the failed list load in the Search cases.
+    SharedPreferences.setMockInitialValues({});
     sessions.add(session);
     container = _buildContainer(
       session: session,
       overrides: [
+        savedPrefsProvider.overrideWithValue(
+          await SharedPreferences.getInstance(),
+        ),
         openChannelDirectoryStorageProvider.overrideWithValue(
           storage ?? _RecordingDirectoryStorage(Future.value(file), writes),
         ),

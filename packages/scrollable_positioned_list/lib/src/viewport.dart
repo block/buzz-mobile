@@ -60,7 +60,7 @@ class UnboundedViewport extends Viewport {
 ///
 // Differences from [RenderViewport] are marked with a //***** Differences
 // comment.
-class UnboundedRenderViewport extends RenderViewport {
+class UnboundedRenderViewport extends RenderViewport with RowAnchor {
   /// Creates a viewport for [RenderSliver] objects.
   UnboundedRenderViewport({
     AxisDirection axisDirection = AxisDirection.down,
@@ -181,6 +181,9 @@ class UnboundedRenderViewport extends RenderViewport {
       assert(offset.pixels != null);
       correction = _attemptLayout(mainAxisExtent, crossAxisExtent,
           offset.pixels + centerOffsetAdjustment);
+      // Wait for child sliver corrections, then compensate once before
+      // applying the viewport bounds or painting the updated list.
+      if (correction == 0.0) correction = takeRowCorrection();
       if (correction != 0.0) {
         offset.correctBy(correction);
       } else {
@@ -311,5 +314,48 @@ class UnboundedRenderViewport extends RenderViewport {
         break;
     }
     if (childLayoutGeometry.hasVisualOverflow) _hasVisualOverflow = true;
+  }
+}
+
+/// Preserve a visible row across sliver changes in either viewport.
+mixin RowAnchor<T extends ContainerParentDataMixin<RenderSliver>>
+    on RenderViewportBase<T> {
+  RenderBox? _preservedRow;
+  double _previousOffset = 0;
+
+  // Measure the edge nearest the center in content coordinates. The
+  // slivers own these offsets, so a concurrent drag is independent and
+  // viewport layout never needs to read a descendant box's size.
+  double? _rowOffset(RenderObject row) {
+    var position = 0.0;
+    while (row.parent != this) {
+      final parent = row.parent;
+      if (parent is! RenderObject) return null;
+      if (parent is RenderSliver) {
+        final offset = parent.childScrollOffset(row);
+        if (offset == null) return null;
+        position += offset;
+      }
+      row = parent;
+    }
+    return row is RenderSliver ? scrollOffsetOf(row, position) : null;
+  }
+
+  void preserveRow(RenderBox row) {
+    final previous = _rowOffset(row);
+    if (previous == null) return;
+    _previousOffset = previous;
+    _preservedRow = row;
+    markNeedsLayout();
+  }
+
+  double takeRowCorrection() {
+    final row = _preservedRow;
+    _preservedRow = null;
+    if (row == null || !row.attached || !row.hasSize) return 0;
+    final current = _rowOffset(row);
+    if (current == null) return 0;
+    final delta = current - _previousOffset;
+    return delta.isFinite ? delta : 0;
   }
 }

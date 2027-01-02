@@ -11,9 +11,13 @@ import '../../shared/relay/channel_event_order.dart';
 import '../../shared/relay/channel_window.dart';
 import '../../shared/relay/thread_summary.dart';
 import 'message_media.dart';
+import 'minimized_messages/claims.dart';
 import 'message_content/bubble_segments.dart';
 
 export '../../shared/relay/thread_summary.dart';
+
+part 'minimized_messages/authority.dart';
+part 'minimized_messages/solo_summaries.dart';
 
 enum SystemEventType {
   memberJoined,
@@ -267,6 +271,7 @@ class TimelineMessage {
   final List<List<String>> recipientTags;
   final bool isSystem;
   final bool edited;
+  final MinimizedContent? minimized;
   final SystemEvent? systemEvent;
 
   /// Pubkeys mentioned in this message (from p-tags).
@@ -291,6 +296,7 @@ class TimelineMessage {
     List<List<String>>? recipientTags,
     this.isSystem = false,
     this.edited = false,
+    this.minimized,
     this.systemEvent,
     this.mentionPubkeys = const [],
     this.reactions = const [],
@@ -414,6 +420,7 @@ VoidCallback? debugOnGroupMembershipEntries;
 typedef _FormattedTimelineEntry = ({
   NostrEvent event,
   NostrEvent? editEvent,
+  ({bool? editedTitle, String author})? claims,
   TimelineMessage message,
 });
 
@@ -489,6 +496,7 @@ List<TimelineMessage> _formatTimeline(
   // 2. Build edit map: targetId → latest edit event.
   Map<String, NostrEvent>? targets;
   final edits = <String, NostrEvent>{};
+  final titleEdits = <String, NostrEvent>{};
   for (final event in events) {
     if (event.kind != EventKind.streamMessageEdit) continue;
     if (deletedIds.contains(event.id)) continue;
@@ -504,12 +512,22 @@ List<TimelineMessage> _formatTimeline(
 
     // Greatest (created_at, id) wins, as the relay resolves effective edits
     // (docs/effective-message-edits.md), whatever order [events] is in.
-    final existing = edits[targetId];
-    if (existing == null ||
-        event.createdAt > existing.createdAt ||
-        (event.createdAt == existing.createdAt &&
-            event.id.compareTo(existing.id) > 0)) {
-      edits[targetId] = event;
+    void keepLatest(Map<String, NostrEvent> map) {
+      final existing = map[targetId];
+      if (existing == null ||
+          event.createdAt > existing.createdAt ||
+          (event.createdAt == existing.createdAt &&
+              event.id.compareTo(existing.id) > 0)) {
+        map[targetId] = event;
+      }
+    }
+
+    keepLatest(edits);
+    // Only the title decision survives a later edit that omits its tag.
+    if (target.kind == EventKind.streamMessage &&
+        event.pubkey == target.pubkey &&
+        titleDecision(event) != null) {
+      keepLatest(titleEdits);
     }
   }
 
@@ -567,6 +585,7 @@ List<TimelineMessage> _formatTimeline(
           nextById[event.id] = (
             event: event,
             editEvent: null,
+            claims: null,
             message: message,
           );
         }
@@ -607,6 +626,7 @@ List<TimelineMessage> _formatTimeline(
           nextById[event.id] = (
             event: event,
             editEvent: null,
+            claims: null,
             message: message,
           );
         }
@@ -617,11 +637,19 @@ List<TimelineMessage> _formatTimeline(
     if (event.kind == EventKind.streamMessage ||
         event.kind == EventKind.streamMessageV2 ||
         event.kind == EventKind.streamMessageDiff) {
-      final edit = edits.isEmpty ? null : edits[event.id.toLowerCase()];
+      final key = edits.isEmpty ? event.id : event.id.toLowerCase();
+      final edit = edits[key];
+      final titleEdit = titleEdits[key];
+      final editedTitle = titleEdit == null ? null : titleDecision(titleEdit);
+      final author = relayPubkey == null
+          ? event.pubkey
+          : _effectiveEditAuthor(event, relayPubkey);
+      final claims = (editedTitle: editedTitle, author: author);
       final previous = previousById?[event.id];
       if (previous != null &&
           identical(previous.event, event) &&
           _sameAppliedEdit(previous, edit) &&
+          previous.claims == claims &&
           _sameReactions(
             previous.message.reactions,
             reactionMap[event.id],
@@ -632,10 +660,12 @@ List<TimelineMessage> _formatTimeline(
         nextById![event.id] = (
           event: event,
           editEvent: edit,
+          claims: claims,
           message: previous.message,
         );
         continue;
       }
+      final content = edit?.content ?? event.content;
       final effectiveTags = edit?.tags ?? event.tags;
       // Include both notify (`p`) and reference-only (`mention`) tags —
       // mirrors desktop's resolveMentionNames, so names in messages sent
@@ -649,10 +679,17 @@ List<TimelineMessage> _formatTimeline(
         pubkey: event.pubkey,
         createdAt: event.createdAt,
         createdAtMs: channelEventMilliseconds(event),
-        content: edit?.content ?? event.content,
+        content: content,
         tags: effectiveTags,
         recipientTags: event.tags,
         edited: edit != null,
+        minimized: minimizedContent(
+          event,
+          editedTitle: editedTitle,
+          content: content,
+          tags: effectiveTags,
+          author: author,
+        ),
         mentionPubkeys: mentions,
         reactions: reactionsFor(event.id),
         parentId: threadRef.parentId,
@@ -660,7 +697,12 @@ List<TimelineMessage> _formatTimeline(
       );
       result.add(message);
       if (nextById != null) {
-        nextById[event.id] = (event: event, editEvent: edit, message: message);
+        nextById[event.id] = (
+          event: event,
+          editEvent: edit,
+          claims: claims,
+          message: message,
+        );
       }
     }
   }
@@ -741,10 +783,14 @@ List<MainTimelineEntry> buildMainTimelineEntries(
     return true;
   }());
   if (flat) {
+    final stats = _soloDescendantStats(messages);
     return [
       for (final message in messages)
         MainTimelineEntry(
           message: message,
+          summary: message.minimized == null
+              ? null
+              : _buildSummary(message.id, stats, relaySummaries?[message.id]),
           huddleEndedAt: huddleEndedAtByStartId[message.id],
         ),
     ];
@@ -988,37 +1034,6 @@ String? _attributedAuthor(NostrEvent target) {
     }
   }
   return null;
-}
-
-/// What the cross-signer edits in [events] need before [formatTimeline] can
-/// judge them: [owners] lists the authors whose verified owner could make an
-/// edit, and [relayKey] says a target names an attributed author, which
-/// counts only if the relay's signing key signed it. Edits by a message's
-/// own signer need neither.
-typedef EditAuthorityNeeds = ({List<String> owners, bool relayKey});
-
-/// Computes [EditAuthorityNeeds] for the edits in [events].
-EditAuthorityNeeds editAuthorityNeeds(List<NostrEvent> events) {
-  Map<String, NostrEvent>? targets;
-  final owners = <String>{};
-  var relayKey = false;
-  for (final edit in events) {
-    if (edit.kind != EventKind.streamMessageEdit) continue;
-    final targetId = _firstEditTarget(edit.tags);
-    if (targetId == null) continue;
-    targets ??= {for (final event in events) event.id.toLowerCase(): event};
-    final target = targets[targetId];
-    if (target == null ||
-        edit.pubkey.toLowerCase() == target.pubkey.toLowerCase()) {
-      continue;
-    }
-    final attributed = _attributedAuthor(target);
-    relayKey |= attributed != null;
-    if (!_ownerMayEdit(edit, target)) continue;
-    owners.add(target.pubkey.toLowerCase());
-    if (attributed != null) owners.add(attributed);
-  }
-  return (owners: owners.toList()..sort(), relayKey: relayKey);
 }
 
 /// Get the last `e` tag value (reaction target convention).

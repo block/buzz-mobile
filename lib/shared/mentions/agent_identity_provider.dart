@@ -155,6 +155,18 @@ Map<String, NostrEvent> _newestProfiles(List<NostrEvent> events) {
 Map<String, NostrEvent> agentDirectoryProfiles(Ref ref) =>
     ref.read(_agentDirectoryMemoProvider).profiles ?? const {};
 
+/// Reuse an in-flight owner read even during Riverpod's retry delay.
+/// Only a terminal failure releases the direct profile lookup.
+final loadedAgentProfilesProvider = Provider<Map<String, NostrEvent>?>((ref) {
+  final directory = ref.watch(agentDirectoryProvider);
+  if (directory.isLoading || directory.retrying) return null;
+  if (directory.hasError) return const {};
+  final owners = ref.watch(agentOwnersProvider);
+  if (owners.isLoading || owners.retrying) return null;
+  if (owners.hasError) return const {};
+  return ref.watch(_agentDirectoryMemoProvider).profiles ?? const {};
+});
+
 /// The agent directory, or while a reconnect rereads it, the one last read
 /// in this community, so derived names and keys do not empty and refill.
 List<AgentDirectoryEntry> _heldAgentDirectory(Ref ref) =>

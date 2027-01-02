@@ -110,20 +110,24 @@ bool _historyFits(
 /// cap, or after a [paused] failure, the list offers a button.
 ({bool fills, bool offerLoadEarlier}) _viewportFill({
   required bool fits,
+  required bool folded,
   required bool scrolled,
   required bool busy,
   required int pages,
   required bool reachedOldest,
   required bool paused,
 }) {
-  final fills = !scrolled && !busy && fits && pages < _maxAutoOlderPages;
+  // Compacting a window can remove all scroll room. Let the reader
+  // request another window instead of cascading through dense history.
+  final fills =
+      !folded && !scrolled && !busy && fits && pages < _maxAutoOlderPages;
   return (
     fills: fills,
     offerLoadEarlier:
         fits &&
         !reachedOldest &&
         !busy &&
-        (paused || pages >= _maxAutoOlderPages),
+        (folded || paused || pages >= _maxAutoOlderPages),
   );
 }
 

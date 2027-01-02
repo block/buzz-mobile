@@ -131,6 +131,15 @@ import 'message_content.dart';
 import 'message_mention_pill.dart';
 import 'membership_authority_store.dart';
 import 'message_media_avatar.dart';
+import '../../shared/agents/quiet_agent_messages.dart';
+import '../../shared/read_state/message_read_state.dart';
+import '../../shared/read_state/read_state_format.dart';
+import '../../shared/widgets/reduce_motion.dart';
+import 'unread_badge/is_high_priority_event.dart';
+import 'pending_local_messages_provider.dart';
+import 'minimized_messages/setting.dart';
+import 'minimized_messages/preference.dart';
+import 'minimized_messages/grouping.dart';
 import 'message_skeleton_body.dart';
 import '../../shared/read_state/deferred_read_state_update.dart';
 import '../../shared/read_state/read_state_provider.dart';
@@ -184,6 +193,9 @@ part 'channel_detail_page/composer_dock.dart';
 part 'channel_detail_page/dm_identity.dart';
 part 'channel_detail_page/deep_link_targets.dart';
 part 'channel_detail_page/unread_coverage.dart';
+part 'minimized_messages/timeline.dart';
+part 'minimized_messages/row.dart';
+part 'minimized_messages/sheet.dart';
 
 /// Fetch channel members and preload their profiles into the user cache.
 /// One-to-one DMs additionally refresh participant profiles for identity gates.
@@ -588,16 +600,86 @@ class _ResolvedChannelDetailPage extends HookConsumerWidget {
         ? 44.0
         : _twoLineAppBarTitleContentHeight(context) + 64;
 
-    // Opening a forum, a DM or a Solo chat reads the whole channel: a forum
-    // has no timeline to read row by row, and a DM or a Solo chat is all for
-    // the reader. Other
-    // timelines write their read marks while the reader looks at rows; see
-    // `readingMarks`.
-    final openReadTimestamp = _openReadTimestamp(
-      channel: resolvedChannel,
-      personalChat: personalChat,
-      messagesState: relayMessagesState,
+    // The page also rebuilds for read state, presence, roster and layout
+    // changes. Reformat only when events, reaction identity, or trusted edit
+    // authorship changes; the notifier publishes a new list for event changes.
+    final events = messagesState.value ?? const <NostrEvent>[];
+    final outboxRows = outboxScope == null || resolvedChannel.isForum
+        ? null
+        : TextOutboxRows(
+            scope: outboxScope,
+            channelId: channel.id,
+            visibleEventIds: events.map((event) => event.id),
+            atBottom: !showsComposer && resolvedChannel.isDm,
+          );
+    final editAuthority = useEditAuthority(
+      ref,
+      events,
+      savedPreview: timeline.isShowingPreview,
     );
+    final timelineFormatter = useMemoized(TimelineFormatter.new, [channel.id]);
+    final timelineMessages = useMemoized(
+      () => resolvedChannel.isForum
+          ? <TimelineMessage>[]
+          : timelineFormatter.format(
+              events,
+              currentPubkey: currentPubkey,
+              agentOwners: editAuthority.owners,
+              relayPubkey: editAuthority.relayKey,
+            ),
+      [
+        timelineFormatter,
+        events,
+        currentPubkey,
+        resolvedChannel.isForum,
+        editAuthority.owners,
+        editAuthority.relayKey,
+      ],
+    );
+    final timelineEntries = useMemoized(
+      () => buildVisibleMainTimelineEntries(
+        timelineMessages,
+        flat: personalChat,
+        relaySummaries: timeline.summaries,
+      ),
+      [timelineMessages, personalChat, timeline.summaries],
+    );
+
+    final conversation = (
+      channelId: channel.id,
+      solo: personalChat || resolvedChannel.isSolo,
+    );
+    final folded = _useFoldedTimeline(
+      ref,
+      timelineEntries,
+      currentPubkey,
+      conversation,
+    );
+    final deferOpen = _useDeferOpenRead(
+      ref,
+      timelineEntries,
+      conversation,
+      currentPubkey,
+      isDm: resolvedChannel.isDm,
+      personal: personalChat,
+      // A complete saved page can cover the directory timestamp offline.
+      // A newer live post alone cannot establish that coverage.
+      historyReady:
+          timeline.relayHistoryReady ||
+          (timeline.isShowingPreview &&
+              timeline.savedPage.gapless &&
+              relayMessagesState.value?.isNotEmpty != true &&
+              timelineMessages.isNotEmpty &&
+              timelineMessages.last.createdAt >=
+                  (dateTimeToUnixSeconds(resolvedChannel.lastMessageAt) ?? 0)),
+    );
+    final openReadTimestamp = deferOpen
+        ? null
+        : _openReadTimestamp(
+            channel: resolvedChannel,
+            personalChat: personalChat,
+            messagesState: relayMessagesState,
+          );
 
     // A page covered by another route is paused, so it isn't shown.
     final shown = TickerMode.valuesOf(context).enabled;
@@ -768,47 +850,6 @@ class _ResolvedChannelDetailPage extends HookConsumerWidget {
       }
     }
 
-    // The page also rebuilds for read state, presence, roster and layout
-    // changes. Reformat only when events, reaction identity, or trusted edit
-    // authorship changes; the notifier publishes a new list for event changes.
-    final events = messagesState.value ?? const <NostrEvent>[];
-    final outboxRows = outboxScope == null || resolvedChannel.isForum
-        ? null
-        : TextOutboxRows(
-            scope: outboxScope,
-            channelId: channel.id,
-            visibleEventIds: events.map((event) => event.id),
-            atBottom: !showsComposer && resolvedChannel.isDm,
-          );
-    final editAuthority = useEditAuthority(ref, events);
-    final timelineFormatter = useMemoized(TimelineFormatter.new, [channel.id]);
-    final timelineMessages = useMemoized(
-      () => resolvedChannel.isForum
-          ? <TimelineMessage>[]
-          : timelineFormatter.format(
-              events,
-              currentPubkey: currentPubkey,
-              agentOwners: editAuthority.owners,
-              relayPubkey: editAuthority.relayKey,
-            ),
-      [
-        timelineFormatter,
-        events,
-        currentPubkey,
-        resolvedChannel.isForum,
-        editAuthority.owners,
-        editAuthority.relayKey,
-      ],
-    );
-    final timelineEntries = useMemoized(
-      () => buildVisibleMainTimelineEntries(
-        timelineMessages,
-        flat: personalChat,
-        relaySummaries: timeline.summaries,
-      ),
-      [timelineMessages, personalChat, timeline.summaries],
-    );
-
     final appBar = _useChannelAppBar(
       context,
       ref,
@@ -973,6 +1014,7 @@ class _ResolvedChannelDetailPage extends HookConsumerWidget {
                               stickyDateHeaderState: stickyDateHeaderState,
                               dateScrollActivity: dateScrollActivity,
                               entries: timelineEntries,
+                              folded: folded,
                               allMessages: timelineMessages,
                               initialMessageId: personalChat
                                   ? initialMessageId ?? initialThreadRootId
@@ -1001,6 +1043,7 @@ class _ResolvedChannelDetailPage extends HookConsumerWidget {
                               channelId: channel.id,
                               isDm: resolvedChannel.isDm,
                               flat: personalChat,
+                              solo: conversation.solo,
                               currentPubkey: currentPubkey,
                               isMember: resolvedChannel.isMember,
                               isArchived: resolvedChannel.isArchived,

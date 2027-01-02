@@ -4,6 +4,7 @@ class _MessageList extends HookConsumerWidget {
   final DateHeaderScrollActivity dateScrollActivity;
   final ValueNotifier<StickyDateHeaderState> stickyDateHeaderState;
   final List<MainTimelineEntry> entries;
+  final FoldedTimeline? folded;
   final List<TypingEntry> inlineTyping;
 
   /// Agents typing in each thread, by lowercase root message ID.
@@ -30,6 +31,7 @@ class _MessageList extends HookConsumerWidget {
   final SavedPageCoverage savedPage;
   final bool isDm;
   final bool flat;
+  final bool solo;
   final String? currentPubkey;
   final bool isMember;
   final bool isArchived;
@@ -47,6 +49,7 @@ class _MessageList extends HookConsumerWidget {
   const _MessageList({
     required this.dateScrollActivity,
     required this.entries,
+    this.folded,
     this.inlineTyping = const [],
     this.threadWorking = const {},
     required this.stickyDateHeaderState,
@@ -69,6 +72,7 @@ class _MessageList extends HookConsumerWidget {
     this.savedPage = (gapless: true, revision: null),
     required this.isDm,
     required this.flat,
+    this.solo = false,
     required this.currentPubkey,
     required this.isMember,
     required this.isArchived,
@@ -87,18 +91,16 @@ class _MessageList extends HookConsumerWidget {
     final localSendAnimations = ref.watch(
       localMessageSendAnimationProvider(channelId),
     );
-    final displayEntries = useMemoized(
-      () => groupMembershipTimelineEntries(entries),
-      [entries],
+    final marks = _useMarks(context, ref, this);
+    final displayEntries = marks.folded.rows;
+    final markIds = marks.folded.marks;
+    if (markIds.isNotEmpty) marks.trackCenter = true;
+    final typingRow = _useTypingRow(
+      this,
+      marks.folded.typingEntries,
+      displayedTyping,
     );
-    final typingRow = _useTypingRow(this, displayEntries, displayedTyping);
-    final slotIndexById = useMemoized(
-      () => <String, int>{
-        for (var i = 0; i < displayEntries.length; i++)
-          displayEntries[i].first.message.id: i,
-      },
-      [displayEntries],
-    );
+    final slotIndexById = marks.folded.slotById;
     final readAllMessages = useLatestMessagesReader(allMessages);
     final itemScrollController = useMemoized(ItemScrollController.new);
     final itemPositionsListener = useMemoized(ItemPositionsListener.create);
@@ -139,13 +141,12 @@ class _MessageList extends HookConsumerWidget {
       initialMessageId == null && initialThreadRootId == null,
     );
     final isAutoScrolling = useRef(false);
-    final latestRealignmentQueued = useRef(false);
+    final touch = useMemoized(_LatestTouch.new);
     final latestEntryId = entries.isEmpty ? null : entries.last.message.id;
     final previousLatestEntryId = useRef<String?>(null);
     final observedLocalSendIds = useRef(localSendAnimations.keys.toSet());
     final didJumpToInitialMessage = useRef(false);
-    // The target's last placed index. Releasing also ends a pending jump.
-    final initialMessageAnchor = useRef<int?>(null);
+    final initialMessageAnchor = useRef<int?>(null); // Last placed index.
     final initialMessagePlacement = useRef(0);
     useEffect(() {
       didJumpToInitialMessage.value = false;
@@ -316,10 +317,8 @@ class _MessageList extends HookConsumerWidget {
 
     int? reversedIndexOf(String? messageId) {
       if (messageId == null) return null;
-      final chronologicalIndex = displayEntries.indexWhere(
-        (group) => group.any((entry) => entry.message.id == messageId),
-      );
-      return chronologicalIndex < 0
+      final chronologicalIndex = slotIndexById[messageId];
+      return chronologicalIndex == null
           ? null
           : displayEntries.length - 1 - chronologicalIndex;
     }
@@ -447,10 +446,13 @@ class _MessageList extends HookConsumerWidget {
     }
 
     void releaseInitialMessage() {
+      marks.releaseLink();
       didJumpToInitialMessage.value = true;
       initialMessageAnchor.value = null;
       markTargetPlaced();
     }
+
+    _useReleaseOnComposerFocus(marks, marks.releaseLink);
 
     bool mayFollowLatest() => followsLatest.value && !hasUserScrolled.value;
 
@@ -458,6 +460,8 @@ class _MessageList extends HookConsumerWidget {
       context,
       itemScrollController: itemScrollController,
       isAutoScrolling: isAutoScrolling,
+      trackCenter: marks.trackCenter,
+      touch: touch,
       reversedIndexOf: reversedIndexOf,
       latestAlignment: latestAlignment,
       timelineBottomInset: timelineBottomInset,
@@ -484,17 +488,25 @@ class _MessageList extends HookConsumerWidget {
       }
       isUnreadNavigationDismissed.value = true;
       releaseInitialMessage();
+      marks.jumpTarget = oldestUnreadMessageId.value;
       followsLatest.value = false;
       hasUserScrolled.value = false;
       isAtLatest.value = false;
       isAutoScrolling.value = true;
       try {
-        await itemScrollController.scrollTo(
-          index: targetIndex,
-          alignment: 0.35,
-          duration: const Duration(milliseconds: 220),
-          curve: Curves.easeOutCubic,
-        );
+        if (reduceMotionOf(context)) {
+          itemScrollController.jumpTo(index: targetIndex, alignment: 0.35);
+        } else {
+          await itemScrollController.scrollTo(
+            index: targetIndex,
+            alignment: 0.35,
+            duration: const Duration(milliseconds: 220),
+            curve: Curves.easeOutCubic,
+          );
+        }
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          marks.focusMember(oldestUnreadMessageId.value);
+        });
       } finally {
         isAutoScrolling.value = false;
       }
@@ -540,24 +552,15 @@ class _MessageList extends HookConsumerWidget {
       }
     }
 
-    void realignLatestAfterLayoutChange() {
-      bool canRealign() => !isAutoScrolling.value && mayFollowLatest();
-      if (latestRealignmentQueued.value || !canRealign()) return;
-      latestRealignmentQueued.value = true;
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        latestRealignmentQueued.value = false;
-        if (!context.mounted ||
-            !itemScrollController.isAttached ||
-            !canRealign() ||
-            latestIsAtBoundary()) {
-          return;
-        }
-        // A dock or keyboard resize is a layout correction, not a navigation
-        // action. Keeping it instant avoids restarting a smooth scroll for
-        // every position report while the viewport settles.
-        itemScrollController.jumpTo(index: 0);
-      });
-    }
+    final realignLatestAfterLayoutChange = _useLatestRealignment(
+      context,
+      itemScrollController,
+      canRealign: () =>
+          !isAutoScrolling.value &&
+          mayFollowLatest() &&
+          !(marks.trackCenter && touch.deferWhileTouched()),
+      latestIsAtBoundary: latestIsAtBoundary,
+    );
 
     useEffect(
       () {
@@ -568,6 +571,11 @@ class _MessageList extends HookConsumerWidget {
           updateStickyDateHeader(positions);
           updateJumpToLatestVisibility(positions);
           final nextIsAtLatest = latestIsAtBoundary();
+          marks.updateBottom(
+            nextIsAtLatest,
+            following: mayFollowLatest(),
+            scrolled: hasUserScrolled.value,
+          );
           if (showUnreadNavigation &&
               nextIsAtLatest &&
               detachedWhileUnreadShown.value) {
@@ -587,6 +595,7 @@ class _MessageList extends HookConsumerWidget {
               .map((position) => position.index)
               .reduce((a, b) => a > b ? a : b);
           final (:fills, :offerLoadEarlier) = _viewportFill(
+            folded: marks.folded.hasRuns,
             fits: _historyFits(positions, displayEntries, notifier),
             scrolled: hasUserScrolled.value,
             busy: boundaryFetchInFlight.value || isLoadingOlder.value,
@@ -695,6 +704,9 @@ class _MessageList extends HookConsumerWidget {
       for (final position in itemPositionsListener.itemPositions.value) {
         if (position.index >= displayEntries.length) continue;
         final group = displayEntries.reversed.elementAt(position.index);
+        if (markIds.contains(group.first.message.id) && group.length > 1) {
+          continue;
+        }
         if (isReadableRow(
           position,
           start: bottomEdge,
@@ -706,6 +718,7 @@ class _MessageList extends HookConsumerWidget {
       }
       final atBottom =
           latestIsAtBoundary() &&
+          marks.canCatchUp(readState) &&
           itemPositionsListener.itemPositions.value.any(
             (position) =>
                 position.index == 0 && position.itemLeadingEdge >= bottomEdge,
@@ -740,9 +753,7 @@ class _MessageList extends HookConsumerWidget {
       return null;
     }, [channelId]);
 
-    // Composer size changes and keyboard metrics changes arrive in separate
-    // layout passes. Preserve the latest-message anchor for both, but only
-    // while the user has not deliberately left the tail.
+    // Composer and keyboard sizes settle in separate layouts.
     useEffect(() {
       composerDockHeight?.addListener(realignLatestAfterLayoutChange);
       realignLatestAfterLayoutChange();
@@ -892,19 +903,18 @@ class _MessageList extends HookConsumerWidget {
       children: [
         NotificationListener<Notification>(
           onNotification: (notification) {
-            if (notification is ScrollMetricsNotification &&
-                notification.depth != 0) {
-              return false;
-            }
-            if (notification is ScrollNotification && notification.depth != 0) {
-              return false;
-            }
             if (notification is ScrollMetricsNotification) {
+              if (notification.depth != 0) return false;
               timelineViewportHeight.value =
                   notification.metrics.viewportDimension;
+              // A reaction or edit can grow the leading sliver in place.
+              if (marks.trackCenter && marks.held.value == null) {
+                realignLatestAfterLayoutChange();
+              }
               return false;
             }
             if (notification is! ScrollNotification) return false;
+            if (notification.depth != 0) return false;
             dateScrollActivity.onNotification(notification);
             timelineViewportHeight.value =
                 notification.metrics.viewportDimension;
@@ -930,9 +940,7 @@ class _MessageList extends HookConsumerWidget {
               if (notification.direction == ScrollDirection.reverse) {
                 checkOlderPages.value?.call();
               }
-              if (showUnreadNavigation) {
-                detachedWhileUnreadShown.value = true;
-              }
+              if (showUnreadNavigation) detachedWhileUnreadShown.value = true;
             } else if (notification is ScrollEndNotification &&
                 hasUserScrolled.value) {
               WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -944,37 +952,25 @@ class _MessageList extends HookConsumerWidget {
             }
             return false;
           },
-          child: KeyboardDismissOnDrag(
+          child: touch.listen(
+            realign: realignLatestAfterLayoutChange,
             child: withTimelineInset(
               (bottom) => ScrollablePositionedList.builder(
                 key: const ValueKey('channel-message-list'),
-                // Rows are keyed by message id; no id can equal the loader's key.
-                itemKeyBuilder: (index) {
-                  final chron = displayEntries.length - 1 - index;
-                  return chron < 0
-                      ? const ValueKey<int>(0)
-                      : ValueKey<String>(
-                          displayEntries[chron].first.message.id,
-                        );
-                },
-                findItemIndex: (key) {
-                  if (key == const ValueKey<int>(0)) {
-                    return isLoadingOlder.value || showLoadEarlier.value
-                        ? displayEntries.length
-                        : null;
-                  }
-                  final chron = key is ValueKey<String>
-                      ? slotIndexById[key.value]
-                      : null;
-                  return chron == null
-                      ? null
-                      : displayEntries.length - 1 - chron;
-                },
+                trackCenter: marks.trackCenter,
+                preserveVisibleItem:
+                    marks.trackCenter &&
+                    !isAutoScrolling.value &&
+                    (!mayFollowLatest() || marks.held.value != null),
+                itemKeyBuilder: marks.folded.keyForIndex,
+                findItemIndex: marks.folded.indexForKey(
+                  isLoadingOlder.value || showLoadEarlier.value,
+                ),
                 itemScrollController: itemScrollController,
                 itemPositionsListener: itemPositionsListener,
                 reverse: true,
                 padding: EdgeInsets.only(
-                  left: messageListHorizontalGutter,
+                  left: messageListHorizontalGutter - _markInset,
                   right: messageListHorizontalGutter,
                   top: _conversationHeaderHeight(
                     context,
@@ -987,7 +983,7 @@ class _MessageList extends HookConsumerWidget {
                     (isLoadingOlder.value || showLoadEarlier.value ? 1 : 0),
                 itemBuilder: (context, index) {
                   if (index >= displayEntries.length && !isLoadingOlder.value) {
-                    return _LoadEarlierButton(
+                    final button = _LoadEarlierButton(
                       onPressed: () {
                         showLoadEarlier.value = false;
                         viewportFillPages.value = 0;
@@ -999,10 +995,15 @@ class _MessageList extends HookConsumerWidget {
                         );
                       },
                     );
+                    return _insetMessage(button);
                   }
                   if (index >= displayEntries.length) {
                     return const Padding(
-                      padding: EdgeInsets.symmetric(vertical: Grid.xs),
+                      padding: EdgeInsets.only(
+                        left: _markInset,
+                        top: Grid.xs,
+                        bottom: Grid.xs,
+                      ),
                       child: Center(
                         child: BuzzLoadingIndicator(
                           size: 24,
@@ -1020,8 +1021,18 @@ class _MessageList extends HookConsumerWidget {
 
                   // Day boundary for all messages, against the change that
                   // dates the previous group (see the day index above).
-                  final (:showDayDivider, :showAuthor, :showAvatar, :endsDay) =
-                      _rowDisplayFlags(displayEntries, chronIdx);
+                  final (
+                    :showDayDivider,
+                    :afterMark,
+                    :showAuthor,
+                    :showAvatar,
+                    :endsDay,
+                  ) = _rowDisplayFlags(
+                    displayEntries,
+                    chronIdx,
+                    markIds,
+                  );
+                  final isMark = markIds.contains(message.id);
                   final joinsTyping = index == 0 && typingRow.joined;
                   final animate = isRecentLocalMessageSendAnimation(
                     localSendAnimations,
@@ -1032,6 +1043,8 @@ class _MessageList extends HookConsumerWidget {
                     message.id,
                   );
                   final inputs = _rowInputs(entryGroup, [
+                    if (isMark) marks,
+                    afterMark,
                     chronIdx == 0,
                     index == 0,
                     showDayDivider,
@@ -1059,8 +1072,7 @@ class _MessageList extends HookConsumerWidget {
                       padding: EdgeInsets.only(
                         bottom: index == 0 ? Grid.xs : 0,
                       ),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
+                      child: _messageColumn(
                         children: [
                           if (chronIdx == 0 &&
                               notifier.reachedOldest &&
@@ -1079,7 +1091,9 @@ class _MessageList extends HookConsumerWidget {
                               stickyDayTimestamp: stickyDayTimestamp,
                               scrollVisible: dateScrollActivity,
                             ),
-                          if (message.isSystem)
+                          if (isMark)
+                            _MarkRow(marks: marks, group: entryGroup)
+                          else if (message.isSystem)
                             _SystemMessageRow(
                               message: message,
                               startsDay: showDayDivider,
@@ -1098,7 +1112,7 @@ class _MessageList extends HookConsumerWidget {
                           else ...[
                             _MessageBubble(
                               message: message,
-                              startsDay: showDayDivider,
+                              startsDay: showDayDivider || afterMark,
                               endsDay: endsDay,
                               showAuthor: showAuthor,
                               typingHandoff: isHandoff,

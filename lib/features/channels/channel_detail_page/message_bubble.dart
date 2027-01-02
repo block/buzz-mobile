@@ -79,48 +79,7 @@ class _MessageBubble extends HookConsumerWidget {
         ref.watch(agentMentionPubkeysProvider(currentChannelId)).contains(pk) ||
         profile?.ownerPubkey != null;
 
-    // Watch only profiles referenced by this message. A batched profile fetch
-    // should not rebuild every visible message just because an unrelated user
-    // was added to the shared cache.
-    final normalizedMentionPubkeys = {
-      for (final pubkey in message.mentionPubkeys) pubkey.toLowerCase(),
-    };
-    final mentionProfiles = <String, UserProfile?>{
-      for (final pubkey in normalizedMentionPubkeys)
-        pubkey: ref.watch(userCacheProvider.select((cache) => cache[pubkey])),
-    };
-    final knownAgentPubkeys = agentPubkeysWithProfileOwners(
-      knownAgentPubkeys: ref.watch(
-        agentMentionPubkeysProvider(currentChannelId),
-      ),
-      profileOwnedAgentPubkeys: [
-        for (final entry in mentionProfiles.entries)
-          if (entry.value?.ownerPubkey != null) entry.key,
-      ],
-    );
-    final mentionNames = <String, String>{};
-    final agentMentionPubkeys = <String>{};
-    for (final mpk in message.mentionPubkeys) {
-      final normalizedPubkey = mpk.toLowerCase();
-      final p = mentionProfiles[normalizedPubkey];
-      if (p?.displayName != null) {
-        mentionNames[normalizedPubkey] = p!.displayName!;
-      }
-      if (knownAgentPubkeys.contains(normalizedPubkey)) {
-        agentMentionPubkeys.add(normalizedPubkey);
-      }
-    }
-    final resolvedMentionNames = mentionNamesWithDirectoryLabels(
-      mentionPubkeys: message.mentionPubkeys,
-      profileMentionNames: mentionNames,
-      directoryDisplayNames: ref.watch(agentDirectoryDisplayNamesProvider),
-      agentMentionPubkeys: agentMentionPubkeys,
-    );
-    final mentionLabels = watchChannelIdentityLabels(
-      ref,
-      currentChannelId,
-      normalizedMentionPubkeys,
-    );
+    final mentions = _watchMessageMentions(ref, currentChannelId, message);
 
     void openMessageActions(MessageLongPressDetails details) {
       showMessageActions(
@@ -361,10 +320,9 @@ class _MessageBubble extends HookConsumerWidget {
                                         bubbleStart: showAuthor,
                                         ownMessage: ownMessage,
                                         trimTrailingSpacing: true,
-                                        mentionNames: resolvedMentionNames,
-                                        mentionLabels: mentionLabels,
-                                        agentMentionPubkeys:
-                                            agentMentionPubkeys,
+                                        mentionNames: mentions.names,
+                                        mentionLabels: mentions.labels,
+                                        agentMentionPubkeys: mentions.agents,
                                         channelNames: channelNames,
                                         tags: message.tags,
                                         baseStyle: chatBodyTextStyle.copyWith(
@@ -559,4 +517,61 @@ IconData channelIcon(Channel channel) {
   if (channel.isPrivate) return BuzzIcons.lock;
   if (channel.isForum) return BuzzIcons.messageSquareText;
   return BuzzIcons.hash;
+}
+
+({Map<String, String> names, Map<String, String> labels, Set<String> agents})
+_watchMessageMentions(
+  WidgetRef ref,
+  String currentChannelId,
+  TimelineMessage message,
+) {
+  if (message.mentionPubkeys.isEmpty) {
+    return (names: const {}, labels: const {}, agents: const {});
+  }
+  // Watch only profiles referenced by this message. A batched profile fetch
+  // should not rebuild every visible message just because an unrelated user
+  // was added to the shared cache.
+  final normalizedMentionPubkeys = {
+    for (final pubkey in message.mentionPubkeys) pubkey.toLowerCase(),
+  };
+  final mentionProfiles = <String, UserProfile?>{
+    for (final pubkey in normalizedMentionPubkeys)
+      pubkey: ref.watch(userCacheProvider.select((cache) => cache[pubkey])),
+  };
+  final knownAgentPubkeys = agentPubkeysWithProfileOwners(
+    knownAgentPubkeys: ref.watch(agentMentionPubkeysProvider(currentChannelId)),
+    profileOwnedAgentPubkeys: [
+      for (final entry in mentionProfiles.entries)
+        if (entry.value?.ownerPubkey != null) entry.key,
+    ],
+  );
+  final mentionNames = <String, String>{};
+  final agentMentionPubkeys = <String>{};
+  for (final mpk in message.mentionPubkeys) {
+    final normalizedPubkey = mpk.toLowerCase();
+    final p = mentionProfiles[normalizedPubkey];
+    if (p?.displayName != null) {
+      mentionNames[normalizedPubkey] = p!.displayName!;
+    }
+    if (knownAgentPubkeys.contains(normalizedPubkey)) {
+      agentMentionPubkeys.add(normalizedPubkey);
+    }
+  }
+  final resolvedMentionNames = mentionNamesWithDirectoryLabels(
+    mentionPubkeys: message.mentionPubkeys,
+    profileMentionNames: mentionNames,
+    directoryDisplayNames: ref.watch(agentDirectoryDisplayNamesProvider),
+    agentMentionPubkeys: agentMentionPubkeys,
+  );
+  final mentionLabels = watchChannelIdentityLabels(
+    ref,
+    currentChannelId,
+    normalizedMentionPubkeys,
+  );
+
+  return (
+    names: resolvedMentionNames,
+    labels: mentionLabels,
+    agents: agentMentionPubkeys,
+  );
 }

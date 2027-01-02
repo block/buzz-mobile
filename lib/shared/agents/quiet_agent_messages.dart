@@ -1,5 +1,3 @@
-import 'dart:async';
-
 import 'package:flutter/foundation.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 
@@ -226,22 +224,9 @@ final quietAgentMessagesProvider = Provider<QuietAgentMessages>((ref) {
 /// read already fetched is admitted from there; the rest are looked up in
 /// the background, behind any lookup someone is waiting on.
 void requestSenderProfiles(Ref ref, Iterable<String> keys) {
-  final known = agentDirectoryProfiles(ref);
-  final cache = ref.read(userCacheProvider.notifier);
-  final fetched = <NostrEvent>[];
-  final rest = <String>[];
-  for (final key in keys) {
-    if (known[key] case final event?) {
-      fetched.add(event);
-    } else {
-      rest.add(key);
-    }
-  }
-  if (fetched.isNotEmpty) {
-    // Profiles that can't be stored leave their senders counted as people.
-    unawaited(cache.admit(fetched).catchError((Object _) => false));
-  }
-  if (rest.isNotEmpty) cache.requestInBackground(rest);
+  ref
+      .read(userCacheProvider.notifier)
+      .requestWithProfiles(keys, agentDirectoryProfiles(ref), background: true);
 }
 
 final _profileOwnersProvider = Provider<_ProfileOwners>((ref) {
@@ -250,3 +235,45 @@ final _profileOwnersProvider = Provider<_ProfileOwners>((ref) {
   ref.read(verifiedOwnersProvider.notifier).verify(owners.unchecked);
   return owners;
 });
+
+/// Checked owner attestations also apply to public relays outside quiet
+/// conversations. Directory membership alone never proves who signed.
+final verifiedRelayOwnersProvider = Provider.autoDispose
+    .family<Map<String, String>, String>((ref, agents) {
+      ref.watch(_relayProfileRequests(agents));
+      return ref.watch(_relayEvidenceProvider(agents)).owners;
+    });
+
+// Keep admissions tied to connection and candidate changes only. Owner
+// verification itself updates the evidence and must not request it again.
+final _relayProfileRequests = Provider.autoDispose.family<void, String>((
+  ref,
+  agents,
+) {
+  if (ref.watch(
+    relaySessionProvider.select(
+      (session) => session.status == SessionStatus.connected,
+    ),
+  )) {
+    // Wait only for a read already started by the conversation.
+    final known = ref.exists(agentOwnersProvider)
+        ? ref.watch(loadedAgentProfilesProvider)
+        : const <String, NostrEvent>{};
+    if (known == null) return;
+    ref
+        .read(userCacheProvider.notifier)
+        .requestWithProfiles(agents.split(','), known, background: true);
+  }
+});
+
+final _relayEvidenceProvider = Provider.autoDispose
+    .family<_ProfileOwners, String>((ref, agents) {
+      final keys = agents.split(',');
+      ref.watch(verifiedOwnersProvider);
+      final owners = _ProfileOwners.of({
+        for (final key in keys)
+          key: ?ref.watch(userCacheProvider.select((cache) => cache[key])),
+      });
+      ref.read(verifiedOwnersProvider.notifier).verify(owners.unchecked);
+      return owners;
+    });

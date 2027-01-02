@@ -17,6 +17,7 @@ MessageRowCache _useRowCache(_MessageList list, List<Object?> pageInputs) =>
 
 typedef _RowDisplayFlags = ({
   bool showDayDivider,
+  bool afterMark,
   bool showAuthor,
   bool showAvatar,
   bool endsDay,
@@ -27,6 +28,7 @@ typedef _RowDisplayFlags = ({
 _RowDisplayFlags _rowDisplayFlags(
   List<List<MainTimelineEntry>> displayEntries,
   int chronIdx,
+  Set<String> marks,
 ) {
   final message = displayEntries[chronIdx].first.message;
   final prevMessage = chronIdx > 0
@@ -38,9 +40,11 @@ _RowDisplayFlags _rowDisplayFlags(
   final showDayDivider =
       prevMessage == null ||
       !isSameDay(prevMessage.createdAt, message.createdAt);
+  final afterMark = marks.contains(prevMessage?.id);
   final showAuthor =
       !message.isSystem &&
-      (message.hasAttachments ||
+      (afterMark ||
+          message.hasAttachments ||
           prevMessage?.hasAttachments == true ||
           prevMessage == null ||
           prevMessage.isSystem ||
@@ -48,6 +52,7 @@ _RowDisplayFlags _rowDisplayFlags(
           prevMessage.pubkey.toLowerCase() != message.pubkey.toLowerCase() ||
           (message.createdAt - prevMessage.createdAt) > 300);
   final showAvatar =
+      marks.contains(nextMessage?.id) ||
       message.hasAttachments ||
       nextMessage == null ||
       nextMessage.isSystem ||
@@ -60,6 +65,7 @@ _RowDisplayFlags _rowDisplayFlags(
       !isSameDay(message.createdAt, nextMessage.createdAt);
   return (
     showDayDivider: showDayDivider,
+    afterMark: afterMark,
     showAuthor: showAuthor,
     showAvatar: showAvatar,
     endsDay: endsDay,

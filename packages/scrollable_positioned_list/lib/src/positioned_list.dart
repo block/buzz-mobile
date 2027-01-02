@@ -11,6 +11,7 @@ import 'element_registry.dart';
 import 'item_positions_listener.dart';
 import 'item_positions_notifier.dart';
 import 'scroll_view.dart';
+import 'viewport.dart';
 import 'wrapping.dart';
 
 /// A list of widgets similar to [ListView], except scroll control
@@ -35,6 +36,7 @@ class PositionedList extends StatefulWidget {
     this.controller,
     this.itemPositionsNotifier,
     this.positionedIndex = 0,
+    this.anchorRevision = 0,
     this.alignment = 0,
     this.scrollDirection = Axis.vertical,
     this.reverse = false,
@@ -75,6 +77,7 @@ class PositionedList extends StatefulWidget {
   /// Index of an item to initially align to a position within the viewport
   /// defined by [alignment].
   final int positionedIndex;
+  final int anchorRevision;
 
   /// Determines where the leading edge of the item at [positionedIndex]
   /// should be placed.
@@ -166,7 +169,54 @@ class _PositionedListState extends State<PositionedList> {
   @override
   void didUpdateWidget(PositionedList oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (widget.anchorRevision != oldWidget.anchorRevision) {
+      _preserveVisibleRow(oldWidget);
+    }
     _schedulePositionNotificationUpdate();
+  }
+
+  // Keep the center in its sliver, but measure the row the reader
+  // actually sees. Both scans are bounded by the laid-out children.
+  void _preserveVisibleRow(PositionedList old) {
+    final elements = registeredElements.value;
+    final positions = old.itemPositionsNotifier?.itemPositions.value;
+    final keyAt = old.itemKeyBuilder;
+    final find = widget.findItemIndex;
+    if (elements == null ||
+        positions == null ||
+        keyAt == null ||
+        find == null) {
+      return;
+    }
+
+    // A synchronous jump can rebuild the parent in the same frame.
+    // Offsets are comparable only relative to the same center row.
+    if (old.positionedIndex >= old.itemCount) return;
+    final center = keyAt(old.positionedIndex);
+    if (center == null || find(center) != widget.positionedIndex) return;
+
+    Key? anchor;
+    var distance = double.infinity;
+    for (final item in positions) {
+      if (item.index >= old.itemCount ||
+          item.itemTrailingEdge <= 0 ||
+          item.itemLeadingEdge >= 1) continue;
+      final gap = (item.itemLeadingEdge - .5).abs();
+      if (gap >= distance) continue;
+      final key = keyAt(item.index);
+      if (key == null || find(key) == null) continue;
+      anchor = key;
+      distance = gap;
+    }
+    if (anchor == null) return;
+    for (final element in elements) {
+      if (element.widget.key != anchor) continue;
+      final box = element.renderObject;
+      if (box is! RenderBox || !box.attached || !box.hasSize) continue;
+      final viewport = RenderAbstractViewport.of(box);
+      if (viewport is RowAnchor) viewport.preserveRow(box);
+      return;
+    }
   }
 
   @override
