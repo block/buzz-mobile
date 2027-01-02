@@ -20,11 +20,6 @@ Future<void> _renameConversation(
         throw const FormatException('Channel name is required.');
       }
       if (trimmed == channel.name) return;
-      if (!opening.config.isSameCommunity(
-        container.read(relayConfigProvider),
-      )) {
-        throw StateError('Community changed.');
-      }
       await container
           .read(channelActionsProvider)
           .updateChannel(channelId: channel.id, name: trimmed);

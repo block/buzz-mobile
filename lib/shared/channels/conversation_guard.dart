@@ -27,6 +27,12 @@ class ConversationCommunity {
   // An editor keeps its controller and pauses its contents itself.
   static const editSheet = RouteSettings(name: 'conversation-edit');
 
+  /// Recheck at the point of use, even before a switch rebuilds the page.
+  bool matches(ProviderContainer container) =>
+      config.isSameCommunity(container.read(relayConfigProvider)) &&
+      (communityId == null ||
+          communityId == container.read(activeCommunityProvider).value?.id);
+
   bool active(WidgetRef ref) {
     if (!ref.watch(relayConfigProvider.select(config.isSameCommunity))) {
       return false;

@@ -10,7 +10,7 @@ import 'package:flutter_hooks/flutter_hooks.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 
 import '../../shared/channels/conversation_guard.dart';
-import '../../shared/relay/relay_provider.dart';
+import '../../shared/relay/relay_session_types.dart';
 import '../../shared/theme/theme.dart';
 import '../../shared/widgets/modal_presentation.dart';
 import '../../shared/widgets/text_editor.dart';
@@ -29,13 +29,14 @@ Future<bool?> showManageChannelSheet({
 }) async {
   final container = ProviderScope.containerOf(context, listen: false);
   final opening = ConversationCommunity.resolve(context);
-  final actions = container.read(channelActionsProvider);
+  // A membership switch can replace the entire conversation pane navigator.
+  final navigator = Navigator.of(context, rootNavigator: true);
   var nameDraft = channel.name;
   var descriptionDraft = channel.description;
   var retry = false;
   final canEditCanvas = channel.isMember && !channel.isArchived;
-  bool canPresent() =>
-      context.mounted && (ModalRoute.of(context)?.isCurrent ?? true);
+  final owner = ModalRoute.of(context);
+  bool isCurrent() => owner?.isCurrent ?? true;
 
   if (defaultTargetPlatform == TargetPlatform.iOS) {
     final theme = utilitySheetThemeData(Theme.of(context));
@@ -47,7 +48,7 @@ Future<bool?> showManageChannelSheet({
         .asData;
     String? canvasContent = cachedCanvas?.value.content ?? '';
     var canvasLoaded = cachedCanvas != null;
-    while (canPresent()) {
+    while (context.mounted && isCurrent() && opening.matches(container)) {
       Map<String, dynamic>? result;
       try {
         result = await bridge
@@ -77,11 +78,18 @@ Future<bool?> showManageChannelSheet({
       } on PlatformException {
         break;
       }
-      if (result == null || !context.mounted || !canPresent()) return false;
+      if (result == null || !navigator.mounted) return false;
+      final action = result['action'];
+      if (action != 'canvas' && action != 'removeCanvas' && action != 'save') {
+        return false;
+      }
       nameDraft = result['name'] as String? ?? nameDraft;
       descriptionDraft = result['description'] as String? ?? descriptionDraft;
       try {
-        if (result['action'] == 'canvas') {
+        // The native form returns the metadata draft for canvas actions too.
+        if (!opening.matches(container)) break;
+        if (action == 'canvas') {
+          if (!context.mounted || !isCurrent()) break;
           if (canEditCanvas) {
             final saved = await _editCanvas(
               context,
@@ -97,26 +105,33 @@ Future<bool?> showManageChannelSheet({
           }
           continue;
         }
-        if (result['action'] == 'removeCanvas') {
+        if (action == 'removeCanvas') {
           if (canEditCanvas &&
               canvasLoaded &&
               (canvasContent?.trim().isNotEmpty ?? false)) {
-            await actions.setCanvas(channelId: channel.id, content: '');
+            await container
+                .read(channelActionsProvider)
+                .setCanvas(channelId: channel.id, content: '');
             canvasContent = '';
           }
           continue;
         }
-        if (result['action'] != 'save' || !canEditDetails) return false;
+        if (!canEditDetails) return false;
         final updated = await _saveDetails(
-          actions,
+          container.read(channelActionsProvider),
           channel,
           nameDraft,
           descriptionDraft,
         );
         if (context.mounted) onChannelUpdated?.call(updated);
         return false;
-      } catch (_) {
-        if (!context.mounted || !canPresent()) return false;
+      } catch (error) {
+        if (error is ActiveCommunityChangedError ||
+            !context.mounted ||
+            !isCurrent() ||
+            !opening.matches(container)) {
+          break;
+        }
         retry = true;
         ScaffoldMessenger.of(context).showFeedbackSnackBar(
           const SnackBar(content: Text('Couldn’t save changes')),
@@ -125,9 +140,16 @@ Future<bool?> showManageChannelSheet({
       }
     }
   }
-  if (!context.mounted || !canPresent()) return false;
+  if (!navigator.mounted) return false;
+  // A nested canvas may have outlived the native details route. Only
+  // reopen that editor if it also had unsaved work.
+  if ((!context.mounted || !isCurrent()) &&
+      nameDraft == channel.name &&
+      descriptionDraft == channel.description) {
+    return false;
+  }
   return showBuzzModalBottomSheet<bool>(
-    context: context,
+    context: context.mounted ? context : navigator.context,
     title: 'Edit conversation',
     routeSettings: ConversationCommunity.editSheet,
     isScrollControlled: true,
@@ -178,9 +200,7 @@ Future<String?> _editCanvas(
   String? initialContent,
 }) async {
   // The list's editor can receive a tap before its paused frame builds.
-  bool active() =>
-      opening.config.isSameCommunity(container.read(relayConfigProvider));
-  if (!active()) return null;
+  if (!opening.matches(container)) return null;
   if (initialContent == null &&
       container.read(channelCanvasProvider(channelId)).hasError) {
     container.invalidate(channelCanvasProvider(channelId));
@@ -192,7 +212,7 @@ Future<String?> _editCanvas(
               .timeout(const Duration(seconds: 5)))
           .content ??
       '';
-  if (!context.mounted || !active()) return null;
+  if (!context.mounted || !opening.matches(container)) return null;
   String? saved;
   await showTextEditor(
     context: context,
@@ -203,7 +223,6 @@ Future<String?> _editCanvas(
     multiline: true,
     onSave: (value) async {
       final trimmed = value.trim();
-      if (!active()) throw StateError('Community changed.');
       await container
           .read(channelActionsProvider)
           .setCanvas(channelId: channelId, content: trimmed);
@@ -256,7 +275,7 @@ class ManageChannelSheet extends HookConsumerWidget {
     final canvasLoaded = savedCanvas.value != null || canvas.hasValue;
     final hasCanvas = canvasLoaded && canvasContent.trim().isNotEmpty;
     final canEditCanvas = channel.isMember && !channel.isArchived;
-    final actions = ref.read(channelActionsProvider);
+    final container = ProviderScope.containerOf(context, listen: false);
     final canonicalName = _channelName(name.text);
     final changed =
         canonicalName != channel.name.trim() ||
@@ -265,11 +284,12 @@ class ManageChannelSheet extends HookConsumerWidget {
 
     Future<void> save() async {
       if (busy || !canEditDetails || !changed || canonicalName.isEmpty) return;
+      if (!opening.matches(container)) return;
       saving.value = true;
       error.value = null;
       try {
         final updated = await _saveDetails(
-          actions,
+          container.read(channelActionsProvider),
           channel,
           name.text,
           description.text,
@@ -293,7 +313,7 @@ class ManageChannelSheet extends HookConsumerWidget {
       try {
         final saved = await _editCanvas(
           context,
-          ProviderScope.containerOf(context, listen: false),
+          container,
           opening,
           channel.id,
           initialContent: canvasLoaded ? canvasContent : null,
@@ -329,11 +349,17 @@ class ManageChannelSheet extends HookConsumerWidget {
           ],
         ),
       );
-      if (confirmed != true || !context.mounted) return;
+      if (confirmed != true ||
+          !context.mounted ||
+          !opening.matches(container)) {
+        return;
+      }
       openingCanvas.value = true;
       error.value = null;
       try {
-        await actions.setCanvas(channelId: channel.id, content: '');
+        await container
+            .read(channelActionsProvider)
+            .setCanvas(channelId: channel.id, content: '');
         if (context.mounted) savedCanvas.value = '';
       } catch (_) {
         if (context.mounted) {

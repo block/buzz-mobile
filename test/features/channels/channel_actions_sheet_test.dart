@@ -18,6 +18,7 @@ import 'package:buzz/features/channels/manage_channel_sheet.dart';
 import 'package:buzz/shared/mentions/agent_identity_provider.dart';
 import 'package:buzz/shared/read_state/read_state_provider.dart';
 import 'package:buzz/shared/community/community_provider.dart';
+import 'package:buzz/shared/community/community.dart';
 import 'package:buzz/shared/relay/relay.dart';
 import 'package:buzz/shared/theme/theme.dart';
 import 'package:buzz/shared/widgets/buzz_action_tile.dart';
@@ -31,6 +32,8 @@ import 'package:hooks_riverpod/misc.dart';
 import 'package:nostr/nostr.dart' as nostr;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:shared_preferences_platform_interface/shared_preferences_platform_interface.dart';
+
+part 'channel_actions_sheet_test/native_editor_tests.dart';
 
 const _currentPubkey = 'me';
 
@@ -155,7 +158,10 @@ Widget _modalApp({
   ),
 );
 
-Future<void> selectNativeManageChannel(WidgetTester tester) async {
+Future<void> selectNativeManageChannel(
+  WidgetTester tester, {
+  String action = 'Manage conversation',
+}) async {
   const bridge = MethodChannel('buzz/channel_actions_sheet');
   final result = Completer<String?>();
   final messenger = tester.binding.defaultBinaryMessenger;
@@ -164,7 +170,7 @@ Future<void> selectNativeManageChannel(WidgetTester tester) async {
     final payload = call.arguments as Map;
     final rows = (payload['sections'] as List).expand((group) => group as List);
     hasManage = rows.any(
-      (row) => row['id'] == 'Manage conversation' && row['enabled'] == true,
+      (row) => row['id'] == action && row['enabled'] == true,
     );
     return call.method == 'present' ? result.future : null;
   });
@@ -172,11 +178,12 @@ Future<void> selectNativeManageChannel(WidgetTester tester) async {
   await tester.tap(find.text('Open actions'));
   await tester.pumpAndSettle();
   expect(hasManage, isTrue);
-  result.complete('Manage conversation');
+  result.complete(action);
   await tester.pumpAndSettle();
 }
 
 void main() {
+  _nativeEditorTests();
   for (final size in [const Size(800, 390), const Size(669, 951)]) {
     testWidgets('Duo cover or portrait $size retains the Flutter sheet', (
       tester,
