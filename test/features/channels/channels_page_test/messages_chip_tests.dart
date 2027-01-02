@@ -187,7 +187,7 @@ void _messagesChipTests(
     );
   });
 
-  testWidgets('See all options stays when desktop owns the sort', (
+  testWidgets('See all omits options when desktop owns the sort', (
     tester,
   ) async {
     final team = stream('team', 'team-chat');
@@ -201,7 +201,7 @@ void _messagesChipTests(
     await tester.ensureVisible(seeAll.first);
     await tester.tap(seeAll.first);
     await tester.pumpAndSettle();
-    expect(find.byTooltip('Team options'), findsOneWidget);
+    expect(find.byTooltip('Team options'), findsNothing);
   });
 }
 

@@ -335,10 +335,16 @@ Widget _homeRail(
                 hasScrollBody: false,
                 child: Column(
                   children: [
-                    KeyedSubtree(
-                      key: const ValueKey('home-rail-profile'),
-                      child: profileButton(),
-                    ),
+                    // Keep the space so extensions and tabs don't move.
+                    if (BottomUpPageRoute.reservesRailBack(
+                      ModalRoute.of(railContext),
+                    ))
+                      const SizedBox.square(dimension: buzzNavigationActionSize)
+                    else
+                      KeyedSubtree(
+                        key: const ValueKey('home-rail-profile'),
+                        child: profileButton(),
+                      ),
                     ExtensionDestinationStrip(
                       destinations: railDestinations,
                       axis: Axis.vertical,

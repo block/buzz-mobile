@@ -454,7 +454,7 @@ class _SectionChannelsBody extends StatelessWidget {
     this.onOptions,
   });
 
-  /// Opens this section's own sort and view settings, from its See all page.
+  /// Opens this section's own sort and view settings, by long-pressing See all.
   final void Function(BuildContext)? onOptions;
   final bool expanded;
   final List<Channel> channels;

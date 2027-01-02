@@ -26,6 +26,9 @@ final class IosNavigationBarFactory: NSObject, FlutterPlatformViewFactory {
   }
 
   func create(withFrame frame: CGRect, viewIdentifier viewId: Int64, arguments args: Any?) -> FlutterPlatformView {
+    if #available(iOS 26.0, *), let params = args as? [String: Any], let query = params["sectionSearch"] as? String {
+      return SectionSearchView(frame: frame, id: viewId, messenger: messenger, parent: parent(), query: query, dark: params["dark"] as? Bool == true)
+    }
     if let params = args as? [String: Any], params["materialOnly"] as? Bool == true {
       let material = NavigationMaterial(effect: UIBlurEffect(style: .systemUltraThinMaterial))
       material.frame = frame
@@ -45,15 +48,6 @@ private final class NavigationMaterial: UIVisualEffectView, FlutterPlatformView 
 /// reconnects or catches up. Its duration is unknown, so it sweeps in and then
 /// pulses until the refresh ends, then fades. The navigation view owns it so
 /// it survives title rebuilds.
-/// Places the compact title between Flutter's header controls the way the
-/// Flutter header does: centered while it fits, otherwise slid toward the
-/// free side, never past either edge.
-enum CompactTitlePlacement {
-  static func x(width: CGFloat, center: CGFloat, within bounds: ClosedRange<CGFloat>) -> CGFloat {
-    min(max(center - width / 2, bounds.lowerBound), max(bounds.lowerBound, bounds.upperBound - width))
-  }
-}
-
 final class NavigationRefreshBar: UIView {
   private static let pulseKey = "refresh-pulse"
   private let fill = UIView()
@@ -239,6 +233,7 @@ private final class IosNavigationBarView: NSObject, FlutterPlatformView {
   private var compactTitleClearance: CGFloat?
   private var compactTitleLeadingClearance: CGFloat?
   private var leadingTitleTopPadding: CGFloat = 24
+  private var leadingTitleInset: CGFloat?
   private var alignCollapsedTitleToLeading = false
   private var alwaysFrosted = false
   private var backdropOnly = false
@@ -423,6 +418,9 @@ private final class IosNavigationBarView: NSObject, FlutterPlatformView {
     let center = titleInsetLeft + titleWidth / 2
     if let title = paneTitle {
       var availableWidth = max(0, titleWidth - 32)
+      if alignCollapsedTitleToLeading, let leadingTitleInset {
+        availableWidth = max(0, titleWidth - 2 * leadingTitleInset)
+      }
       if horizontalControls && !alignCollapsedTitleToLeading {
         let leadingWidth = headerLeading?.systemLayoutSizeFitting(UIView.layoutFittingCompressedSize).width ?? 0
         let trailingWidth = headerTrailing?.systemLayoutSizeFitting(UIView.layoutFittingCompressedSize).width ?? 0
@@ -450,7 +448,7 @@ private final class IosNavigationBarView: NSObject, FlutterPlatformView {
         CompactTitlePlacement.x(width: size.width, center: center, within: $0)
       } ?? center - size.width / 2
       title.frame = CGRect(x: alignCollapsedTitleToLeading
-                           ? navigation.navigationBar.layoutMargins.left
+                           ? (leadingTitleInset.map { titleInsetLeft + $0 } ?? navigation.navigationBar.layoutMargins.left)
                            : centeredX,
                            y: leadingTitleRowTop.map { $0 + (44 - size.height) / 2 - leadingTitleShift }
                              ?? (alignCollapsedTitleToLeading
@@ -571,6 +569,7 @@ private final class IosNavigationBarView: NSObject, FlutterPlatformView {
     leadingTitleShift = 0
     compactTitleClearance = args["compactTitleClearance"] as? CGFloat
     compactTitleLeadingClearance = args["compactTitleLeadingClearance"] as? CGFloat
+    leadingTitleInset = (args["leadingTitleInset"] as? NSNumber).map { CGFloat($0.doubleValue) }
     leadingTitleTopPadding = (args["leadingTitleTopPadding"] as? NSNumber)?.doubleValue ?? 24
     alignCollapsedTitleToLeading = args["alignCollapsedTitleToLeading"] as? Bool == true
     headerLeading?.removeFromSuperview()

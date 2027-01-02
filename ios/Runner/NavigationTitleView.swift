@@ -1,5 +1,14 @@
 import UIKit
 
+/// Places the compact title between Flutter's header controls the way the
+/// Flutter header does: centered while it fits, otherwise slid toward the
+/// free side, never past either edge.
+enum CompactTitlePlacement {
+  static func x(width: CGFloat, center: CGFloat, within bounds: ClosedRange<CGFloat>) -> CGFloat {
+    min(max(center - width / 2, bounds.lowerBound), max(bounds.lowerBound, bounds.upperBound - width))
+  }
+}
+
 final class NavigationTitleView: UIVisualEffectView, UIGestureRecognizerDelegate {
   var onActivate: (() -> Void)?
   private let titleLabel = UILabel()

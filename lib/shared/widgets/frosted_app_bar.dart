@@ -616,6 +616,9 @@ class FrostedAppBar extends StatelessWidget {
             ? horizontalInset + (leading == null ? 0 : buzzNavigationActionSize)
             : null,
         leadingTitleTopPadding: strip == null ? 0 : 24,
+        leadingTitleInset: strip != null && leadingInlineTitleOnDuo
+            ? this.horizontalInset
+            : null,
         horizontalControls:
             strip != null &&
             ((leadingAction?.keepInHeaderOnDuo ?? false) ||
