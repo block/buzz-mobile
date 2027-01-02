@@ -39,6 +39,7 @@ import 'package:buzz/shared/profile/verified_profile_owner.dart';
 import 'package:buzz/shared/read_state/read_state_provider.dart';
 import 'package:buzz/shared/relay/relay.dart';
 import 'package:buzz/shared/theme/theme.dart';
+import 'package:buzz/shared/utils/string_utils.dart' show fullNpub;
 import 'package:buzz_extension_api/buzz_extension_api.dart';
 import 'package:buzz/shared/widgets/frosted_app_bar.dart';
 import 'package:flutter/material.dart';
@@ -1318,13 +1319,16 @@ void main() {
     final height = tester.getSize(mark(tail)).height;
 
     resetBuilds();
-    final burst = [for (var i = 1; i <= 7; i++) title('Trail $i', alice)];
+    final burst = [
+      for (var i = 1; i < 7; i++) title('Trail $i', alice),
+      title('Trail 7 [@Wrong](nostr:${fullNpub(agent.public)})', alice),
+    ];
     await flush(burst);
     expect(
       tester.getSemantics(mark(tail)).label,
       contains('8 minimized messages'),
     );
-    expect(tester.getSemantics(mark(tail)).label, contains('Trail 7'));
+    expect(tester.getSemantics(mark(tail)).label, contains('Trail 7 Fern'));
     expect(tester.getTopLeft(mark(first)), within(distance: 0.5, from: top));
     expect(tester.getSize(mark(tail)).height, height);
     expect(builds(), (1, 1, 1), reason: 'one flush updates only the tail mark');

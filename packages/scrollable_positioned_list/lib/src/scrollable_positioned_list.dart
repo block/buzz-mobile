@@ -400,7 +400,9 @@ class _ScrollablePositionedListState extends State<ScrollablePositionedList>
     if (key == null) return;
     final next = find(key);
     if (next != null) {
-      if (next == primary.target || next >= widget.itemCount) return;
+      if (next >= widget.itemCount) return;
+      // A row between the center and the reader can change even when
+      // the center itself keeps its index.
       primary.target = next;
       primary.anchorRevision++;
       return;

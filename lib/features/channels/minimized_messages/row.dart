@@ -15,6 +15,17 @@ String _sender(WidgetRef ref, _Marks marks, String key) {
   return watchChannelIdentityLabel(ref, marks.list.channelId, key);
 }
 
+String _markTitle(WidgetRef ref, _Marks marks, TimelineMessage message) {
+  final content = message.minimized!;
+  final labels = watchChannelIdentityLabels(
+    ref,
+    marks.list.channelId,
+    const [],
+    linkedPubkeys: content.linkedKeys,
+  );
+  return content.titleWithLabels(labels);
+}
+
 String _author(TimelineMessage message) =>
     message.minimized!.relay?.agent ?? message.pubkey;
 
@@ -54,7 +65,7 @@ class _MarkRow extends HookConsumerWidget {
     }, [marks, id, node]);
     final latest = group.last.message;
     final name = _sender(ref, marks, _author(latest));
-    final title = latest.minimized!.title;
+    final title = _markTitle(ref, marks, latest);
     final many = group.length > 1;
     final unread = ref.watch(
       _markReadStateProvider.select(

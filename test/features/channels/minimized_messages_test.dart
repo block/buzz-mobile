@@ -231,6 +231,14 @@ void main() {
         _post(1, kind: 40008),
         _post(1, body: ' \n '),
         _post(1, body: '---'),
+        for (final empty in [
+          '\u202e\u2066',
+          '> \u202e',
+          '# \u2066',
+          '---\n\u202e',
+          '1. \u202e',
+        ])
+          _post(1, body: empty),
         _post(
           1,
           body: '',
@@ -263,7 +271,11 @@ void main() {
         ])
           _post(1, tags: [_title, other]),
       ]) {
-        expect(_fold([post]).marks, isEmpty, reason: post.tags.toString());
+        expect(
+          _fold([post]).marks,
+          isEmpty,
+          reason: '${post.tags} ${post.content.runes.toList()}',
+        );
       }
       final image = _post(
         2,
@@ -281,6 +293,14 @@ void main() {
       expect(
         _fold([image]).rows.single.single.message.minimized!.title,
         'Map.png',
+      );
+      final visible = _post(1, body: '\u202e\nNorth');
+      expect(_fold([visible]).marks, contains(visible.id));
+      // Only rendering unwraps inline Markdown. Keep its label nonempty.
+      final hidden = _post(1, body: '**\u202e**');
+      expect(
+        _fold([hidden]).rows.single.single.message.minimized!.title,
+        'Message',
       );
       final rich = _post(1, body: '**North**\ntrail ||closed||');
       expect(
@@ -495,6 +515,9 @@ void main() {
       debugOnMinimizedPreview = () => previews++;
       addTearDown(() => debugOnMinimizedPreview = null);
       final events = List.generate(104, _post);
+      events[1] = _post(1, body: '1. North');
+      expect(_fold([_post(2, body: '> \u202e')]).marks, isEmpty);
+      expect(previews, 0, reason: 'control-only title check');
       formatTimeline(events);
       expect(previews, 0, reason: 'shared formatter, including Home actions');
       final mark = _fold([...events, events.first]);

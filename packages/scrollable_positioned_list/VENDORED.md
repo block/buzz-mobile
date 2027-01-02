@@ -14,9 +14,10 @@ BSD-3-Clause license in `LICENSE`).
      existing row elements mounted when their indices shift.
 2. **Opt-in scroll anchoring**: `preserveVisibleItem` tracks the existing
    center key across insertions and removals. The same sliver delegates retain
-   their children. Center padding corrects any change in the center item's
-   extent during layout, before paint. If the center is removed, a measured
-   survivor replaces it, preferring one just outside the visible rows.
+   their children. The viewport measures a surviving visible row before and
+   after layout and corrects its scroll offset before paint. If the center
+   is removed, a measured survivor replaces it, preferring one just outside
+   the visible rows.
 
 Upstream's default 2-viewport cache extent and `_startScroll` fade behavior are
 kept unchanged. Smaller cache extents and clamped fade legs were intentionally

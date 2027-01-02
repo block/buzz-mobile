@@ -19,10 +19,17 @@ class _Marks {
   final markedInSheet = <String>{};
   bool atLatest = false;
 
-  void updateBottom(bool latest, {required bool following}) {
+  void updateBottom(
+    bool latest, {
+    required bool following,
+    required bool scrolled,
+  }) {
     // A layout shift behind the modal or during automatic realignment
     // isn't the reader leaving the bottom.
     if (held.value != null) return;
+    // Jumping to a group near the tail can itself land at the bottom.
+    // Only a subsequent drag back or following Latest ends the jump.
+    if (latest && !atLatest && (scrolled || following)) jumpTarget = null;
     atLatest = latest;
     if (!latest && !following) {
       protectedBottom = null;
@@ -46,7 +53,6 @@ class _Marks {
 
   void releaseLink() {
     pendingLink = null;
-    jumpTarget = null;
     highlight.value = null;
   }
 
@@ -146,10 +152,12 @@ class _Marks {
   }) async {
     if (disposed || held.value != null || run(id) == null) return;
     final jump = jumpTarget;
-    jumpTarget = null;
-    if (!linked && jump != null && run(jump) == run(id)) {
-      id = jump;
-      linked = true;
+    if (jump != null && run(jump) == run(id)) {
+      jumpTarget = null;
+      if (!linked) {
+        id = jump;
+        linked = true;
+      }
     }
     final restoreComposer = list.composerFocusNode?.hasFocus == true;
     openGroup = run(id);

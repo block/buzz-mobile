@@ -363,6 +363,9 @@ class _MarkItem extends HookConsumerWidget {
     final id = message.id;
     final thread = marks.opensThread(entry);
     final expanded = useState(initiallyExpanded);
+    final mentions = single || expanded.value
+        ? _watchMessageMentions(ref, marks.list.channelId, message)
+        : null;
     final source = _source(ref, message);
     final unread = ref.watch(
       _markReadStateProvider.select((state) => marks.unread(state, message)),
@@ -415,7 +418,7 @@ class _MarkItem extends HookConsumerWidget {
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
                             Text(
-                              content.title,
+                              _markTitle(ref, marks, message),
                               maxLines: 2,
                               overflow: TextOverflow.ellipsis,
                               style: context.textTheme.bodyLarge?.copyWith(
@@ -451,7 +454,7 @@ class _MarkItem extends HookConsumerWidget {
                 ),
               ),
             ),
-          if (single || expanded.value)
+          if (mentions != null)
             Padding(
               padding: EdgeInsets.only(
                 left: single
@@ -470,6 +473,9 @@ class _MarkItem extends HookConsumerWidget {
                       tags: content.tags,
                       edited: message.edited,
                       marksUnnotified: true,
+                      mentionNames: mentions.names,
+                      mentionLabels: mentions.labels,
+                      agentMentionPubkeys: mentions.agents,
                       recipientTags: message.recipientTags,
                       onMentionTap: (key) => showUserProfileSheet(
                         context,

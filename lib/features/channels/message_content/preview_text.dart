@@ -233,6 +233,16 @@ final _bareLink = RegExp(r'(?:https?|buzz)://\S*');
 final _bareLinkTail = RegExp(r'(?:https?|buzz)://\S*$');
 final _space = RegExp(r'\s');
 
+final _visibleText = RegExp(r'[^\s\p{Cc}\p{Bidi_Control}]', unicode: true);
+
+/// Check the text left after removing block markers, without parsing
+/// inline content. Control-only lines can precede a visible line.
+bool hasMessagePreviewText(String content, {required int maxLines}) =>
+    _keptLines(
+      content,
+      maxLines - 1,
+    ).any((line) => _visibleText.hasMatch(line.text));
+
 /// The leading part of [content] that [messagePreviewPieces] reads for a
 /// [maxLines] preview, so whole-message preprocessing such as link
 /// normalization and mention binding can run on just that part.

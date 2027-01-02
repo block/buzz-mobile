@@ -71,7 +71,14 @@ class MinimizedContent {
   MinimizedContent(this.body, this.tags, this.relay, this.original);
   // The formatter also serves Home actions and off-screen rows. Only a
   // rendered mark or sheet item needs a preview. Reuse it on rebuild.
-  late final String title = _title(body, tags);
+  late final _Preview _preview = _parsePreview(body, tags);
+  late final Set<String> linkedKeys = {
+    for (final piece in _preview.pieces)
+      if (piece is PreviewMention) piece.pubkey,
+  };
+  late final String title = _title(_preview, const {});
+  String titleWithLabels(Map<String, String> labels) =>
+      labels.isEmpty ? title : _title(_preview, labels);
 
   // Empty Markdown blocks (rules, fence delimiters) and malformed file
   // tags cannot supply a title. Stop at the first visible line, without
@@ -157,12 +164,14 @@ String _short(String value) {
       : normalized;
 }
 
-final _startsWithText = RegExp(r'^[\p{L}\p{N}]', unicode: true);
+// A leading number can be an ordered list marker.
+final _startsWithText = RegExp(r'^\p{L}', unicode: true);
+const _titleLines = 32;
 
 bool _hasTitle(String body, List<List<String>> tags) {
   if (_startsWithText.hasMatch(body)) return true;
   final source = String.fromCharCodes(body.runes.take(2048));
-  return messagePreviewSource(source, maxLines: 0).isNotEmpty ||
+  return hasMessagePreviewText(source, maxLines: _titleLines) ||
       tags.any(
         (t) =>
             t.firstOrNull == 'imeta' &&
@@ -173,7 +182,9 @@ bool _hasTitle(String body, List<List<String>> tags) {
 @visibleForTesting
 VoidCallback? debugOnMinimizedPreview;
 
-String _title(String body, List<List<String>> tags) {
+typedef _Preview = ({List<PreviewPiece> pieces, Map<String, ImetaEntry> media});
+
+_Preview _parsePreview(String body, List<List<String>> tags) {
   assert(() {
     debugOnMinimizedPreview?.call();
     return true;
@@ -183,12 +194,26 @@ String _title(String body, List<List<String>> tags) {
   final preview = String.fromCharCodes(
     body.runes.take(2048),
   ).replaceAll(RegExp(r'\|\|.*?(?:\|\||$)', dotAll: true), '[Spoiler]');
+  return (
+    pieces: messagePreviewPieces(
+      preview,
+      maxLines: _titleLines,
+      imetaByUrl: media,
+    ),
+    media: media,
+  );
+}
+
+String _title(_Preview preview, Map<String, String> labels) {
+  final (:pieces, :media) = preview;
   final text = _short(
-    messagePreviewPieces(preview, maxLines: 32, imetaByUrl: media)
+    pieces
         .map(
           (piece) => switch (piece) {
             PreviewText(:final text) => text,
-            PreviewLink(:final label) || PreviewMention(:final label) => label,
+            PreviewLink(:final label) => label,
+            PreviewMention(:final pubkey, :final label) =>
+              labels[pubkey] ?? label,
             PreviewChannel(:final name) => '#$name',
             PreviewEmoji(:final shortcode) => shortcode,
             PreviewMessageLink() => 'Message',
@@ -197,7 +222,9 @@ String _title(String body, List<List<String>> tags) {
         )
         .join(),
   );
-  if (text.isNotEmpty || media.isEmpty) return text;
+  if (text.isNotEmpty) return text;
+  // Inline delimiters can conceal a control-only label until rendering.
+  if (media.isEmpty) return 'Message';
   String noun(ImetaEntry file) =>
       switch (classifyMediaUrl(file.url, imeta: file)) {
         MessageMediaKind.image => 'image',

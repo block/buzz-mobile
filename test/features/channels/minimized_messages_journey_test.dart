@@ -76,6 +76,8 @@ const _sheet = ValueKey('minimized-sheet-list');
 final _today = DateTime.now();
 final _noon = DateTime(_today.year, _today.month, _today.day - 1, 12);
 
+enum _JumpJourney { unread, caughtUp, backByButton, backByDrag }
+
 class _Chat {
   _Chat(this.tester);
   final WidgetTester tester;
@@ -330,10 +332,17 @@ void main() {
   testWidgets(
     'jump reveals the unread run, only sheet dwell reads members, bottom catches up',
     (tester) async {
-      for (final animated in [false, true]) {
+      for (final journey in _JumpJourney.values) {
+        final animated = journey != _JumpJourney.unread;
+        final returnToBottom =
+            journey == _JumpJourney.backByButton ||
+            journey == _JumpJourney.backByDrag;
         final chat = _Chat(tester);
         final run = List.generate(23, (i) => chat.post(i + 1));
-        final tail = List.generate(18, (i) => chat.post(24 + i, title: false));
+        final tail = List.generate(
+          18,
+          (i) => chat.post(24 + i, title: animated && (i == 1 || i == 2)),
+        );
         final first = run[10];
         await chat.open(
           [...run, ...tail],
@@ -358,9 +367,43 @@ void main() {
         final mark = _mark(run.first);
         expect(mark.hitTestable(), findsOneWidget);
         if (animated) {
+          await tester.drag(
+            find.byKey(const ValueKey('channel-message-list')),
+            const Offset(0, 40),
+          );
+          await tester.pumpAndSettle();
+          await tester.tap(_mark(tail[1]));
+          await tester.pumpAndSettle();
+          expect(_item(tail[2]), findsOneWidget);
+          await tester.tap(find.byTooltip('Close'));
+          await tester.pumpAndSettle();
+          if (returnToBottom) {
+            final list = find.byKey(const ValueKey('channel-message-list'));
+            if (journey == _JumpJourney.backByDrag) {
+              await tester.drag(list, const Offset(0, -1400));
+            } else {
+              await tester.tap(
+                find.byKey(const ValueKey('channel-jump-to-latest')),
+              );
+            }
+            await tester.pumpAndSettle();
+            await tester.drag(list, const Offset(0, 1100));
+            await tester.pumpAndSettle();
+          }
           await tester.tap(mark);
           await tester.pumpAndSettle();
-          expect(_item(first).hitTestable(), findsOneWidget);
+          expect(
+            _item(returnToBottom ? run.last : first).hitTestable(),
+            findsOneWidget,
+            reason: journey.name,
+          );
+          if (returnToBottom) {
+            expect(
+              _item(first).hitTestable(),
+              findsNothing,
+              reason: journey.name,
+            );
+          }
           await chat.close();
           continue;
         }
@@ -397,6 +440,38 @@ void main() {
           find.byKey(ValueKey('minimized-unread-${run.first.id}')),
           findsNothing,
         );
+        await chat.close();
+      }
+
+      // A jump to the final group can land at the bottom itself.
+      for (final animated in [true, false]) {
+        final chat = _Chat(tester);
+        final earlier = List.generate(
+          25,
+          (i) => chat.post(i + 1, title: false),
+        );
+        final run = List.generate(23, (i) => chat.post(26 + i));
+        final first = run[10];
+        await chat.open(
+          [...earlier, ...run],
+          through: run[9].createdAt,
+          forced: first.id,
+        );
+        await tester.pump(const Duration(milliseconds: 350));
+        await tester.pump();
+        expect(chat.read(_id), run.last.createdAt);
+        chat.animations.value = animated;
+        await tester.pump();
+        await tester.drag(
+          find.byKey(const ValueKey('channel-message-list')),
+          const Offset(0, 700),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(find.byTooltip('Jump to oldest unread message'));
+        await tester.pumpAndSettle(const Duration(milliseconds: 10));
+        await tester.tap(_mark(run.first));
+        await tester.pumpAndSettle();
+        expect(_item(first).hitTestable(), findsOneWidget);
         await chat.close();
       }
     },
@@ -640,7 +715,13 @@ void main() {
     (tester) async {
       final chat = _Chat(tester);
       final first = chat.post(1);
-      final second = chat.post(2);
+      final second = chat.post(
+        2,
+        text: '@Fern plain tagged',
+        extra: [
+          ['p', _agent.public],
+        ],
+      );
       final third = chat.post(3);
       final reply = chat.post(
         4,
@@ -649,7 +730,18 @@ void main() {
           ['e', third.id, '', 'reply'],
         ],
       );
-      await chat.open([first, second, third, reply], solo: true);
+      await chat.open([
+        chat.relay.sign(
+          kind: 0,
+          author: _agent,
+          tags: [agentAuthTag(_author, _agent.public)],
+          content: '{"name":"Fern"}',
+        ),
+        first,
+        second,
+        third,
+        reply,
+      ], solo: true);
       for (final event in [first, second, third]) {
         expect(_mark(event), findsOneWidget);
         expect(
@@ -666,6 +758,18 @@ void main() {
       await tester.pageBack();
       await tester.pumpAndSettle();
       expect(_mark(first), findsOneWidget);
+      await tester.tap(_mark(second));
+      await tester.pumpAndSettle();
+      final plain = tester.widget<MessageMentionPill>(
+        find.descendant(
+          of: _item(second),
+          matching: find.byType(MessageMentionPill),
+        ),
+      );
+      expect(plain.isAgent, isTrue);
+      expect(plain.label, contains('Fern'));
+      await tester.tap(find.byTooltip('Close'));
+      await tester.pumpAndSettle();
       chat.relay.deliver(
         chat.relay.sign(
           kind: EventKind.streamMessageEdit,
@@ -680,6 +784,14 @@ void main() {
       );
       await tester.pump(const Duration(milliseconds: 100));
       await tester.pumpAndSettle();
+      expect(tester.getSemantics(_mark(first)).label, contains('Fern joined'));
+      expect(
+        find.descendant(
+          of: _mark(first),
+          matching: find.textContaining('Fern joined', findRichText: true),
+        ),
+        findsOneWidget,
+      );
       await tester.tap(_mark(first));
       await tester.pumpAndSettle();
       expect(find.byType(ThreadDetailPage), findsNothing);
@@ -743,6 +855,12 @@ void main() {
         tester.getSemantics(_mark(first)).label,
         contains('3 minimized messages'),
       );
+      await tester.tap(_mark(first));
+      await tester.pumpAndSettle();
+      expect(
+        find.descendant(of: _item(first), matching: find.text('Fern joined')),
+        findsOneWidget,
+      );
       await chat.close();
     },
   );
@@ -776,11 +894,11 @@ void main() {
         arrival,
         chat.post(202),
         chat.post(203),
-        for (final target in [arrival, posts.last])
+        for (final (index, target) in [posts[27], arrival, posts.last].indexed)
           chat.relay.sign(
             kind: EventKind.deletion,
             author: _author,
-            createdAt: chat.now + (target == arrival ? 4 : 5),
+            createdAt: chat.now + 4 + index,
             tags: [
               ['h', _id],
               ['e', target.id],

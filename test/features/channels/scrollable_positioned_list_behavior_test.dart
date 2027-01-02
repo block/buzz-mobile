@@ -17,6 +17,9 @@ void main() {
         ]);
         addTearDown(ids.dispose);
         final positions = ItemPositionsListener.create();
+        final controller = ItemScrollController();
+        var preserve = false;
+        var centerHeight = 60.0;
 
         await tester.pumpWidget(
           MaterialApp(
@@ -29,6 +32,8 @@ void main() {
                   };
                   return ScrollablePositionedList.builder(
                     reverse: true,
+                    itemScrollController: controller,
+                    preserveVisibleItem: preserve,
                     itemPositionsListener: positions,
                     itemCount: items.length,
                     itemKeyBuilder: (index) => ValueKey('slot-${items[index]}'),
@@ -41,7 +46,11 @@ void main() {
                     // old index would sit at a different offset.
                     itemBuilder: (context, index) => SizedBox(
                       key: ValueKey('row-${items[index]}'),
-                      height: items[index] == 'msg-new' ? 120 : 60,
+                      height: items[index] == 'msg-new'
+                          ? 120
+                          : items[index] == 'msg-20'
+                          ? centerHeight
+                          : 60,
                       child: Text(items[index]),
                     ),
                   );
@@ -104,6 +113,39 @@ void main() {
         expect(reported[0]!.itemTrailingEdge, closeTo(0.2, 0.02));
         expect(reported[1]!.itemLeadingEdge, closeTo(0.2, 0.02));
         expect(reported[2]!.itemLeadingEdge, closeTo(0.3, 0.02));
+
+        controller.jumpTo(index: ids.value.indexOf('msg-20'), alignment: .35);
+        await tester.pumpAndSettle();
+        final list = find.byType(ScrollablePositionedList);
+        await tester.drag(list, const Offset(0, -700));
+        await tester.pumpAndSettle();
+        final row = find.text('msg-10');
+        expect(row.hitTestable(), findsOneWidget);
+        expect(
+          tester.getBottomLeft(find.text('msg-20', skipOffstage: false)).dy,
+          lessThan(tester.getTopLeft(list).dy),
+        );
+        final oldElement = tester.element(row);
+        final top = tester.getTopLeft(row);
+        preserve = true;
+        centerHeight += 30;
+        ids.value = ['msg-next', ...ids.value];
+        await tester.pump();
+        expect(tester.element(row), same(oldElement));
+        expect(tester.getTopLeft(row), top);
+
+        // A synchronous jump and a parent rebuild can share a frame.
+        // Preserve the requested alignment even if the old row survives.
+        final target = ids.value.indexOf('msg-16');
+        controller.jumpTo(index: target, alignment: .35);
+        ids.value = [...ids.value];
+        await tester.pumpAndSettle();
+        expect(
+          positions.itemPositions.value
+              .singleWhere((p) => p.index == target)
+              .itemLeadingEdge,
+          closeTo(.35, .01),
+        );
       },
     );
 

@@ -562,9 +562,8 @@ class _MessageList extends HookConsumerWidget {
             latestIsAtBoundary()) {
           return;
         }
-        // A dock or keyboard resize is a layout correction, not a navigation
-        // action. Keeping it instant avoids restarting a smooth scroll for
-        // every position report while the viewport settles.
+        // Correct a dock or keyboard resize instantly to avoid restarting
+        // a smooth scroll for every report while the viewport settles.
         itemScrollController.jumpTo(index: 0);
       });
     }
@@ -578,7 +577,11 @@ class _MessageList extends HookConsumerWidget {
           updateStickyDateHeader(positions);
           updateJumpToLatestVisibility(positions);
           final nextIsAtLatest = latestIsAtBoundary();
-          marks.updateBottom(nextIsAtLatest, following: mayFollowLatest());
+          marks.updateBottom(
+            nextIsAtLatest,
+            following: mayFollowLatest(),
+            scrolled: hasUserScrolled.value,
+          );
           if (showUnreadNavigation &&
               nextIsAtLatest &&
               detachedWhileUnreadShown.value) {
@@ -946,9 +949,7 @@ class _MessageList extends HookConsumerWidget {
               if (notification.direction == ScrollDirection.reverse) {
                 checkOlderPages.value?.call();
               }
-              if (showUnreadNavigation) {
-                detachedWhileUnreadShown.value = true;
-              }
+              if (showUnreadNavigation) detachedWhileUnreadShown.value = true;
             } else if (notification is ScrollEndNotification &&
                 hasUserScrolled.value) {
               WidgetsBinding.instance.addPostFrameCallback((_) {
