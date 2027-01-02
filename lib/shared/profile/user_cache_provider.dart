@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 
+import '../mentions/agent_identity_provider.dart';
 import '../relay/relay.dart';
 import '../verified_profiles/verified_profile_directory.dart';
 import 'user_profile.dart';
@@ -24,6 +25,7 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
   static const _snapshotWriteDelay = Duration(seconds: 2);
 
   final Set<String> _pending = {};
+  final _waitingForDirectory = <String>{};
   final Map<String, ({int createdAt, String eventId})> _profileEventOrders = {};
   int _generation = 0;
   bool _flushInFlight = false;
@@ -90,6 +92,7 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
   Map<String, UserProfile> build() {
     final config = ref.watch(relayConfigProvider);
     _generation++;
+    _waitingForDirectory.clear();
     _profileEventOrders.clear();
     _unrevalidated.clear();
     _legacyProfiles.clear();
@@ -391,6 +394,74 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
     }
     _unrevalidated.removeAll(toFetch);
     return {for (final pubkey in requested) pubkey: ?state[pubkey]};
+  }
+
+  /// Optional roster, header and mention preloads share the directory's
+  /// request. Explicit identity checks and sends still use [preload].
+  void preloadForDisplay(List<String> keys) {
+    if (keys.isEmpty) return;
+    if (!ref.exists(agentOwnersProvider)) {
+      unawaited(preload(keys));
+      return;
+    }
+    final profiles = ref.read(loadedAgentProfilesProvider);
+    if (profiles != null) {
+      requestWithProfiles(keys, profiles);
+      return;
+    }
+    final agents = ref.read(agentDirectoryProvider).asData?.value;
+    if (agents != null) {
+      final covered = {for (final agent in agents) agent.pubkey};
+      final ready = keys.where((key) => !covered.contains(key)).toList();
+      if (ready.isNotEmpty) unawaited(preload(ready));
+      keys = keys.where(covered.contains).toList();
+      if (keys.isEmpty) return;
+    }
+    final waiting = _waitingForDirectory.isNotEmpty;
+    _waitingForDirectory.addAll(keys);
+    if (waiting) return;
+    // Once the directory arrives, release members outside it immediately.
+    // Only directory agents need to wait for the second (owner) read.
+    final ready = agents == null
+        ? agentDirectoryProvider.select((d) => d.asData != null || d.hasError)
+        : loadedAgentProfilesProvider.select((profiles) => profiles != null);
+    late final ProviderSubscription<bool> subscription;
+    subscription = ref.listen(ready, (_, next) {
+      if (!next) return;
+      subscription.close();
+      final pending = _waitingForDirectory.toList();
+      _waitingForDirectory.clear();
+      preloadForDisplay(pending);
+    });
+  }
+
+  /// Admit signed directory profiles in the background and fetch only
+  /// missing keys. Mention suggestions track verified names as in [preload].
+  /// Ownership checks alone don't need that work.
+  void requestWithProfiles(
+    Iterable<String> pubkeys,
+    Map<String, NostrEvent> known, {
+    bool background = false,
+  }) {
+    final fetched = <String, NostrEvent>{};
+    final missing = <String>[];
+    for (final key in pubkeys) {
+      if (known[key.toLowerCase()] case final event?) {
+        fetched[event.pubkey] = event;
+      } else {
+        missing.add(key);
+      }
+    }
+    if (fetched.isNotEmpty) {
+      if (!background) _trackVerified(fetched.keys);
+      unawaited(admit(fetched.values.toList()).catchError((Object _) => false));
+    }
+    if (missing.isEmpty) return;
+    if (background) {
+      requestInBackground(missing);
+    } else {
+      unawaited(preload(missing));
+    }
   }
 
   /// Preload profiles for a list of pubkeys (e.g. channel members).

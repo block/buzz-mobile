@@ -267,8 +267,7 @@ class ComposeBar extends HookConsumerWidget {
     final userCache = ref.watch(userCacheProvider);
     final offerOwnedAgents = _watchOfferOwnedAgents(ref, channelId);
 
-    // Preload profiles for channel members, mentionable agents, and their
-    // owners so @mention suggestions show names ("managed by …" included).
+    // Reuse signed directory profiles for mention suggestions.
     final relayAgents = ref.watch(agentDirectoryProvider).asData?.value;
     final agentOwners = ref.watch(agentOwnersProvider).asData?.value;
     final ownedAgents = ref.watch(ownedAgentDirectoryProvider).asData?.value;
@@ -339,9 +338,7 @@ class ComposeBar extends HookConsumerWidget {
           ...?relayAgents?.map((a) => a.pubkey),
           ...?agentOwners?.values,
         ];
-        if (pubkeys.isNotEmpty) {
-          ref.read(userCacheProvider.notifier).preload(pubkeys);
-        }
+        ref.read(userCacheProvider.notifier).preloadForDisplay(pubkeys);
         return null;
       },
       [

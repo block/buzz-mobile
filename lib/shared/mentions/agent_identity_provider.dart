@@ -155,6 +155,21 @@ Map<String, NostrEvent> _newestProfiles(List<NostrEvent> events) {
 Map<String, NostrEvent> agentDirectoryProfiles(Ref ref) =>
     ref.read(_agentDirectoryMemoProvider).profiles ?? const {};
 
+/// Null while the directory or its owner lookup is pending. Either can
+/// fail and start retrying while the owners future still looks pending.
+/// Let background lookups fall back immediately in that case.
+final loadedAgentProfilesProvider = Provider<Map<String, NostrEvent>?>((ref) {
+  final directoryFailed = ref.watch(
+    agentDirectoryProvider.select((directory) => directory.hasError),
+  );
+  final (pending, failed) = ref.watch(
+    agentOwnersProvider.select((owners) => (owners.isLoading, owners.hasError)),
+  );
+  if (directoryFailed || failed) return const {};
+  if (pending) return null;
+  return ref.watch(_agentDirectoryMemoProvider).profiles ?? const {};
+});
+
 /// The agent directory, or while a reconnect rereads it, the one last read
 /// in this community, so derived names and keys do not empty and refill.
 List<AgentDirectoryEntry> _heldAgentDirectory(Ref ref) =>

@@ -1345,6 +1345,18 @@ void main() {
     await tester.pumpAndSettle();
     expect(container.read(verifiedOwnersProvider), checked + 1);
     expect(builds(), (0, 0, 0), reason: 'unrelated agent verification');
+    expect(
+      relay.reqs
+          .expand((req) => req.skip(2))
+          .where(
+            (filter) =>
+                (filter['kinds'] as List?)?.contains(EventKind.profile) ==
+                    true &&
+                (filter['authors'] as List?)?.contains(agent.public) == true,
+          ),
+      hasLength(1),
+      reason: 'one agent profile lookup across verification, burst and replay',
+    );
 
     final other = post('Elsewhere', liveTs++, channelId: _otherChannelId);
     await flush([other]);

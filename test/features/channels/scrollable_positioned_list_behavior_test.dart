@@ -18,6 +18,7 @@ void main() {
         addTearDown(ids.dispose);
         final positions = ItemPositionsListener.create();
         final controller = ItemScrollController();
+        var trackCenter = false;
         var preserve = false;
         var centerHeight = 60.0;
 
@@ -33,6 +34,10 @@ void main() {
                   return ScrollablePositionedList.builder(
                     reverse: true,
                     itemScrollController: controller,
+                    padding: trackCenter
+                        ? const EdgeInsets.only(bottom: 80)
+                        : null,
+                    trackCenter: trackCenter,
                     preserveVisibleItem: preserve,
                     itemPositionsListener: positions,
                     itemCount: items.length,
@@ -134,8 +139,19 @@ void main() {
         expect(tester.element(row), same(oldElement));
         expect(tester.getTopLeft(row), top);
 
+        // Tracking alone keeps elements but lets the visible rows move
+        // when another row appears between them and the center.
+        trackCenter = true;
+        preserve = false;
+        ids.value = [...ids.value]
+          ..insert(ids.value.indexOf('msg-18'), 'extra');
+        await tester.pump();
+        expect(tester.element(row), same(oldElement));
+        expect(tester.getTopLeft(row).dy, closeTo(top.dy + 60, .5));
+
         // A synchronous jump and a parent rebuild can share a frame.
         // Preserve the requested alignment even if the old row survives.
+        preserve = true;
         final target = ids.value.indexOf('msg-16');
         controller.jumpTo(index: target, alignment: .35);
         ids.value = [...ids.value];
@@ -146,6 +162,28 @@ void main() {
               .itemLeadingEdge,
           closeTo(.35, .01),
         );
+
+        // On the first arrival the composer padding moves from the center
+        // sliver to the leading one. The old row must not dip behind it.
+        preserve = false;
+        controller.jumpTo(index: 0);
+        ids.value = [...ids.value];
+        await tester.pumpAndSettle();
+        final latest = find.text('msg-next');
+        final edge = tester.getBottomLeft(latest);
+        final mounted = tester.element(latest);
+        ids.value = ['newest', ...ids.value];
+        await tester.pump();
+        expect(tester.element(latest), same(mounted));
+        expect(tester.getBottomLeft(latest), edge);
+        controller.jumpToStart();
+        await tester.pumpAndSettle();
+        expect(tester.getBottomLeft(find.text('newest')), edge);
+        expect(tester.element(latest), same(mounted));
+        ids.value = ids.value.sublist(1);
+        await tester.pumpAndSettle();
+        expect(tester.getBottomLeft(latest), edge);
+        expect(tester.element(latest), same(mounted));
       },
     );
 

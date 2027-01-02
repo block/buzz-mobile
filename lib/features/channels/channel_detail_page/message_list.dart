@@ -145,8 +145,7 @@ class _MessageList extends HookConsumerWidget {
     final previousLatestEntryId = useRef<String?>(null);
     final observedLocalSendIds = useRef(localSendAnimations.keys.toSet());
     final didJumpToInitialMessage = useRef(false);
-    // The target's last placed index. Releasing also ends a pending jump.
-    final initialMessageAnchor = useRef<int?>(null);
+    final initialMessageAnchor = useRef<int?>(null); // Last placed index.
     final initialMessagePlacement = useRef(0);
     useEffect(() {
       didJumpToInitialMessage.value = false;
@@ -460,6 +459,7 @@ class _MessageList extends HookConsumerWidget {
       context,
       itemScrollController: itemScrollController,
       isAutoScrolling: isAutoScrolling,
+      trackCenter: markIds.isNotEmpty,
       reversedIndexOf: reversedIndexOf,
       latestAlignment: latestAlignment,
       timelineBottomInset: timelineBottomInset,
@@ -562,10 +562,10 @@ class _MessageList extends HookConsumerWidget {
             latestIsAtBoundary()) {
           return;
         }
-        // Correct a dock or keyboard resize instantly to avoid restarting
-        // a smooth scroll for every report while the viewport settles.
-        itemScrollController.jumpTo(index: 0);
+        // Keep up with resizes without restarting a smooth scroll each time.
+        itemScrollController.jumpToStart();
       });
+      WidgetsBinding.instance.ensureVisualUpdate();
     }
 
     useEffect(
@@ -911,19 +911,18 @@ class _MessageList extends HookConsumerWidget {
       children: [
         NotificationListener<Notification>(
           onNotification: (notification) {
-            if (notification is ScrollMetricsNotification &&
-                notification.depth != 0) {
-              return false;
-            }
-            if (notification is ScrollNotification && notification.depth != 0) {
-              return false;
-            }
             if (notification is ScrollMetricsNotification) {
+              if (notification.depth != 0) return false;
               timelineViewportHeight.value =
                   notification.metrics.viewportDimension;
+              // A reaction or edit can grow the leading sliver in place.
+              if (markIds.isNotEmpty && marks.held.value == null) {
+                realignLatestAfterLayoutChange();
+              }
               return false;
             }
             if (notification is! ScrollNotification) return false;
+            if (notification.depth != 0) return false;
             dateScrollActivity.onNotification(notification);
             timelineViewportHeight.value =
                 notification.metrics.viewportDimension;
@@ -965,6 +964,7 @@ class _MessageList extends HookConsumerWidget {
             child: withTimelineInset(
               (bottom) => ScrollablePositionedList.builder(
                 key: const ValueKey('channel-message-list'),
+                trackCenter: markIds.isNotEmpty,
                 preserveVisibleItem:
                     markIds.isNotEmpty &&
                     !isAutoScrolling.value &&

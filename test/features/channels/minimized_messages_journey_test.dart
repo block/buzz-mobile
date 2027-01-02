@@ -112,9 +112,11 @@ class _Chat {
     bool solo = false,
     bool dm = false,
     bool groupChannel = false,
+    String? additionalMember,
     int? lastActivity,
     List<NostrEvent>? saved,
     bool warmDirectory = false,
+    Duration? Function(int, Object)? retry,
     String Function()? relayKey,
   }) async {
     tester.view.physicalSize = const Size(390, 820);
@@ -131,6 +133,7 @@ class _Chat {
           ['p', relay.pubkey],
           ['p', _author.public],
           if (groupChannel) ['p', _agent.public],
+          if (additionalMember != null) ['p', additionalMember],
         ],
       ),
       relay.sign(
@@ -152,6 +155,7 @@ class _Chat {
       ...events,
     ]);
     scope = ProviderContainer(
+      retry: retry,
       overrides: [
         ...relay.overrides,
         if (relayKey != null)
@@ -866,6 +870,125 @@ void main() {
   );
 
   testWidgets(
+    'following latest keeps the gallery page after a detached arrival',
+    (tester) async {
+      final chat = _Chat(tester);
+      const first = 'https://example.org/first.png';
+      const second = 'https://example.org/second.png';
+      final gallery = chat.post(
+        30,
+        title: false,
+        text: 'Gallery\n![First]($first)\n![Second]($second)',
+        extra: const [
+          ['imeta', 'url $first', 'm image/png'],
+          ['imeta', 'url $second', 'm image/png'],
+        ],
+      );
+      await chat.open([
+        for (var i = 0; i < 30; i++) chat.post(i, title: i == 4),
+        gallery,
+      ], through: gallery.createdAt);
+      final list = find.byKey(const ValueKey('channel-message-list'));
+      await tester.drag(list, const Offset(0, 620));
+      await tester.pumpAndSettle();
+      final anchor = find.text('Trail 22');
+      expect(anchor.hitTestable(), findsOneWidget);
+      final top = tester.getTopLeft(anchor);
+      final arrival = chat.post(201, title: false);
+      chat.relay.deliver(arrival);
+      await tester.pump(const Duration(milliseconds: 100));
+      await tester.pumpAndSettle();
+      expect(tester.getTopLeft(anchor), top);
+
+      await tester.drag(list, const Offset(0, -1000));
+      await tester.pumpAndSettle();
+      final row = find.byKey(ValueKey('message-row-${gallery.id}'));
+      final mounted = tester.element(row);
+      final newest = find.byKey(ValueKey('message-row-${arrival.id}'));
+      final newestElement = tester.element(newest);
+      final bottom = tester.getBottomLeft(find.text('Trail 201')).dy;
+      String? page() => tester
+          .widget<Semantics>(
+            find.byKey(const ValueKey('message-media-stack-semantics')),
+          )
+          .properties
+          .value;
+      await tester.drag(
+        find.byKey(const ValueKey('message-media-stack')),
+        const Offset(-140, 0),
+      );
+      await tester.pumpAndSettle();
+      expect(page(), 'Photo 2 of 2');
+      final latest = chat.post(202, title: false);
+      chat.relay.deliver(latest);
+      await tester.pump(const Duration(milliseconds: 100));
+      await tester.pumpAndSettle();
+      expect(
+        tester.getBottomLeft(find.text('Trail 202')).dy,
+        closeTo(bottom, 1),
+      );
+      expect(tester.element(newest), same(newestElement));
+      expect(tester.element(row), same(mounted));
+      expect(page(), 'Photo 2 of 2');
+
+      // A reaction grows the newest row without changing its message ID.
+      final tail = find.byKey(ValueKey('message-row-${latest.id}'));
+      final edge = tester.getBottomLeft(tail);
+      chat.relay.deliver(
+        chat.relay.sign(
+          kind: EventKind.reaction,
+          author: _agent,
+          createdAt: chat.now + 3,
+          content: '👀',
+          tags: [
+            ['h', _id],
+            ['e', latest.id],
+          ],
+        ),
+      );
+      await tester.pump(const Duration(milliseconds: 100));
+      await tester.pumpAndSettle();
+      expect(find.byType(ReactionRow).hitTestable(), findsOneWidget);
+      expect(tester.getBottomLeft(tail).dy, closeTo(edge.dy, 1));
+      expect(tester.element(row), same(mounted));
+      expect(page(), 'Photo 2 of 2');
+      // A second live flush during the scroll must also reach the composer.
+      chat.animations.value = true;
+      await tester.pumpAndSettle();
+      Future<void> burst(int start) async {
+        chat.relay.deliver(chat.post(start, title: false));
+        await tester.pump(const Duration(milliseconds: 40));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 50));
+        chat.relay.deliver(chat.post(start + 1, title: false));
+        await tester.pump(const Duration(milliseconds: 40));
+      }
+
+      await burst(203);
+      await tester.pumpAndSettle();
+      expect(
+        tester.getBottomLeft(find.text('Trail 204')).dy,
+        closeTo(bottom, 1),
+      );
+      expect(tester.element(row), same(mounted));
+      expect(page(), 'Photo 2 of 2');
+      await tester.tap(find.byKey(const ValueKey('collapsed-composer-input')));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(EditableText).first, 'a\nb\nc\nd');
+      await tester.pumpAndSettle();
+      expect(tester.getBottomLeft(find.text('Trail 204')).dy, lessThan(bottom));
+      expect(tester.element(row), same(mounted));
+      expect(page(), 'Photo 2 of 2');
+
+      await burst(205);
+      await tester.drag(list, const Offset(0, 620));
+      await tester.pumpAndSettle();
+      expect(find.text('Trail 206').hitTestable(), findsNothing);
+      await chat.close();
+    },
+  );
+
+  testWidgets(
     'scrolled-up reading stays anchored through arrivals and deletion',
     (tester) async {
       final chat = _Chat(tester);
@@ -1099,6 +1222,96 @@ void main() {
     expect(earlier, findsNothing);
     await chat.close();
   });
+
+  for (final failure in ['none', 'directory', 'owners']) {
+    testWidgets(
+      'cold history reuses a pending directory read (failure=$failure)',
+      (tester) async {
+        final chat = _Chat(tester);
+        final missing = nostr.Keys('c' * 64);
+        final member = nostr.Keys('d' * 64);
+        final directory = [_agent, if (failure == 'none') member];
+        bool held(Map<String, dynamic> q) => failure == 'directory'
+            ? (q['kinds'] as List?)?.contains(10100) == true
+            : (q['kinds'] as List?)?.contains(0) == true &&
+                  (q['authors'] as List?)?.contains(_agent.public) == true;
+        final pending = chat.relay.holdReq(matching: held);
+        if (failure != 'none') {
+          chat.relay.refuseReq(held, 'restricted: unavailable');
+        }
+        NostrEvent update(int n, nostr.Keys agent) => chat.post(
+          n,
+          title: false,
+          extra: [
+            ['relayed-from', agent.public],
+          ],
+        );
+        final covered = update(1, _agent);
+        final other = update(3, missing);
+        await chat.open(
+          [
+            for (final agent in directory)
+              chat.relay.sign(
+                kind: 10100,
+                author: agent,
+                tags: const [],
+                content: '{}',
+              ),
+            for (final agent in [...directory, missing])
+              chat.relay.sign(
+                kind: 0,
+                author: agent,
+                tags: [agentAuthTag(_author, agent.public)],
+                content: '{"name":"Guide"}',
+              ),
+            covered,
+            chat.post(2, title: false),
+            other,
+          ],
+          groupChannel: failure == 'none',
+          additionalMember: failure == 'none' ? member.public : null,
+          retry: (_, _) => null,
+        );
+        int requests(nostr.Keys agent) => chat.relay.reqs
+            .expand((req) => req.skip(2).cast<Map<String, dynamic>>())
+            .where(
+              (q) =>
+                  (q['kinds'] as List?)?.contains(0) == true &&
+                  (q['authors'] as List?)?.contains(agent.public) == true,
+            )
+            .length;
+        await tester.pump(const Duration(milliseconds: 200));
+        await tester.pumpAndSettle();
+        expect(chat.scope.read(agentOwnersProvider).isLoading, isTrue);
+        expect(find.text('Trail 1'), findsOneWidget);
+        expect(find.text('Trail 3'), findsOneWidget);
+        expect(requests(_agent), failure == 'directory' ? 0 : 1);
+        expect(requests(missing), 0);
+
+        pending.complete();
+        await tester.pump();
+        // With provider retries disabled only the cache fallback can fold
+        // these rows. Drain foreground and background profile batches.
+        for (var i = 0; i < 5 && requests(missing) == 0; i++) {
+          await tester.pump(const Duration(milliseconds: 50));
+        }
+        await tester.pumpAndSettle(const Duration(milliseconds: 10));
+        // A refused owner lookup needs one replacement profile request.
+        expect(requests(_agent), failure == 'owners' ? 2 : 1);
+        expect(requests(missing), 1);
+        if (failure == 'none') {
+          expect(requests(member), 1);
+          expect(
+            chat.scope.read(userCacheProvider)[member.public]?.name,
+            'Guide',
+          );
+        }
+        expect(_mark(covered), findsOneWidget);
+        expect(_mark(other), findsOneWidget);
+        await chat.close();
+      },
+    );
+  }
 
   testWidgets(
     'directory evidence folds a relay without fetching it or agents with replies',

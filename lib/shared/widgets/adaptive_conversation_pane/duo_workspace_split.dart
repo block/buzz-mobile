@@ -180,3 +180,16 @@ class _WorkspaceGeometry extends InheritedWidget {
   bool updateShouldNotify(_WorkspaceGeometry oldWidget) =>
       geometry != oldWidget.geometry;
 }
+
+double _splitListWidth(
+  double width,
+  Rect? book,
+  double leftInset,
+  double? preferred,
+  double? fraction,
+) {
+  if (book != null) return book.center.dx - leftInset;
+  if (fraction != null) return (width - 1) * fraction;
+  return preferred?.clamp(0.0, (width - 1) / 2) ??
+      (width / 3).clamp(280.0, 360.0);
+}
