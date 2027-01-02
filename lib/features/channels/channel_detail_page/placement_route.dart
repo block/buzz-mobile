@@ -6,6 +6,7 @@ enum ChannelRoutePlacement { lookup, ordinary, solo, unresolved }
 /// Resolves Solo placement at the destination, including Activity/deep links.
 class ChannelDetailPage extends HookConsumerWidget {
   final Channel channel;
+  final ConversationCommunity? openingCommunity;
   final MembershipAuthorityStore? openingAuthorities;
   final bool personalChat;
 
@@ -25,6 +26,7 @@ class ChannelDetailPage extends HookConsumerWidget {
     super.key,
     required this.channel,
     this.openingAuthorities,
+    this.openingCommunity,
     this.personalChat = false,
     this.placement = ChannelRoutePlacement.lookup,
     this.initialAssistant,
@@ -36,7 +38,12 @@ class ChannelDetailPage extends HookConsumerWidget {
   });
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  Widget build(BuildContext context, WidgetRef ref) => ConversationGuard(
+    community: openingCommunity,
+    child: HookConsumer(builder: (context, ref, _) => _build(context, ref)),
+  );
+
+  Widget _build(BuildContext context, WidgetRef ref) {
     // Directly constructed pages also bind once. A root route may survive
     // a community switch and must never seed the replacement store.
     final authorities = useMemoized(() {

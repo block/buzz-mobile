@@ -22,17 +22,22 @@ Future<bool?> showChannelDetailsPage({
         context,
         listen: false,
       ).read(membershipAuthorityStoreProvider);
+  final community = ConversationCommunity.of(context);
   return Navigator.of(context).push<bool>(
     MaterialPageRoute<bool>(
-      builder: (_) => CoveredRouteKeyboardInsets(
-        child: ChannelDetailsPage(
-          openingAuthorities: original,
-          channel: channel,
-          currentPubkey: currentPubkey,
-          onMemberTap: onMemberTap,
-          sectionId: sectionId,
-          personalChat: personalChat,
-          soloSettings: soloSettings,
+      builder: (_) => ConversationGuard(
+        community: community,
+        transient: true,
+        child: CoveredRouteKeyboardInsets(
+          child: ChannelDetailsPage(
+            openingAuthorities: original,
+            channel: channel,
+            currentPubkey: currentPubkey,
+            onMemberTap: onMemberTap,
+            sectionId: sectionId,
+            personalChat: personalChat,
+            soloSettings: soloSettings,
+          ),
         ),
       ),
     ),

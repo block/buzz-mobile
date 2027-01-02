@@ -1,3 +1,4 @@
+import '../channels/conversation_guard.dart';
 import 'dart:async';
 import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
@@ -204,9 +205,12 @@ Future<T?> showNativeProfileSheet<T>({
       child: Builder(builder: builder),
     ),
   );
+  final community = ConversationCommunity.of(context);
   final route = _ProfileRoute<T>(
-    pageBuilder: (_, _, _) =>
-        centered ? ProfileWorkspace.viewport<T>(page) : page,
+    pageBuilder: (_, _, _) {
+      final content = centered ? ProfileWorkspace.viewport<T>(page) : page;
+      return community?.transient(content) ?? content;
+    },
   );
   _channel.setMethodCallHandler((call) async {
     final args = call.arguments as Map;

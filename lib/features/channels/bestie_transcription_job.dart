@@ -65,6 +65,7 @@ class BestieTranscriptionJob
   Future<bool> run(BestieTranscriptDraft draft, Channel channel) async {
     if (busy) return false;
     final generation = ++_generation;
+    final opening = ref.read(meSyncProvider).config;
     var saved = draft;
     value = BestieTranscriptionProgress(
       channel: channel,
@@ -99,6 +100,7 @@ class BestieTranscriptionJob
         store,
         saved,
         channel,
+        opening,
         () => _validate(generation),
       );
       _validate(generation);

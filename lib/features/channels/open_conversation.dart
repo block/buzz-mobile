@@ -1,3 +1,4 @@
+import 'package:buzz/shared/channels/conversation_guard.dart';
 import 'package:buzz/shared/widgets/adaptive_conversation_pane.dart';
 import 'package:flutter/material.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
@@ -38,7 +39,11 @@ class ConversationTarget {
   /// Whether this opens somewhere specific, not just the channel.
   bool get isAnchored => threadRootId != null || messageId != null;
 
-  Widget buildPage([MembershipAuthorityStore? scope]) => ChannelDetailPage(
+  Widget buildPage([
+    MembershipAuthorityStore? scope,
+    ConversationCommunity? community,
+  ]) => ChannelDetailPage(
+    openingCommunity: community,
     openingAuthorities: scope,
     channel: channel,
     placement: placement,
@@ -103,7 +108,8 @@ Future<void> openConversation(
         .channelById(channel.id);
     if (listed != null) authorities.acceptChannel(listed);
   }
-  Widget builder(BuildContext _) => target.buildPage(authorities);
+  final opening = ConversationCommunity.capture(context);
+  Widget builder(BuildContext _) => target.buildPage(authorities, opening);
   // A lookup, not a dependency: the caller doesn't rebuild with the pane.
   final pane = usePane && navigator == null
       ? context.getInheritedWidgetOfExactType<ConversationPaneScope>()?.notifier

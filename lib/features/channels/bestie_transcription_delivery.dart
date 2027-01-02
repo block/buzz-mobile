@@ -11,15 +11,21 @@ Future<Channel> deliverBestieTranscript(
   BestieTranscriptStore store,
   BestieTranscriptDraft draft,
   Channel channel,
+  RelayConfig opening,
   void Function() validate,
 ) async {
+  Future<bool> canPublish() async {
+    validate();
+    return opening.isSameCommunity(ref.read(relayConfigProvider));
+  }
+
   validate();
   final session = ref.read(relaySessionProvider.notifier);
   final event = draft.event;
   if (event != null) {
     // Never re-sign an uncertain delivery. Its exact ID makes retries idempotent.
     try {
-      await session.publish(event);
+      await session.publish(event, mayPublish: canPublish);
     } catch (failure) {
       if (!failure.toString().contains(
         'invalid: event timestamp too far from server time',
@@ -33,10 +39,8 @@ Future<Channel> deliverBestieTranscript(
       if (!accepted.any((candidate) => candidate.id == event.id)) {
         // Keep the client-id, but take a fresh time so `ms` matches it.
         final stamp = ClientStamp.now();
-        await SignedEventRelay(
-          session: session,
-          nsec: ref.read(relayConfigProvider).nsec,
-        ).submit(
+        await SignedEventRelay(session: session, nsec: opening.nsec).submit(
+          mayPublish: canPublish,
           kind: event.kind,
           content: event.content,
           tags: stamp.restamp(event.tags),
@@ -55,6 +59,7 @@ Future<Channel> deliverBestieTranscript(
     await ref
         .read(sendMessageProvider)
         .call(
+          expectedCommunity: opening,
           channelId: channel.id,
           channel: channel,
           content: text,

@@ -15,6 +15,8 @@ import 'send_message_provider.dart';
 final class TextOutboxDelivery {
   TextOutboxDelivery({
     required this.store,
+    this.community,
+    this.holdUnstamped = false,
     required this.releaseDraft,
     required this.sender,
     this.prepare,
@@ -22,6 +24,8 @@ final class TextOutboxDelivery {
   });
 
   final TextOutboxStore store;
+  final RelayConfig? community;
+  final bool holdUnstamped;
   final Future<bool> Function(TextOutboxMessage) releaseDraft;
   final SendMessage sender;
 
@@ -39,6 +43,14 @@ final class TextOutboxDelivery {
     for (final message in await store.list(scope)) {
       if (!isCurrent()) return false;
       if (message.status != TextOutboxStatus.pending) continue;
+      // Older builds could queue a stale conversation in the newly
+      // selected scope. On a device with several memberships only a Retry
+      // from the saved conversation can confirm that destination.
+      final origin = message.originRelay;
+      if (origin == null ? holdUnstamped : origin != community?.baseUrl) {
+        await store.setStatus(scope, message.id, TextOutboxStatus.failed);
+        continue;
+      }
       final retry = await _send(scope, message, isCurrent);
       if (retry) return true;
     }
@@ -85,6 +97,7 @@ final class TextOutboxDelivery {
             ? draft.mentions ?? draft.recipients
             : readMentionTags(saved.tags).mentions;
         await sender.call(
+          expectedCommunity: community,
           channelId: draft.channelId,
           dmPartners: saved == null ? draft.dmPartners : null,
           content: draft.content,

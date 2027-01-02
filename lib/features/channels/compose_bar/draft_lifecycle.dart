@@ -1,5 +1,13 @@
 part of '../compose_bar.dart';
 
+_MarkdownEditingController _useEditingController({bool portableProse = false}) {
+  final controller = useMemoized(
+    () => _MarkdownEditingController(portableProse: portableProse),
+  );
+  useEffect(() => controller.dispose, [controller]);
+  return controller;
+}
+
 bool _shouldQueueText(WidgetRef ref, String draftKey, String text) {
   if (ref.read(relaySessionProvider).status != SessionStatus.connected) {
     return true;
@@ -43,6 +51,10 @@ Future<void> _sendTextOnlyDraft({
   List<List<String>>? sentTags;
   List<String>? sentDmPartners;
   final queueAtSubmit = onQueueText;
+  final opening = ConversationCommunity.of(context)?.config;
+  final original = container
+      .read(composeDraftsProvider.notifier)
+      .draftFor(draftKey);
 
   bool draftChanged() =>
       draftRevision.value != submittedDraftRevision ||
@@ -186,7 +198,35 @@ Future<void> _sendTextOnlyDraft({
       if (clearedDraftRevision == null) cleanupStoredDraft();
     }
   } on ActiveCommunityChangedError {
-    restoreClearedDraft();
+    // A switch after optimistic insertion has already cleared the editor.
+    // The page may be gone. Recover only into the original scoped store.
+    if (opening != null &&
+        original != null &&
+        clearedDraftText != null &&
+        (!context.mounted ||
+            !opening.isSameCommunity(container.read(relayConfigProvider)))) {
+      try {
+        await container
+            .read(composeDraftsProvider.notifier)
+            .append(
+              config: opening,
+              key: draftKey,
+              channelId: original.channelId,
+              threadHeadId: original.threadHeadId,
+              text: submittedText,
+            );
+      } catch (_) {
+        messenger?.showFeedbackSnackBar(
+          const SnackBar(
+            content: Text('Not sent. Couldn’t restore the draft.'),
+          ),
+          kind: ToastKind.error,
+        );
+        return;
+      }
+    } else {
+      restoreClearedDraft();
+    }
     _reportSendCancelledByCommunitySwitch(messenger);
   } catch (error) {
     // The caller runs unawaited, so surface publish failures and restore the

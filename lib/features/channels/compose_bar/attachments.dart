@@ -533,6 +533,30 @@ Future<void> _deliverUploadedMessage(
   );
 }
 
+bool _composerIsCurrent(BuildContext context, WidgetRef ref) {
+  if (!context.mounted) return false;
+  final opening = ConversationCommunity.of(context);
+  return opening == null ||
+      opening.config.isSameCommunity(ref.read(relayConfigProvider));
+}
+
+// Uploads can outlive the page. Cancel on the first switch even if the
+// original account is active again by the time the upload completes.
+(UploadCancellationToken, VoidCallback) _watchUploadCommunity(
+  BuildContext context,
+) {
+  final container = ProviderScope.containerOf(context, listen: false);
+  final opening = container.read(relayConfigProvider);
+  final token = UploadCancellationToken();
+  final subscription = container.listen(
+    relayConfigProvider.select(opening.isSameCommunity),
+    (_, matches) {
+      if (!matches) token.cancel();
+    },
+  );
+  return (token, subscription.close);
+}
+
 Future<List<BlobDescriptor>> _uploadBatch(
   List<_PendingAttachment> items,
   MediaUploadService service,

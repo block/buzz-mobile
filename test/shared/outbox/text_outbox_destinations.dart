@@ -1,0 +1,44 @@
+part of 'text_outbox_test.dart';
+
+Future<void> _checkDestinations(
+  TextOutboxStore store,
+  TextOutboxStore Function() reopen,
+  TextOutboxDelivery Function(_Relay, {required bool holdUnstamped}) delivery,
+) async {
+  final relay = _Relay();
+  final here = _Config().build().baseUrl;
+  const there = 'https://other.example.org';
+  await store.enqueue(_scope, 'old', _draft('old text'));
+  await store.enqueue(
+    _scope,
+    'wrong',
+    _draft('wrong address'),
+    originRelay: there,
+  );
+  await store.enqueue(_scope, 'new', _draft('new text'), originRelay: here);
+  store = reopen();
+  final runner = delivery(relay, holdUnstamped: true);
+  await runner.drain(_scope, () => true);
+  expect(relay.published.map((e) => e.content), ['new text']);
+  final held = await store.list(_scope);
+  expect(held.map((row) => row.draft.text), ['old text', 'wrong address']);
+  expect(
+    held.every(
+      (row) => row.status == TextOutboxStatus.failed && row.signedEvent == null,
+    ),
+    isTrue,
+  );
+  for (final row in held) {
+    await store.retry(_scope, row.id, originRelay: here);
+  }
+  expect((await store.list(_scope)).map((row) => row.originRelay), [
+    here,
+    there,
+  ]);
+  await runner.drain(_scope, () => true);
+  expect(relay.published.map((e) => e.content), ['new text', 'old text']);
+  await store.enqueue(_scope, 'only', _draft('one membership'));
+  await delivery(relay, holdUnstamped: false).drain(_scope, () => true);
+  expect(relay.published.last.content, 'one membership');
+  expect((await store.list(_scope)).single.draft.text, 'wrong address');
+}

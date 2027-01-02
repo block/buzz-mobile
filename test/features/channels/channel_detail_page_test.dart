@@ -30824,6 +30824,7 @@ class _RecordingOrdinarySender implements SendMessage {
   final recipients = <List<String>?>[];
   @override
   Future<void> call({
+    RelayConfig? expectedCommunity,
     required String channelId,
     required String content,
     String? parentEventId,

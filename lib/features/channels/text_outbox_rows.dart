@@ -1,3 +1,5 @@
+import '../../shared/channels/conversation_guard.dart';
+import '../../shared/relay/relay_provider.dart';
 import 'package:flutter/material.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 
@@ -117,6 +119,7 @@ class _QueuedMessageRow extends ConsumerWidget {
       }
     }
 
+    final opening = ConversationCommunity.of(context)?.config;
     final label = switch (row.status) {
       TextOutboxStatus.pending => 'Pending',
       TextOutboxStatus.failed => 'Not sent',
@@ -149,10 +152,23 @@ class _QueuedMessageRow extends ConsumerWidget {
               Wrap(
                 alignment: WrapAlignment.end,
                 children: [
-                  action(
-                    retry,
-                    () => recover((store) => store.retry(scope, row.id)),
-                  ),
+                  if (row.originRelay == null ||
+                      row.originRelay == opening?.baseUrl)
+                    action(retry, () {
+                      if (opening != null &&
+                          !opening.isSameCommunity(
+                            ref.read(relayConfigProvider),
+                          )) {
+                        return;
+                      }
+                      recover(
+                        (store) => store.retry(
+                          scope,
+                          row.id,
+                          originRelay: opening?.baseUrl,
+                        ),
+                      );
+                    }),
                   action(
                     'Copy text',
                     () => copyToClipboard(context, row.draft.text),

@@ -1,3 +1,4 @@
+import '../channels/conversation_guard.dart';
 import 'package:buzz/shared/theme/expressive.dart';
 import 'dart:math' as math;
 import 'dart:ui' show SemanticsRole;
@@ -214,6 +215,7 @@ Future<T?> showAnchoredPopoverContent<T>({
   final mediaQuery = MediaQuery.of(context);
 
   final route = _AnchoredPopoverRoute<T>(
+    community: ConversationCommunity.of(context),
     startScale: startScale,
     position: RelativeRect.fromRect(triggerRect, overlayRect),
     items: items,
@@ -243,6 +245,7 @@ Future<T?> showAnchoredPopoverContent<T>({
 }
 
 class _AnchoredPopoverRoute<T> extends PopupRoute<T> {
+  final ConversationCommunity? community;
   final double startScale;
   final RelativeRect position;
   final List<Widget> items;
@@ -261,6 +264,7 @@ class _AnchoredPopoverRoute<T> extends PopupRoute<T> {
   final String _barrierLabel;
 
   _AnchoredPopoverRoute({
+    required this.community,
     required this.startScale,
     required this.position,
     required this.items,
@@ -315,7 +319,7 @@ class _AnchoredPopoverRoute<T> extends PopupRoute<T> {
       AnchoredPopoverAlignment.end => Alignment.topRight,
     };
 
-    return CustomSingleChildLayout(
+    final popover = CustomSingleChildLayout(
       delegate: _AnchoredPopoverLayoutDelegate(
         position: position,
         alignment: alignment,
@@ -355,6 +359,7 @@ class _AnchoredPopoverRoute<T> extends PopupRoute<T> {
         ),
       ),
     );
+    return community?.transient(popover) ?? popover;
   }
 }
 

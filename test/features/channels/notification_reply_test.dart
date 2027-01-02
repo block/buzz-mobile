@@ -580,6 +580,7 @@ class _RecordingSender implements SendMessage {
   final calls = <(String, String, String?, String?, String?)>[];
   @override
   Future<void> call({
+    RelayConfig? expectedCommunity,
     required String channelId,
     required String content,
     String? parentEventId,

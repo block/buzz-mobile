@@ -24,6 +24,7 @@ extension on _ResolvedChannelDetailPage {
     final sendMessage = ref.read(
       personalChat ? meSendMessageProvider : sendMessageProvider,
     );
+    final opening = ConversationCommunity.of(ref.context)!.config;
     final queueText = ref.read(queueConversationTextProvider);
     final mePlacement = personalChat ? ref.watch(meGroupsProvider) : null;
 
@@ -56,6 +57,7 @@ extension on _ResolvedChannelDetailPage {
         currentPubkey: ref.read(myPubkeyProvider),
       );
       await sendMessage.call(
+        expectedCommunity: opening,
         channelId: channel.id,
         content: content,
         mentionPubkeys: recipients,
@@ -102,6 +104,7 @@ extension on _ResolvedChannelDetailPage {
         }
       }
       return queueText(
+        expectedCommunity: opening,
         scope: outboxScope,
         id: id,
         channelId: channel.id,

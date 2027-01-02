@@ -31,6 +31,7 @@ class _ThreadComposer extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final sender = ref.read(sendMessageProvider);
+    final opening = ConversationCommunity.of(ref.context)!.config;
     final queueText = ref.read(queueConversationTextProvider);
     final enabled = ref.watch(textOutboxSupportedProvider);
     final scope = enabled ? ref.watch(textOutboxScopeProvider) : null;
@@ -67,6 +68,7 @@ class _ThreadComposer extends ConsumerWidget {
                   failed = false,
                   dmPartners,
                 }) => queueText(
+                  expectedCommunity: opening,
                   scope: scope,
                   id: id,
                   channelId: channelId,
@@ -84,6 +86,7 @@ class _ThreadComposer extends ConsumerWidget {
               : null,
           onSend: (content, mentionPubkeys, {mediaTags = const []}) =>
               sender.call(
+                expectedCommunity: opening,
                 channelId: channelId,
                 content: content,
                 mentionPubkeys: mentionPubkeys,

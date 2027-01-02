@@ -21,6 +21,7 @@ void showMessageEditSheet({
   final sheet = _MessageEditSheet(message: message, channelId: channelId);
   showBuzzModalBottomSheet<void>(
     context: context,
+    routeSettings: ConversationCommunity.editSheet,
     isScrollControlled: true,
     showDragHandle: true,
     builder: (_) => sheet,
@@ -35,10 +36,34 @@ class _MessageEditSheet extends HookConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final controller = useMemoized(
-      () => _MarkdownEditingController(portableProse: true),
+    final controller = _useEditingController(portableProse: true);
+    final seeded = useRef<_EditedDraft?>(null);
+    final opening = useMemoized(
+      () =>
+          ConversationCommunity.of(context) ??
+          ConversationCommunity.capture(context),
     );
-    useEffect(() => controller.dispose, [controller]);
+    if (!ref.watch(
+      relayConfigProvider.select(opening.config.isSameCommunity),
+    )) {
+      return Padding(
+        padding: const EdgeInsets.all(Grid.md),
+        child: Text(opening.notice),
+      );
+    }
+    return HookConsumer(
+      builder: (context, ref, _) =>
+          _editor(context, ref, controller, seeded, opening),
+    );
+  }
+
+  Widget _editor(
+    BuildContext context,
+    WidgetRef ref,
+    _MarkdownEditingController controller,
+    ObjectRef<_EditedDraft?> seeded,
+    ConversationCommunity opening,
+  ) {
     final focusNode = useFocusNode();
     final stylusHandwriting = useMemoized(
       () => StylusHandwritingCutoff(controller, focusNode),
@@ -113,7 +138,6 @@ class _MessageEditSheet extends HookConsumerWidget {
       text: parsed.text,
       mentions: controller._inProse(parsed.text, parsed.mentions),
     );
-    final seeded = useRef<_EditedDraft?>(null);
     _EditedDraft currentDraft() => (
       text: controller.text,
       bound: [for (final m in controller.mentions) (m.range, m.pubkey)],
@@ -203,6 +227,9 @@ class _MessageEditSheet extends HookConsumerWidget {
         );
 
     void save() {
+      if (!opening.config.isSameCommunity(ref.read(relayConfigProvider))) {
+        return;
+      }
       final draft = controller.text;
       final text = _editedMentionContent(
         draft,

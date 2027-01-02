@@ -1,0 +1,122 @@
+import 'package:flutter/material.dart';
+import 'package:flutter_hooks/flutter_hooks.dart';
+import 'package:hooks_riverpod/hooks_riverpod.dart';
+
+import '../community/community_provider.dart';
+import '../relay/relay_provider.dart';
+import '../theme/theme.dart';
+import '../widgets/frosted_app_bar.dart';
+import '../widgets/frosted_scaffold.dart';
+
+/// The destination at navigation time, before the first frame of a route.
+class ConversationCommunity {
+  const ConversationCommunity._(this.config, this.name);
+
+  final RelayConfig config;
+  final String name;
+
+  String get notice => 'Switch back to $name to continue this conversation.';
+
+  // An editor keeps its controller and pauses its contents itself.
+  static const editSheet = RouteSettings(name: 'conversation-edit');
+
+  static ConversationCommunity capture(BuildContext context) {
+    final container = ProviderScope.containerOf(context, listen: false);
+    final config = container.read(relayConfigProvider);
+    final active = container.exists(activeCommunityProvider)
+        ? container.read(activeCommunityProvider).value
+        : null;
+    final label = active?.name.trim() ?? '';
+    return ConversationCommunity._(
+      config,
+      label.isEmpty
+          ? Uri.tryParse(config.baseUrl)?.host ?? config.baseUrl
+          : label,
+    );
+  }
+
+  static ConversationCommunity? of(BuildContext context) =>
+      context.getInheritedWidgetOfExactType<_ConversationScope>()?.community;
+
+  /// A transient route's actions close over the old page's widgets. Retire
+  /// them on switch, even when a notification has pushed another route above.
+  Widget transient(Widget child) =>
+      ConversationGuard(community: this, transient: true, child: child);
+}
+
+/// Unmount the whole reader, including the composer and its subscriptions.
+/// Remounting restores the original account's persistent draft.
+class ConversationGuard extends HookConsumerWidget {
+  const ConversationGuard({
+    super.key,
+    this.community,
+    this.transient = false,
+    required this.child,
+  });
+
+  final ConversationCommunity? community;
+  final bool transient;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final opening = useMemoized(
+      () =>
+          community ??
+          ConversationCommunity.of(context) ??
+          ConversationCommunity.capture(context),
+      [community],
+    );
+    final active = ref.watch(
+      relayConfigProvider.select(opening.config.isSameCommunity),
+    );
+    if (active ||
+        (transient &&
+            ModalRoute.settingsOf(context) ==
+                ConversationCommunity.editSheet)) {
+      return _ConversationScope(community: opening, child: child);
+    }
+    if (transient) {
+      final route = ModalRoute.of(context);
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (context.mounted && route != null && route.isActive) {
+          route.navigator?.removeRoute(route);
+        }
+      });
+      return const SizedBox.shrink();
+    }
+    return FrostedScaffold(
+      appBar: const FrostedAppBar(),
+      body: SafeArea(
+        child: Center(
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.all(Grid.xl),
+            child: Semantics(
+              liveRegion: true,
+              child: Text(
+                opening.notice,
+                textAlign: TextAlign.center,
+                style: context.textTheme.bodyLarge,
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Flutter captures inherited themes for dialogs, menus and bottom sheets,
+/// including those presented on the root navigator from a conversation pane.
+class _ConversationScope extends InheritedTheme {
+  const _ConversationScope({required this.community, required super.child});
+
+  final ConversationCommunity community;
+
+  @override
+  Widget wrap(BuildContext context, Widget child) => community.transient(child);
+
+  @override
+  bool updateShouldNotify(_ConversationScope oldWidget) =>
+      community != oldWidget.community;
+}

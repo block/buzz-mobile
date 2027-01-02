@@ -47,6 +47,7 @@ typedef TextOutboxDraft = ({
 final class TextOutboxMessage {
   TextOutboxMessage._(Row row)
     : id = row['id'] as String,
+      originRelay = row['origin_relay'] as String?,
       draft = (
         channelId: row['channel_id'] as String,
         parentId: row['parent_id'] as String?,
@@ -79,6 +80,9 @@ final class TextOutboxMessage {
       };
 
   final String id;
+
+  /// Canonical opening relay. Earlier builds only recorded the active scope.
+  final String? originRelay;
   final TextOutboxDraft draft;
   final TextOutboxStatus status;
 
@@ -180,6 +184,7 @@ final class TextOutboxStore {
     TextOutboxScope scope,
     String id,
     TextOutboxDraft draft, {
+    String? originRelay,
     NostrEvent? possiblySent,
     bool failed = false,
   }) => _run(
@@ -193,8 +198,8 @@ final class TextOutboxStore {
       INSERT INTO outbox (
         id, community_id, pubkey, channel_id, parent_id, root_id, text,
         content, recipients, tags, solo_agent, personal, dm_partners,
-        mentions, signed_event, status
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        mentions, signed_event, status, origin_relay
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(id) DO NOTHING
       ''',
         [
@@ -220,6 +225,7 @@ final class TextOutboxStore {
           },
           possiblySent == null ? null : jsonEncode(possiblySent.toJson()),
           (failed ? TextOutboxStatus.failed : TextOutboxStatus.pending).name,
+          originRelay,
         ],
       );
     },
@@ -292,12 +298,17 @@ final class TextOutboxStore {
 
   /// Requeues a failed or unconfirmed row. A saved signature is republished
   /// unchanged.
-  Future<void> retry(TextOutboxScope scope, String id) => _run(
+  Future<void> retry(
+    TextOutboxScope scope,
+    String id, {
+    String? originRelay,
+  }) => _run(
     (db) {
       db?.execute(
-        "UPDATE outbox SET status = 'pending' WHERE community_id = ? "
-        "AND pubkey = ? AND id = ? AND status != 'pending'",
-        [scope.communityId, scope.pubkey, id],
+        "UPDATE outbox SET status = 'pending', origin_relay = COALESCE(origin_relay, ?) "
+        "WHERE community_id = ? AND pubkey = ? AND id = ? AND status != 'pending' "
+        'AND (origin_relay IS NULL OR origin_relay = ?)',
+        [originRelay, scope.communityId, scope.pubkey, id, originRelay],
       );
     },
     write: true,
@@ -464,7 +475,7 @@ void _migrate(Database db) {
   // Nullable columns added in place keep the format readable by builds
   // without them: they insert and read named columns, so the version stays 3
   // and a build from main still sends after this one opened the database.
-  const added = ['dm_partners', 'mentions'];
+  const added = ['dm_partners', 'mentions', 'origin_relay'];
   List<String> missingColumns() {
     final columns = {
       for (final column in db.select('PRAGMA table_info(outbox)'))
@@ -525,6 +536,7 @@ void _migrate(Database db) {
         personal INTEGER NOT NULL,
         dm_partners TEXT,
         mentions TEXT,
+        origin_relay TEXT,
         status TEXT NOT NULL DEFAULT 'pending',
         signed_event TEXT
       )

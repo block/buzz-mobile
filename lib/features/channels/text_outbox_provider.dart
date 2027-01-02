@@ -64,6 +64,7 @@ final textOutboxMessagesProvider = FutureProvider.autoDispose
 final queueConversationTextProvider = Provider(
   (ref) =>
       ({
+        required RelayConfig expectedCommunity,
         required TextOutboxScope? scope,
         required String id,
         required String channelId,
@@ -80,7 +81,9 @@ final queueConversationTextProvider = Provider(
         bool failed = false,
         List<String>? sentDmPartners,
       }) async {
-        if (scope == null || ref.read(textOutboxScopeProvider) != scope) {
+        if (scope == null ||
+            ref.read(textOutboxScopeProvider) != scope ||
+            !expectedCommunity.isSameCommunity(ref.read(relayConfigProvider))) {
           throw ActiveCommunityChangedError('Queued send changed communities.');
         }
         // A possibly delivered event is republished as signed, so its row
@@ -153,6 +156,7 @@ final queueConversationTextProvider = Provider(
                           ),
                         ],
                 ),
+                originRelay: expectedCommunity.baseUrl,
                 possiblySent: possiblySent,
                 failed: failed,
               );
@@ -190,17 +194,22 @@ final textOutboxRunnerProvider = Provider<void>((ref) {
         ref.read(relaySessionProvider).status != SessionStatus.connected) {
       return;
     }
+    final community = ref.read(relayConfigProvider);
     final startEpoch = epoch;
     bool isCurrent() =>
         !disposed &&
         startEpoch == epoch &&
         activeScope() == scope &&
+        community.isSameCommunity(ref.read(relayConfigProvider)) &&
         !store.isRetiring(scope.communityId) &&
         ref.read(relaySessionProvider).status == SessionStatus.connected;
     running = true;
     var needsRetry = false;
     try {
       final delivery = TextOutboxDelivery(
+        community: community,
+        holdUnstamped:
+            ref.read(communityListProvider).asData?.value.length != 1,
         store: store,
         releaseDraft: (message) => ref
             .read(composeDraftsProvider.notifier)

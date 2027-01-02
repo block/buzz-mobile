@@ -62,20 +62,17 @@ final forumThreadProvider =
 /// to a different community after the user switches relays.
 class ForumEventDelivery {
   final ProviderContainer _container;
-  final String _relayUrl;
-  final String? _nsec;
+  final RelayConfig _opening;
   final SignedEventRelay _relay;
   final List<CustomEmoji> _customEmoji;
 
   ForumEventDelivery._({
     required ProviderContainer container,
-    required String relayUrl,
-    required String? nsec,
+    required RelayConfig opening,
     required SignedEventRelay relay,
     required List<CustomEmoji> customEmoji,
   }) : _container = container,
-       _relayUrl = relayUrl,
-       _nsec = nsec,
+       _opening = opening,
        _relay = relay,
        _customEmoji = customEmoji;
 
@@ -84,8 +81,7 @@ class ForumEventDelivery {
     final config = container.read(relayConfigProvider);
     return ForumEventDelivery._(
       container: container,
-      relayUrl: config.baseUrl,
-      nsec: config.nsec,
+      opening: config,
       relay: SignedEventRelay(
         session: container.read(relaySessionProvider.notifier),
         nsec: config.nsec,
@@ -144,7 +140,7 @@ class ForumEventDelivery {
     required List<List<String>> mediaTags,
   }) async {
     final currentConfig = _container.read(relayConfigProvider);
-    if (currentConfig.baseUrl != _relayUrl || currentConfig.nsec != _nsec) {
+    if (!currentConfig.isSameCommunity(_opening)) {
       throw ActiveCommunityChangedError(
         'Forum delivery cancelled because the active community changed',
       );
@@ -158,6 +154,8 @@ class ForumEventDelivery {
     ];
 
     await _relay.submit(
+      mayPublish: () async =>
+          _opening.isSameCommunity(_container.read(relayConfigProvider)),
       kind: kind,
       content: content,
       tags: [
