@@ -39,6 +39,11 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
   final Set<String> _unrevalidated = {};
   final Set<String> _legacyProfiles = {};
 
+  /// Keys restored with an owner attestation that no read has returned a
+  /// profile for this scope. A relay with no profile for one leaves it here,
+  /// since the saved owner may be a former one ([isCurrent]).
+  final Set<String> _savedOwners = {};
+
   /// Lookups whose batch query is on the wire.
   final Set<String> _inFlight = {};
 
@@ -101,6 +106,7 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
     _profileEventOrders.clear();
     _unrevalidated.clear();
     _legacyProfiles.clear();
+    _savedOwners.clear();
     _inFlight.clear();
     _sharedReads.clear();
     _absent.clear();
@@ -175,6 +181,7 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
         eventId: parsed.eventId,
       );
       _unrevalidated.add(key);
+      if (parsed.profile.ownerEvidence != null) _savedOwners.add(key);
     }
     return _latest = restored;
   }
@@ -209,9 +216,11 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
   /// Whether the relay has given [pubkey]'s profile in this scope, or said it
   /// has none, so what is not held, such as an owner attestation, is known to
   /// be missing. A profile restored at launch is not current until it is read
-  /// again, nor is one that couldn't be read.
+  /// again, nor is one that couldn't be read. One restored with an owner is not
+  /// current while the relay has none either.
   bool isCurrent(String pubkey) {
     final key = pubkey.toLowerCase();
+    if (_savedOwners.contains(key)) return false;
     return _isCached(key) || (_isAbsent(key) && !_absent[key]!.unreadable);
   }
 
@@ -865,7 +874,14 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
               ))
             event,
       ];
-      if (pending.isEmpty) return true;
+      final returned = {
+        for (final event in events)
+          if (event.kind == 0) event.pubkey.toLowerCase(),
+      };
+      if (pending.isEmpty) {
+        _savedOwners.removeAll(returned);
+        return true;
+      }
       final parse = ref.read(profileEventBatchParserProvider);
       List<ParsedProfileEvent> profiles;
       try {
@@ -885,6 +901,7 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
       }
       if (!_isCurrent(generation)) return false;
       _mergeParsedProfiles(profiles);
+      _savedOwners.removeAll(returned.difference({...?malformed}));
       return true;
     });
     // Callers receive the original error; only the sequencing tail recovers so

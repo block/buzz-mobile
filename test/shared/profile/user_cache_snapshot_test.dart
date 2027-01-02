@@ -218,6 +218,43 @@ void main() {
       isNot(contains('signed')),
     );
 
+    // A saved owner may be a former one, so a relay that has no profile for
+    // the agent doesn't make it current, whichever read asks, nor does one it
+    // can't read. Names still show, and are not asked for again. A person saved
+    // without an owner is settled.
+    await storage.write(storage.capture(me, _relay), [
+      parseProfileEvent(attested),
+      _parsed(_alice, 1, 'Alice'),
+    ]);
+    final empty = _ProfileSession([]);
+    final launch3 = cacheScope(empty);
+    final cache3 = launch3.read(userCacheProvider.notifier);
+    final garbled = NostrEvent.fromJson(
+      signNostrEvent(
+        kind: 0,
+        content: jsonEncode({'name': 7}),
+        secretKey: _agentSecret,
+        createdAt: 20,
+      ).toMap(),
+    );
+    for (final read in <Future<Object?> Function(List<String>)>[
+      (keys) => cache3.readMissing(keys, (_) async => [garbled]),
+      cache3.resolve,
+      cache3.refresh,
+      (keys) => cache3.readMissing(keys, (_) async => const []),
+    ]) {
+      await read([agent, _alice]);
+      expect(cache3.isCurrent(agent), isFalse);
+      expect(cache3.isCurrent(_alice), isTrue);
+    }
+    expect(cache3.get(agent)?.displayName, 'Helper');
+    await Future<void>.delayed(const Duration(milliseconds: 80));
+    expect(empty.requests, 2);
+    await cache3.readMissing([agent], (_) async => [attested]);
+    expect(cache3.isCurrent(agent), isTrue);
+    launch3.dispose();
+    await pumpEventQueue();
+
     // Stored evidence is checked, not trusted: a tampered copy keeps the
     // name but verifies no owner, and another event's copy is dropped.
     Map<String, Object?> withEvidence(NostrEvent signed) => {

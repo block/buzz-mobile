@@ -54,10 +54,12 @@ void main() {
         batch.map(verifiedProfileOaOwnerPubkey).toList();
     OwnerEvidenceVerifier ownerCheck = checkOwners;
 
-    // The last session saved this agent's profile. Its owner has changed since.
+    // The last session saved these agents' profiles. Since then, one's owner
+    // has changed and the relay has lost the other's profile.
     final viewer = nostr.Keys.generate();
     final owner = nostr.Keys.generate();
     final sold = nostr.Keys.generate();
+    final retired = nostr.Keys.generate();
     SharedPreferences.setMockInitialValues({});
     final profiles = ProfileSnapshotStorage(
       await SharedPreferences.getInstance(),
@@ -65,9 +67,10 @@ void main() {
     await profiles.write(
       profiles.capture(viewer.public, 'http://community.test'),
       [
-        parseProfileEvent(
-          _profileOf(sold, 'Helper', [_authTag(owner, sold.public)]),
-        ),
+        for (final keys in [sold, retired])
+          parseProfileEvent(
+            _profileOf(keys, 'Helper', [_authTag(owner, keys.public)]),
+          ),
       ],
     );
 
@@ -378,6 +381,7 @@ void main() {
     final plain = message('2a', 'general lunch', by: person.public);
     final budget = message('5a', 'general budget', by: garbled.public);
     final handover = message('6a', 'general handover', by: sold.public);
+    final farewell = message('6c', 'general farewell', by: retired.public);
     NostrEvent edit(
       String id,
       String content,
@@ -422,6 +426,7 @@ void main() {
       edit('2b', 'general stranger', 2, by: 'c' * 64, of: '2a'),
       edit('5b', 'general forecast', 2, by: owner.public, of: '5a'),
       edit('6b', 'general takeover', 2, by: owner.public, of: '6a'),
+      edit('6d', 'general takeover', 2, by: owner.public, of: '6c'),
       edit('7d', 'general shifts', 2, by: owner.public, of: '7c'),
       edit('7f', 'general stranger', 2, by: 'c' * 64, of: '7e'),
       edit('8b', 'general stranger', 2, by: 'c' * 64, of: '8a'),
@@ -537,10 +542,12 @@ void main() {
     expect(shows(handover, 'general handover'), findsOneWidget);
 
     // A profile that can't be read may still name the owner who made the edit.
-    await searchFinds('general budget', [budget, other]);
+    // One the relay no longer has can't confirm the owner saved with it.
+    await searchFinds('general budget', [budget, farewell, other]);
     await settles();
     expect(failed, findsOneWidget);
     expect(rowOf(budget), findsNothing);
+    expect(rowOf(farewell), findsNothing);
     expect(shows(other, 'general office'), findsOneWidget);
 
     // Without the relay's key, only the message that needs it is left out,
