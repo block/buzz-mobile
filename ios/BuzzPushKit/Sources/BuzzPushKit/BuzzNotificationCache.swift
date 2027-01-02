@@ -301,6 +301,7 @@ public final class BuzzNotificationCache: @unchecked Sendable {
     _ candidates: [(event: VerifiedNostrEvent, scope: BuzzNotificationCacheScope)],
     scopes: [BuzzNotificationCacheScope],
     group: Bool = false,
+    onRevoked: () -> Void = {},
     canClaim: () -> Bool = { true }
   ) throws -> Int? {
     guard !candidates.isEmpty else { return nil }
@@ -322,6 +323,7 @@ public final class BuzzNotificationCache: @unchecked Sendable {
         let watermark = min(candidate.event.createdAt, now)
         switch presented(candidate.scope) {
         case .failure(BuzzNotificationCacheError.revoked):
+          onRevoked()
           continue
         case .failure(let error):
           NSLog("Notification dedupe unavailable: %@", String(describing: error))
@@ -342,6 +344,7 @@ public final class BuzzNotificationCache: @unchecked Sendable {
         } catch is CancellationError {
           return nil
         } catch BuzzNotificationCacheError.revoked {
+          onRevoked()
           continue
         } catch {
           NSLog("Notification dedupe not recorded: %@", String(describing: error))
