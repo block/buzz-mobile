@@ -3125,8 +3125,25 @@ void main() {
     checkInbox();
     await selectNativeTab('search');
     await tester.pumpAndSettle();
+    expect(find.byKey(const Key('search-header-filters')), findsNothing);
+    await tester.tap(find.byKey(const Key('search-field')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('search-header-filters')), findsNothing);
+    final surface = find.descendant(
+      of: find.byType(SearchPage),
+      matching: find.byType(NavigationBackdrop),
+    );
+    final idleEdge = tester.getBottomLeft(surface).dy;
+    await tester.enterText(find.byKey(const Key('search-field')), 'General');
+    await tester.pump(const Duration(milliseconds: 310));
+    await tester.pumpAndSettle();
     final field = tester.getRect(
       find.byKey(const Key('search-field-container')),
+    );
+    expect(tester.getBottomLeft(surface).dy, idleEdge);
+    expect(
+      tester.getBottomLeft(surface).dy,
+      lessThanOrEqualTo(tester.getTopLeft(chip).dy),
     );
     expect(field.center.dy, 48);
     expect(field.right, 535 - Grid.gutter);
@@ -3196,12 +3213,27 @@ void main() {
       expect(tester.getCenter(inboxTabs).dy, closeTo(messages.center.dy, .01));
       await selectNativeTab('search');
       await tester.pumpAndSettle();
+      expect(find.byKey(const Key('search-header-filters')), findsNothing);
+      await tester.tap(find.byKey(const Key('search-field')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('search-header-filters')), findsNothing);
+      await tester.enterText(find.byKey(const Key('search-field')), 'General');
+      await tester.pump(const Duration(milliseconds: 310));
+      await tester.pumpAndSettle();
       final field = tester.getRect(
         find.byKey(const Key('search-field-container')),
       );
       if (cameraY == null) {
         expect(field.top, duoHeaderTopClearance);
       } else {
+        final backdrop = find.descendant(
+          of: find.byType(SearchPage),
+          matching: find.byType(NavigationBackdrop),
+        );
+        expect(
+          tester.getBottomLeft(backdrop).dy,
+          lessThanOrEqualTo(tester.getTopLeft(chip).dy),
+        );
         expect(field.center.dy, closeTo(cameraY, .01));
       }
       expect(tester.getCenter(chip).dy, closeTo(messages.center.dy, .01));
@@ -3912,10 +3944,13 @@ void main() {
       matching: find.byType(NavigationBackdrop),
     );
     final searchField = find.byKey(const Key('search-field-container'));
-    expect(tester.widget<NavigationBackdrop>(searchHeader).active, isFalse);
+    expect(
+      tester.widget<NavigationBackdrop>(searchHeader).prefersSoftTopEdge,
+      isTrue,
+    );
     expect(
       tester.widget<NavigationBackdrop>(searchHeader).suppressNativeView,
-      isTrue,
+      isFalse,
     );
     expect(tester.getRect(searchHeader).left, 0);
     expect(tester.getRect(searchHeader).right, 466);
@@ -3925,10 +3960,13 @@ void main() {
     await tester.pumpAndSettle();
     expect(tester.getSize(find.byType(SearchPage)).width, 375);
     expect(tester.getRect(searchField).top, duoHeaderTopClearance);
-    expect(tester.widget<NavigationBackdrop>(searchHeader).active, isFalse);
+    expect(
+      tester.widget<NavigationBackdrop>(searchHeader).prefersSoftTopEdge,
+      isTrue,
+    );
     expect(
       tester.widget<NavigationBackdrop>(searchHeader).suppressNativeView,
-      isTrue,
+      isFalse,
     );
     final searchPane = ConversationPaneScope.maybeOf(
       tester.element(find.byType(SearchPage)),
@@ -5067,6 +5105,9 @@ void main() {
               as BoxDecoration;
       expect(decoration.borderRadius, BorderRadius.circular(28));
     }
+    await tester.enterText(find.byKey(const Key('search-field')), 'General');
+    await tester.pump(const Duration(milliseconds: 310));
+    await tester.pumpAndSettle();
     expect([
       updatesY,
       activityY,

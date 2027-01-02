@@ -34,6 +34,7 @@
 		C0AF00000000000000000021 /* NativePresenceMenu.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0AF00000000000000000022 /* NativePresenceMenu.swift */; };
 		A4DC00000000000000000021 /* ActiveDaysWheel.swift in Sources */ = {isa = PBXBuildFile; fileRef = A4DC00000000000000000022 /* ActiveDaysWheel.swift */; };
 		C0AF00000000000000000011 /* NativeAddMembersSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0AF00000000000000000012 /* NativeAddMembersSheet.swift */; };
+		C0AF00000000000000000DB1 /* NativeSearchField.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0AF00000000000000000DB2 /* NativeSearchField.swift */; };
 		D0AF00000000000000000011 /* NativeChannelActionsSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = D0AF00000000000000000012 /* NativeChannelActionsSheet.swift */; };
 		C0AF00000000000000000071 /* NativeCreateChannelSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0AF00000000000000000072 /* NativeCreateChannelSheet.swift */; };
 		BZZ00000000000000000001 /* NotificationService.swift in Sources */ = {isa = PBXBuildFile; fileRef = BZZ00000000000000000006 /* NotificationService.swift */; };
@@ -157,6 +158,7 @@
 		C0AF00000000000000000022 /* NativePresenceMenu.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativePresenceMenu.swift; sourceTree = "<group>"; };
 		A4DC00000000000000000022 /* ActiveDaysWheel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ActiveDaysWheel.swift; sourceTree = "<group>"; };
 		C0AF00000000000000000012 /* NativeAddMembersSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeAddMembersSheet.swift; sourceTree = "<group>"; };
+		C0AF00000000000000000DB2 /* NativeSearchField.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeSearchField.swift; sourceTree = "<group>"; };
 		D0AF00000000000000000012 /* NativeChannelActionsSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeChannelActionsSheet.swift; sourceTree = "<group>"; };
 		C0AF00000000000000000072 /* NativeCreateChannelSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeCreateChannelSheet.swift; sourceTree = "<group>"; };
 		BZZ00000000000000000006 /* NotificationService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NotificationService.swift; sourceTree = "<group>"; };
@@ -397,6 +399,7 @@
 				C0AF00000000000000000022 /* NativePresenceMenu.swift */,
 				A4DC00000000000000000022 /* ActiveDaysWheel.swift */,
 				C0AF00000000000000000012 /* NativeAddMembersSheet.swift */,
+				C0AF00000000000000000DB2 /* NativeSearchField.swift */,
 				D0AF00000000000000000012 /* NativeChannelActionsSheet.swift */,
 				C0AF00000000000000000072 /* NativeCreateChannelSheet.swift */,
 				4A71C01A2F40D00100A17E01 /* NativeProfileTextEditor.swift */,
@@ -762,6 +765,7 @@
 				C0AF00000000000000000021 /* NativePresenceMenu.swift in Sources */,
 				A4DC00000000000000000021 /* ActiveDaysWheel.swift in Sources */,
 				C0AF00000000000000000011 /* NativeAddMembersSheet.swift in Sources */,
+				C0AF00000000000000000DB1 /* NativeSearchField.swift in Sources */,
 				D0AF00000000000000000011 /* NativeChannelActionsSheet.swift in Sources */,
 				C0AF00000000000000000071 /* NativeCreateChannelSheet.swift in Sources */,
 				4A71C0192F40D00100A17E01 /* NativeProfileTextEditor.swift in Sources */,

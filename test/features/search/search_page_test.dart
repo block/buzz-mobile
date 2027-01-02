@@ -1,3 +1,11 @@
+import 'package:buzz/shared/widgets/duo_toolbar.dart';
+import 'package:duo_kit/duo_kit.dart';
+import 'package:buzz/shared/agents/owned_agent_directory.dart';
+import 'package:buzz/shared/verified_profiles/verified_profile.dart';
+import 'package:buzz/shared/verified_profiles/verified_profile_directory.dart';
+import 'package:buzz/shared/hosted/organization_environment.dart';
+import 'package:buzz/shared/hosted/hosted_environment.dart';
+import 'package:buzz/shared/utils/string_utils.dart' show shortPubkey;
 import 'package:buzz/shared/widgets/adaptive_conversation_pane.dart';
 import 'package:buzz/shared/widgets/ios_navigation_bar.dart';
 import 'package:buzz/shared/widgets/frosted_scaffold.dart';
@@ -10,7 +18,7 @@ import 'package:buzz/features/channels/channel_management_provider.dart';
 import 'package:buzz/features/channels/compose_bar.dart';
 import 'package:buzz/features/channels/channels_provider.dart';
 import 'package:buzz/features/channels/message_content.dart';
-import 'package:buzz/features/channels/small_avatar.dart';
+import 'package:buzz/shared/widgets/avatar_image.dart';
 import 'package:buzz/features/profile/profile_provider.dart';
 import 'package:buzz/shared/profile/user_cache_provider.dart';
 import 'package:buzz/shared/relay/relay.dart';
@@ -33,7 +41,338 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../helpers/widget_helpers.dart';
 
+class _VerifiedPeople extends VerifiedProfilesNotifier {
+  @override
+  void track(Iterable<String> pubkeys) {}
+  @override
+  Map<String, VerifiedProfile> build() => {
+    'a' * 64: const VerifiedProfile(
+      displayName: 'rsmith',
+      fullName: 'Robbie Smith',
+      username: 'rsmith',
+      issuerLabel: 'Example',
+      verifiedAt: 1000,
+      checked: true,
+      multipleIssuers: false,
+    ),
+  };
+}
+
 void main() {
+  SearchState mixedResults() => SearchState(
+    query: 'Robbie',
+    messageResults: [
+      SearchHit(
+        eventId: 'hit',
+        content: 'Hello Robbie',
+        kind: 9,
+        pubkey: 'person',
+        createdAt: 1735689600,
+        score: 1,
+      ),
+    ],
+    channelResults: [
+      for (final solo in [false, true])
+        Channel(
+          id: solo ? 'chat' : 'channel',
+          name: solo ? 'Robbie notes' : 'team-robbie',
+          labels: solo ? const ['buzz.solo'] : const [],
+          channelType: 'stream',
+          visibility: 'private',
+          description: '',
+          createdBy: 'test',
+          createdAt: DateTime(2025),
+          memberCount: 2,
+          isMember: true,
+        ),
+    ],
+    userResults: const [DirectoryUser(pubkey: 'person', displayName: 'Robbie')],
+  );
+
+  for (final rail in [-76, 0, 76]) {
+    testWidgets('Search filters span the screen and clear rail $rail', (
+      tester,
+    ) async {
+      final width = rail == 0 ? 320.0 : 466.0;
+      tester.view.physicalSize = Size(width, 678);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      final left = rail < 0 ? 76.0 : 0.0;
+      final right = rail > 0 ? 76.0 : 0.0;
+      const page = SearchPage(embedded: true);
+      await tester.pumpWidget(
+        WidgetHelpers.testable(
+          overrides: [
+            searchProvider.overrideWith(
+              () => _FakeSearchNotifier(mixedResults()),
+            ),
+            profileProvider.overrideWith(() => _FakeProfileNotifier()),
+            channelsProvider.overrideWith(() => _FakeChannelsNotifier()),
+          ],
+          child: rail == 0
+              ? page
+              : DuoToolbarScope(
+                  active: true,
+                  contentInsets: EdgeInsets.only(left: left, right: right),
+                  strip: FoldStrip(
+                    side: rail < 0 ? FoldStripSide.left : FoldStripSide.right,
+                    rect: Rect.fromLTWH(rail < 0 ? 0 : 390, 0, 76, 678),
+                    topClearance: 100,
+                    bottomClearance: 0,
+                    isClearanceEstimated: false,
+                  ),
+                  child: page,
+                ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final bar = find.byKey(const Key('search-header-filters'));
+      final viewport = find.descendant(
+        of: bar,
+        matching: find.byType(SingleChildScrollView),
+      );
+      expect(tester.getRect(viewport).width, width);
+      expect(
+        tester.getTopLeft(find.byKey(const Key('filter-selection'))).dx,
+        left + Grid.gutter,
+      );
+      final row = tester.getRect(
+        find.byKey(const Key('search-person-row-person')),
+      );
+      expect(row.left, left);
+      expect(row.right, width - right);
+      await tester.drag(bar, const Offset(-550, 0));
+      await tester.pumpAndSettle();
+      final chats = find.descendant(of: bar, matching: find.text('Chats'));
+      expect(
+        tester.getTopRight(chats).dx,
+        lessThanOrEqualTo(width - right - Grid.gutter),
+      );
+      expect(chats.hitTestable(), findsOneWidget);
+    }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
+  }
+  testWidgets('All ranks exact names first and Chats isolates Solo titles', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(900, 1400);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final state = mixedResults();
+    final search = _FakeSearchNotifier(state);
+    await tester.pumpWidget(
+      WidgetHelpers.testable(
+        overrides: [
+          searchProvider.overrideWith(() => search),
+          recentSearchesProvider.overrideWith(
+            () => _FakeRecentSearchesNotifier(const []),
+          ),
+          profileProvider.overrideWith(() => _FakeProfileNotifier()),
+          channelsProvider.overrideWith(() => _FakeChannelsNotifier()),
+        ],
+        child: const SearchPage(),
+      ),
+    );
+    await tester.pumpAndSettle();
+    double top(String key) =>
+        tester.getTopLeft(find.byKey(Key('search-section-$key'))).dy;
+    expect(top('people'), lessThan(top('chats')));
+    expect(top('chats'), lessThan(top('channels')));
+    expect(top('channels'), lessThan(top('messages')));
+    await tester.tap(find.text('Chats').first);
+    await tester.pumpAndSettle();
+    expect(find.text('Robbie notes'), findsOneWidget);
+    expect(find.text('team-robbie'), findsNothing);
+    expect(find.byKey(const Key('search-section-people')), findsNothing);
+    final bar = find.byKey(const Key('search-header-filters'));
+    List<String?> labels() => tester
+        .widgetList<Text>(find.descendant(of: bar, matching: find.byType(Text)))
+        .map((text) => text.data)
+        .toList();
+    final before = labels();
+    expect(before, containsAll(['Channels', 'People', 'Messages', 'Chats']));
+    search.respond(
+      SearchState(
+        query: 'empty',
+        isLoading: true,
+        userResults: state.userResults,
+      ),
+    );
+    await tester.pump();
+    expect(labels(), ['All', 'People', 'Chats']);
+    search.respond(
+      SearchState(
+        query: 'empty',
+        isLoading: true,
+        userResults: state.userResults,
+        messageResults: state.messageResults,
+      ),
+    );
+    await tester.pump();
+    expect(labels(), ['All', 'People', 'Chats', 'Messages']);
+    // A vanished category must not silently reselect itself on a later query.
+    search.respond(const SearchState(query: 'empty'));
+    await tester.pumpAndSettle();
+    search.respond(state);
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('search-section-people')), findsOneWidget);
+    expect(find.text('Robbie notes'), findsOneWidget);
+  });
+
+  testWidgets('People and Agents filter separately with owner badges', (
+    tester,
+  ) async {
+    final owner = 'a' * 64;
+    final state = SearchState(
+      query: 'test',
+      userResults: const [
+        DirectoryUser(pubkey: 'human', displayName: 'Human'),
+        DirectoryUser(pubkey: 'private', displayName: 'Private', isAgent: true),
+        DirectoryUser(pubkey: 'limited', displayName: 'Limited'),
+        DirectoryUser(pubkey: 'unknown', displayName: 'Bot', isAgent: true),
+      ],
+    );
+    await tester.pumpWidget(
+      WidgetHelpers.testable(
+        overrides: [
+          ownedAgentDirectoryProvider.overrideWith(
+            (ref) async => const [
+              OwnedAgentDirectoryEntry(
+                pubkey: 'mine',
+                displayName: 'Test Scout',
+              ),
+            ],
+          ),
+          agentDirectoryProvider.overrideWith(
+            (ref) async => const [
+              AgentDirectoryEntry(
+                pubkey: 'other',
+                displayName: 'Test Helper',
+                respondTo: 'anyone',
+              ),
+              AgentDirectoryEntry(pubkey: 'unknown', respondTo: 'anyone'),
+              AgentDirectoryEntry(
+                pubkey: 'limited',
+                respondTo: 'allowlist',
+                respondToAllowlist: ['test'],
+              ),
+            ],
+          ),
+          agentOwnersProvider.overrideWith((ref) async => {'other': owner}),
+          verifiedProfilesProvider.overrideWith(_VerifiedPeople.new),
+          searchProvider.overrideWith(() => _FakeSearchNotifier(state)),
+          recentSearchesProvider.overrideWith(
+            () => _FakeRecentSearchesNotifier(const []),
+          ),
+          profileProvider.overrideWith(() => _FakeProfileNotifier()),
+          channelsProvider.overrideWith(() => _FakeChannelsNotifier()),
+        ],
+        child: const SearchPage(),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Private'), findsNothing);
+    expect(find.text('Limited'), findsNothing);
+    expect(find.text('Test Scout'), findsOneWidget);
+    expect(find.text('Test Helper'), findsOneWidget);
+    expect(find.text('Your agent'), findsOneWidget);
+    expect(find.text('Robbie Smith’s agent'), findsOneWidget);
+    for (final entry in {'mine': 'T', 'other': 'R'}.entries) {
+      final badge = find.byKey(ValueKey('search-owner-avatar-${entry.key}'));
+      final image = tester.widget<AvatarImage>(badge);
+      expect(image.isAgent, isFalse);
+      expect(image.radius, activityBadgeSize / 2);
+      expect(
+        find.descendant(of: badge, matching: find.text(entry.value)),
+        findsOneWidget,
+      );
+      final agent = find.byKey(ValueKey('search-person-leading-${entry.key}'));
+      final frame = tester.getRect(agent);
+      final portrait = tester.getRect(badge);
+      expect(portrait.right, frame.right + Grid.xxs);
+      expect(portrait.bottom, frame.bottom + Grid.xxs);
+      final row = tester.getRect(
+        find.byKey(ValueKey('search-person-row-${entry.key}')),
+      );
+      expect(frame.center.dy, row.center.dy);
+      expect(
+        row.contains(portrait.inflate(activityBadgeGap).bottomRight),
+        isTrue,
+      );
+      final subtitle = find.byKey(ValueKey('search-agent-owner-${entry.key}'));
+      final title = find.byKey(ValueKey('search-person-title-${entry.key}'));
+      expect(tester.getTopLeft(subtitle).dx, tester.getTopLeft(title).dx);
+      expect(tester.widget<Text>(subtitle).maxLines, 1);
+      expect(tester.widget<Text>(subtitle).overflow, TextOverflow.ellipsis);
+    }
+    for (final key in ['human', 'unknown']) {
+      expect(find.byKey(ValueKey('search-owner-avatar-$key')), findsNothing);
+    }
+    expect(find.text('Agent'), findsOneWidget);
+    expect(find.byKey(const Key('search-section-people')), findsOneWidget);
+    expect(find.byKey(const Key('search-section-agents')), findsOneWidget);
+    for (final label in ['Agents', 'People']) {
+      final chip = find.descendant(
+        of: find.byKey(const Key('search-header-filters')),
+        matching: find.text(label),
+      );
+      await tester.ensureVisible(chip);
+      await tester.tap(chip);
+      await tester.pumpAndSettle();
+      expect(
+        find.text('Human'),
+        label == 'People' ? findsOneWidget : findsNothing,
+      );
+      expect(
+        find.text('Your agent'),
+        label == 'Agents' ? findsOneWidget : findsNothing,
+      );
+    }
+  });
+
+  for (final query in ['Robbie', 'rsmith']) {
+    testWidgets('People shows full name above username for $query', (
+      tester,
+    ) async {
+      final key = 'a' * 64;
+      final state = SearchState(
+        query: query,
+        channelResults: mixedResults().channelResults,
+        userResults: [
+          if (query != 'Robbie')
+            DirectoryUser(pubkey: key, displayName: 'rsmith'),
+        ],
+        messageResults: const [],
+      );
+      await tester.pumpWidget(
+        WidgetHelpers.testable(
+          overrides: [
+            verifiedProfilesProvider.overrideWith(_VerifiedPeople.new),
+            searchProvider.overrideWith(() => _FakeSearchNotifier(state)),
+            recentSearchesProvider.overrideWith(
+              () => _FakeRecentSearchesNotifier(const []),
+            ),
+            profileProvider.overrideWith(() => _FakeProfileNotifier()),
+            channelsProvider.overrideWith(() => _FakeChannelsNotifier()),
+          ],
+          child: const SearchPage(),
+        ),
+      );
+      await tester.pumpAndSettle();
+      if (query == 'Robbie') {
+        expect(
+          tester.getTopLeft(find.byKey(const Key('search-section-people'))).dy,
+          lessThan(
+            tester.getTopLeft(find.byKey(const Key('search-section-chats'))).dy,
+          ),
+        );
+      }
+      expect(
+        tester.getCenter(find.text('Robbie Smith')).dy,
+        lessThan(tester.getCenter(find.text('@rsmith')).dy),
+      );
+    });
+  }
+
   testWidgets('expanded iOS Search keeps its header X below the top edge', (
     tester,
   ) async {
@@ -191,11 +530,7 @@ void main() {
         expect(fieldRect.top, greaterThanOrEqualTo(59));
         expect(tester.getRect(close).right, lessThan(fieldRect.left));
         expect(tester.getSize(close), const Size(48, 48));
-        for (final label in ['All', 'Messages', 'Channels', 'People']) {
-          await tester.ensureVisible(find.text(label));
-          await tester.pumpAndSettle();
-          expect(find.text(label).hitTestable(), findsOneWidget);
-        }
+        expect(find.text('Agents'), findsNothing);
         final input = tester.element(find.byType(TextField));
         await tester.tap(find.byType(TextField));
         await tester.pumpAndSettle();
@@ -207,8 +542,7 @@ void main() {
           isTrue,
         );
         await tester.enterText(find.byType(TextField), 'design');
-        await tester.ensureVisible(find.text('Channels'));
-        await tester.tap(find.text('Channels'));
+        expect(find.text('Channels'), findsNothing);
         await tester.pumpAndSettle();
         expect(tester.getRect(field), fieldRect);
         expect(tester.getRect(filters), filtersRect);
@@ -335,6 +669,9 @@ void main() {
     final person = find.byKey(const ValueKey('search-person-row-maya'));
     expect(channel, findsOneWidget);
     expect(person, findsOneWidget);
+    expect(find.text('Agents'), findsNothing);
+    expect(find.text('Chats'), findsNothing);
+    expect(find.text('Messages'), findsNothing);
     final clicks = <Object?>[];
     final messenger = tester.binding.defaultBinaryMessenger;
     messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
@@ -458,14 +795,17 @@ void main() {
   testWidgets('iPhone Search aligns with the Messages toolbar and chips', (
     tester,
   ) async {
+    final search = _FakeSearchNotifier(const SearchState.initial());
     await tester.pumpWidget(
       WidgetHelpers.testable(
         overrides: [
-          searchProvider.overrideWith(
-            () => _FakeSearchNotifier(const SearchState.initial()),
-          ),
+          searchProvider.overrideWith(() => search),
           recentSearchesProvider.overrideWith(
-            () => _FakeRecentSearchesNotifier(const ['design']),
+            () => _FakeRecentSearchesNotifier([
+              'design',
+              'travel',
+              for (var i = 0; i < 15; i++) 'query $i',
+            ]),
           ),
           profileProvider.overrideWith(() => _FakeProfileNotifier()),
         ],
@@ -477,17 +817,149 @@ void main() {
       find.byKey(const Key('search-field-container')),
     );
     final icon = tester.getCenter(find.byKey(const Key('search-moving-icon')));
-    final chips = tester.getRect(
-      find.byKey(const Key('search-header-filters')),
+    final filters = find.byKey(const Key('search-header-filters'));
+    expect(filters, findsNothing);
+    final surface = find.byType(IosNavigationBar);
+    final initialSurface = tester.getRect(surface);
+    final idle = tester.getTopLeft(find.text('Recently searched'));
+    await tester.tap(find.byKey(const Key('search-field')));
+    await tester.pump();
+    await tester.pumpAndSettle();
+    expect(filters, findsNothing);
+    expect(tester.getTopLeft(find.text('Recently searched')), idle);
+    for (final key in ['search-section-divider', 'search-result-divider']) {
+      expect(
+        tester.widget<Divider>(find.byKey(Key(key)).first).indent,
+        Grid.gutter,
+      );
+    }
+    final recent = find.byKey(const Key('recent-searches-heading'));
+
+    expect(
+      tester.getTopLeft(find.text('design')).dx,
+      tester.getTopLeft(recent).dx,
     );
-    final heading = tester.getCenter(
-      find.byKey(const Key('recent-searches-heading')),
+    expect(
+      tester.widget<Text>(recent).style,
+      navigationBucketHeadingStyle(tester.element(recent)),
+    );
+    expect(
+      tester.widget<Text>(find.text('Clear')).style?.fontSize,
+      navigationSectionTextStyle.fontSize,
     );
     expect(field.left, Grid.gutter);
     expect(field.height, 44);
     expect(icon, Offset(field.left + 22, field.center.dy));
+
+    final focus = tester.widget<TextField>(find.byType(TextField)).focusNode!;
+    expect(focus.hasFocus, isTrue);
+    await tester.drag(
+      find.byKey(const Key('recent-searches-list')),
+      const Offset(0, 72),
+    );
+    await tester.pumpAndSettle();
+    expect(focus.hasFocus, isTrue);
+    expect(filters, findsNothing);
+    expect(tester.getTopLeft(recent), idle);
+    final list = find.byKey(const Key('recent-searches-list'));
+    final depth = IosNavigationScrollScope.maybeOf(tester.element(list))!;
+    expect(depth.value, 0);
+    expect(tester.getTopLeft(list).dy, lessThanOrEqualTo(field.top));
+    await tester.drag(list, const Offset(0, -72));
+    await tester.pumpAndSettle();
+    expect(focus.hasFocus, isFalse);
+    expect(depth.value, greaterThan(0));
+    expect(tester.getTopLeft(recent).dy, closeTo(idle.dy - depth.value, .01));
+    expect(
+      tester.getRect(find.byKey(const Key('search-field-container'))),
+      field,
+    );
+    await tester.enterText(find.byType(TextField), 'design');
+    await tester.pumpAndSettle();
+    expect(filters, findsNothing);
+    search.respond(
+      const SearchState(
+        query: 'design',
+        isLoading: true,
+        userResults: [DirectoryUser(pubkey: 'maya', displayName: 'Maya')],
+      ),
+    );
+    await tester.pump();
+    expect(find.text('Maya'), findsOneWidget);
+    final start = tester.getTopLeft(
+      find.byKey(const Key('search-section-divider')).first,
+    );
+    var previous = start.dy;
+    var midway = start;
+    for (var frame = 1; frame <= 20; frame++) {
+      await tester.pump(const Duration(milliseconds: 6));
+      final y = tester
+          .getTopLeft(find.byKey(const Key('search-section-divider')).first)
+          .dy;
+      if (frame == 10) midway = Offset(start.dx, y);
+      final edge = tester.getRect(surface);
+      expect(edge.size, initialSurface.size);
+      expect(edge, initialSurface);
+      expect(y, greaterThanOrEqualTo(previous));
+      expect(
+        tester.getRect(find.byKey(const Key('search-field-container'))),
+        field,
+      );
+      previous = y;
+    }
+    final end = tester.getTopLeft(
+      find.byKey(const Key('search-section-divider')).first,
+    );
+    expect(end.dy, greaterThan(start.dy));
+    expect(
+      (midway.dy - start.dy) / (end.dy - start.dy),
+      closeTo(Curves.easeOut.transform(.5), .01),
+    );
+    await tester.pump(const Duration(milliseconds: 50));
+    expect(
+      tester.getTopLeft(find.byKey(const Key('search-section-divider')).first),
+      end,
+    );
+    expect(
+      find.descendant(of: filters, matching: find.text('People')),
+      findsOneWidget,
+    );
+    final chips = tester.getRect(
+      find.byKey(const Key('search-header-filters')),
+    );
     expect(chips.center.dy - field.center.dy, 66);
-    expect(heading.dy - chips.center.dy, closeTo(50, 2));
+    search.respond(
+      SearchState(
+        query: 'design',
+        userResults: [
+          for (var i = 0; i < 8; i++)
+            DirectoryUser(pubkey: 'user$i', displayName: 'Person $i'),
+          for (var i = 0; i < 8; i++)
+            DirectoryUser(
+              pubkey: 'bot$i',
+              displayName: 'Agent $i',
+              isAgent: true,
+            ),
+        ],
+      ),
+    );
+    await tester.pumpAndSettle();
+    final results = find.byKey(const Key('search-results-list'));
+    expect(focus.hasFocus, isTrue);
+    await tester.drag(results, const Offset(0, -120));
+    expect(focus.hasFocus, isFalse);
+    await tester.pumpAndSettle();
+    expect(tester.getBottomLeft(filters).dy, lessThan(field.bottom));
+    expect(tester.getRect(surface), initialSurface);
+    await tester.drag(results, const Offset(0, 200));
+    await tester.pumpAndSettle();
+    expect(tester.getRect(filters), chips);
+    await tester.enterText(find.byType(TextField), 'designs');
+    await tester.pumpAndSettle();
+    expect(filters, findsNothing);
+    await tester.enterText(find.byType(TextField), '');
+    await tester.pumpAndSettle();
+    expect(filters, findsNothing);
   }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
 
   testWidgets('reselecting Search restores input focus without moving tabs', (
@@ -591,7 +1063,7 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.byKey(const Key('recent-searches-list')), findsOneWidget);
-    expect(find.text('Recent searches'), findsOneWidget);
+    expect(find.text('Recently searched'), findsOneWidget);
     expect(find.text('design systems'), findsOneWidget);
     expect(find.text('launch plan'), findsOneWidget);
     expect(
@@ -725,6 +1197,16 @@ void main() {
     final padding = resultsPadding.padding as EdgeInsets;
 
     expect(padding.bottom, Grid.xl + footerClearance + keyboardInset);
+
+    final focus = tester.widget<TextField>(find.byType(TextField)).focusNode!;
+    expect(focus.hasFocus, isTrue);
+    await tester.drag(
+      find.byKey(const Key('search-results-list')),
+      const Offset(0, -72),
+    );
+    await tester.pumpAndSettle();
+    expect(focus.hasFocus, isFalse);
+    expect(find.textContaining('general'), findsWidgets);
   });
 
   // The message quotes the query in full: one that fits a line in the test
@@ -993,68 +1475,109 @@ void main() {
     });
   }
 
-  testWidgets('same-name people results get distinct labels', (tester) async {
-    final first = 'a' * 64, second = 'b' * 64, archived = 'c' * 64;
-    // Tall enough that every row is built.
-    tester.view.physicalSize = const Size(800, 4000);
-    tester.view.devicePixelRatio = 1;
-    addTearDown(tester.view.reset);
-    final state = SearchState(
-      query: 'scout',
-      channelResults: const [],
-      userResults: [
-        DirectoryUser(pubkey: archived, displayName: 'Scout'),
-        DirectoryUser(pubkey: first, displayName: 'Scout'),
-        DirectoryUser(pubkey: second, displayName: 'Scout'),
-        for (var i = 0; i < 8; i++)
-          DirectoryUser(pubkey: '$i' * 64, displayName: 'Scout fan $i'),
-      ],
-      messageResults: const [],
-    );
-    await tester.pumpWidget(
-      WidgetHelpers.testable(
-        overrides: [
-          searchProvider.overrideWith(() => _FakeSearchNotifier(state)),
-          recentSearchesProvider.overrideWith(
-            () => _FakeRecentSearchesNotifier(const []),
-          ),
-          profileProvider.overrideWith(() => _FakeProfileNotifier()),
-          channelsProvider.overrideWith(() => _FakeChannelsNotifier()),
-          userCacheProvider.overrideWith(
-            () => _FakeUserCacheNotifier(
-              UserProfile(pubkey: first, displayName: 'Scout'),
-            ),
-          ),
-          identityArchivesProvider.overrideWith((ref) async => {archived}),
+  testWidgets(
+    'same-name people results get distinct labels',
+    (tester) async {
+      final first = 'a' * 64, second = 'b' * 64, archived = 'c' * 64;
+      // Tall enough that every row is built.
+      tester.view.physicalSize = const Size(800, 4000);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      final state = SearchState(
+        query: 'scout',
+        channelResults: const [],
+        userResults: [
+          DirectoryUser(pubkey: archived, displayName: 'Scout'),
+          DirectoryUser(pubkey: first, displayName: 'Scout'),
+          DirectoryUser(pubkey: second, displayName: 'Scout'),
+          for (var i = 0; i < 8; i++)
+            DirectoryUser(pubkey: '$i' * 64, displayName: 'Scout fan $i'),
         ],
-        child: const SearchPage(),
-      ),
-    );
-    await tester.pumpAndSettle();
+        messageResults: const [],
+      );
+      await tester.pumpWidget(
+        WidgetHelpers.testable(
+          overrides: [
+            relayConfigProvider.overrideWith(_SearchRelayConfig.new),
+            searchProvider.overrideWith(() => _FakeSearchNotifier(state)),
+            recentSearchesProvider.overrideWith(
+              () => _FakeRecentSearchesNotifier(const []),
+            ),
+            profileProvider.overrideWith(() => _FakeProfileNotifier()),
+            channelsProvider.overrideWith(() => _FakeChannelsNotifier()),
+            userCacheProvider.overrideWith(
+              () => _FakeUserCacheNotifier(
+                UserProfile(pubkey: first, displayName: 'Scout'),
+              ),
+            ),
+            identityArchivesProvider.overrideWith((ref) async => {archived}),
+          ],
+          child: const SearchPage(),
+        ),
+      );
+      await tester.pumpAndSettle();
 
-    String title(String pubkey) => tester
-        .widget<Text>(find.byKey(ValueKey('search-person-title-$pubkey')))
-        .data!;
-    expect(title(first), isNot(title(second)));
-    expect(title(first), isNot('Scout'));
-    // An archived person is left out, and does not take a live person's
-    // place among the eight rows shown.
-    final rows = find.byWidgetPredicate(
-      (widget) =>
-          widget.key is ValueKey<String> &&
-          (widget.key! as ValueKey<String>).value.startsWith(
-            'search-person-row-',
-          ),
-    );
-    expect(find.byKey(ValueKey('search-person-row-$archived')), findsNothing);
-    expect(rows, findsNWidgets(searchPeopleShown));
-    expect(find.byKey(ValueKey('search-person-row-${'5' * 64}')), findsOne);
-    expect(find.byKey(ValueKey('search-person-row-${'6' * 64}')), findsNothing);
-  });
+      String title(String pubkey) => tester
+          .widget<Text>(find.byKey(ValueKey('search-person-title-$pubkey')))
+          .data!;
+      expect(
+        find.text(shortPubkey(first)),
+        HostedEnvironment.requiresAuth('search.example.org') ||
+                OrganizationEnvironment.protects(
+                  Uri.parse('https://search.example.org'),
+                )
+            ? findsNothing
+            : findsOneWidget,
+      );
+      expect(title(first), isNot(title(second)));
+      expect(title(first), isNot('Scout'));
+      // An archived person is left out, and does not take a live person's
+      // place among the eight rows shown.
+      final rows = find.byWidgetPredicate(
+        (widget) =>
+            widget.key is ValueKey<String> &&
+            (widget.key! as ValueKey<String>).value.startsWith(
+              'search-person-row-',
+            ),
+      );
+      expect(find.byKey(ValueKey('search-person-row-$archived')), findsNothing);
+      expect(rows, findsNWidgets(searchPeopleShown));
+      final dividers = find.byKey(const Key('search-result-divider'));
+      if (defaultTargetPlatform == TargetPlatform.android) {
+        expect(dividers, findsNothing);
+      } else {
+        final top = find.byKey(const Key('search-section-divider'));
+        expect(tester.widget<Divider>(top).indent, Grid.gutter);
+        expect(tester.getBottomLeft(top).dy, tester.getTopLeft(rows.first).dy);
+        expect(dividers, findsNWidgets(searchPeopleShown - 1));
+        final firstTitle = find.byKey(ValueKey('search-person-title-$first'));
+        expect(
+          tester.widget<Divider>(dividers.first).indent,
+          tester.getTopLeft(firstTitle).dx,
+        );
+        expect(
+          tester.getTopLeft(dividers.first).dy,
+          tester.getBottomLeft(rows.first).dy,
+        );
+      }
+      expect(find.byKey(ValueKey('search-person-row-${'5' * 64}')), findsOne);
+      expect(
+        find.byKey(ValueKey('search-person-row-${'6' * 64}')),
+        findsNothing,
+      );
+    },
+    variant: TargetPlatformVariant(<TargetPlatform>{
+      TargetPlatform.android,
+      TargetPlatform.iOS,
+    }),
+  );
 
-  testWidgets('uses compact content styles and keeps message time by author', (
+  testWidgets('aligns result titles and uses the Activity message layout', (
     tester,
   ) async {
+    tester.view.physicalSize = const Size(390, 1100);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
     late _FakeRecentSearchesNotifier recentSearches;
     final createdAt = DateTime.now().millisecondsSinceEpoch ~/ 1000 - 120;
     final state = SearchState(
@@ -1062,7 +1585,7 @@ void main() {
       channelResults: [
         Channel(
           id: 'design',
-          name: 'design',
+          name: 'design-systems-and-collaboration-' * 5,
           channelType: 'stream',
           visibility: 'open',
           description: 'Design discussion',
@@ -1075,8 +1598,10 @@ void main() {
       userResults: const [
         DirectoryUser(
           pubkey: 'maya',
-          displayName: 'Maya',
+          displayName:
+              'Maya Long Name With Enough Words To Wrap Onto More Than Two Lines In Search Results',
           nip05Handle: 'maya@example.com',
+          isAgent: true,
         ),
       ],
       messageResults: [
@@ -1095,6 +1620,11 @@ void main() {
     await tester.pumpWidget(
       WidgetHelpers.testable(
         overrides: [
+          agentDirectoryProvider.overrideWith(
+            (ref) async => const [
+              AgentDirectoryEntry(pubkey: 'maya', respondTo: 'anyone'),
+            ],
+          ),
           searchProvider.overrideWith(() => _FakeSearchNotifier(state)),
           recentSearchesProvider.overrideWith(
             () => recentSearches = _FakeRecentSearchesNotifier(const []),
@@ -1116,18 +1646,41 @@ void main() {
     );
     await tester.pumpAndSettle();
 
+    final channelIconBox = tester.widget<SizedBox>(
+      find.byKey(const ValueKey('search-channel-leading-design')),
+    );
+    expect(channelIconBox.width, activityAvatarSize);
+    final decoration =
+        (channelIconBox.child! as DecoratedBox).decoration as BoxDecoration;
+    expect(decoration.borderRadius, BorderRadius.circular(8));
+    expect(
+      decoration.color,
+      tester.element(find.byWidget(channelIconBox)).controlSurface,
+    );
     final channelTitle = tester.widget<Text>(
       find.byKey(const ValueKey('search-channel-title-design')),
     );
     final personTitle = tester.widget<Text>(
       find.byKey(const ValueKey('search-person-title-maya')),
     );
+    expect(
+      tester.getTopLeft(find.text('4 members')).dy,
+      greaterThanOrEqualTo(
+        tester.getBottomLeft(find.byWidget(channelTitle)).dy,
+      ),
+    );
     for (final title in [channelTitle, personTitle]) {
-      expect(title.style?.fontSize, contentListTitleTextStyle.fontSize);
-      expect(title.style?.fontWeight, contentListTitleTextStyle.fontWeight);
-      expect(title.style?.height, contentListTitleTextStyle.height);
+      final paragraph = tester.renderObject<RenderParagraph>(
+        find.byWidget(title),
+      );
+      expect(paragraph.didExceedMaxLines, isTrue);
+      expect(paragraph.maxLines, 2);
+      expect(paragraph.overflow, TextOverflow.ellipsis);
+      expect(title.style?.fontSize, activityUsernameTextStyle.fontSize);
+      expect(title.style?.fontWeight, activityUsernameTextStyle.fontWeight);
+      expect(title.style?.height, activityUsernameTextStyle.height);
     }
-    for (final label in ['channels', 'people', 'messages']) {
+    for (final label in ['channels', 'agents', 'messages']) {
       final sectionLabel = tester.widget<Text>(
         find.byKey(ValueKey('search-section-$label')),
       );
@@ -1135,12 +1688,12 @@ void main() {
         sectionLabel.data,
         '${label[0].toUpperCase()}${label.substring(1)}',
       );
-      expect(sectionLabel.style?.fontSize, activityContextTextStyle.fontSize);
       expect(
-        sectionLabel.style?.fontWeight,
-        activityContextTextStyle.fontWeight,
+        sectionLabel.style,
+        navigationBucketHeadingStyle(
+          tester.element(find.byWidget(sectionLabel)),
+        ),
       );
-      expect(sectionLabel.style?.letterSpacing, 0);
     }
     for (final rowKey in [
       'search-channel-row-design',
@@ -1148,6 +1701,12 @@ void main() {
       'search-message-row-message-1',
     ]) {
       final row = tester.widget<ListTile>(find.byKey(ValueKey(rowKey)));
+      final bounds = tester.getRect(find.byWidget(row));
+      final contents = tester
+          .getRect(find.byWidget(row.leading!))
+          .expandToInclude(tester.getRect(find.byWidget(row.title!)));
+      expect(contents.top - bounds.top, closeTo(Grid.twelve, .01));
+      expect(bounds.bottom - contents.bottom, closeTo(Grid.twelve, .01));
       expect(
         row.contentPadding,
         const EdgeInsets.symmetric(horizontal: Grid.gutter),
@@ -1155,7 +1714,7 @@ void main() {
     }
     for (final alignment in [
       ('channels', 'search-channel-leading-design'),
-      ('people', 'search-person-leading-maya'),
+      ('agents', 'search-person-leading-maya'),
       ('messages', 'search-message-avatar-message-1'),
     ]) {
       expect(
@@ -1169,94 +1728,64 @@ void main() {
     final authorFinder = find.byKey(
       const ValueKey('search-message-author-message-1'),
     );
-    final usernameFinder = find.byKey(
-      const ValueKey('search-message-username-message-1'),
-    );
     final timestampFinder = find.byKey(
       const ValueKey('search-message-timestamp-message-1'),
     );
     final author = tester.widget<Text>(authorFinder);
-    final username = tester.widget<Text>(usernameFinder);
-    final timestamp = tester.widget<Text>(timestampFinder);
-    expect(author.style?.fontSize, messageUsernameTextStyle.fontSize);
-    expect(author.style?.fontWeight, messageUsernameTextStyle.fontWeight);
-    expect(author.style?.height, messageUsernameTextStyle.height);
-    expect(username.data, 'alice@example.com');
-    expect(username.style?.fontSize, messageMetadataTextStyle.fontSize);
-    expect(username.style?.fontWeight, FontWeight.w400);
-    expect(username.style?.height, messageMetadataTextStyle.height);
-    expect(timestamp.style?.fontSize, messageTimestampTextStyle.fontSize);
-    expect(timestamp.style?.height, messageTimestampTextStyle.height);
+    expect(author.style?.fontSize, activityUsernameTextStyle.fontSize);
+    expect(find.text('alice@example.com'), findsNothing);
+    expect(find.text('maya@example.com'), findsNothing);
+    expect(find.text('Agent'), findsOneWidget);
     expect(
-      (tester.getCenter(authorFinder).dy - tester.getCenter(timestampFinder).dy)
-          .abs(),
-      lessThan(1),
+      tester.widget<Text>(timestampFinder).style?.fontSize,
+      activityTimestampTextStyle.fontSize,
+    );
+    expect(find.byKey(const Key('search-result-divider')), findsNothing);
+    final chip = find.byKey(const ValueKey('search-message-channel-message-1'));
+    expect(
+      find.descendant(of: chip, matching: find.text('#design')),
+      findsOneWidget,
     );
     expect(
-      (tester
-                  .getTopLeft(
-                    find.byKey(
-                      const ValueKey('search-message-avatar-message-1'),
-                    ),
-                  )
-                  .dy -
-              tester.getTopLeft(authorFinder).dy)
-          .abs(),
-      lessThan(6),
+      find.byKey(const ValueKey('search-message-badge-message-1')),
+      findsOneWidget,
     );
-
-    final body = tester.widget<MessagePreview>(
-      find.byKey(const ValueKey('search-message-body-message-1')),
-    );
-    expect(body.baseStyle?.fontSize, activityPreviewTextStyle.fontSize);
-    expect(body.baseStyle?.height, activityPreviewTextStyle.height);
+    final origin = tester.getTopLeft(authorFinder);
+    for (final title in [channelTitle, personTitle]) {
+      expect(tester.getTopLeft(find.byWidget(title)).dx, origin.dx);
+    }
+    for (final item in [timestampFinder, chip]) {
+      expect(
+        tester.getCenter(item).dy,
+        closeTo(tester.getCenter(authorFinder).dy, 1),
+      );
+    }
+    final body = find.byKey(const ValueKey('search-message-body-message-1'));
     expect(
-      tester.widget<SmallAvatar>(find.byType(SmallAvatar)).size,
-      compactMessageAvatarSize,
+      tester.widget<MessagePreview>(body).baseStyle?.fontSize,
+      chatBodyTextStyle.fontSize,
     );
-    final contextLabel = tester.widget<Text>(find.text('Message in'));
-    final channelLabel = tester.widget<Text>(
-      find.byKey(const ValueKey('search-message-channel-message-1')),
-    );
-    expect(contextLabel.style?.fontSize, activityContextTextStyle.fontSize);
-    expect(contextLabel.style?.height, activityContextTextStyle.height);
-    expect(channelLabel.data, '#design');
-    expect(channelLabel.style?.fontSize, activityContextTextStyle.fontSize);
-    final channelChip = tester.widget<Container>(
-      find.byWidgetPredicate(
-        (widget) =>
-            widget is Container &&
-            widget.child is Text &&
-            (widget.child as Text).key ==
-                const ValueKey('search-message-channel-message-1'),
-      ),
-    );
+    expect(tester.getTopLeft(body).dx, origin.dx);
     expect(
-      (channelChip.decoration! as BoxDecoration).borderRadius,
-      BorderRadius.circular(Radii.xs),
+      tester.getTopLeft(body).dy,
+      greaterThan(tester.getBottomLeft(chip).dy),
     );
-    expect(
-      tester
-          .getTopLeft(
-            find.byKey(const ValueKey('search-message-context-message-1')),
-          )
-          .dy,
-      greaterThan(tester.getTopLeft(authorFinder).dy),
-    );
-    expect(
-      tester
-          .getTopLeft(
-            find.byKey(const ValueKey('search-message-body-message-1')),
-          )
-          .dy,
-      greaterThan(
-        tester
-            .getBottomLeft(
-              find.byKey(const ValueKey('search-message-context-message-1')),
-            )
-            .dy,
-      ),
-    );
+    for (final key in [
+      'search-person-leading-maya',
+      'search-message-avatar-message-1',
+    ]) {
+      final avatar = find.descendant(
+        of: find.byKey(ValueKey(key)),
+        matching: find.byType(AvatarImage),
+      );
+      final image = tester.widget<AvatarImage>(avatar);
+      expect(image.radius, activityAvatarSize / 2);
+      expect(image.isAgent, key == 'search-person-leading-maya');
+      expect(image.backgroundColor, tester.element(avatar).controlSurface);
+      final initial = image.fallback as Text;
+      expect(initial.data, image.isAgent ? 'M' : 'A');
+      expect(initial.style?.fontWeight, FontWeight.w600);
+    }
 
     await tester.tap(
       find.byKey(const ValueKey('search-message-row-message-1')),
@@ -1314,7 +1843,7 @@ void main() {
           knownAgentPubkeysProvider.overrideWith((ref) => const {}),
           channelBotPubkeysProvider(
             channel.id,
-          ).overrideWith((ref) async => {agentPubkey}),
+          ).overrideWith((ref) async => {agentPubkey, 'author-pubkey'}),
           agentDirectoryDisplayNamesProvider.overrideWith(
             (ref) => {agentPubkey: 'Helper Bot'},
           ),
@@ -1326,6 +1855,17 @@ void main() {
 
     final content = tester.widget<MessagePreview>(
       find.byKey(const ValueKey('search-message-body-message-1')),
+    );
+    expect(
+      tester
+          .widget<AvatarImage>(
+            find.descendant(
+              of: find.byKey(const ValueKey('search-message-avatar-message-1')),
+              matching: find.byType(AvatarImage),
+            ),
+          )
+          .isAgent,
+      isTrue,
     );
     expect(content.mentionNames, {agentPubkey: 'Helper Bot'});
     expect(content.agentMentionPubkeys, contains(agentPubkey));
@@ -1652,13 +2192,15 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    expect(find.text('Open'), findsOneWidget);
+    expect(find.text('Open'), findsNothing);
+    expect(find.text('Not joined'), findsOneWidget);
     expect(find.text('0 members'), findsNothing);
   });
 }
 
 class _FakeSearchNotifier extends SearchNotifier {
   _FakeSearchNotifier(this.initialState);
+  void respond(SearchState next) => state = next;
 
   final SearchState initialState;
 
@@ -1814,4 +2356,10 @@ class _FakeUserCacheNotifier extends UserCacheNotifier {
 
   @override
   Map<String, UserProfile> build() => {profile.pubkey: profile};
+}
+
+class _SearchRelayConfig extends RelayConfigNotifier {
+  @override
+  RelayConfig build() =>
+      const RelayConfig(baseUrl: 'https://search.example.org');
 }

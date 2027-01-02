@@ -27,7 +27,14 @@ class _CentredAboveKeyboard extends StatelessWidget {
             MediaQuery.paddingOf(context).bottom +
             MediaQuery.viewInsetsOf(context).bottom,
       ),
-      child: Center(child: SingleChildScrollView(child: child)),
+      child: Column(
+        children: [
+          const _HeaderSpace(),
+          Expanded(
+            child: Center(child: SingleChildScrollView(child: child)),
+          ),
+        ],
+      ),
     );
   }
 }

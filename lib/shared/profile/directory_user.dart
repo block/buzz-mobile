@@ -11,6 +11,10 @@ class DirectoryUser {
   final String? avatarUrl;
   final String? nip05Handle;
   final bool isAgent;
+  final bool declaresAgent;
+
+  /// For display only, from the search result’s owner attestation.
+  final String? agentOwnerPubkey;
 
   const DirectoryUser({
     required this.pubkey,
@@ -18,6 +22,8 @@ class DirectoryUser {
     this.avatarUrl,
     this.nip05Handle,
     this.isAgent = false,
+    this.declaresAgent = false,
+    this.agentOwnerPubkey,
   });
 
   String get label {
@@ -66,12 +72,15 @@ List<DirectoryUser> directoryUsersFromSearch(
 }) {
   DirectoryUser fromProfile(String pubkey, NostrEvent event) {
     final profile = ProfileData.fromEvent(event);
+    final owner = verifiedOaOwnerPubkey(event.tags, event.pubkey);
     return DirectoryUser(
       pubkey: pubkey,
       displayName: profile.displayName,
       avatarUrl: profile.avatarUrl,
       nip05Handle: profile.nip05,
-      isAgent: verifiedOaOwnerPubkey(event.tags, event.pubkey) != null,
+      isAgent: owner != null,
+      declaresAgent: profile.declaresAgent,
+      agentOwnerPubkey: owner,
     );
   }
 

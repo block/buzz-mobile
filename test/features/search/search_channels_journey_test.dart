@@ -52,6 +52,16 @@ void main() {
 
     // The open channel is not in the member list, so it needs the directory.
     await tester.enterText(find.byType(TextField), '4things');
+    await tester.pump();
+    expect(channels.directoryRequests, 0);
+    expect(
+      find.byKey(const ValueKey('search-channel-row-team-4things-id')),
+      findsOneWidget,
+    );
+    expect(find.text('All'), findsOneWidget);
+    await tester.testTextInput.receiveAction(TextInputAction.search);
+    await tester.pump();
+    expect(channels.directoryRequests, 1);
     await tester.pump(const Duration(milliseconds: 300));
     expect(channels.directoryRequests, 1);
     expect(spinner, findsOneWidget);
@@ -71,19 +81,23 @@ void main() {
       lessThan(tester.getTopLeft(joined).dy),
     );
     expect(
-      find.descendant(of: unjoined, matching: find.text('Open')),
+      find.descendant(of: unjoined, matching: find.text('Not joined')),
       findsOneWidget,
     );
+    final all = find.text('All');
+    expect(all, findsOneWidget);
     // Messages and people are still searching.
     expect(spinner, findsOneWidget);
 
     session.searches.removeAt(0).complete(const []);
     await tester.pump();
     expect(spinner, findsOneWidget);
+    expect(all, findsOneWidget);
     // People finish last with nothing. The spinner must still stop.
     actions.searches.removeAt(0).complete(const []);
     await tester.pump();
     expect(spinner, findsNothing);
+    expect(all, findsOneWidget);
     expect(unjoined, findsOneWidget);
 
     // Letters in order still find the member channel, like desktop.
@@ -129,19 +143,24 @@ void main() {
     await tester.pump();
     expect(spinner, findsNothing);
 
-    // The Channels tab says it has no results even when People has some.
+    // Only matching sections offer filters.
     await tester.enterText(find.byType(TextField), 'ada');
     await tester.pump(const Duration(milliseconds: 300));
     session.searches.removeAt(0).complete(const []);
+    actions.searches.removeAt(0).completeError(TimeoutException('directory'));
+    await tester.pump();
+    expect(find.text("No results for 'ada'"), findsNothing);
+    await tester.tap(find.text('Retry people'));
+    await tester.pump();
+    expect(find.text('Retry people'), findsNothing);
     actions.searches.removeAt(0).complete(const [
       DirectoryUser(pubkey: 'ada', displayName: 'Ada'),
     ]);
     await tester.pump();
     expect(find.text("No results for 'ada'"), findsNothing);
-    await tester.tap(find.text('Channels'));
-    await tester.pump();
-    expect(find.text("No results for 'ada'"), findsOneWidget);
-    await tester.tap(find.text('All'));
+    expect(find.text('Channels'), findsNothing);
+    expect(find.text('Agents'), findsNothing);
+    await tester.tap(find.text('People').first);
     await tester.pump();
 
     // A failed message search must not read as "No results".
@@ -152,6 +171,7 @@ void main() {
     session.searches.clear();
     await tester.enterText(find.byType(TextField), 'qqqq');
     await tester.pump(const Duration(milliseconds: 300));
+    expect(find.text('People'), findsOneWidget);
     session.searches.removeAt(0).completeError(TimeoutException('relay'));
     await tester.pump();
     expect(spinner, findsOneWidget);
@@ -171,13 +191,8 @@ void main() {
       ),
       findsOneWidget,
     );
-    // The People tab's own search finished, so it has no notice.
-    await tester.tap(find.text('People'));
-    await tester.pump();
-    expect(failed, findsNothing);
-    expect(noResults, findsOneWidget);
-    await tester.tap(find.text('All'));
-    await tester.pump();
+    // The previous People selection cannot hide the retry.
+    expect(find.text('People'), findsNothing);
 
     // A retry that cannot send stays actionable without entering the queue.
     session.canSendHistoryNow = false;
@@ -324,11 +339,11 @@ void main() {
     final open = find.byKey(const ValueKey('search-channel-row-team-open-id'));
     expect(open, findsOneWidget);
     expect(
-      find.descendant(of: open, matching: find.text('Open')),
+      find.descendant(of: open, matching: find.text('Not joined')),
       findsOneWidget,
     );
 
-    // Joining a shown open channel updates its row in place: the badge goes,
+    // Joining a shown open channel updates its row in place: the subtitle changes,
     // and no row moves.
     final openTop = tester.getTopLeft(open).dy;
     channels.state = AsyncData([
@@ -339,7 +354,7 @@ void main() {
     ]);
     await tester.pump();
     expect(
-      find.descendant(of: open, matching: find.text('Open')),
+      find.descendant(of: open, matching: find.text('Not joined')),
       findsNothing,
     );
     expect(tester.getTopLeft(open).dy, openTop);
@@ -393,7 +408,7 @@ void main() {
     directoryStatus.markIdle('http://elsewhere.test:');
     await tester.pump(const Duration(milliseconds: 100));
     expect(failed, findsNothing);
-    await tester.pump(const Duration(milliseconds: 200));
+    await tester.pump(const Duration(milliseconds: 50));
     session.searches.removeAt(0).complete(const []);
     actions.searches.removeAt(0).complete(const []);
     await tester.pump();
@@ -818,8 +833,13 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    await tester.enterText(find.byType(TextField), 'scout');
+    await tester.enterText(find.byType(TextField), '@scout');
     await tester.pump(const Duration(milliseconds: 300));
+    expect(actions.queries, ['scout']);
+    expect(
+      tester.widget<TextField>(find.byType(TextField)).controller!.text,
+      '@scout',
+    );
     for (final search in session.searches) {
       search.complete(const []);
     }
@@ -874,6 +894,7 @@ class _HeldSession extends RelaySessionNotifier {
     NostrFilter filter, {
     Duration timeout = const Duration(seconds: 8),
   }) {
+    if (filter.kinds.contains(10100)) return Future.value(const []);
     final search = Completer<List<NostrEvent>>();
     searches.add(search);
     return search.future;
@@ -882,11 +903,13 @@ class _HeldSession extends RelaySessionNotifier {
 
 /// Holds every people search open until the test answers it.
 class _HeldUserSearch implements ChannelActions {
+  final queries = <String>[];
   final searches = <Completer<List<DirectoryUser>>>[];
 
   /// Answers with at most [limit] people, as the relay does.
   @override
   Future<List<DirectoryUser>> searchUsers(String query, {int limit = 8}) {
+    queries.add(query);
     final search = Completer<List<DirectoryUser>>();
     searches.add(search);
     return search.future.then((users) => users.take(limit).toList());
@@ -1003,6 +1026,7 @@ class _MembershipHeldSession extends _HeldSession {
     List<NostrFilter> filters, {
     Duration timeout = const Duration(seconds: 8),
   }) {
+    if (filters.single.kinds.contains(30177)) return Future.value(const []);
     final membership = Completer<List<NostrEvent>>();
     memberships.add(membership);
     return membership.future;
