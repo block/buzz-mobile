@@ -8,6 +8,12 @@ Future<void> _checkDestinations(
   final relay = _Relay();
   final here = _Config().build().baseUrl;
   const there = 'https://other.example.org';
+  final all = <int>[];
+  final visible = <int>[];
+  final global = store.changes.listen(all.add);
+  final local = store.changesFor(_scope).listen(visible.add);
+  await store.enqueue(_otherSigner, 'other-key', _draft('other signer'));
+  await store.enqueue(_otherCommunity, 'other', _draft('other relay'));
   await store.enqueue(_scope, 'old', _draft('old text'));
   await store.enqueue(
     _scope,
@@ -15,6 +21,12 @@ Future<void> _checkDestinations(
     _draft('wrong address'),
     originRelay: there,
   );
+  await store.removeCommunity(_otherCommunity.communityId);
+  await store.list(_scope);
+  await global.cancel();
+  await local.cancel();
+  expect(all, [1, 2, 3, 4, 5]);
+  expect(visible, [3, 4, 5]);
   store = reopen();
   final runner = delivery(relay, holdUnstamped: true);
   final wakes = <TextOutboxWake>[];

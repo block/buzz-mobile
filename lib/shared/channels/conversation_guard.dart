@@ -10,7 +10,7 @@ import '../widgets/frosted_scaffold.dart';
 
 /// The destination at navigation time, before the first frame of a route.
 class ConversationCommunity {
-  const ConversationCommunity._(this.config, this.name);
+  const ConversationCommunity._(this.config, this.name, this.communityId);
 
   // A lookup may cover several sheets that retire together. Distinguish
   // those removals from navigation by the user.
@@ -20,14 +20,23 @@ class ConversationCommunity {
 
   final RelayConfig config;
   final String name;
+  final String? communityId;
 
   String get notice => 'Switch back to $name to continue this conversation.';
 
   // An editor keeps its controller and pauses its contents itself.
   static const editSheet = RouteSettings(name: 'conversation-edit');
 
-  bool active(WidgetRef ref) =>
-      ref.watch(relayConfigProvider.select(config.isSameCommunity));
+  bool active(WidgetRef ref) {
+    if (!ref.watch(relayConfigProvider.select(config.isSameCommunity))) {
+      return false;
+    }
+    if (communityId == null) return true;
+    final id = ref.watch(
+      activeCommunityProvider.select((state) => state.value?.id),
+    );
+    return id == communityId;
+  }
 
   Widget get pausedEditor => SafeArea(
     child: Padding(
@@ -48,6 +57,7 @@ class ConversationCommunity {
       label.isEmpty
           ? Uri.tryParse(config.baseUrl)?.host ?? config.baseUrl
           : label,
+      active?.id,
     );
   }
 

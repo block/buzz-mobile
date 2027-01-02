@@ -48,14 +48,15 @@ final textOutboxScopeProvider = Provider<TextOutboxScope?>((ref) {
   return (communityId: active.id, pubkey: pubkey);
 });
 
-final _outboxChangesProvider = StreamProvider.autoDispose<int>((ref) {
-  return ref.watch(textOutboxStoreProvider).changes;
-});
+final _outboxChangesProvider = StreamProvider.autoDispose
+    .family<int, TextOutboxScope>(
+      (ref, scope) => ref.watch(textOutboxStoreProvider).changesFor(scope),
+    );
 
 /// The scope's recoverable text, updated after each durable change.
 final textOutboxMessagesProvider = FutureProvider.autoDispose
     .family<List<TextOutboxMessage>, TextOutboxScope>((ref, scope) {
-      ref.watch(_outboxChangesProvider);
+      ref.watch(_outboxChangesProvider(scope));
       return ref.read(textOutboxStoreProvider).list(scope);
     });
 
@@ -66,6 +67,7 @@ final queueConversationTextProvider = Provider(
       ({
         required RelayConfig expectedCommunity,
         required TextOutboxScope? scope,
+        String? openingCommunityId,
         required String id,
         required String channelId,
         required Channel? channel,
@@ -81,9 +83,22 @@ final queueConversationTextProvider = Provider(
         bool failed = false,
         List<String>? sentDmPartners,
       }) async {
-        if (scope == null ||
-            scope != ref.read(textOutboxScopeProvider) ||
-            !expectedCommunity.isSameCommunity(ref.read(relayConfigProvider))) {
+        final active = ref.read(textOutboxScopeProvider);
+        final matchesActive =
+            active != null &&
+            (openingCommunityId == null ||
+                openingCommunityId == active.communityId) &&
+            expectedCommunity.isSameCommunity(ref.read(relayConfigProvider));
+        // A push lease refresh can briefly hide the scope. Once it returns,
+        // the opening membership can keep a lost OK without another disk read.
+        if (scope == null &&
+            possiblySent != null &&
+            openingCommunityId != null &&
+            matchesActive &&
+            active.pubkey == possiblySent.pubkey) {
+          scope = active;
+        }
+        if (scope == null || scope != active || !matchesActive) {
           // A lost OK belongs to the membership that wrote to the socket.
           // Never turn it into a new send or re-address it to the active one.
           if (possiblySent == null) {
@@ -94,9 +109,9 @@ final queueConversationTextProvider = Provider(
           final memberships = await ref
               .read(communityStorageProvider)
               .loadPersistedMemberships();
-          // A push lease refresh can leave the scope briefly unavailable.
-          // Recover only an unambiguous match for the original relay and key.
-          final capturedId = scope?.communityId;
+          // Without an opening ID the relay and key must identify a unique
+          // saved membership, even if one of several matches is active.
+          final capturedId = scope?.communityId ?? openingCommunityId;
           final member = memberships
               .where(
                 (m) =>
@@ -108,6 +123,7 @@ final queueConversationTextProvider = Provider(
               .singleOrNull;
           final signer = possiblySent.pubkey;
           if (member == null ||
+              (openingCommunityId != null && member.id != openingCommunityId) ||
               (scope != null && scope.pubkey != signer) ||
               pubkeyFromNsec(expectedCommunity.nsec) != signer) {
             throw StateError(

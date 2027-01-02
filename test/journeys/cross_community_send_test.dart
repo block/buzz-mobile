@@ -253,15 +253,19 @@ void main() {
     );
   }
 
-  testWidgets('lost OK during a push lease refresh keeps the signed event', (
-    tester,
-  ) async {
+  Future<void> loseAckDuringRefresh(
+    WidgetTester tester, {
+    required _Open open,
+    required bool duplicate,
+    required bool failRead,
+  }) async {
     final storage = _LeaseStorage();
     final phone = await _Phone.start(
       tester,
-      _Open.channel,
+      open,
       storage: storage,
       sameKey: true,
+      sameRelay: duplicate,
     );
     final app = phone.app;
     final relay = app.relay;
@@ -284,6 +288,7 @@ void main() {
     await tester.pump();
     expect(container.read(textOutboxScopeProvider), scope);
 
+    storage.failRead = failRead;
     final reconnect = relay.holdAuth();
     relay.drop();
     await app.settle();
@@ -295,6 +300,7 @@ void main() {
     expect(pending.single.originRelay, phone.first.relayUrl);
     expect(await phone.outbox(phone.second), isEmpty);
     expect(phone.draft, isNot(_typed));
+    storage.failRead = false;
     reconnect.complete();
     await app.settle();
     await phone.waitForDisk(() => phone.messagesTo(relay).length > 1);
@@ -306,7 +312,80 @@ void main() {
     );
     expect(await phone.outbox(phone.first), isEmpty);
     await app.quit();
-  });
+  }
+
+  for (final (open, duplicate, failRead) in [
+    (_Open.channel, false, false),
+    (_Open.channel, false, true),
+    (_Open.channel, true, false),
+    (_Open.thread, true, true),
+  ]) {
+    testWidgets(
+      'lost OK during a push lease refresh keeps the signed event '
+      '(${open.name}, duplicate: $duplicate, storage failure: $failRead)',
+      (tester) => loseAckDuringRefresh(
+        tester,
+        open: open,
+        duplicate: duplicate,
+        failRead: failRead,
+      ),
+    );
+  }
+
+  testWidgets(
+    'only the opening ID disambiguates duplicate memberships after a switch',
+    (tester) async {
+      final phone = await _Phone.start(
+        tester,
+        _Open.channel,
+        sameKey: true,
+        sameRelay: true,
+      );
+      final container = phone.container;
+      final opening = container.read(relayConfigProvider);
+      await phone.switchTo(phone.second);
+      final active = container.read(textOutboxScopeProvider)!;
+      expect(active.communityId, phone.second.id);
+      phone.expectPaused();
+      Future<void> queue(
+        String? openingId,
+        NostrEvent? event, {
+        TextOutboxScope? scope,
+      }) => container.read(queueConversationTextProvider)(
+        expectedCommunity: opening,
+        openingCommunityId: openingId,
+        scope: scope,
+        id: 'interrupted',
+        channelId: _channel,
+        channel: null,
+        text: phone.root.content,
+        content: phone.root.content,
+        recipients: const [],
+        tags: const [],
+        possiblySent: event,
+      );
+      await phone.expectRejected(queue(null, phone.root), isA<StateError>());
+      await phone.expectRejected(
+        queue(phone.first.id, phone.root, scope: active),
+        isA<StateError>(),
+      );
+      await phone.expectRejected(
+        queue(phone.second.id, null),
+        isA<ActiveCommunityChangedError>(),
+      );
+      await phone.expectIsolated();
+      var saved = false;
+      unawaited(queue(phone.first.id, phone.root).then((_) => saved = true));
+      await phone.waitForDisk(() => saved);
+      expect(
+        (await phone.outbox(phone.first)).single.signedEvent?.id,
+        phone.root.id,
+      );
+      expect(await phone.outbox(phone.second), isEmpty);
+      expect(phone.messagesTo(phone.app.relay), isEmpty);
+      await phone.app.quit();
+    },
+  );
 
   testWidgets('a saved membership must still match a signed fallback', (
     tester,
@@ -527,6 +606,13 @@ typedef _Sent = ({String pubkey, String content, String tags});
 
 class _LeaseStorage extends CommunityStorage {
   Completer<void>? refresh;
+  bool failRead = false;
+
+  @override
+  Future<List<Community>> loadPersistedMemberships() async {
+    if (failRead) throw StateError('Storage unavailable');
+    return super.loadPersistedMemberships();
+  }
 
   @override
   Future<String?> loadActiveId() async {

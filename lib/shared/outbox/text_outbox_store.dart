@@ -134,7 +134,7 @@ final class TextOutboxStore {
     : _directory = directory;
 
   final Future<Directory?> Function() _directory;
-  final _changes = StreamController<int>.broadcast();
+  final _changes = StreamController<(int, TextOutboxScope?)>.broadcast();
   final _deliverable = StreamController<TextOutboxWake>.broadcast();
   int _revision = 0;
   Future<void> _tail = Future.value();
@@ -145,7 +145,12 @@ final class TextOutboxStore {
   Future<void> reconciled = Future.value();
 
   /// Fires after a successful write so readers can refresh.
-  Stream<int> get changes => _changes.stream;
+  Stream<int> get changes => changesFor(null);
+
+  /// Row changes only refresh their own scope. Bulk changes reach all readers.
+  Stream<int> changesFor(TextOutboxScope? scope) => _changes.stream
+      .where((event) => scope == null || event.$2 == null || event.$2 == scope)
+      .map((event) => event.$1);
 
   /// Fires after a write that can leave something for the runner to deliver.
   /// A row saved already failed waits for the person, so it only shows in
@@ -177,7 +182,7 @@ final class TextOutboxStore {
       return;
     }
     _retiring.remove(communityId);
-    _changes.add(++_revision);
+    _changes.add((++_revision, null));
     _deliverable.add((communityId: communityId, pubkey: null));
   }
 
@@ -419,7 +424,7 @@ final class TextOutboxStore {
           ? operation(null)
           : await _runOnDisk(path, create, operation);
       if (write) {
-        _changes.add(++_revision);
+        _changes.add((++_revision, scope));
         if (wakesRunner && scope != null) _deliverable.add(scope);
       }
       return result;
