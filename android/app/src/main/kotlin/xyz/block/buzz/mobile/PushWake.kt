@@ -70,13 +70,19 @@ internal object PushWake {
     fun handle(context: Context) {
         check(Looper.myLooper() != Looper.getMainLooper()) { "Handle a wake off the main thread" }
         val app = context.applicationContext
-        val handled = CountDownLatch(1)
+        val handled = Wake()
         main.post { begin(app, handled) }
         // The watchdog ends the run; the extra time covers only its own posting.
-        handled.await(WATCHDOG_MS + 2_000, TimeUnit.MILLISECONDS)
+        handled.done.await(WATCHDOG_MS + 2_000, TimeUnit.MILLISECONDS)
     }
 
-    private fun begin(context: Context, handled: CountDownLatch) {
+    private class Wake {
+        val receivedAt = System.currentTimeMillis()
+        val started = SystemClock.elapsedRealtime()
+        val done = CountDownLatch(1)
+    }
+
+    private fun begin(context: Context, handled: Wake) {
         // Declined permission costs nothing else: nothing is fetched, the
         // app's own record of what it showed stays bounded, and a later grant
         // sees new messages.
@@ -86,7 +92,7 @@ internal object PushWake {
         // leaves it out: the system log must not reveal the age decision.
         if (foreground || AgeRestriction.isRestricted || !NotificationManagerCompat.from(context).areNotificationsEnabled()) {
             Log.i(TAG, "wake ignored foreground=$foreground")
-            handled.countDown()
+            handled.done.countDown()
             return
         }
         val current = run
@@ -105,7 +111,7 @@ internal object PushWake {
         private var startedAt = SystemClock.elapsedRealtime()
         private val notifier = WakeNotifier(context)
         private val outcome = PushWakeOutcome(notifier)
-        private val waiting = mutableListOf<CountDownLatch>()
+        private val waiting = mutableListOf<Wake>()
         private var engine: FlutterEngine? = null
         private var channel: MethodChannel? = null
         private var ready = false
@@ -126,8 +132,8 @@ internal object PushWake {
         private fun log(stage: String) =
             Log.i(TAG, "stage=$stage t=${SystemClock.elapsedRealtime() - startedAt}ms")
 
-        fun join(latch: CountDownLatch) {
-            waiting += latch
+        fun join(wake: Wake) {
+            waiting += wake
             // Only group mentions are left to find, so this wake is a new one,
             // with its own time and its own generic notification.
             if (ready && outcome.answered) {
@@ -275,10 +281,17 @@ internal object PushWake {
             main.removeCallbacks(genericCheck)
             main.removeCallbacks(watchdog)
             outcome.finish()
+            val ended = SystemClock.elapsedRealtime()
+            if (!AgeRestriction.isRestricted && context.resources.getBoolean(R.bool.wake_reporting)) {
+                val result = outcome.measurement(why == "watchdog")
+                waiting.forEach {
+                    WakeOutcomes.enqueue(context, it.receivedAt, ended - it.started, result)
+                }
+            }
             engine?.destroy()
             engine = null
             run = null
-            waiting.forEach { it.countDown() }
+            waiting.forEach { it.done.countDown() }
             log("finished_$why")
         }
     }

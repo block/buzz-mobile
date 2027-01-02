@@ -40,13 +40,15 @@ class PushWakeOutcomeTest {
 
     @Test fun `a group lookup that failed leaves one generic alert`() {
         outcome.answer(pending, named = false)
-        groups(incomplete, named = false)
+        groups(incomplete + ("failure" to "timeout"), named = false)
+        assertEquals(WakeOutcome.TIMEOUT, outcome.measurement(false))
         ends("alert")
     }
 
     @Test fun `a group lookup that never answered leaves one generic alert`() {
         outcome.answer(pending, named = false)
         ends("alert")
+        assertEquals(WakeOutcome.EXPIRED, outcome.measurement(true))
     }
 
     @Test fun `a generic alert already up waits for the group lookup and never sounds twice`() {
@@ -60,6 +62,7 @@ class PushWakeOutcomeTest {
         outcome.showGeneric()
         outcome.answer(pending, named = false)
         groups(incomplete, named = true)
+        assertEquals(WakeOutcome.SHOWN, outcome.measurement(false))
         ends("alert", showing = false)
     }
 
@@ -67,6 +70,7 @@ class PushWakeOutcomeTest {
         outcome.showGeneric()
         outcome.answer(pending, named = false)
         groups(nothing, named = false)
+        assertEquals(WakeOutcome.NOTHING, outcome.measurement(false))
         ends("alert", showing = false)
     }
 

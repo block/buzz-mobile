@@ -91,6 +91,8 @@ Map<String, Object?> pushWakeChannelPayload(PushWakeResult result) {
     'incomplete': result.incomplete,
     'unreported': result.unreported,
     'relayBusy': result.relayBusy,
+    if (result.claimFailed) 'unshowable': true,
+    'failure': ?result.failure?.name,
     if (result.groupsPending) 'groupsPending': true,
   };
 }
@@ -146,6 +148,8 @@ class PushWakeChannelHandler {
         failedCommunityIds: result.failedCommunityIds,
         interrupted: result.interrupted,
         unreported: result.unreported,
+        claimFailed: result.claimFailed,
+        failure: result.failure,
       ),
     );
   }

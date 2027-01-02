@@ -24,12 +24,29 @@ internal class PushWakeOutcome(private val notifier: GenericNotifier) {
      */
     private var undetermined = false
 
+    // All wakes sharing the engine get the run's final decision. A named
+    // notification already posted still counts if another wake joins.
+    private var posted = false
+    private var reason = WakeOutcome.NOT_QUERIED
+
+    fun measurement(watchdog: Boolean): WakeOutcome = when {
+        posted -> WakeOutcome.SHOWN
+        watchdog && (!answered || undetermined) -> WakeOutcome.EXPIRED
+        !answered || undetermined || genericShown -> reason
+        else -> WakeOutcome.NOTHING
+    }
+
+    private fun fallback(map: Map<*, *>): WakeOutcome =
+        if (map["unreported"] == true || map["unshowable"] == true) WakeOutcome.UNSHOWABLE
+        else WakeOutcome.fallback(map)
+
     /** Counts the answers, so a group lookup is matched to the one it follows. */
     var answers = 0
         private set
 
     /** A new wake joined after the last one was answered. */
     fun restart() {
+        reason = WakeOutcome.NOT_QUERIED
         answered = false
         genericShown = false
         undetermined = false
@@ -38,6 +55,8 @@ internal class PushWakeOutcome(private val notifier: GenericNotifier) {
     /** The answer to the wake. [named] says it posted notifications. */
     fun answer(map: Map<*, *>, named: Boolean) {
         answered = true
+        posted = posted || named
+        reason = fallback(map)
         answers++
         undetermined = false
         when {
@@ -65,6 +84,10 @@ internal class PushWakeOutcome(private val notifier: GenericNotifier) {
      * what the later wake was for.
      */
     fun groups(map: Map<*, *>, named: Boolean, follows: Int) {
+        posted = posted || named
+        if (map["unreported"] == true || (undetermined && follows == answers)) {
+            reason = fallback(map)
+        }
         if (map["unreported"] == true) {
             undetermined = false
             keepGeneric(named)
@@ -76,6 +99,7 @@ internal class PushWakeOutcome(private val notifier: GenericNotifier) {
 
     /** The wake failed, or its answer can't be read. */
     fun failed() {
+        reason = WakeOutcome.NOT_QUERIED
         answered = true
         showGeneric()
     }

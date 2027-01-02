@@ -665,6 +665,7 @@ void main() {
       );
       expect(result.notifications, isEmpty);
       expect(result.incomplete, isTrue, reason: 'groupsOnly $groupsOnly');
+      expect(pushWakeChannelPayload(result)['unshowable'], isTrue);
     }
   });
 
@@ -686,6 +687,7 @@ void main() {
 
       expect(result!.notifications, isEmpty);
       expect(result!.incomplete, isTrue);
+      expect(pushWakeChannelPayload(result!)['failure'], 'timeout');
     });
   });
 
@@ -714,7 +716,11 @@ void main() {
     final groups = await handler.wakeGroups();
     expect(bodies(groups), ['the team']);
     expect(groups['groupsPending'], isNull);
-    await handler.wakeGroups(remaining: const Duration(seconds: 1));
+    relay.mentionsResponse = () => http.Response('busy', 503);
+    final failed = await handler.wakeGroups(
+      remaining: const Duration(seconds: 1),
+    );
+    expect(failed['failure'], 'other');
     expect(budgets, [wakeGroupsBudget, const Duration(seconds: 1)]);
   });
 

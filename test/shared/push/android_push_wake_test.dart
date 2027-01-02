@@ -136,6 +136,45 @@ void main() {
       expect(lost['unreported'], isTrue);
     });
 
+    test('classifies only the failures left after the last lookup', () async {
+      final relay = fixture.addCommunity();
+      final handler = PushWakeChannelHandler(
+        PushWakeRunner((_) => fixture.wake()),
+      );
+      relay.hostileResponse = () => http.Response('unavailable', 503);
+      expect((await handler.wake())['failure'], 'other');
+      final refused = fixture.addCommunity();
+      refused.hostileResponse = () => http.Response('', 401);
+      expect((await handler.wake())['failure'], 'authRefused');
+      relay.hostileResponse = () =>
+          http.Response('{"error":"query timed out"}', 503);
+      expect((await handler.wake())['failure'], 'timeout');
+      relay.hostileResponse = () => http.Response(
+        '{"error":"query timed out","padding":"${'x' * 4096}"}',
+        503,
+      );
+      expect((await handler.wake())['failure'], 'authRefused');
+      relay.hostileResponse = null;
+      refused.hostileResponse = null;
+      expect((await handler.wake())['failure'], isNull);
+    });
+
+    test('a failed first local claim follows a successful lookup', () async {
+      final relay = fixture.addCommunity();
+      relay.message(relay.dmChannel(), relay.person('Friend'), 'hello');
+      final store = FailingShownMessageStore(
+        fixture.openStore(),
+        relay.communityId,
+      );
+      final payload = await PushWakeChannelHandler(
+        PushWakeRunner((_) => fixture.wake(store: store)),
+      ).wake();
+      expect(payload['unshowable'], isTrue);
+      expect(payload['failure'], isNull);
+      expect(payload['unreported'], isFalse);
+      expect((await fixture.wake()).notifications.single.body, 'hello');
+    });
+
     test('reports a relay too busy to answer beside named ones', () async {
       final busy = fixture.addCommunity();
       busy.message(busy.dmChannel(), busy.person('Friend'), 'hello');
