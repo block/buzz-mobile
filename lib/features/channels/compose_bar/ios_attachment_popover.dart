@@ -241,3 +241,13 @@ class _IOSAttachmentPopoverController {
 
   Future<void> dispose() => _iosAttachmentPopoverCoordinator.disposeOwner(this);
 }
+
+_IOSAttachmentPopoverController _useAttachmentPopover() {
+  final iosAttachmentPopover = useMemoized(_IOSAttachmentPopoverController.new);
+  useEffect(
+    () =>
+        () => unawaited(iosAttachmentPopover.dispose()),
+    [iosAttachmentPopover],
+  );
+  return iosAttachmentPopover;
+}

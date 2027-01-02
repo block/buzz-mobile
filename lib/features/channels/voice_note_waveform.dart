@@ -61,21 +61,7 @@ class VoiceNoteWaveform extends StatelessWidget {
       ),
       size: Size(double.infinity, height),
     );
-    if (fadeEdges) {
-      waveform = ShaderMask(
-        blendMode: BlendMode.dstIn,
-        shaderCallback: (bounds) => const LinearGradient(
-          colors: [
-            Colors.transparent,
-            Colors.white,
-            Colors.white,
-            Colors.transparent,
-          ],
-          stops: [0, 0.1, 0.9, 1],
-        ).createShader(bounds),
-        child: waveform,
-      );
-    }
+    if (fadeEdges) waveform = fadeWaveformEdges(waveform);
     return LayoutBuilder(
       builder: (context, constraints) {
         void seek(double dx) {
@@ -193,3 +179,18 @@ class _VoiceNoteWaveformPainter extends CustomPainter {
       oldDelegate.minimumBarHeight != minimumBarHeight ||
       oldDelegate.maximumBarHeight != maximumBarHeight;
 }
+
+/// Apply outside the scrolling bars to keep both ends of the fade stationary.
+Widget fadeWaveformEdges(Widget waveform) => ShaderMask(
+  blendMode: BlendMode.dstIn,
+  shaderCallback: (bounds) => const LinearGradient(
+    colors: [
+      Colors.transparent,
+      Colors.white,
+      Colors.white,
+      Colors.transparent,
+    ],
+    stops: [0, 0.1, 0.9, 1],
+  ).createShader(bounds),
+  child: waveform,
+);

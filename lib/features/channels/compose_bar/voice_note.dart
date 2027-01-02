@@ -1,7 +1,17 @@
 part of '../compose_bar.dart';
 
+// The relay may acknowledge this submission after a new recording has begun.
+class _DictationSubmission {
+  _DictationSubmission(this.valid);
+  final bool Function() valid;
+  final inserted = Completer<void>();
+}
+
 class _ComposerVoiceNote {
   const _ComposerVoiceNote({
+    required this.sendRecording,
+    required this.onStopping,
+    required this.sendEnabled,
     required this.start,
     required this.startTranscription,
     required this.transcriptionPanel,
@@ -17,6 +27,9 @@ class _ComposerVoiceNote {
        _isRecording = isRecording,
        _onRecorded = onRecorded;
 
+  final ValueChanged<VoiceNoteRecording> sendRecording;
+  final VoidCallback onStopping;
+  final bool sendEnabled;
   final VoidCallback start;
   final VoidCallback startTranscription;
   final Widget? transcriptionPanel;
@@ -40,20 +53,52 @@ class _ComposerVoiceNote {
   bool get isPreparing => _isPreparing.value;
   bool get isRecording => _isRecording.value;
   Widget? get recorder => buildRecorder();
-  Widget? buildRecorder({Animation<double>? turns}) =>
+  Widget? buildRecorder({
+    Animation<double>? turns,
+    TextStyle? textStyle,
+    bool reduceMotion = false,
+  }) =>
       transcriptionPanel ??
       (isRecording
           ? VoiceNoteComposerRecorder(
               isDictation: isDictating,
               cancelTurns: turns,
+              transcriptStyle: textStyle,
+              reduceMotion: reduceMotion,
               onCancel: () => _isRecording.value = false,
               onRecorded: _onRecorded,
-              onStopping: isDictating ? transcription.stopping : null,
+              onSendRecording: isDictating ? sendRecording : null,
+              onStopping: isDictating ? onStopping : null,
+              sendEnabled: sendEnabled,
               onStopFailed: isDictating ? transcription.stopFailed : null,
             )
           : transcription.pendingStop.value
           ? Semantics(liveRegion: true, child: const Text('Saving recording…'))
           : null);
+}
+
+({Animation<double> turns, Widget? recorder, bool hasDraft}) _useMicRow(
+  _ComposerVoiceNote voiceNote,
+  bool reducedMotion,
+  TextEditingController controller,
+  TextStyle? textStyle,
+) {
+  final turns = _useDictationTurns(voiceNote, reducedMotion);
+  // Read after draft hydration, which cannot schedule another build.
+  final hasDraft = useListenableSelector(
+    controller,
+    () => controller.text,
+  ).isNotEmpty;
+  return (
+    turns: turns,
+    recorder: voiceNote.buildRecorder(
+      turns: turns,
+      reduceMotion: reducedMotion,
+      textStyle: textStyle ?? chatBodyTextStyle,
+    ),
+    hasDraft:
+        hasDraft && (!voiceNote.usesInactiveWidth || voiceNote.isRecording),
+  );
 }
 
 Animation<double> _useDictationTurns(
@@ -62,7 +107,8 @@ Animation<double> _useDictationTurns(
 ) {
   final dictating = voiceNote.isRecording && voiceNote.isDictating;
   final dictationRotation = useAnimationController(
-    duration: const Duration(milliseconds: 160),
+    duration: dictationEntryDuration,
+    reverseDuration: const Duration(milliseconds: 160),
   );
   useEffect(() {
     if (reducedMotion) {
@@ -94,7 +140,7 @@ bool _voiceNoteFullWidth(
 _ComposerVoiceNote _useComposerVoiceNote({
   required BuildContext context,
   required WidgetRef ref,
-  required TextEditingController controller,
+  required _MarkdownEditingController controller,
   required String scope,
   required String draftKey,
   required ValueNotifier<_InputTool?> inputTool,
@@ -102,6 +148,10 @@ _ComposerVoiceNote _useComposerVoiceNote({
   required ValueNotifier<bool> isComposerExpanded,
   required ValueNotifier<_AttachmentSurface> attachmentSurface,
   required ValueNotifier<String?> uploadError,
+  required ObjectRef<Future<void> Function(_DictationSubmission)?> sendDraft,
+  required String? destination,
+  required String? Function()? readDestination,
+  required ValueNotifier<bool> isSending,
   required ObjectRef<int> draftRevision,
   required _DraftAttachments attachments,
 }) {
@@ -111,12 +161,40 @@ _ComposerVoiceNote _useComposerVoiceNote({
   final dictating = useState(false);
   final availabilityCheck = useRef<Object?>(null);
   final insertedTranscriptionId = useRef<String?>(null);
+  final currentDestination = useRef(destination)..value = destination;
+  final currentPicker = useRef(readDestination)..value = readDestination;
+  final tappedDestination = useRef<String?>(null);
+  final recordingToken = useRef<Object?>(null);
+  bool Function() snapshot() {
+    final revision = draftRevision.value;
+    final text = controller.text;
+    final bindings = [for (final m in controller.bindings) m.toDraft()];
+    final invalid = controller.mentionsInvalid;
+    return () =>
+        context.mounted &&
+        owner.value == scope &&
+        revision == draftRevision.value &&
+        text == controller.text &&
+        invalid == controller.mentionsInvalid &&
+        listEquals(bindings, [
+          for (final m in controller.bindings) m.toDraft(),
+        ]);
+  }
+
+  final visibleDraft = useRef<bool Function()?>(null);
   final transcript = useComposerTranscription(
     context: context,
     ref: ref,
     scope: scope,
     draftKey: draftKey,
-    onText: (text, recordingId) {
+    draftRevision: draftRevision,
+    onText: (text, recordingId, send) {
+      final target = tappedDestination.value;
+      bool sameTarget() =>
+          currentDestination.value == target &&
+          (currentPicker.value == null || currentPicker.value!() == target);
+      final confirmed =
+          send && visibleDraft.value?.call() == true && sameTarget();
       final existing = controller.text;
       final separator =
           existing.isEmpty || existing.endsWith(' ') || existing.endsWith('\n')
@@ -134,8 +212,21 @@ _ComposerVoiceNote _useComposerVoiceNote({
       } finally {
         insertedTranscriptionId.value = null;
       }
+      if (confirmed) {
+        final unchanged = snapshot();
+        return () async {
+          final submission = _DictationSubmission(
+            () => unchanged() && sameTarget(),
+          );
+          if (submission.valid()) {
+            final delivery = sendDraft.value!(submission);
+            await Future.any([submission.inserted.future, delivery]);
+          }
+        };
+      }
       isComposerExpanded.value = true;
       focusNode.requestFocus();
+      return null;
     },
   );
 
@@ -153,7 +244,8 @@ _ComposerVoiceNote _useComposerVoiceNote({
   }
 
   void start({bool transcribe = false}) {
-    if (transcript.pendingStop.value ||
+    if (transcript.busy.value ||
+        transcript.pendingStop.value ||
         transcript.panel != null ||
         isPreparing.value ||
         isRecording.value) {
@@ -175,8 +267,14 @@ _ComposerVoiceNote _useComposerVoiceNote({
     }
     uploadError.value = null;
     draftRevision.value += 1;
+    recordingToken.value = Object();
+    visibleDraft.value = transcribe ? snapshot() : null;
     isPreparing.value = true;
-    if (View.of(context).viewInsets.bottom == 0) beginRecording();
+    // Swap the mic for Stop before the keyboard starts moving the dock.
+    if ((transcribe && defaultTargetPlatform == TargetPlatform.iOS) ||
+        View.of(context).viewInsets.bottom == 0) {
+      beginRecording();
+    }
   }
 
   Future<void> startTranscription() async {
@@ -217,7 +315,28 @@ _ComposerVoiceNote _useComposerVoiceNote({
     isRecording.value = false;
   }
 
+  Future<void> finishDictation(VoiceNoteRecording recording, bool send) async {
+    final token = recordingToken.value;
+    final completion = transcript.complete(recording, send);
+    // Keep the recorder and its expanded state through the draft write.
+    if (recording.finalTranscript != null) {
+      await completion;
+    } else {
+      unawaited(completion);
+    }
+    if (context.mounted &&
+        owner.value == scope &&
+        recordingToken.value == token) {
+      isRecording.value = false;
+    }
+  }
+
   return _ComposerVoiceNote(
+    onStopping: () {
+      tappedDestination.value = destination;
+      transcript.stopping();
+    },
+    sendEnabled: !isSending.value,
     start: start,
     startTranscription: () => unawaited(startTranscription()),
     transcriptionPanel: transcript.panel,
@@ -228,13 +347,9 @@ _ComposerVoiceNote _useComposerVoiceNote({
     insertedTranscriptionId: insertedTranscriptionId,
     isPreparing: isPreparing,
     isRecording: isRecording,
+    sendRecording: (recording) => unawaited(finishDictation(recording, true)),
     onRecorded: dictating.value
-        ? (recording) {
-            transcript.complete(recording);
-            if (context.mounted && owner.value == scope) {
-              isRecording.value = false;
-            }
-          }
+        ? (recording) => unawaited(finishDictation(recording, false))
         : complete,
   );
 }

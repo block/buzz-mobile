@@ -46,11 +46,24 @@ class VoiceNoteRecording {
     required this.file,
     required this.duration,
     required this.waveform,
+    this.finalTranscript,
+    this.partialRecording = false,
   });
 
+  final bool partialRecording;
+  final String? finalTranscript;
   final XFile file;
   final Duration duration;
   final List<double> waveform;
+}
+
+abstract interface class InterruptibleDictation {
+  Future<void>? get interrupted;
+}
+
+abstract interface class FinalizedDictation {
+  bool get partialRecording;
+  String? get finalTranscript;
 }
 
 /// Records one voice note and owns its native lifecycle.
@@ -111,7 +124,14 @@ class _DeviceVoiceNoteRecorderBackend implements VoiceNoteRecorderBackend {
 }
 
 /// Device-backed [VoiceNoteRecorder] with cancellation-safe lifecycle fences.
-class DeviceVoiceNoteRecorder implements VoiceNoteRecorder {
+class DeviceVoiceNoteRecorder
+    implements VoiceNoteRecorder, InterruptibleDictation {
+  @override
+  Future<void>? get interrupted => switch (_recorder) {
+    InterruptibleDictation(:final interrupted) => interrupted,
+    _ => null,
+  };
+
   DeviceVoiceNoteRecorder({
     VoiceNoteRecorderBackend? backend,
     Future<Directory> Function()? temporaryDirectory,
@@ -219,6 +239,7 @@ class DeviceVoiceNoteRecorder implements VoiceNoteRecorder {
 
   Future<VoiceNoteRecording> _stop() async {
     await _amplitudeSubscription?.cancel();
+    final endedAt = DateTime.now();
     final recordedPath = await _recorder.stop() ?? _path;
     _nativeEnded = true;
     if (recordedPath == null || recordedPath.isEmpty) {
@@ -227,8 +248,15 @@ class DeviceVoiceNoteRecorder implements VoiceNoteRecorder {
     final startedAt = _startedAt;
     final duration = startedAt == null
         ? Duration.zero
-        : DateTime.now().difference(startedAt);
+        : endedAt.difference(startedAt);
     return VoiceNoteRecording(
+      partialRecording:
+          _recorder is FinalizedDictation &&
+          (_recorder as FinalizedDictation).partialRecording,
+      finalTranscript: switch (_recorder) {
+        FinalizedDictation(:final finalTranscript) => finalTranscript,
+        _ => null,
+      },
       file: XFile(recordedPath, mimeType: 'audio/mp4'),
       duration: duration,
       waveform: List.unmodifiable(_samples),

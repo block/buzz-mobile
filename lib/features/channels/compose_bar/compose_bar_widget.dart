@@ -13,6 +13,7 @@ class ComposeBar extends HookConsumerWidget {
   final ComposeBarOnSend onSend;
   final ComposeBarOnQueueText? onQueueText;
   final String? soloDestination;
+  final String? Function()? currentSoloDestination;
   final Future<void> Function()? onMissingRecipient;
 
   /// Temporarily freezes composition while its destination is being changed.
@@ -80,6 +81,7 @@ class ComposeBar extends HookConsumerWidget {
     required this.onSend,
     this.onQueueText,
     this.soloDestination,
+    this.currentSoloDestination,
     this.onMissingRecipient,
   });
   @override
@@ -97,11 +99,7 @@ class ComposeBar extends HookConsumerWidget {
     final androidImeFallbackTimer = useRef<Timer?>(null);
     final ownedFocusNode = useFocusNode();
     final focusNode = this.focusNode ?? ownedFocusNode;
-    final stylusHandwriting = useMemoized(
-      () => StylusHandwritingCutoff(controller, focusNode),
-      [controller, focusNode],
-    );
-    useEffect(() => stylusHandwriting.dispose, [stylusHandwriting]);
+    _useComposerHandwriting(controller, focusNode);
     useEffect(
       () => () {
         androidImeFallbackTimer.value?.cancel();
@@ -118,14 +116,7 @@ class ComposeBar extends HookConsumerWidget {
       return null;
     }, [draftIdentity, draftKey]);
     final attachmentSurface = useState(_AttachmentSurface.closed);
-    final iosAttachmentPopover = useMemoized(
-      _IOSAttachmentPopoverController.new,
-    );
-    useEffect(
-      () =>
-          () => unawaited(iosAttachmentPopover.dispose()),
-      [iosAttachmentPopover],
-    );
+    final iosAttachmentPopover = _useAttachmentPopover();
     final isSending = useState(false);
     final uploadError = useState<String?>(null);
     final uploadingCount = useState(0);
@@ -160,7 +151,14 @@ class ComposeBar extends HookConsumerWidget {
     );
     final uploadGeneration = useRef(0);
     final activeUploadCancellation = useRef<UploadCancellationToken?>(null);
+    final sendDictation = useRef<Future<void> Function(_DictationSubmission)?>(
+      null,
+    );
     final voiceNote = _useComposerVoiceNote(
+      sendDraft: sendDictation,
+      destination: soloDestination,
+      readDestination: currentSoloDestination,
+      isSending: isSending,
       controller: controller,
       inputTool: inputTool,
       scope: '$draftIdentity:$draftKey',
@@ -251,7 +249,6 @@ class ComposeBar extends HookConsumerWidget {
       clipboardHasImage: clipboardHasImage,
     );
 
-    // Channel autocomplete state ----------------------------------------------
     final emojiQuery = useState<String?>(null);
     final channelQuery = useState<String?>(null);
     final channelStartIdx = useState(-1);
@@ -360,8 +357,6 @@ class ComposeBar extends HookConsumerWidget {
     final lastObservedEditingValue = useRef(controller.value);
 
     _usePlatformUndoBindings(controller, focusNode);
-    // The `@` chooser: query, rows and chip insertion, shared with the
-    // message edit sheet.
     final mentionChooser = _useMentionChooser(
       ref,
       channelId: channelId,
@@ -523,7 +518,10 @@ class ComposeBar extends HookConsumerWidget {
         !isSending.value &&
         uploadingCount.value == 0;
 
-    Future<void> send([ComposeDraft? retry]) async {
+    Future<void> send([
+      ComposeDraft? retry,
+      _DictationSubmission? submission,
+    ]) async {
       if (retry == null
           ? !canSend()
           : interactionLocked || isSending.value || uploadingCount.value > 0) {
@@ -689,7 +687,9 @@ class ComposeBar extends HookConsumerWidget {
       );
 
       // Another submission may have finished the same asynchronous checks.
-      if (!context.mounted || isSending.value) return;
+      if (!context.mounted || isSending.value || submission?.valid() == false) {
+        return;
+      }
       isSending.value = true;
       try {
         if (queuedAttachments.isEmpty) {
@@ -704,6 +704,7 @@ class ComposeBar extends HookConsumerWidget {
             cleanupStoredDraft: cleanupStoredDraft,
             focusNode: focusNode,
             clearComposer: clearComposer,
+            submission: submission,
             addMentionedNonMembers: addMentionedNonMembers,
             payload: _ComposeDraftPayload.fromDraft(
               text: text,
@@ -1077,14 +1078,12 @@ class ComposeBar extends HookConsumerWidget {
         uploadError,
       ),
     );
-    final turns = _useDictationTurns(voiceNote, reducedMotion);
-    // After the draft hooks: hydrating a saved draft notifies during this
-    // build, which cannot schedule another, so select the text once it is in.
-    final draftText = useListenableSelector(controller, () => controller.text);
+    sendDictation.value = (submission) => send(null, submission);
+    final mic = _useMicRow(voiceNote, reducedMotion, controller, textStyle);
     return _ComposerDockFrame(
       solo: soloDestination != null,
       expansionAnimation: composerExpansionController,
-      hasDraft: draftText.isNotEmpty && !voiceNote.usesInactiveWidth,
+      hasDraft: mic.hasDraft,
       mediaPickerOpen: _androidMediaPickerOpen(attachmentSurface.value),
       forceFullWidth: _voiceNoteFullWidth(voiceNote, attachments.value),
       reducedMotion: reducedMotion,
@@ -1158,8 +1157,8 @@ class ComposeBar extends HookConsumerWidget {
                       ? removeEmptyEdit
                       : null,
                   textStyle: textStyle ?? chatBodyTextStyle,
-                  voiceNoteRecorder: voiceNote.buildRecorder(turns: turns),
-                  dictationTurns: turns,
+                  voiceNoteRecorder: mic.recorder,
+                  dictationTurns: mic.turns,
                   onTextTap: () {
                     inputTool.value = null;
                     attachmentSurface.value = _AttachmentSurface.closed;

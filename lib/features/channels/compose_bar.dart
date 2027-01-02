@@ -9,6 +9,7 @@ import 'package:buzz/shared/utils/stylus_handwriting.dart';
 import 'composer_send_origin.dart';
 
 import 'dart:async';
+import 'ios_composer_send.dart';
 import 'dart:collection';
 import 'dart:io';
 import 'dart:math' as math;
