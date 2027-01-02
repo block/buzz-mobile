@@ -380,28 +380,46 @@ void _conversationPathWorkTests() {
     });
 
     testWidgets(
-      'an unlisted search result protects a recording in the detail pane',
+      'Search protects a pane recording but a notification opens its chat',
       (tester) async {
         tester.view.devicePixelRatio = 1;
         tester.view.physicalSize = const Size(1024, 768);
         addTearDown(tester.view.reset);
         final pane = ConversationPaneController();
         addTearDown(pane.dispose);
+        PendingDeepLinkNotifier.debugUriStreamOverride = const Stream.empty();
+        addTearDown(() {
+          PendingDeepLinkNotifier.debugUriStreamOverride = null;
+          pendingPushNotificationLink.value = null;
+        });
+        final other = _channel(id: _otherChannelId, name: 'random');
+        final link = MessageDeepLink(channelId: other.id, messageId: root.id);
         await tester.pumpWidget(
           _buildTestable(
-            messages: const [],
+            messages: [root],
+            channels: [_testChannel, other],
             users: users,
             extraOverrides: overrides(),
             navigatorObservers: [appRouteObserver],
-            home: AdaptiveConversationPane(
-              controller: pane,
-              list: Builder(
-                builder: (context) => TextButton(
-                  onPressed: () => resolveChannelToOpen(
-                    context,
-                    _ChannelMetadataRelaySession.unlistedId,
+            home: DeepLinkDispatcher(
+              child: AdaptiveConversationPane(
+                controller: pane,
+                list: Builder(
+                  builder: (context) => Column(
+                    children: [
+                      TextButton(
+                        onPressed: () => resolveChannelToOpen(
+                          context,
+                          _ChannelMetadataRelaySession.unlistedId,
+                        ),
+                        child: const Text('Search result'),
+                      ),
+                      MessageContent(
+                        content:
+                            '[Listed message](buzz://message?channel=${other.id}&id=${root.id})',
+                      ),
+                    ],
                   ),
-                  child: const Text('Search result'),
                 ),
               ),
             ),
@@ -417,6 +435,26 @@ void _conversationPathWorkTests() {
         await tester.pumpAndSettle();
         expect(find.text(voiceNoteHeldNotice), findsOneWidget);
         expect(recording, findsOneWidget);
+        await tester.pump(const Duration(seconds: 10));
+        await tester.pumpAndSettle();
+        expect(find.text(voiceNoteHeldNotice), findsNothing);
+        // A listed link from the list pane skips the lookup dialog.
+        await tester.tapAt(linkCenter(tester, 'Listed message'));
+        await tester.pumpAndSettle();
+        expect(find.text(voiceNoteHeldNotice), findsOneWidget);
+        expect(recording, findsOneWidget);
+        pendingPushNotificationLink.value = link;
+        await tester.pumpAndSettle();
+        expect(
+          tester
+              .widget<ChannelDetailPage>(find.byType(ChannelDetailPage))
+              .channel
+              .id,
+          other.id,
+        );
+        await tester.binding.handlePopRoute();
+        await tester.pumpAndSettle();
+        expect(recording, findsNothing);
       },
     );
 
