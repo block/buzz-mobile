@@ -2,6 +2,10 @@ import 'dart:convert';
 
 import 'package:characters/characters.dart';
 
+class MeGroupsFull extends FormatException {
+  const MeGroupsFull() : super('Solo storage is full');
+}
+
 /// Desktop-compatible personal project and chat placement record.
 class MeGroups {
   static const tag = 'buzz-me-kit-v1';
@@ -20,7 +24,7 @@ class MeGroups {
 
   factory MeGroups.decode(String plaintext, String community) {
     if (utf8.encode(plaintext).length > 16384) {
-      throw const FormatException('Solo storage is full');
+      throw const MeGroupsFull();
     }
     final raw = jsonDecode(plaintext) as Map<String, dynamic>;
     final value = raw['value'] as Map<String, dynamic>;
