@@ -154,7 +154,6 @@ Future<void> _sendTextOnlyDraft({
       clearedDraftMentions = controller.bindings;
       clearedDraftMentionsInvalid = controller.mentionsInvalid;
       clearComposer();
-      submission?.inserted.complete();
       clearedDraftRevision = draftRevision.value;
     }
 
@@ -169,7 +168,12 @@ Future<void> _sendTextOnlyDraft({
         );
 
     await ComposerSendOrigin.uponLocalInsertion(
-      clearSubmittedDraft,
+      () {
+        // Local insertion releases dictation even if a newer draft must stay.
+        final inserted = submission?.inserted;
+        if (inserted != null && !inserted.isCompleted) inserted.complete();
+        clearSubmittedDraft();
+      },
       () async {
         try {
           await onSend(payload.content, outgoing.pubkeys, mediaTags: tags);

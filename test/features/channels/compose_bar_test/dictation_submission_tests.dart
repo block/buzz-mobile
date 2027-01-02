@@ -189,6 +189,63 @@ void dictationSubmissionTests() {
     variant: ios,
   );
 
+  testWidgets(
+    'restored Quick Send draft accepts typing before acknowledgement',
+    (tester) async {
+      final lookup = Completer<void>();
+      final ack = Completer<void>();
+      final sent = <String>[];
+      await tester.pumpWidget(
+        _buildComposeBar(
+          uploadService: _FakeVoiceNoteUploadService(),
+          voiceNoteRecorderFactory: _FinalDictationRecorder.new,
+          overrides: [
+            composerTranscriptionFilesProvider.overrideWithValue(
+              _ComposerSpeechFiles(),
+            ),
+            deviceTranscriptionProvider.overrideWithValue(_ComposerSpeech.new),
+          ],
+          onSend: (text, _, {mediaTags = const []}) async {
+            sent.add(text);
+            await lookup.future;
+            ComposerSendOrigin.didInsertLocalMessage();
+            await ack.future;
+          },
+        ),
+      );
+      await tester.pumpAndSettle();
+      await _tapComposerControl(tester, 'Dictate');
+      await tester.pumpAndSettle();
+      await _tapComposerControl(tester, 'Send');
+      await tester.pumpAndSettle();
+      expect(sent, ['Final words.']);
+      final drafts = ProviderScope.containerOf(
+        tester.element(find.byType(ComposeBar)),
+      ).read(composeDraftsProvider.notifier);
+      final key = composeDraftKey('channel-1');
+      drafts.save(key: key, channelId: 'channel-1', text: 'Restored.');
+      await tester.pumpAndSettle();
+      lookup.complete();
+      await tester.pumpAndSettle();
+      expect(find.byType(VoiceNoteComposerRecorder), findsNothing);
+      await _expandComposer(tester);
+      final field = find.byType(TextField);
+      expect(tester.widget<TextField>(field).controller!.text, 'Restored.');
+      await tester.enterText(field, 'Restored. New edit.');
+      await tester.pumpAndSettle();
+      expect(drafts.draftFor(key)?.text, 'Restored. New edit.');
+      ack.complete();
+      await tester.pumpAndSettle();
+      expect(
+        tester.widget<TextField>(field).controller!.text,
+        'Restored. New edit.',
+      );
+      expect(drafts.draftFor(key)?.text, 'Restored. New edit.');
+      expect(sent, hasLength(1));
+    },
+    variant: ios,
+  );
+
   for (final live in [true, false]) {
     testWidgets('second dictation can stop before acknowledgement live=$live', (
       tester,
