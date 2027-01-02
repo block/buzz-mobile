@@ -3,7 +3,6 @@ import 'dart:io';
 import 'dart:isolate';
 import 'dart:typed_data';
 
-import 'package:flutter/foundation.dart' show debugPrint;
 import 'package:http/http.dart' as http;
 
 import 'nostr_models.dart';
@@ -50,27 +49,6 @@ Future<List<NostrEvent>> _decodeInIsolate(
 /// once inflated.
 class RelayResponseTooLarge extends FormatException {
   const RelayResponseTooLarge(super.message);
-}
-
-/// Runs [read] on [items], and on each half instead when the reply is too
-/// large, so a large reply keeps back only the items it can't be read for. An
-/// item whose own reply is too large is left unread. Throws what else [read]
-/// throws.
-Future<void> readInHalves<T>(
-  List<T> items,
-  Future<void> Function(List<T> items) read,
-) async {
-  try {
-    await read(items);
-  } on RelayResponseTooLarge catch (error) {
-    if (items.length < 2) {
-      debugPrint('Left a relay reply unread: $error');
-      return;
-    }
-    final half = items.length ~/ 2;
-    await readInHalves(items.sublist(0, half), read);
-    await readInHalves(items.sublist(half), read);
-  }
 }
 
 /// Parses the event array a relay `/query` or `/profiles/search` answers.

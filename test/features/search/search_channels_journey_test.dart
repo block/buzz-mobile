@@ -349,8 +349,6 @@ void main() {
     final scribe = nostr.Keys.generate();
     final clerk = nostr.Keys.generate();
     final guide = nostr.Keys.generate();
-    final porter = nostr.Keys.generate();
-    final warden = nostr.Keys.generate();
     final other = message('9', 'general venue');
     final report = message('7', 'general report', by: agent.public);
     final followUp = message('7a', 'general follow-up', by: agent.public);
@@ -358,8 +356,6 @@ void main() {
     final memo = message('7e', 'general memo', by: scribe.public);
     final ledger = message('8a', 'general ledger', by: clerk.public);
     final guidebook = message('8c', 'general guidebook', by: guide.public);
-    final parcels = message('9a', 'general parcels', by: porter.public);
-    final keyring = message('9c', 'general keyring', by: warden.public);
     final mention = message(
       '4a',
       'general review',
@@ -431,8 +427,6 @@ void main() {
       edit('7f', 'general stranger', 2, by: 'c' * 64, of: '7e'),
       edit('8b', 'general stranger', 2, by: 'c' * 64, of: '8a'),
       edit('8d', 'general stranger', 2, by: 'c' * 64, of: '8c'),
-      edit('9b', 'general stranger', 2, by: 'c' * 64, of: '9a'),
-      edit('9d', 'general stranger', 2, by: 'c' * 64, of: '9c'),
     ];
     // The messages each read of edits asks for, and the people each read of
     // profiles does.
@@ -448,7 +442,7 @@ void main() {
         (garbled, 7, [_authTag(owner, garbled.public)]),
         (sold, 'Helper', const <List<String>>[]),
         (planner, 'Helper', [_authTag(owner, planner.public)]),
-        for (final keys in [scribe, clerk, guide, porter, warden])
+        for (final keys in [scribe, clerk, guide])
           (keys, 'Helper', const <List<String>>[]),
       ])
         if (authors.contains(keys.public))
@@ -693,33 +687,25 @@ void main() {
 
     // Edits too large to read leave their message out too, sent plain or
     // compressed. Unread, they must not pass for a message without edits. The
-    // messages and profiles asked for with them are read in smaller parts.
+    // limit is for the whole search, so nothing is read again in parts.
     final large = utf8.encode('[${' ' * (4 * 1024 * 1024)}]');
     for (final (query, body) in [
       ('general size', large),
       ('general sizes', gzip.encode(large)),
     ]) {
-      session.answer = (filters) async {
-        final asked = [
-          for (final filter in filters) ...?(filter['#e'] ?? filter['authors']),
-        ];
-        return asked.length > 1 || asked.contains(hit.id)
-            ? http.Response.bytes(body, 200)
-            : answer(filters);
+      var reads = 0;
+      session.answer = (_) async {
+        reads++;
+        return http.Response.bytes(body, 200);
       };
-      await searchFinds(query, [parcels, hit, keyring, other, post]);
+      await searchFinds(query, [hit, other, post]);
       await settles();
       expect(failed, findsOneWidget);
       expect(rowOf(hit), findsNothing);
-      expect(shows(parcels, 'general parcels'), findsOneWidget);
-      expect(shows(keyring, 'general keyring'), findsOneWidget);
-      expect(shows(other, 'general office'), findsOneWidget);
+      expect(rowOf(other), findsNothing);
       expect(rowOf(post), findsOneWidget);
+      expect(reads, 1);
     }
-    expect(profileReads, [
-      for (final keys in [porter, warden]) [keys.public],
-    ]);
-    profileReads.clear();
 
     // When the relay limits these reads, search waits as long as it asks, also
     // for the next query and on return. Conversations can still send.

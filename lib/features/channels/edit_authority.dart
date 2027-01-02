@@ -10,7 +10,6 @@ import '../../shared/profile/user_cache_provider.dart';
 import '../../shared/profile/verified_profile_owner.dart';
 import '../../shared/relay/relay.dart';
 import '../../shared/relay/relay_author_provider.dart';
-import '../../shared/relay/relay_query_response.dart' show readInHalves;
 import 'timeline_message.dart';
 
 /// The signed evidence [formatTimeline] judges cross-signer edits with:
@@ -136,13 +135,10 @@ Future<EditEvidence> loadEditEvidence(
   if (held.unread.isEmpty) return held;
   final cache = ref.read(userCacheProvider.notifier);
   try {
-    await readInHalves(
-      [...held.unread],
-      (authors) => whileWanted(
-        (_) => cache.readMissing(
-          authors,
-          (missing) => query(NostrFilters.profilesBatch(missing)),
-        ),
+    await whileWanted(
+      (_) => cache.readMissing(
+        held.unread,
+        (authors) => query(NostrFilters.profilesBatch(authors)),
       ),
     );
   } catch (error) {

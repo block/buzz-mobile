@@ -5,7 +5,6 @@ import 'package:hooks_riverpod/hooks_riverpod.dart';
 
 import '../../shared/hosted/hosted_relay_auth.dart' show HostedRequestExpired;
 import '../../shared/relay/relay.dart';
-import '../../shared/relay/relay_query_response.dart' show readInHalves;
 import '../channels/channel.dart';
 import '../channels/channel_management_provider.dart';
 import '../channels/channels_provider.dart';
@@ -516,47 +515,44 @@ class SearchNotifier extends Notifier<SearchState> {
         if (!_settled.containsKey(event.id)) event,
     ];
     if (messages.isEmpty) return;
-    // The messages whose edits are read but don't settle them yet.
-    final edits = <NostrEvent, ({List<NostrEvent> newestFirst, bool full})>{};
+    // One filter each, so a much-edited message cannot crowd out another.
+    final read = await _whileShown(
+      () => _query([
+        for (final message in messages)
+          NostrFilter(
+            kinds: const [EventKind.streamMessageEdit],
+            tags: {
+              '#e': [message.id],
+            },
+            limit: _editsPerMessage,
+          ),
+      ]),
+      current,
+    );
+    if (!current()) return;
+    final edits = {
+      for (final message in messages) message.id: _editsOf(message.id, read),
+    };
     List<NostrEvent> unsettled() => [
-      for (final MapEntry(key: message, value: read) in edits.entries) ...[
-        message,
-        ...read.newestFirst,
-      ],
+      for (final message in messages)
+        if (!_settled.containsKey(message.id)) ...[
+          message,
+          ...edits[message.id]!.newestFirst,
+        ],
     ];
     void settle(EditEvidence evidence) {
       if (!current()) return;
-      edits.removeWhere((message, read) {
-        final latest = _latestEdit(message, read, evidence);
+      for (final message in messages) {
+        if (_settled.containsKey(message.id)) continue;
+        final latest = _latestEdit(message, edits[message.id]!, evidence);
         if (latest != null) _settled[message.id] = latest.edit;
-        return latest != null;
-      });
+      }
       _showMessages();
     }
 
-    await readInHalves(messages, (part) async {
-      // One filter each, so a much-edited message cannot crowd out another.
-      final read = await _whileShown(
-        () => _query([
-          for (final message in part)
-            NostrFilter(
-              kinds: const [EventKind.streamMessageEdit],
-              tags: {
-                '#e': [message.id],
-              },
-              limit: _editsPerMessage,
-            ),
-        ]),
-        current,
-      );
-      if (!current()) return;
-      for (final message in part) {
-        edits[message] = _editsOf(message.id, read);
-      }
-      // Most messages need nothing more, so they don't wait for the rest.
-      settle(await heldEditEvidence(ref, unsettled()));
-    });
-    if (!current() || edits.isEmpty) return;
+    // Most messages need nothing more, so they don't wait for the rest.
+    settle(await heldEditEvidence(ref, unsettled()));
+    if (!current() || unsettled().isEmpty) return;
     settle(
       await loadEditEvidence(
         ref,
