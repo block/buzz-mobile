@@ -116,4 +116,133 @@ extension on _MessageList {
       return () => cancelled = true;
     }, [head, channelHead, allMessages, target, shown]);
   }
+
+  // A source tap belongs to the displayed page. Never install a pending
+  // channel target that can be placed by a later scroll or reconnect.
+  ValueChanged<String> _useOpenThreadSource(
+    BuildContext context,
+    WidgetRef ref,
+  ) {
+    final latest = useRef(this)..value = this;
+    final attempt = useRef<({String id, Object token})?>(null);
+    final shown =
+        TickerMode.valuesOf(context).enabled &&
+        ConversationPaneScope.isActiveOf(context);
+    final route = ModalRoute.of(context);
+    final outer = CenteredConversationRoute.ofFirstPage(context);
+    useEffect(
+      () =>
+          () => attempt.value = null,
+      [channelId, messageTarget, route?.isCurrent, outer?.isCurrent, shown],
+    );
+
+    return (id) async {
+      if (!shown || attempt.value?.id == id) return;
+      final token = Object();
+      attempt.value = (id: id, token: token);
+      bool current() =>
+          context.mounted &&
+          attempt.value?.token == token &&
+          ConversationPaneScope.readActive(context) &&
+          route?.isCurrent == true &&
+          outer?.isCurrent != false &&
+          !latest.value.notifier.isAccessDenied;
+      if (!current()) return;
+      var head = latest.value.allMessages.where((m) => m.id == id).firstOrNull;
+      NostrEvent? original;
+      var saved = false;
+      if (head == null) {
+        final result = await latest.value._readSource(ref, id, current);
+        if (!current()) return;
+        head = result?.head;
+        saved = result?.saved ?? false;
+        original = result?.event;
+      }
+      attempt.value = null;
+      if (!context.mounted) return;
+      if (head == null) {
+        ScaffoldMessenger.of(context).showFeedbackSnackBar(
+          const SnackBar(content: Text('Original thread unavailable')),
+          kind: ToastKind.error,
+        );
+        return;
+      }
+      final page = latest.value;
+      final release = original == null || saved
+          ? null
+          : page.notifier.retainThreadSource(original);
+      try {
+        await pushThreadPage(
+          context,
+          ThreadDetailPage(
+            threadHead: head,
+            headFromSavedPage: saved,
+            allMessages: page.allMessages,
+            channelId: page.channelId,
+            currentPubkey: page.currentPubkey,
+            isMember: page.isMember,
+            isArchived: page.isArchived,
+            initialMessageId: id,
+          ),
+        );
+      } finally {
+        release?.call();
+      }
+    };
+  }
+
+  Future<_ThreadSource?> _readSource(
+    WidgetRef ref,
+    String id,
+    bool Function() current,
+  ) async {
+    final page = savedThreadPreviewProvider((channelId: channelId, rootId: id));
+    final hold = ref.listenManual(page, (_, _) {});
+    Future<_ThreadSource?> read(bool saved) async {
+      try {
+        final events = saved
+            ? await ref.read(page.future)
+            : await ref.read(relaySessionProvider.notifier).queryWhileEligible([
+                NostrFilter(
+                  kinds: EventKind.channelTimelineContentKinds,
+                  ids: [id],
+                  tags: {
+                    '#h': [channelId],
+                  },
+                  limit: 1,
+                ),
+              ], current);
+        if (!current() || events == null) return null;
+        final rows = events.where((e) => e.channelId == channelId).toList();
+        final event = rows.where((e) => e.id == id).firstOrNull;
+        if (event == null) return null;
+        final authority = readEditAuthority(ref.read, rows);
+        final head = formatTimeline(
+          rows,
+          currentPubkey: currentPubkey,
+          agentOwners: authority.owners,
+          relayPubkey: authority.relayKey,
+        ).where((m) => m.id == id).firstOrNull;
+        return head == null ? null : (head: head, event: event, saved: saved);
+      } on Exception {
+        return null;
+      } on StateError {
+        return null;
+      }
+    }
+
+    try {
+      final disk = read(true);
+      if (ref.read(relaySessionProvider).status != SessionStatus.connected) {
+        return await disk;
+      }
+      // The first usable head wins. A miss on one path cannot hide the other.
+      final relay = read(false);
+      return await Future.any([disk, relay]) ?? await disk ?? await relay;
+    } finally {
+      hold.close();
+    }
+  }
 }
+
+typedef _ThreadSource = ({TimelineMessage head, NostrEvent event, bool saved});

@@ -1,9 +1,187 @@
+import 'package:buzz/shared/relay/relay.dart' show EventKind;
 import 'package:flutter_test/flutter_test.dart';
 
 import '../helpers/message_link_finders.dart';
 import 'app_journey.dart';
 
 void main() {
+  testWidgets(
+    'a shared reply opens once with edits and cancels when Messages hides',
+    (tester) async {
+      const channel = '11111111-1111-4111-8111-111111111111';
+      final app = await AppJourney.start(
+        tester,
+        channels: {channel: 'general'},
+      );
+      final recent = app.teammatePosts(channel, 'Current discussion');
+      final older = app.relay.sign(
+        kind: EventKind.streamMessage,
+        content: 'Earlier discussion',
+        author: app.relay.keys,
+        createdAt: recent.createdAt - 100,
+        tags: [
+          ['h', channel],
+        ],
+      );
+      app.relay.deliver(
+        app.relay.sign(
+          kind: EventKind.streamMessage,
+          content: 'Orphaned update',
+          createdAt: recent.createdAt + 1,
+          tags: [
+            ['h', channel],
+            ['e', older.id, '', 'reply'],
+            ['broadcast', '1'],
+          ],
+        ),
+      );
+      await app.openTab('Messages');
+      await app.tapText('general');
+      // Keep the original out of the loaded channel page.
+      app.relay.seed([
+        older,
+        app.relay.sign(
+          kind: EventKind.streamMessageEdit,
+          author: app.relay.keys,
+          content: 'Revised discussion',
+          createdAt: older.createdAt + 1,
+          tags: [
+            ['h', channel],
+            ['e', older.id],
+          ],
+        ),
+      ]);
+      final held = app.relay.holdQuery(
+        matching: (filter) => filter['ids']?.contains(older.id) == true,
+      );
+      await tester.tap(find.bySemanticsLabel('Sent from Thread'));
+      await tester.pump();
+      await tester.tap(find.bySemanticsLabel('Sent from Thread'));
+      await tester.pump();
+      expect(
+        app.relay.queries
+            .expand((batch) => batch)
+            .where((f) => f['ids']?.contains(older.id) == true),
+        hasLength(1),
+      );
+      await app.openTab('Activity');
+      final hidden = app.relay.queries.length;
+      held.complete();
+      await app.settle();
+      expect(
+        app.relay.queries
+            .skip(hidden)
+            .expand((batch) => batch)
+            .where((f) => f['thread_cursor'] != null),
+        isEmpty,
+      );
+      await app.openTab('Messages');
+      expect(app.sees('Revised discussion'), isFalse);
+      await tester.tap(find.bySemanticsLabel('Sent from Thread'));
+      await app.settle();
+      app.expectSees(['Revised discussion', 'Orphaned update']);
+      await app.back();
+      await app.quit();
+    },
+  );
+
+  testWidgets('a shared reply links back to its original thread', (
+    tester,
+  ) async {
+    const channel = '11111111-1111-4111-8111-111111111111';
+    final app = await AppJourney.start(tester, channels: {channel: 'general'});
+    final root = app.teammatePosts(channel, 'Review the icons');
+    app.teammatePosts(channel, 'Thread only', replyTo: root);
+    app.relay.deliver(
+      app.relay.sign(
+        kind: root.kind,
+        content: 'Shared update',
+        createdAt: root.createdAt + 2,
+        tags: [
+          ['h', channel],
+          ['e', root.id, '', 'reply'],
+          ['broadcast', '1'],
+        ],
+      ),
+    );
+    final older = app.relay.sign(
+      kind: root.kind,
+      content: 'Earlier discussion',
+      createdAt: root.createdAt - 100,
+      tags: [
+        ['h', channel],
+      ],
+    );
+    final missing = older.id;
+    app.relay.deliver(
+      app.relay.sign(
+        kind: root.kind,
+        content: 'Orphaned update',
+        createdAt: root.createdAt + 3,
+        tags: [
+          ['h', channel],
+          ['e', missing, '', 'reply'],
+          ['broadcast', '1'],
+        ],
+      ),
+    );
+    app.teammatePosts(
+      channel,
+      '[Original](buzz://message?channel=$channel&id=${root.id})',
+    );
+    await app.openTab('Messages');
+    await app.tapText('general');
+    const label = 'Sent from Thread — Review the icons';
+    app.expectSees(['Shared update', label]);
+    expect(app.sees('Thread only'), isFalse);
+    await tester.tap(find.bySemanticsLabel('Sent from Thread'));
+    await app.settle();
+    expect(find.text('Original thread unavailable'), findsOneWidget);
+    await app.settle(const Duration(seconds: 5));
+    await tester.tapAt(linkCenter(tester, 'Original'));
+    await app.settle();
+    // Leave while a retry is in flight. Its result cannot take over the next page.
+    app.relay.seed([older]);
+    final held = app.relay.holdQuery(
+      matching: (filter) => filter['ids']?.contains(missing) == true,
+    );
+    await tester.tap(find.bySemanticsLabel('Sent from Thread'));
+    await tester.pump();
+    expect(
+      app.relay.queries
+          .expand((batch) => batch)
+          .where((f) => f['ids']?.contains(missing) == true),
+      hasLength(2),
+    );
+    await app.back();
+    held.complete();
+    await app.settle();
+    app.expectSees(['general']);
+    expect(find.text('Original thread unavailable'), findsNothing);
+    expect(app.sees('Shared update'), isFalse);
+    await app.tapText('general');
+    final auth = app.relay.holdAuth();
+    app.relay.drop();
+    await app.settle(const Duration(seconds: 2));
+    final before = app.relay.reqs.length;
+    await tester.tap(find.bySemanticsLabel(label));
+    await app.settle();
+    app.expectSees(['Thread only', 'Shared update']);
+    await app.back();
+    app.expectSees([label, 'Shared update']);
+    await app.back();
+    auth.complete();
+    await app.settle();
+    app.expectSees(['general']);
+    for (final request in app.relay.reqs.skip(before)) {
+      for (final filter in request.skip(2).whereType<Map>()) {
+        expect(filter['ids'] ?? const [], isNot(contains(missing)));
+        expect(filter['ids'] ?? const [], isNot(contains(root.id)));
+      }
+    }
+    await app.quit();
+  });
+
   testWidgets(
     'conversation links open once or give control back after five seconds',
     (tester) async {

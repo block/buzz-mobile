@@ -277,6 +277,34 @@ void main() {
   });
 
   test(
+    'a retained source is cached without fetching the original again',
+    () async {
+      final head = _event('Loaded thread head', isRoot: true);
+      final args = ThreadRepliesArgs(
+        channelId: _args.channelId,
+        rootId: head.id,
+      );
+      final reply = _event('Original reply', args: args);
+      final channel = channelMessagesProvider(args.channelId);
+      container.listen(channel, (_, _) {});
+      relay.connect();
+      await relay.subscribed.future;
+      final notifier = container.read(channel.notifier);
+      final release = notifier.retainThreadSource(head);
+      relay.threadQueries.add(Future.value([reply]));
+      final replies = threadRepliesProvider(args);
+      container.listen(replies, (_, _) {});
+      expect(await container.read(replies.future), [reply]);
+      await paint();
+      expect(relay.writerFilters, isEmpty);
+      expect(await waitForSaved(args.savedPage, [head, reply]), [head, reply]);
+
+      release();
+      expect(notifier.threadSource(head.id), isNull);
+    },
+  );
+
+  test(
     'a thread with a loaded root and no observed edits needs no extra query',
     () async {
       final head = _event('Loaded thread head', isRoot: true);
